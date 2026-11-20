@@ -248,7 +248,8 @@ export const searchUsers = async (
 	query?: string,
 	orderBy?: string,
 	direction?: string,
-	page = 1
+	page = 1,
+	filters?: { exclude_pending?: boolean }
 ) => {
 	let error = null;
 	let res = null;
@@ -267,6 +268,10 @@ export const searchUsers = async (
 
 	if (direction) {
 		searchParams.set('direction', direction);
+	}
+
+	if (filters?.exclude_pending) {
+		searchParams.set('exclude_pending', 'true');
 	}
 
 	res = await fetch(`${WEBUI_API_BASE_URL}/users/search?${searchParams.toString()}`, {

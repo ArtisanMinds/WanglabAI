@@ -5,6 +5,8 @@ records grant access through a shared content hash or a site administrator role.
 """
 
 from sqlalchemy import BigInteger, Boolean, Column, Index, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import deferred
 
 from open_webui.internal.db import Base
 
@@ -180,6 +182,10 @@ class LibraryGroupShare(Base):
     title = Column(Text, nullable=False)
     note = Column(Text, nullable=False, default="")
     data = Column(JSON, nullable=False, default=dict)
+    # The frozen publication readers open (`published_artifacts`, `published_parse`): megabytes of
+    # translations and graphs, kept out of `data` and loaded only when read, so lists stay light.
+    # JSONB lets group queries pick graph entries without re-parsing it.
+    published = deferred(Column(JSON().with_variant(JSONB(), "postgresql"), nullable=True))
     created_at = Column(BigInteger, nullable=False)
     updated_at = Column(BigInteger, nullable=False)
     revoked_at = Column(BigInteger, nullable=True)

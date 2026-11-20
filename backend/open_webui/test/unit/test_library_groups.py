@@ -435,15 +435,22 @@ async def test_group_graph_picks_up_a_graph_finished_after_sharing(lab):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("include_translations", [False, True])
-async def test_shared_evidence_rebinds_graph_reuses_vectors_and_repairs_existing_entry(lab, include_translations):
+async def test_shared_evidence_rebinds_graph_reuses_vectors_and_repairs_existing_entry(lab, include_translations, monkeypatch):
     from open_webui.utils.library import graph_index, semantic, service
 
+    monkeypatch.setattr(semantic, "configured", lambda: True)
     async with client(lab) as http:
         act(lab, "alice")
         paper = await parsed_paper(lab, http)
         with lab.db() as db:
             document = db.get(models.LibraryDocument, paper["document_id"])
             version = f"{document.sha256}:v1"
+            original = db.get(models.LibraryPaper, paper["id"])
+            bibliography = {"title": "Example paper", "summary": "This work studies attention."}
+            sections = [{"title": "Summary", "content": "This work studies attention."}]
+            original.metadata_json = {**original.metadata_json, "bib": bibliography,
+                "guide": {"sections": sections, "status": "ready", "pages": [0, 1],
+                          "target_language": "zh-CN", "source_version": version}}
             blocks = db.query(models.LibraryBlock).filter_by(document_id=document.id).all()
             graph = graph_index.validate_graph({"entities": [
                 {"name": "Attention", "type": "concept", "block_ids": ["b0"]},
@@ -461,6 +468,7 @@ async def test_shared_evidence_rebinds_graph_reuses_vectors_and_repairs_existing
                     "bbox": [0.1, 0.1, 0.6, 0.3], "text": "Source", "translation": "译文",
                     "caption_translation": "表格", "crop_available": True}]},
                 "references": {"items": [{"number": 1, "title": "Public reference", "doi": "10.1234/example"}]},
+                "guide_paper": {"bib": bibliography, "guide": sections},
             }.items():
                 db.add(models.LibraryArtifact(id=f"source-{kind}", user_id="alice", paper_id=paper["id"],
                     document_id=document.id, kind=kind, cache_key=kind, model_id="m",
@@ -523,6 +531,92 @@ async def test_shared_evidence_rebinds_graph_reuses_vectors_and_repairs_existing
         catalog_graph = await http.post("/library/graph", json={"paper_ids": [copy["id"]]})
         assert catalog_graph.status_code == 200, catalog_graph.text
         assert catalog_graph.json()["summary"]["graph_papers"] == 1
+        path = f"/library/papers/{copy['id']}"
+        result = (await http.get(path, params={"reader": "true"})).json()["metadata"]["guide"]
+        assert result["status"] == "partial"
+        assert result["pipeline"]["embedding"] == {"status": "ready", "source_version": version,
+                                                     "indexed_blocks": 2, "total_blocks": 2}
+        assert result["pipeline"]["graph"]["relations"] == 1
+        assert result["pipeline"]["recognition"]["done_pages"] == [0, 1]
+        assert result["pipeline"]["translations"]["translated_blocks"] == int(include_translations)
+        assert "sections" not in result
+        with lab.db() as db:
+            db.get(models.LibraryGroupShare, share["id"]).revoked_at = 2
+            db.commit()
+        archived = (await http.get(path, params={"reader": "true"})).json()["metadata"]["guide"]
+        assert "pipeline" not in archived
+
+
+@pytest.mark.asyncio
+async def test_managers_get_vocabulary_suggestions_from_the_group_papers(lab):
+    now = int(time.time())
+    with lab.db() as db:
+        db.add(models.LibraryGroupSetting(group_id="lab", data={"guide_vocabulary": ["磁驱动"]}, updated_at=now))
+        for identity, data in (
+            ("one", {"tags": ["磁驱动", "微型机器人"], "bib": {"keywords_zh": ["集群重构", "磁驱动微型无线机器人"]}}),
+            ("two", {"tags": [], "category": "", "bib": {"keywords_zh": ["集群重构", "强化学习"]}}),
+            ("gone", {"tags": ["已撤回"], "bib": {}}),
+        ):
+            db.add(models.LibraryGroupShare(id=identity, group_id="lab", user_id="alice", paper_id=identity,
+                document_id=identity, sha256=identity, title=identity, note="", data=data, created_at=now,
+                updated_at=now, revoked_at=now if identity == "gone" else None))
+        db.commit()
+    async with client(lab) as http:
+        url = "/library/groups/lab/vocabulary/suggestions"
+        act(lab, "bob")
+        assert (await http.get(url)).status_code == 403
+        act(lab, "root", "admin")
+        response = await http.get(url)
+    # A tag already on a paper counts once; a keyword needs a second paper; known and compound terms stay out.
+    assert response.json()["items"] == [{"name": "集群重构", "count": 2}, {"name": "微型机器人", "count": 1}]
+
+
+@pytest.mark.asyncio
+async def test_group_vocabulary_normalizes_share_defaults_and_preserves_explicit_tags(lab):
+    async with client(lab) as http:
+        act(lab, "bob")
+        settings_url = "/library/groups/lab/settings"
+        assert (await http.put(settings_url, json={"guide_vocabulary": ["磁驱动"]})).status_code == 403
+        act(lab, "root", "admin")
+        assert (await http.put(settings_url, json={"guide_vocabulary": ["磁驱动、软体机器人"]})).status_code == 422
+        saved = await http.put(settings_url, json={"guide_vocabulary": ["磁驱动", "超声成像", "磁驱动"],
+                                                   "glossary": {"磁力驱动": "磁驱动"}})
+        assert saved.status_code == 200, saved.text
+        assert set(saved.json()["guide_vocabulary"]) == {"磁驱动", "超声成像"}
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http)
+        with lab.db() as db:
+            row = db.get(models.LibraryPaper, paper["id"])
+            row.tags = ["待读"]
+            row.metadata_json = {**row.metadata_json,
+                                 "bib": {"categories": ["磁力驱动", "局部温控"], "keywords_zh": ["磁力驱动微型仪器"]}}
+            db.commit()
+        suggestions = await http.get(f"/library/groups/lab/papers/{paper['id']}/suggested-tags")
+        assert suggestions.json()["items"] == ["待读", "磁驱动"]
+        path = "/library/groups/lab/shares"
+        default = (await http.post(path, json={"paper_id": paper["id"]})).json()
+        assert default["tags"] == ["待读", "磁驱动"]
+        assert default["bib"]["categories"] == ["磁驱动"]
+        assert default["bib"]["keywords_zh"] == ["磁力驱动微型仪器"]
+        explicit = (await http.post(path, json={"paper_id": paper["id"], "duplicate_policy": "add", "tags": []})).json()
+        assert explicit["tags"] == []
+        reader = f"/library/groups/shares/{default['id']}/library"
+        act(lab, "bob")
+        opened = (await http.post(reader)).json()
+        assert opened["tags"] == ["待读", "磁驱动"]
+        act(lab, "root", "admin")
+        assert (await http.patch(f"/library/groups/shares/{default['id']}", json={"tags": ["超声成像"]})).status_code == 200
+        act(lab, "bob")
+        assert (await http.post(reader)).json()["tags"] == ["超声成像"]
+        listed = (await http.get(path, params={"tags": "超声成像"})).json()
+        assert [item["id"] for item in listed["items"]] == [default["id"]]
+        graph = (await http.post("/library/graph", json={"group_id": "lab", "tags": ["超声成像"]})).json()
+        assert [item["id"] for item in graph["papers"]] == [default["id"]]
+        assert (await http.get(path, params={"tags": "磁驱动"})).json()["items"] == []
+        assert (await http.patch(f"/library/papers/{opened['id']}", json={"tags": ["个人标签"]})).status_code == 200
+        assert (await http.post(reader)).json()["tags"] == ["个人标签"]
+        act(lab, "carol")
+        assert (await http.get(f"/library/groups/lab/papers/{paper['id']}/suggested-tags")).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -1432,14 +1526,14 @@ async def test_members_tab_counts_shares_and_themes_by_period(lab, monkeypatch):
     with lab.db() as db:
         db.add(models.LibraryGroupMember(id="r-alice", group_id="lab", user_id="alice", role="member",
                                          profile={"identity": "phd"}, created_at=now, updated_at=now))
-        for identity, at, data in (
-            ("old", now - 400 * 86400, {"bib": {"keywords_en": ["Workload"]}}),
-            ("new", now - 86400, {"bib": {"keywords_en": ["workload", "Trust"]}, "published_artifacts": [
+        for identity, at, data, published in (
+            ("old", now - 400 * 86400, {"bib": {"keywords_en": ["Workload"]}}, None),
+            ("new", now - 86400, {"bib": {"keywords_en": ["workload", "Trust"]}}, {"published_artifacts": [
                 {"kind": "graph", "data": {"entities": [{"name": "Eye  tracking"}, {"name": "Trust"}]}}]}),
-            ("ours", now - 86400, {"collection": "output", "bib": {"keywords_en": ["Hidden"]}}),
+            ("ours", now - 86400, {"collection": "output", "bib": {"keywords_en": ["Hidden"]}}, None),
         ):
             db.add(models.LibraryGroupShare(id=identity, group_id="lab", user_id="alice", paper_id=identity, document_id=identity,
-                sha256=identity, title=identity, note="", data=data, created_at=at, updated_at=at))
+                sha256=identity, title=identity, note="", data=data, published=published, created_at=at, updated_at=at))
         db.commit()
     async with client(lab) as http:
         act(lab, "bob")

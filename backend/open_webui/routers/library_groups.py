@@ -152,6 +152,7 @@ class GroupSettingsUpdate(BaseModel):
     glossary: dict[str, str] | None = None
     translation_instructions: str | None = Field(None, max_length=4000)
     categories: list[str] | None = Field(None, max_length=30)
+    guide_vocabulary: list[str] | None = Field(None, max_length=groups.MAX_GUIDE_VOCABULARY)
     affiliation_keywords: list[str] | None = Field(None, max_length=groups.MAX_AFFILIATION_KEYWORDS)
 
     @field_validator("affiliation_keywords")
@@ -432,11 +433,12 @@ async def _create_share(request, background_tasks, user, group_id, form, **extra
             if form.auto_guide:
                 # Asked for before the publication snapshot, so the share waits for the guide.
                 groups.require_member(db, str(user.id), group_id)
+                groups._lock_group(db, group_id)
                 paper = service.require_paper(db, str(user.id), form.paper_id, lock=True)
                 # The member's guide on a group paper is billed to the group's PI, when there is one.
                 payer = _payer(db, group_id, user)
                 guide = _auto_guide(request, user, db, paper, service.require_document(db, paper),
-                                    payer=payer if str(payer.id) != str(user.id) else None)
+                                    share_group_id=group_id, payer=payer if str(payer.id) != str(user.id) else None)
             return _publish(db, user, group_id, form.paper_id, guide=guide, note=form.note,
                 include_translations=form.include_translations, include_annotations=form.include_annotations,
                 category=form.category, tags=form.tags, duplicate_policy=form.duplicate_policy,
@@ -484,7 +486,8 @@ async def upload_to_group(request: Request, group_id: str, background_tasks: Bac
                           collection: Literal["shared", "output"] = "shared",
                           role: OutputRole | None = None,
                           published: str | None = Query(None, pattern=r"^\d{4}(-(0[1-9]|1[0-2]))?$"),
-                          tags: list[str] | None = Query(None, max_length=100), note: str = Query("", max_length=4000),
+                          tags: list[str] | None = Query(None, max_length=100), tags_edited: bool = False,
+                          note: str = Query("", max_length=4000),
                           sharer_id: str | None = Query(None, min_length=1, max_length=200),
                           links: list[str] | None = Query(None, max_length=groups.MAX_SHARE_LINKS),
                           auto_guide: bool = True, duplicate_policy: Literal["confirm", "add"] = "confirm",
@@ -499,7 +502,7 @@ async def upload_to_group(request: Request, group_id: str, background_tasks: Bac
     if collection == "output" and role is None:
         raise HTTPException(422, "Choose whether the group led or participated in this paper")
     try:
-        tags = ShareTags.validate_tags(tags)
+        tags = ShareTags.validate_tags([] if tags is None and tags_edited else tags)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     stored = await asyncio.to_thread(storage.store_pdf, file.file, file.filename)
@@ -508,6 +511,7 @@ async def upload_to_group(request: Request, group_id: str, background_tasks: Bac
         try:
             with get_db() as db:
                 groups.require_member(db, str(user.id), group_id)
+                groups._lock_group(db, group_id)
                 payer = _payer(db, group_id, user)
                 paper, document = service.group_upload_paper(db, payer.id, stored, group_id)
                 job = _parse_job(db, payer.id, paper, document)
@@ -561,7 +565,26 @@ def put_group_settings(group_id: str, form: GroupSettingsUpdate, user=Depends(ge
 def list_group_tags(group_id: str, user=Depends(get_verified_user)):
     with get_db() as db:
         groups.require_member(db, str(user.id), group_id)
-        return {"items": groups.group_tags(db, group_id)}
+        tags = groups.group_tags(db, group_id)
+        used = {tag["name"] for tag in tags}
+        vocabulary = groups.group_settings(db, group_id)["guide_vocabulary"]
+        return {"items": [*tags, *({"name": name, "count": 0} for name in vocabulary if name not in used)]}
+
+
+@router.get("/groups/{group_id}/vocabulary/suggestions")
+def get_vocabulary_suggestions(group_id: str, user=Depends(get_verified_user)):
+    with get_db() as db:
+        groups.require_manager(db, str(user.id), group_id)
+        return {"items": groups.vocabulary_suggestions(db, group_id)}
+
+
+@router.get("/groups/{group_id}/papers/{paper_id}/suggested-tags")
+def get_suggested_tags(group_id: str, paper_id: str, user=Depends(get_verified_user)):
+    with get_db() as db:
+        user_id = str(user.id)
+        groups.require_member(db, user_id, group_id)
+        paper = service.require_paper(db, user_id, paper_id)
+        return {"items": groups.suggested_tags(db, group_id, paper)}
 
 
 @router.get("/groups/{group_id}/shares")
@@ -648,27 +671,24 @@ def list_share_supplements(share_id: str, background_tasks: BackgroundTasks, use
         return result
 
 
-def _share_supplement(request, user, share_id, item, *, process=True):
-    """The supplement as listed, after processing a PDF to translate under the acting member's account."""
-    from open_webui.routers.library import process_supplement
-
-    guide, jobs, payer = {}, [], None
-    if process:
-        with get_db() as db:
-            share, _ = groups.require_share(db, str(user.id), share_id)
-            origin = {"share_id": share_id, "supplement_id": item["id"], "title": share.title}
-            payer = _payer(db, share.group_id, user)
-        guide, jobs = process_supplement(request, payer, item, origin)
+def _share_supplement(user, share_id, item, *, process=True):
+    jobs, payer = [], None
     with get_db() as db:
         share, _ = groups.require_share(db, str(user.id), share_id)
-        processor = groups.funding_manager(db, share.group_id)
-        return {**supplements.public_items(db, str(user.id), [item], processor_id=processor)[0], **guide}, jobs, payer
+        if process and supplements.indexed(item):
+            payer = _payer(db, share.group_id, user)
+            origin = {"share_id": share.id, "supplement_id": item["id"], "title": share.title}
+            jobs = supplements.index_paper(db, str(payer.id), item, origin)
+            db.commit()
+        processor = groups.funding_manager(db, share.group_id) if supplements.indexed(item) else None
+        return supplements.public_items(db, str(user.id), [item], processor_id=processor)[0], jobs, payer
 
 
 @router.post("/groups/shares/{share_id}/supplements")
 async def upload_share_supplement(request: Request, share_id: str, background_tasks: BackgroundTasks,
                                   name: str = Query(min_length=1, max_length=255),
-                                  processing: Literal["translate", "archive"] | None = None,
+                                  processing: Literal["translate", "archive", "index"] | None = None,
+                                  category: Literal["wechat"] | None = None,
                                   user=Depends(get_verified_user)):
     """Raw request body; the sharer or a manager adds it to the published share."""
     from open_webui.routers.library import _schedule
@@ -683,14 +703,14 @@ async def upload_share_supplement(request: Request, share_id: str, background_ta
 
     def commit():
         with get_db() as db:
-            item = groups.add_share_supplement(db, str(user.id), share_id, staged, processing)
+            item = groups.add_share_supplement(db, str(user.id), share_id, staged, processing, category)
             db.commit()
             return item
 
     await asyncio.to_thread(admit)
     staged = await supplements.stage(request, name)
     item = await asyncio.to_thread(supplements.retain, staged, commit)
-    result, jobs, payer = await asyncio.to_thread(_share_supplement, request, user, share_id, item)
+    result, jobs, payer = await asyncio.to_thread(_share_supplement, user, share_id, item)
     for job in jobs:
         _schedule(background_tasks, request, payer, job)
     if supplements.unmeasured([item]):
@@ -700,24 +720,25 @@ async def upload_share_supplement(request: Request, share_id: str, background_ta
 
 class ShareSupplementUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    processing: Literal["translate", "archive"]
+    processing: Literal["translate", "archive", "index"] | None = None
+    name: str | None = Field(None, min_length=1, max_length=255)
 
 
 @router.patch("/groups/shares/{share_id}/supplements/{supplement_id}")
 async def update_share_supplement(request: Request, share_id: str, supplement_id: str, form: ShareSupplementUpdate,
                                   background_tasks: BackgroundTasks, user=Depends(get_verified_user)):
-    """Whoever added the file, or a manager, chooses whether it is translated or only archived."""
+    """Whoever added the file, or a manager, can rename the attachment or change local indexing."""
     from open_webui.routers.library import _schedule
 
     def update():
         with get_db() as db:
-            item = groups.update_share_supplement(db, str(user.id), share_id, supplement_id, form.processing)
+            item = groups.update_share_supplement(db, str(user.id), share_id, supplement_id, form.processing, name=form.name)
             db.commit()
             return item
 
     item = await asyncio.to_thread(update)
-    result, jobs, payer = await asyncio.to_thread(_share_supplement, request, user, share_id, item,
-                                           process=form.processing == "translate")
+    result, jobs, payer = await asyncio.to_thread(_share_supplement, user, share_id, item,
+                                           process=form.processing == "index")
     for job in jobs:
         _schedule(background_tasks, request, payer, job)
     return result
@@ -767,7 +788,7 @@ async def open_share_supplement(request: Request, share_id: str, supplement_id: 
 
 @router.post("/groups/shares/{share_id}/library")
 async def add_share_to_library(request: Request, share_id: str, background_tasks: BackgroundTasks,
-                               user=Depends(get_verified_user)):
+                               user=Depends(get_verified_user), identity_only: bool = False):
     from open_webui.routers.library import _schedule
 
     def add():
@@ -780,7 +801,7 @@ async def add_share_to_library(request: Request, share_id: str, background_tasks
     # A group reading entry is not mirrored into the member's workspace; the shared PDF is stored once.
     if result.get("job"):
         _schedule(background_tasks, request, user, result["job"])
-    return result
+    return {"id": result["id"]} if identity_only else result
 
 
 class ShareSave(BaseModel):

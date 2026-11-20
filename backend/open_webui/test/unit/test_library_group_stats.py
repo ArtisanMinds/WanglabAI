@@ -71,9 +71,10 @@ def activity(lab, monkeypatch):
     now = stamp("2026-03-04T10:00:00+08:00")  # Wednesday; the digest covers 2 Feb - 1 Mar
     monkeypatch.setattr(groups.time, "time", lambda: now)
 
-    def share(identity, user_id, at, *, group_id="lab", revoked=False, **data):
+    def share(identity, user_id, at, *, group_id="lab", revoked=False, published_artifacts=None, **data):
         return models.LibraryGroupShare(id=identity, group_id=group_id, user_id=user_id, paper_id=identity,
             document_id=identity, sha256=identity, title=f"Paper {identity}", note="", data=data,
+            published={"published_artifacts": published_artifacts} if published_artifacts else None,
             created_at=stamp(at), updated_at=now, revoked_at=now if revoked else None)
 
     def comment(identity, share_id, user_id, at, *, deleted=False):
@@ -86,7 +87,7 @@ def activity(lab, monkeypatch):
             share("old", "alice", "2025-11-10T12:00:00+08:00", bib={"keywords_en": ["Workload"]}),
             share("s1", "alice", "2026-02-20T09:00:00+08:00", bib={
                 "keywords_en": ["Eye Tracking", "Workload"], "keywords_zh": ["眼动追踪", "工作负荷"],
-                "item_type": "journalArticle", "venue": "Applied Ergonomics", "year": 2024, "doi": "10.1000/S1"}),
+                "item_type": "journal_article", "venue": "Applied Ergonomics", "year": 2024, "doi": "10.1000/S1"}),
             share("s2", "bob", "2026-02-26T00:00:00+08:00", tags=["workload", "Driving"], bib={
                 "keywords_en": ["eye  tracking", "Workload"], "item_type": "journalArticle",
                 "venue": "applied  ergonomics", "year": "2025"}),
@@ -108,8 +109,9 @@ def activity(lab, monkeypatch):
                   bib={"item_type": "conferencePaper", "venue": "CHI", "year": 2025, "keywords_en": ["Own"],
                        "references": [{"doi": "10.1000/s1"}],
                        "authors": [author("A", "Stanford"), author("B", "Dept. IE, Tsinghua University", "MIT")]}),
-            share("o3", "alice", "2026-03-02T11:00:00+08:00", collection="output", role="led", published="2024-11",
-                  bib={"item_type": "journalArticle", "venue": "Ergonomics", "authors": [author("A", "MIT")]}),
+            share("o3", "alice", "2026-03-02T11:00:00+08:00", collection="output", role="led",
+                  bib={"item_type": "journal-article", "venue": "Ergonomics", "year": 2024, "month": "November",
+                       "authors": [author("A", "MIT")]}),
             share("o4", "alice", "2026-03-02T11:00:00+08:00", collection="output", role="led", published="2012-01",
                   bib={"item_type": "preprint"}),
             share("future", "alice", "2026-03-04T10:01:00+08:00", bib={"keywords_en": ["Future"]}),
@@ -244,7 +246,7 @@ async def test_group_papers_by_year_month_venue_and_collaborators(activity):
     assert stats["authors"] == [{"name": "A", "led": 1, "participated": 0, "first": 1, "corresponding": 1},
                                 {"name": "B", "led": 0, "participated": 1, "first": 0, "corresponding": 0}]
     assert [(item["share_id"], item["published"]) for item in stats["latest"]] == [
-        ("o2", "2025"), ("o3", "2024-11"), ("o1", "2024-05"), ("o4", "2012-01")]
+        ("o2", "2025"), ("o3", None), ("o1", "2024-05"), ("o4", "2012-01")]
 
     year = await output_stats_for(activity, 2024)
     assert (year["year"], year["total"], year["led"]) == (2024, 2, 2) and year["years"] == [2025, 2024, 2012]

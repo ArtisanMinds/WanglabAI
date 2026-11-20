@@ -23,18 +23,24 @@ const instance = ts.transpileModule(script, {
 }).outputText.replace(/export\s*\{\s*\};?\s*$/, '');
 
 const createInstance = new Function('dependencies', 'props', `
-const { getContext, onMount, onDestroy, toast, getPaper, isLibraryDuplicate, listGroupTags, listPapers, shareToGroup, uploadToGroup, uploadSupplement, defaultProcessing, libraryPaperTags, $i18n } = dependencies;
+const { getContext, onMount, onDestroy, toast, getPaper, getSuggestedGroupTags, isLibraryDuplicate, listGroupTags, listPapers, shareToGroup, uploadToGroup, uploadSupplement, libraryPaperTags, $i18n } = dependencies;
+const isMediaFile = file => file.type.startsWith('audio/') || file.type.startsWith('video/');
 ${instance}
 return {
  initialize() {},
  changeGroup(id) { groupId = id; resetDuplicateShare(paperId, groupId); return loadTagOptions(id); },
+ previewTags(id) { groupId = id; return prefillGroupTags(selectedTagPaper, id); },
  editTags,
  selectPaper(id) { paperId = id; resetDuplicateShare(paperId, groupId); return prefill(id); },
  editNote(value) { note = value; },
  search(query, event) { paperSearch = query; return searchPaperKey(event); },
  options(translations, annotations) { includeTranslations = translations; includeAnnotations = annotations; },
  supplements(ids, busy = false) { supplementIds = ids; uploading = busy; },
- upload(pdf, files = [], output = null) { chooseSource('upload'); choosePdf(pdf); queueSupplements(files); if (output) { asOutput = true; outputReady = true; role = output; } },
+ upload(pdf, files = [], output = null) {
+  if (source !== 'upload') { chooseSource('upload'); void prefill(''); void prefillGroupTags(null, groupId); }
+  choosePdf(pdf); queueSupplements(files); if (output) { asOutput = true; outputReady = true; role = output; }
+ },
+ articles(files) { queueSupplements(files, 'wechat'); },
  loadPapers, submit,
  state() { return { groupId, tags, tagOptions, paperId, papers, paperPage, paperTotal, papersLoading, note, saving, duplicateShare, supplementIds }; }
 };
@@ -55,14 +61,14 @@ function dialog(overrides = {}) {
 		getContext: vi.fn(), onMount: vi.fn(), onDestroy: (callback) => { destroy = callback; },
 		toast: { success: vi.fn(), error: vi.fn() }, $i18n: { t: (key) => key },
 		getPaper: vi.fn(async (): Promise<Result> => ({ metadata: {} })),
+		getSuggestedGroupTags: vi.fn(async (): Promise<Result> => ({ items: [] })),
 		listGroupTags: vi.fn(async (): Promise<Result> => ({ items: [] })),
 		isLibraryDuplicate: (reason, group) => group && reason?.code === 'library_group_duplicate',
 		libraryPaperTags: (paper) => paper.tags ?? [],
 		listPapers: vi.fn(async (_token: string, _query: string, _page: number, _signal: AbortSignal): Promise<Result> => ({ items: [], total: 0, page: 1, page_size: 30 })),
 		shareToGroup: vi.fn(async (): Promise<Result> => ({ id: 'synthetic-share' })),
 		uploadToGroup: vi.fn(async (_token: string, _groupId: string, _file: File, _input: Result): Promise<Result> => ({ id: 'uploaded-share', guide: 'started' })),
-		uploadSupplement: vi.fn(async (_token: string, _owner: Result, _file: File, _progress?: unknown, _signal?: unknown, _processing?: string): Promise<Result> => ({ id: 'supplement' })),
-		defaultProcessing: (name: string) => name.endsWith('.pdf') && !/certificate/i.test(name) ? 'translate' : 'archive'
+		uploadSupplement: vi.fn(async (_token: string, _owner: Result, _file: File, _progress?: unknown, _signal?: unknown, _processing?: string, _category?: string): Promise<Result> => ({ id: 'supplement' })),
 	};
 	const props = {
 		groups: [{ id: 'group-a', name: 'Group A' }, { id: 'group-b', name: 'Group B' }],
@@ -81,13 +87,16 @@ describe('Library sharing', () => {
 		const appendix = new File(['%PDF'], 'Appendix S1.pdf');
 		const certificate = new File(['%PDF'], 'Biosafety certificate.pdf');
 		view.upload(pdf, [appendix, certificate], 'led');
+		view.articles([new File(['%PDF'], 'a.pdf'), new File(['%PDF'], 'b.pdf'), new File(['x'], 'notes.txt')]);
 		view.editNote('Our study');
 		await view.submit();
 		expect(dependencies.uploadToGroup).toHaveBeenCalledWith('synthetic-token', 'group-a', pdf, expect.objectContaining({
 			collection: 'output', role: 'led', note: 'Our study', auto_guide: true, duplicate_policy: 'confirm' }));
 		expect(dependencies.uploadToGroup.mock.calls[0][3]).not.toHaveProperty('sharer_id');
-		expect(dependencies.uploadSupplement.mock.calls.map((call) => [call[1], call[2].name, call[5]])).toEqual([
-			[{ shareId: 'uploaded-share' }, 'Appendix S1.pdf', 'translate'], [{ shareId: 'uploaded-share' }, 'Biosafety certificate.pdf', 'archive']]);
+		expect(dependencies.uploadSupplement.mock.calls.map((call) => [call[1], call[2].name, call[5], call[6]])).toEqual([
+			[{ shareId: 'uploaded-share' }, 'Appendix S1.pdf', 'archive', undefined],
+			[{ shareId: 'uploaded-share' }, 'Biosafety certificate.pdf', 'archive', undefined],
+			[{ shareId: 'uploaded-share' }, 'a.pdf', 'index', 'wechat'], [{ shareId: 'uploaded-share' }, 'b.pdf', 'index', 'wechat']]);
 		expect(dependencies.shareToGroup).not.toHaveBeenCalled();
 		expect(dependencies.toast.success).toHaveBeenCalledWith('Added. AI guide started.');
 		expect(props.onClose).toHaveBeenCalledTimes(1);
@@ -122,6 +131,42 @@ describe('Library sharing', () => {
 		pending.resolve({ items: [{ name: 'Previous group', count: 1 }] });
 		await first;
 		expect(view.state().tagOptions).toEqual([{ name: 'Current group', count: 3 }]);
+	});
+
+	it('previews the destination defaults without submitting them as manual edits', async () => {
+		const { view, dependencies } = dialog();
+		dependencies.getPaper.mockResolvedValueOnce({ id: 'paper-a', tags: ['Original'], metadata: {} });
+		await view.selectPaper('paper-a');
+		dependencies.getSuggestedGroupTags.mockResolvedValueOnce({ items: ['磁驱动'] });
+		await view.previewTags('group-b');
+		expect(view.state().tags).toEqual(['磁驱动']);
+		await view.submit();
+		expect(dependencies.shareToGroup.mock.calls[0][2].tags).toBeUndefined();
+		view.editTags([]);
+		await view.submit();
+		expect(dependencies.shareToGroup.mock.calls[1][2].tags).toEqual([]);
+	});
+
+	it('isolates upload tags from a pending bookshelf suggestion or metadata response', async () => {
+		const { view, dependencies } = dialog();
+		dependencies.getPaper.mockResolvedValueOnce({ id: 'paper-a', tags: ['Original'], metadata: {} });
+		await view.selectPaper('paper-a');
+		const suggestion = deferred();
+		dependencies.getSuggestedGroupTags.mockReturnValueOnce(suggestion.promise);
+		const suggested = view.previewTags('group-a');
+		const details = deferred();
+		dependencies.getPaper.mockReturnValueOnce(details.promise);
+		const loading = view.selectPaper('paper-b');
+		const pdf = new File(['%PDF'], 'upload.pdf');
+		view.upload(pdf);
+		suggestion.resolve({ items: ['Old suggestion'] });
+		details.resolve({ id: 'paper-b', tags: ['Old details'], metadata: {} });
+		await Promise.all([suggested, loading]);
+		expect(view.state().tags).toEqual([]);
+		view.editTags(['Upload tag']);
+		view.editTags([]);
+		await view.submit();
+		expect(dependencies.uploadToGroup).toHaveBeenCalledWith('synthetic-token', 'group-a', pdf, expect.objectContaining({ tags: [] }));
 	});
 
 	it('sends one snapshot of the selected group, summary and sharing switches', async () => {

@@ -7,6 +7,7 @@ text supplied by the owner-scoped Library service and never opens a user's PDF.
 """
 
 import asyncio
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 import fcntl
@@ -19,10 +20,16 @@ from pathlib import Path
 import secrets
 import time
 
-MEMORY_BYTES = 18 * 1024**3  # with structure (6 GiB): 24 GiB (25.8 GB) on GPU 0, within the 28 GB ceiling
+try:
+    from .embedding_profiles import BGE, EMBEDDING_PROFILES, QWEN
+except ImportError:
+    # Keep the existing direct script launcher working.
+    from embedding_profiles import BGE, EMBEDDING_PROFILES, QWEN
+
+MEMORY_BYTES = int(os.environ.get("LIBRARY_SEMANTIC_MEMORY_MIB", "18432")) * 1024**2
 # The query encoder stays warm between questions (cold start ~4.8 s); the reranker keeps the short budget.
 EMBED_IDLE_SECONDS = int(os.environ.get("LIBRARY_SEMANTIC_EMBED_IDLE_SECONDS", "1200"))
-DIMENSION = 1024
+DIMENSION = BGE.dimension
 WINDOW_TOKENS = 1024
 MODELS = {
     "embed": {
@@ -42,9 +49,22 @@ MODELS = {
 }
 
 
-def model_path(root: Path, kind: str) -> Path:
-    config = MODELS[kind]
-    return root / config["model_id"].replace("/", "--") / config["revision"]
+def model_path(root: Path, kind: str, profile=BGE) -> Path:
+    model_id, revision = ((profile.model_id, profile.revision) if kind == "embed"
+                          else (MODELS[kind]["model_id"], MODELS[kind]["revision"]))
+    return root / model_id.replace("/", "--") / revision
+
+
+def model_installed(root, kind, profile):
+    path = model_path(root, kind, profile)
+    if kind == "embed" and profile == QWEN:
+        index = path / "model.safetensors.index.json"
+        if not index.is_file():
+            return False
+        shards = set(json.loads(index.read_text())["weight_map"].values())
+        return bool(shards) and all((path / shard).is_file() for shard in shards)
+    marker = path / ".verified.json"
+    return marker.is_file() and json.loads(marker.read_text()) == MODELS[kind]
 
 
 def download_models(root: Path):
@@ -104,9 +124,37 @@ def expired_models(runtime):
             if now - runtime.used.get(kind, 0) >= runtime.keep.get(kind, runtime.idle_seconds)]
 
 
+class QwenEncoder:
+    def __init__(self, path):
+        import torch
+        from transformers import AutoModel, AutoTokenizer
+
+        self.tokenizer = AutoTokenizer.from_pretrained(path, padding_side="left", local_files_only=True)
+        self.model = AutoModel.from_pretrained(path, torch_dtype=torch.bfloat16,
+            attn_implementation="sdpa", local_files_only=True).to("cuda:0").eval()
+
+    def encode(self, chunks, *, batch_size, **_):
+        import numpy as np
+        import torch
+
+        # Group similar lengths to limit padding and the activation memory of short passages.
+        ordered = sorted(range(len(chunks)), key=lambda index: len(chunks[index]))
+        merged = np.empty((len(chunks), QWEN.dimension), dtype=np.float32)
+        for start in range(0, len(ordered), batch_size):
+            indices = ordered[start:start + batch_size]
+            tokens = self.tokenizer([chunks[index] for index in indices],
+                padding=True, truncation=True, max_length=WINDOW_TOKENS, return_tensors="pt").to("cuda:0")
+            hidden = self.model(**tokens, use_cache=False).last_hidden_state[:, -1, :]
+            outputs = torch.nn.functional.normalize(hidden.float(), dim=-1).cpu().numpy()
+            merged[indices] = outputs
+        return merged
+
+
 class RetrievalRuntime:
-    def __init__(self, models_root: Path, *, idle_seconds: int = 60, embed_idle_seconds: int = EMBED_IDLE_SECONDS):
+    def __init__(self, models_root: Path, *, idle_seconds: int = 60, embed_idle_seconds: int = EMBED_IDLE_SECONDS,
+                 profile=BGE):
         self.models_root = models_root
+        self.profile = profile
         self.idle_seconds = max(1, idle_seconds)
         self.keep = {"embed": max(self.idle_seconds, embed_idle_seconds), "rerank": self.idle_seconds}
         self.models = {}
@@ -116,20 +164,18 @@ class RetrievalRuntime:
 
     def _load(self, kind):
         import torch
-        from sentence_transformers import CrossEncoder, SentenceTransformer
-
         self.last_used = self.used[kind] = time.monotonic()
         if kind in self.models:
             return self.models[kind]
-        path = model_path(self.models_root, kind)
-        marker = path / ".verified.json"
-        if not marker.is_file() or json.loads(marker.read_text()) != MODELS[kind]:
+        path = model_path(self.models_root, kind, self.profile)
+        if not model_installed(self.models_root, kind, self.profile):
             raise ValueError("retrieval_model_not_installed")
         if not torch.cuda.is_available():
             raise ValueError("retrieval_cuda_unavailable")
         if self.gpu_lock is None:
             self.models_root.mkdir(parents=True, exist_ok=True)
-            lock = (self.models_root / ".retrieval-gpu0.lock").open("a")
+            lock_name = ".retrieval-qwen-gpu0.lock" if self.profile == QWEN else ".retrieval-gpu0.lock"
+            lock = (self.models_root / lock_name).open("a")
             try:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -141,11 +187,15 @@ class RetrievalRuntime:
             torch.cuda.set_per_process_memory_fraction(min(1.0, MEMORY_BYTES / total), 0)
             torch.set_num_threads(4)
         try:
-            if kind == "embed":
+            if kind == "embed" and self.profile == QWEN:
+                model = QwenEncoder(path)
+            elif kind == "embed":
+                from sentence_transformers import SentenceTransformer
                 model = SentenceTransformer(str(path), device="cuda:0", local_files_only=True,
                     model_kwargs={"torch_dtype": torch.float16})
                 model.max_seq_length = WINDOW_TOKENS
             else:
+                from sentence_transformers import CrossEncoder
                 model = CrossEncoder(str(path), device="cuda:0", max_length=WINDOW_TOKENS,
                     local_files_only=True, automodel_args={"torch_dtype": torch.float16})
             self.models[kind] = model
@@ -155,27 +205,30 @@ class RetrievalRuntime:
                 self.unload()
             raise
 
-    def embed(self, texts):
+    def embed(self, texts, instruction=None):
         import numpy as np
         import torch
 
         model = self._load("embed")
         try:
-            chunks, indices = token_windows(texts, model.tokenizer)
+            prompt = f"Instruct: {instruction}\nQuery: " if instruction and self.profile == QWEN else ""
+            prompt_length = len(model.tokenizer.encode(prompt, add_special_tokens=False)) if prompt else 0
+            max_tokens = WINDOW_TOKENS - (4 if self.profile == QWEN else 2) - prompt_length
+            chunks, indices = token_windows(texts, model.tokenizer, max_tokens=max_tokens)
             with torch.inference_mode():
-                vectors = model.encode(chunks, batch_size=4, normalize_embeddings=True,
+                vectors = model.encode([prompt + chunk for chunk in chunks], batch_size=4, normalize_embeddings=True,
                     convert_to_numpy=True, show_progress_bar=False)
             # A long original block retains one stable vector; all of its windows
             # contribute instead of silently discarding text after the model limit.
-            merged = np.zeros((len(texts), DIMENSION), dtype=np.float32)
+            merged = np.zeros((len(texts), self.profile.dimension), dtype=np.float32)
             for vector, index in zip(vectors, indices, strict=True):
                 merged[index] += vector
             norms = np.linalg.norm(merged, axis=1, keepdims=True)
             if not np.isfinite(merged).all() or np.any(norms == 0):
                 raise ValueError("invalid_embedding_result")
             merged /= norms
-            return {"model_id": MODELS["embed"]["model_id"], "revision": MODELS["embed"]["revision"],
-                    "dimension": DIMENSION, "vectors": merged.tolist()}
+            return {"model_id": self.profile.model_id, "revision": self.profile.revision,
+                    "dimension": self.profile.dimension, "vectors": merged.tolist()}
         finally:
             self.last_used = self.used["embed"] = time.monotonic()
 
@@ -223,8 +276,9 @@ class RetrievalRuntime:
         return self.unload(only_if_idle=True)
 
 
-def _runtime_process(connection, models_root, idle_seconds=60, embed_idle_seconds=EMBED_IDLE_SECONDS):
-    runtime = RetrievalRuntime(Path(models_root), idle_seconds=idle_seconds, embed_idle_seconds=embed_idle_seconds)
+def _runtime_process(connection, models_root, idle_seconds=60, embed_idle_seconds=EMBED_IDLE_SECONDS, profile=BGE):
+    runtime = RetrievalRuntime(Path(models_root), idle_seconds=idle_seconds, embed_idle_seconds=embed_idle_seconds,
+                               profile=profile)
     try:
         while True:
             kind, arguments = connection.recv()
@@ -246,8 +300,10 @@ def _runtime_process(connection, models_root, idle_seconds=60, embed_idle_second
 class RetrievalProcess:
     """Keep HTTP lightweight; end the CUDA process after the idle interval."""
 
-    def __init__(self, models_root: Path, *, idle_seconds: int = 60, embed_idle_seconds: int = EMBED_IDLE_SECONDS):
+    def __init__(self, models_root: Path, *, idle_seconds: int = 60, embed_idle_seconds: int = EMBED_IDLE_SECONDS,
+                 profile=BGE):
         self.models_root = models_root
+        self.profile = profile
         self.idle_seconds = max(1, idle_seconds)
         self.keep = {"embed": max(self.idle_seconds, embed_idle_seconds), "rerank": self.idle_seconds}
         self.models = {}
@@ -265,7 +321,7 @@ class RetrievalProcess:
             context = multiprocessing.get_context("spawn")
             parent, child = context.Pipe()
             self.process = context.Process(target=_runtime_process,
-                args=(child, str(self.models_root), self.idle_seconds, self.keep["embed"]),
+                args=(child, str(self.models_root), self.idle_seconds, self.keep["embed"], self.profile),
                 daemon=True, name="library-gpu-retrieval")
             self.process.start()
             child.close()
@@ -289,8 +345,8 @@ class RetrievalProcess:
             if inference:
                 self.last_used = self.used[kind] = time.monotonic()
 
-    def embed(self, texts):
-        return self._call("embed", texts)
+    def embed(self, texts, instruction=None):
+        return self._call("embed", texts, instruction)
 
     def rerank(self, query, texts):
         return self._call("rerank", query, texts)
@@ -326,13 +382,66 @@ class RetrievalProcess:
         return True
 
 
-def create_app(runtime: RetrievalRuntime, token: str):
+class RetrievalQueue:
+    def __init__(self, *, max_per_scope=64):
+        self.scopes = OrderedDict()
+        self.ready = asyncio.Event()
+        self.max_per_scope = max_per_scope
+
+    async def enqueue(self, scope, action, queue_seconds):
+        jobs = self.scopes.setdefault(scope, deque())
+        if len(jobs) >= self.max_per_scope:
+            raise ValueError("retrieval_queue_full")
+        started = asyncio.Event()
+        result = asyncio.get_running_loop().create_future()
+        jobs.append((action, started, result))
+        self.ready.set()
+        try:
+            await asyncio.wait_for(started.wait(), queue_seconds)
+        except TimeoutError:
+            result.cancel()
+            raise ValueError("retrieval_queue_timeout") from None
+        except asyncio.CancelledError:
+            result.cancel()
+            raise
+        try:
+            return await result
+        except asyncio.CancelledError:
+            result.cancel()
+            raise
+
+    async def run(self):
+        while True:
+            await self.ready.wait()
+            scope, jobs = self.scopes.popitem(last=False)
+            action, started, result = jobs.popleft()
+            if jobs:
+                self.scopes[scope] = jobs
+            if not self.scopes:
+                self.ready.clear()
+            if result.cancelled():
+                continue
+            started.set()
+            try:
+                value = await action()
+            except Exception as error:
+                if not result.done():
+                    result.set_exception(error)
+            else:
+                if not result.done():
+                    result.set_result(value)
+            if scope in self.scopes:
+                self.scopes.move_to_end(scope)
+
+
+def create_app(runtime: RetrievalRuntime, token: str, *, rerank_url=None, queue_seconds=120):
     from fastapi import Depends, FastAPI, Header, HTTPException
     from pydantic import BaseModel, Field
 
     if not token:
         raise ValueError("retrieval_token_required")
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="library-retrieval")
+    queue = RetrievalQueue()
 
     async def submit(function, *args, **kwargs):
         # A cancelled HTTP request cannot cancel synchronous CUDA work. Its job
@@ -348,12 +457,16 @@ def create_app(runtime: RetrievalRuntime, token: str):
     @asynccontextmanager
     async def lifespan(app):
         timer = asyncio.create_task(expire())
+        worker = asyncio.create_task(queue.run())
         try:
             yield
         finally:
             timer.cancel()
+            worker.cancel()
             with suppress(asyncio.CancelledError):
                 await timer
+            with suppress(asyncio.CancelledError):
+                await worker
             await submit(runtime.unload)
             executor.shutdown(wait=True)
 
@@ -366,34 +479,56 @@ def create_app(runtime: RetrievalRuntime, token: str):
     class Texts(BaseModel):
         texts: list[str] = Field(min_length=1, max_length=64)
 
+    class EmbeddingTexts(Texts):
+        instruction: str | None = Field(None, max_length=400)
+
     class QueryTexts(Texts):
         query: str = Field(min_length=1, max_length=2000)
 
-    async def execute(kind, payload):
+    async def execute(kind, payload, scope):
         if any(not text.strip() or len(text) > 16000 for text in payload.texts):
             raise HTTPException(422, "invalid_retrieval_text")
+        async def infer():
+            if kind == "embed":
+                args = (payload.texts, payload.instruction) if payload.instruction else (payload.texts,)
+                return await submit(runtime.embed, *args)
+            if not rerank_url:
+                return await submit(runtime.rerank, payload.query, payload.texts)
+            import httpx
+            try:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=3), trust_env=False) as client:
+                    response = await client.post(f"{rerank_url.rstrip('/')}/rerank",
+                        headers={"Authorization": f"Bearer {token}", "X-Library-Scope": scope},
+                        json={"query": payload.query, "texts": payload.texts})
+                    response.raise_for_status()
+                    return response.json()
+            except httpx.HTTPError:
+                raise ValueError("retrieval_rerank_upstream_unavailable") from None
+
         try:
-            return await submit(runtime.embed, payload.texts) if kind == "embed" else await submit(
-                runtime.rerank, payload.query, payload.texts)
+            return await queue.enqueue(scope, infer, queue_seconds)
         except ValueError as error:
-            raise HTTPException(503, str(error)) from None
+            code = str(error)
+            raise HTTPException(429 if code.startswith("retrieval_queue_") else 503, code) from None
 
     @app.get("/health")
     async def health():
+        profile = runtime.profile
+        models = {"embed": {"model_id": profile.model_id, "revision": profile.revision,
+                            "license": "Apache-2.0" if profile == QWEN else "MIT",
+                            "dimension": profile.dimension},
+                  "rerank": {key: MODELS["rerank"][key] for key in ("model_id", "revision", "license")}}
         return {"status": "ready", "loaded": list(runtime.models), "device": "cuda:0",
-                "memory_budget_bytes": MEMORY_BYTES,
-                "models": {kind: {key: item[key] for key in ("model_id", "revision", "license")}
-                           for kind, item in MODELS.items()},
-                "installed": {kind: (model_path(runtime.models_root, kind) / ".verified.json").is_file()
-                              for kind in MODELS}}
+                "memory_budget_bytes": MEMORY_BYTES, "models": models, "rerank_proxied": bool(rerank_url),
+                "installed": {kind: model_installed(runtime.models_root, kind, profile) for kind in MODELS}}
 
     @app.post("/embed", dependencies=[Depends(authorize)])
-    async def embed(payload: Texts):
-        return await execute("embed", payload)
+    async def embed(payload: EmbeddingTexts, x_library_scope: str = Header(default="default", max_length=160)):
+        return await execute("embed", payload, x_library_scope)
 
     @app.post("/rerank", dependencies=[Depends(authorize)])
-    async def rerank(payload: QueryTexts):
-        return await execute("rerank", payload)
+    async def rerank(payload: QueryTexts, x_library_scope: str = Header(default="default", max_length=160)):
+        return await execute("rerank", payload, x_library_scope)
 
     return app
 
@@ -407,12 +542,15 @@ if __name__ == "__main__":
     parser.add_argument("--port", default=5176, type=int)
     parser.add_argument("--idle-seconds", default=60, type=int)
     parser.add_argument("--embed-idle-seconds", default=EMBED_IDLE_SECONDS, type=int)
+    parser.add_argument("--embed-profile", default="bge-m3", choices=EMBEDDING_PROFILES)
+    parser.add_argument("--rerank-url")
     args = parser.parse_args()
     if args.command == "download":
         download_models(args.models_root)
     else:
         import uvicorn
         runtime = RetrievalProcess(args.models_root, idle_seconds=args.idle_seconds,
-                                   embed_idle_seconds=args.embed_idle_seconds)
-        uvicorn.run(create_app(runtime, os.environ.get("LIBRARY_SEMANTIC_TOKEN", "")),
+                                   embed_idle_seconds=args.embed_idle_seconds,
+                                   profile=EMBEDDING_PROFILES[args.embed_profile])
+        uvicorn.run(create_app(runtime, os.environ.get("LIBRARY_SEMANTIC_TOKEN", ""), rerank_url=args.rerank_url),
                     host=args.host, port=args.port, access_log=False)

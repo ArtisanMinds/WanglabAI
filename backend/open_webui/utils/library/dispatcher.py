@@ -9,41 +9,46 @@ import asyncio
 import logging
 import time
 
-from sqlalchemy import case, func
+from sqlalchemy import and_, case, func
 
 from open_webui.internal.db import get_db
-from open_webui.models.library import LibraryJob, LibraryPaper
+from open_webui.models.library import LibraryJob
 from open_webui.models.users import Users
+from open_webui.utils.library.service import eligible_job_slots
 
 log = logging.getLogger(__name__)
 
 
-def pending_jobs(limit=3, busy_users=()):
+def pending_jobs(limit=3, active_ids=()):
     now = int(time.time())
     with get_db() as db:
         db.query(LibraryJob).filter(LibraryJob.status == "running", LibraryJob.lease_until < now).update({
             "status": "failed", "error": "interrupted", "lease_token": None,
             "lease_until": 0, "updated_at": now,
         }, synchronize_session=False)
-        running = db.query(LibraryJob.user_id).filter(
-            LibraryJob.status == "running", LibraryJob.lease_until >= now,
-        )
+        slots = eligible_job_slots(db, now).subquery()
+        # A PI can own multiple groups. Give another waiting group its turn.
+        scope = func.coalesce(LibraryJob.options["_guide_group_id"].as_string(), "")
+        last_guide = db.query(LibraryJob.user_id.label("owner"), scope.label("scope"),
+            func.max(LibraryJob.updated_at).label("finished")).filter(
+            LibraryJob.kind == "guide", LibraryJob.status.in_(("completed", "failed"))).group_by(
+                LibraryJob.user_id, scope).subquery()
         candidates = db.query(
             LibraryJob.id.label("id"), LibraryJob.user_id.label("user_id"),
             LibraryJob.created_at.label("created_at"),
+            slots.c.load,
             func.row_number().over(partition_by=LibraryJob.user_id,
                 order_by=(case((LibraryJob.kind == "parse", 0), (LibraryJob.kind == "recognize", 1),
                                (LibraryJob.kind == "embed", 2), else_=3),
+                          case((LibraryJob.kind == "guide", func.coalesce(last_guide.c.finished, 0)), else_=0),
                           LibraryJob.created_at, LibraryJob.id)).label("position"),
-        ).join(LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).filter(
-            LibraryJob.status == "queued", LibraryPaper.deleted_at.is_(None),
-            LibraryPaper.user_id == LibraryJob.user_id, ~LibraryJob.user_id.in_(running),
-        )
-        if busy_users:
-            candidates = candidates.filter(~LibraryJob.user_id.in_(list(busy_users)))
+        ).select_from(LibraryJob).join(slots, slots.c.id == LibraryJob.id).outerjoin(
+            last_guide, and_(last_guide.c.owner == LibraryJob.user_id, last_guide.c.scope == scope))
+        if active_ids:
+            candidates = candidates.filter(~LibraryJob.id.in_(list(active_ids)))
         ranked = candidates.subquery()
         rows = db.query(ranked.c.id, ranked.c.user_id).filter(ranked.c.position == 1).order_by(
-            ranked.c.created_at, ranked.c.id).limit(limit).all()
+            ranked.c.load, ranked.c.created_at, ranked.c.id).limit(limit).all()
         db.commit()
         return [{"id": row.id, "user_id": row.user_id} for row in rows]
 
@@ -102,7 +107,7 @@ class LibraryDispatcher:
         except Exception as error:
             log.warning("Library dispatcher task %s failed (%s)", job["id"], type(error).__name__)
         finally:
-            self.active.pop(job["user_id"], None)
+            self.active.pop(job["id"], None)
             self.notify()
 
     async def _loop(self):
@@ -114,7 +119,7 @@ class LibraryDispatcher:
                     jobs = await asyncio.to_thread(pending_jobs, capacity, tuple(self.active))
                     for job in jobs:
                         if not self.stopping:
-                            self.active[job["user_id"]] = asyncio.create_task(
+                            self.active[job["id"]] = asyncio.create_task(
                                 self._execute(job), name=f"library-job:{job['id']}")
                 await asyncio.wait_for(self.wake.wait(), timeout=self.poll_seconds)
             except asyncio.TimeoutError:

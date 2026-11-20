@@ -9,8 +9,8 @@ from sqlalchemy.orm import sessionmaker
 
 from open_webui.utils.library import jobs, model_gateway
 
-SUMMARY = ("Stevens 理工学院 Guoqing Zhang 与 Long Wang 发表于TRO。该研究针对连续体机器人只测得末端、中段形状无法直接观测的问题，"
-            "提出了一种形状估计方法：用多项式系数描述机器人整段弯曲，再叠加多个不同复杂度的模型并行计算，依据末端有限的测量结果实时加权融合，推断出整条轮廓。"
+SUMMARY = ("Stevens 理工学院的 Guoqing Zhang 与 Long Wang 团队在 TRO 提出一种连续体机器人形状估计方法。"
+            "该方法用多项式系数描述机器人整段弯曲，以多种复杂度的模型并行计算，再根据末端测量实时加权融合，推断出整条轮廓。"
             "仿真与样机实验结果表明，仅凭单末端测量即可重建连续体机器人整段形状，在不同工况下，精度和稳定性均优于传统常曲率模型。")
 
 
@@ -320,6 +320,43 @@ def test_one_invalid_table_does_not_hide_later_translations_and_retry_reuses_suc
         assert db.query(store.models.LibraryArtifact).count() == 2
 
 
+def test_long_translation_retries_only_the_unfinished_block(store, monkeypatch):
+    from open_webui.utils.library import model_gateway
+
+    sentence = "Each observation preserves its final qualification and the reported measurement."
+    source = " ".join([sentence] * 250)
+    with store.db() as db:
+        db.get(store.models.LibraryBlock, "b0").text = source
+        db.commit()
+    attempts = []
+
+    async def complete(_model, _system, prompt):
+        part = json.loads(prompt)["paragraph"]
+        attempts.append(part)
+        if part != "Paragraph 1" and not finish_long:
+            raise model_gateway.OutputTruncated()
+        return {"text": json.dumps({"translation": part.replace("Each observation", "每项观测")}), "usage": {}}
+
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    finish_long = False
+    first = enqueue(store)
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), first))
+    with store.db() as db:
+        job = db.get(store.models.LibraryJob, first)
+        assert job.status == "failed" and job.result["failed_blocks"][0]["error"] == "model_output_truncated"
+        [saved] = db.query(store.models.LibraryArtifact).all()
+        assert saved.data["block_id"] == "b1"
+
+    finish_long = True
+    second = enqueue(store)
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), second))
+    with store.db() as db:
+        assert db.get(store.models.LibraryJob, second).status == "completed"
+        translations = {item.data["block_id"]: item.data["translation"] for item in db.query(store.models.LibraryArtifact)}
+    assert attempts.count("Paragraph 1") == 1
+    assert translations["b0"] == source.replace("Each observation", "每项观测")
+
+
 def test_parse_results_drop_nul_characters_rejected_by_postgres():
     from open_webui.utils.library.jobs import _without_nul
 
@@ -417,6 +454,74 @@ def test_ai_guide_reads_pages_in_parallel_merges_translations_and_reuses_identic
         assert "group" not in json.dumps(job.result) and db.get(store.models.LibraryPaper, "paper2").metadata_json["bib"]["title"]
 
 
+def test_guide_group_vocabulary_changes_only_whole_paper_synthesis(store, monkeypatch):
+    from open_webui.routers import library_metadata
+    from open_webui.utils.library import groups, guide
+
+    vocabulary = ["超声成像"]
+    page_reads, calls = [], []
+
+    def normal_categories(db, paper, candidates):
+        assert candidates == ["超声导航"]
+        return list(vocabulary)
+
+    async def read_page(path, page, **kwargs):
+        page_reads.append(page["page_index"])
+        return {"regions": [{"kind": "paragraph", "text": "Ultrasound navigation",
+                             "translation": "Ultrasound navigation", "bbox": [.1, .1, .9, .2]}],
+                "cost": .01, "tokens": 10, "status": "ready"}
+
+    async def complete(model, system, prompt):
+        assert "is in English" in system
+        calls.append(system.rsplit("Controlled vocabulary for categories: ", 1)[1])
+        return {"text": json.dumps({"title": "Paper", "summary": "Ultrasound navigation.",
+            "categories": ["超声导航"], "keywords_zh": ["超声图像引导的自主导航"]}),
+            "usage": {"total_cost": .02}}
+
+    monkeypatch.setattr(groups, "guide_vocabulary", lambda db, paper: list(vocabulary))
+    monkeypatch.setattr(groups, "normalize_guide_categories", normal_categories)
+    monkeypatch.setattr(guide, "read_page", read_page)
+    monkeypatch.setattr(guide, "calibrate_page_regions", lambda path, page, regions: regions)
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    with store.db() as db:
+        db.get(store.models.LibraryPaper, "paper").tags = ["手填标签"]
+        db.get(store.models.LibraryDocument, "doc").meta = {"pages": [{"page_index": 0, "width": 612, "height": 792}]}
+        db.commit()
+
+    def run_guide():
+        with store.db() as db:
+            job = store.service.enqueue_job(db, "owner", "paper", "guide", "vision", {"target_language": "en"})
+            db.commit()
+        asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), job.id))
+        with store.db() as db:
+            result = db.get(store.models.LibraryJob, job.id)
+            assert result.status == "completed", result.error
+            return result.result["cost"]
+
+    assert run_guide() == .03
+    with store.db() as db:
+        paper = db.get(store.models.LibraryPaper, "paper")
+        doc = db.get(store.models.LibraryDocument, "doc")
+        terms = {"glossary": {}, "instructions": ""}
+        estimate = library_metadata._estimate(db, paper, doc, "vision", "en", terms=terms)
+        assert estimate["total"] == 0 and estimate["reusable"] == 1
+        vocabulary[:] = ["超声导航"]
+        estimate = library_metadata._estimate(db, paper, doc, "vision", "en", terms=terms)
+        assert estimate["total"] > 0 and estimate["reusable"] == 1
+
+    assert run_guide() == .02
+    assert run_guide() == 0
+    assert page_reads == [0]
+    assert calls == ['["超声成像"]', '["超声导航"]']
+    with store.db() as db:
+        paper = db.get(store.models.LibraryPaper, "paper")
+        assert paper.tags == ["手填标签"]
+        assert store.service.paper_tags(paper) == ["手填标签", "超声导航"]
+        assert paper.metadata_json["bib"]["keywords_zh"] == ["超声图像引导的自主导航"]
+        assert {tuple(artifact.data["bib"]["categories"]) for artifact in db.query(store.models.LibraryArtifact).filter_by(
+            kind="guide_paper")} == {("超声导航",)}
+
+
 def test_ai_guide_serial_mode_passes_previous_page_end_and_single_page_keeps_record(store, monkeypatch):
     from open_webui.utils.library import guide
 
@@ -433,7 +538,7 @@ def test_ai_guide_serial_mode_passes_previous_page_end_and_single_page_keeps_rec
                              "bbox": [0, 0, 1, 1]}], "cost": 0, "tokens": 0, "status": "ready"}
 
     async def complete(*args, **kwargs):
-        return {"text": json.dumps({"title": "Paper", "guide": []}), "usage": {}}
+        return {"text": json.dumps({"title": "Paper", "summary": SUMMARY, "guide": []}), "usage": {}}
 
     monkeypatch.setattr(guide, "read_page", read_page)
     monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
@@ -712,7 +817,7 @@ def test_ai_guide_short_summary_is_rewritten_once_without_a_sentence_template():
     assert cost == 0.0 and len(calls) == 1
 
 
-def test_only_one_ai_guide_runs_per_user_and_the_next_waits_in_the_queue(store, monkeypatch):
+def test_only_one_ai_guide_runs_per_paper_and_the_next_waits_in_the_queue(store, monkeypatch):
     import time as clock
     from open_webui.utils.library import dispatcher
 
@@ -734,6 +839,60 @@ def test_only_one_ai_guide_runs_per_user_and_the_next_waits_in_the_queue(store, 
     assert dispatcher.pending_jobs() == [{"id": "guide-1", "user_id": "owner"}]
     assert store.service.claim_job("guide-1", "owner")["status"] == "running"
     assert store.service.claim_job("guide-2", "owner") is None
+
+
+def test_two_distinct_guides_share_owner_slots_but_yield_to_other_owners_and_local_work(store, monkeypatch):
+    from open_webui.utils.library import dispatcher
+
+    monkeypatch.setattr(dispatcher, "get_db", store.db)
+    with store.db() as db:
+        for owner, name, document in (("owner", "first", "d1"), ("owner", "duplicate", "d1"),
+                                      ("owner", "second", "d2"), ("owner", "third", "d3"),
+                                      ("other", "fourth", "d4")):
+            db.add(store.models.LibraryPaper(id=name, user_id=owner, document_id=document, title=name,
+                                             created_at=1, updated_at=1))
+            db.add(store.models.LibraryJob(id=name, user_id=owner, paper_id=name, kind="guide",
+                                          status="queued", created_at=1, updated_at=1))
+        db.commit()
+    first = store.service.claim_job("first", "owner")
+    assert first["result"]["timing"]["started_at"]
+    assert store.service.claim_job("duplicate", "owner") is None
+    assert [job["id"] for job in dispatcher.pending_jobs()] == ["fourth", "second"]
+    second = store.service.claim_job("second", "owner")
+    assert second and store.service.claim_job("third", "owner") is None
+    assert [job["id"] for job in dispatcher.pending_jobs()] == ["fourth"]
+    with store.db() as db:
+        db.add(store.models.LibraryJob(id="embedding", user_id="owner", paper_id="second",
+            kind="embed", status="queued", created_at=5, updated_at=5))
+        db.commit()
+    assert store.service.checkpoint_job("second", "owner", second["lease_token"],
+        lambda db, job: setattr(job, "result", {"stage": "paper"}))
+    assert store.service.finish_job("second", "owner", second["lease_token"], "completed", {"complete": True})
+    with store.db() as db:
+        assert set(db.get(store.models.LibraryJob, "second").result["timing"]) == {"started_at", "paper", "completed"}
+    assert store.service.claim_job("third", "owner") is None
+    assert store.service.claim_job("embedding", "owner") is None
+    assert store.service.finish_job("first", "owner", first["lease_token"], "completed", {})
+    assert dispatcher.pending_jobs()[0]["id"] == "fourth"
+    assert dispatcher.pending_jobs()[1]["id"] == "embedding"
+
+
+def test_guides_for_one_pi_rotate_waiting_groups(store, monkeypatch):
+    from open_webui.utils.library import dispatcher
+
+    monkeypatch.setattr(dispatcher, "get_db", store.db)
+    with store.db() as db:
+        for index, (scope, state) in enumerate((("a", "completed"), ("a", "queued"), ("b", "queued"), ("b", "queued"))):
+            db.add(store.models.LibraryJob(id=f"group-guide-{index}", user_id="owner", paper_id="paper",
+                kind="guide", status=state, model_id="vision", options={"_guide_group_id": scope},
+                created_at=index + 1, updated_at=index + 1, lease_until=0))
+        db.commit()
+    assert dispatcher.pending_jobs()[0]["id"] == "group-guide-2"
+    with store.db() as db:
+        finished = db.get(store.models.LibraryJob, "group-guide-2")
+        finished.status, finished.updated_at = "completed", 99
+        db.commit()
+    assert dispatcher.pending_jobs()[0]["id"] == "group-guide-1"
 
 
 def test_a_run_stopped_by_an_empty_balance_reports_insufficient_credit(store, monkeypatch):
@@ -848,12 +1007,13 @@ def test_failed_guide_retains_actual_receipts_without_starting_graph(store, monk
         assert db.query(store.models.LibraryJob).filter_by(kind='index').count() == 0
 
 
-def _guide_task(store, *, pages=2, options=None):
+def _guide_task(store, *, pages=2, options=None, reasoning_effort=None):
     with store.db() as db:
         document = db.get(store.models.LibraryDocument, 'doc')
         document.page_count = pages
         document.meta = {'pages': [{'page_index': index, 'width': 612, 'height': 792} for index in range(pages)]}
-        task = store.service.enqueue_job(db, 'owner', 'paper', 'guide', 'vision', options or {})
+        task = store.service.enqueue_job(db, 'owner', 'paper', 'guide', 'vision', options or {},
+                                         reasoning_effort=reasoning_effort)
         db.commit()
         return task.id
 
@@ -862,6 +1022,216 @@ def _guide_page(index):
     return {'regions': [{'kind': 'paragraph', 'text': f'Method Alpha uses Dataset Beta. Page {index}.',
                          'translation': f'方法Alpha使用数据集Beta。第{index}页。', 'bbox': [.1, .1, .8, .2]}],
             'cost': .01, 'tokens': 10, 'status': 'ready'}
+
+
+@pytest.mark.parametrize(("failure", "output"), [
+    ("model_output_truncated", None),
+    ("invalid_model_result", "invalid JSON"),
+    ("invalid_model_result", '{"title": "Paper", "summary": "  "}'),
+])
+def test_guide_retries_invalid_compact_summary_once_in_sections(store, monkeypatch, failure, output):
+    from open_webui.utils.library import guide, model_gateway
+
+    reads, calls = [], []
+
+    async def read_page(_path, page, **_kwargs):
+        reads.append(page["page_index"])
+        return _guide_page(page["page_index"])
+
+    def gateway(*_args, reasoning_effort, **_kwargs):
+        async def complete(_model, system, _source):
+            assert reasoning_effort == "high"
+            section = next((name for name, instruction in guide.PAPER_SECTION_INSTRUCTIONS.items()
+                            if instruction in system), "paper")
+            calls.append(section)
+            if section == "paper":
+                usage = {"completion_tokens": 30_000, "total_cost": .07}
+                if failure == "model_output_truncated":
+                    raise model_gateway.OutputTruncated(usage)
+                return {"text": output, "usage": usage}
+            return _paper_response()
+        return complete
+
+    monkeypatch.setattr(guide, "read_page", read_page)
+    monkeypatch.setattr(jobs, "openwebui_complete", gateway)
+    task_id = _guide_task(store, reasoning_effort="high")
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), task_id))
+
+    with store.db() as db:
+        task = db.get(store.models.LibraryJob, task_id)
+        assert task.status == "completed"
+        assert task.result["paper_output_policy"] == guide.PAPER_OUTPUT_POLICY
+        assert task.result["paper_output_fallback"] == failure
+        assert task.result["usage"]["model_calls"] == 4
+        assert task.result["usage"]["output_tokens"] == 30_000
+        assert task.result["pages_cost"] == .02 and task.result["paper_cost"] == .13 and task.result["cost"] == .15
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_page").count() == 2
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_paper_section").count() == 3
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_paper").count() == 1
+    assert sorted(reads) == [0, 1]
+    assert calls == ["paper", "paper_bibliography", "paper_guide", "paper_graph"]
+
+
+def test_guide_rerun_refreshes_generated_translations_and_preserves_manual_edits(store, monkeypatch):
+    from open_webui.utils.library import guide, model_gateway
+
+    async def read_page(_path, page, *, system, **_kwargs):
+        response = _guide_page(page["page_index"])
+        if "Use requested terminology" in system:
+            response["regions"][0]["translation"] = "新的术语"
+        return response
+
+    async def complete(*_args, **_kwargs):
+        return _paper_response()
+
+    monkeypatch.setattr(guide, "read_page", read_page)
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    user = SimpleNamespace(id="owner")
+    asyncio.run(jobs.run_job(None, user, _guide_task(store)))
+    with store.db() as db:
+        rows = db.query(store.models.LibraryArtifact).filter_by(kind="translation").all()
+        original = next(row for row in rows if row.data["page_index"] == 0)
+        edited = next(row for row in rows if row.data["page_index"] == 1)
+        edited.data = {**edited.data, "translation": "人工修订", "revision": 2, "manually_edited": True}
+        original_id, edited_id = original.id, edited.id
+        db.add(store.models.LibraryArtifact(id="guide-translation-export", user_id="owner", paper_id="paper",
+            document_id="doc", kind="pdf_export", source_version=original.source_version, cache_key="guide-export",
+            data={"translation_artifact_ids": [original.id]}, created_at=1))
+        db.commit()
+
+    instructions = "Use requested terminology"
+    options = {"instructions": instructions, "glossary": {"Method Alpha": "新方法"}}
+    asyncio.run(jobs.run_job(None, user, _guide_task(store, options=options)))
+    with store.db() as db:
+        original = db.get(store.models.LibraryArtifact, original_id)
+        edited = db.get(store.models.LibraryArtifact, edited_id)
+        export = db.get(store.models.LibraryArtifact, "guide-translation-export")
+        assert original.data["translation"] == "新的术语" and original.data["revision"] == 2
+        assert original.data["instructions_hash"] == model_gateway.cache_key(instructions)
+        assert original.data["glossary_hash"] == model_gateway.cache_key(options["glossary"])
+        assert edited.data["translation"] == "人工修订" and edited.data["revision"] == 2
+        assert export.data["translation_stale"] is True
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="translation").count() == 2
+
+
+def test_segmented_guide_resumes_from_saved_sections_with_original_reasoning(store, monkeypatch):
+    from open_webui.utils.library import guide
+
+    calls = []
+    reads = []
+
+    async def read_page(_path, page, **_kwargs):
+        reads.append(page["page_index"])
+        return _guide_page(page["page_index"])
+
+    def gateway(*args, reasoning_effort, **kwargs):
+        async def complete(_model, system, source):
+            assert reasoning_effort == "high"
+            assert "[Page 2]" in source
+            section = next((key for key, instruction in guide.PAPER_SECTION_INSTRUCTIONS.items()
+                            if instruction in system), "paper")
+            calls.append(section)
+            if section == "paper":
+                return {"text": "invalid JSON", "usage": {"total_cost": .03, "completion_tokens": 100}}
+            if calls == ["paper", "paper_bibliography", "paper_guide"]:
+                raise TimeoutError
+            return _paper_response()
+        return complete
+
+    monkeypatch.setattr(guide, "read_page", read_page)
+    monkeypatch.setattr(guide, "calibrate_page_regions", lambda _path, _page, regions: regions)
+    monkeypatch.setattr(jobs, "openwebui_complete", gateway)
+    with store.db() as db:
+        document = db.get(store.models.LibraryDocument, "doc")
+        document.page_count = 2
+        document.meta = {"pages": [{"page_index": index, "width": 612, "height": 792} for index in range(2)]}
+        task = store.service.enqueue_job(db, "owner", "paper", "guide", "vision", reasoning_effort="high")
+        db.commit()
+        original_id = task.id
+
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), original_id))
+    with store.db() as db:
+        original = db.get(store.models.LibraryJob, original_id)
+        assert (original.status, original.error) == ("failed", "guide_summary_timeout")
+        assert original.result["paper_output_policy"] == guide.PAPER_OUTPUT_POLICY
+        assert original.result["paper_output_fallback"] == "invalid_model_result"
+        assert original.result["pages_cost"] == .02 and original.result["paper_cost"] == .05
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_paper_section").count() == 1
+        retry_id = original.result["automatic_retry_id"]
+        retry = db.get(store.models.LibraryJob, retry_id)
+        assert retry.status == "queued" and retry.options["_guide_cache_only"] and retry.options["_guide_segmented"]
+        assert retry.options["_guide_timeout_retries"] == ["paper"]
+
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), retry_id))
+    with store.db() as db:
+        retry = db.get(store.models.LibraryJob, retry_id)
+        assert retry.status == "completed"
+        assert retry.result["reused_pages"] == 2 and retry.result["pages_cost"] == 0
+        assert retry.result["paper_cost"] == .04 and retry.result["usage"]["model_calls"] == 2
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_paper_section").count() == 3
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_paper").count() == 1
+    assert sorted(reads) == [0, 1]
+    assert calls == ["paper", "paper_bibliography", "paper_guide", "paper_guide", "paper_graph"]
+
+
+@pytest.mark.parametrize("repeat_timeout", [False, True])
+def test_guide_automatically_retries_only_timed_out_page_once(store, monkeypatch, repeat_timeout):
+    from open_webui.utils.library import guide
+
+    reads, summaries = [], []
+
+    async def read_page(_path, page, **_kwargs):
+        index = page["page_index"]
+        reads.append(index)
+        if index == 1 and (reads.count(index) == 1 or repeat_timeout):
+            raise TimeoutError
+        return _guide_page(index)
+
+    def gateway(*args, reasoning_effort, **kwargs):
+        async def complete(*args, **kwargs):
+            assert reasoning_effort == "high"
+            summaries.append(True)
+            return _paper_response()
+        return complete
+
+    monkeypatch.setattr(guide, "read_page", read_page)
+    monkeypatch.setattr(guide, "calibrate_page_regions", lambda _path, _page, regions: regions)
+    monkeypatch.setattr(jobs, "openwebui_complete", gateway)
+    original_id = _guide_task(store, reasoning_effort="high")
+    user = SimpleNamespace(id="owner")
+    asyncio.run(jobs.run_job(None, user, original_id))
+    with store.db() as db:
+        original = db.get(store.models.LibraryJob, original_id)
+        assert (original.status, original.error) == ("failed", "recognition_incomplete")
+        retry_id = original.result["automatic_retry_id"]
+        retry = db.get(store.models.LibraryJob, retry_id)
+        assert retry.status == "queued" and retry.options["page_indices"] == [1]
+        assert retry.options["_guide_timeout_retries"] == ["pages"]
+
+    asyncio.run(jobs.run_job(None, user, retry_id))
+    with store.db() as db:
+        retry = db.get(store.models.LibraryJob, retry_id)
+        assert retry.status == ("failed" if repeat_timeout else "completed")
+        assert retry.result["reused_pages"] == 1
+        assert "automatic_retry_id" not in retry.result
+        assert db.query(store.models.LibraryJob).filter_by(kind="guide").count() == 2
+    assert sorted(reads) == [0, 1, 1]
+    assert summaries == ([] if repeat_timeout else [True])
+
+
+@pytest.mark.parametrize("stopped_status", ["cancelled", "paused"])
+def test_stopped_guide_cannot_enqueue_timeout_retry(store, stopped_status):
+    identity = _guide_task(store)
+    running = store.service.claim_job(identity, "owner")
+    with store.db() as db:
+        original = db.get(store.models.LibraryJob, identity)
+        original.status, original.lease_token, original.lease_until = stopped_status, None, 0
+        db.commit()
+    assert not store.service.finish_job(identity, "owner", running["lease_token"], "failed",
+                                        error="guide_page_timeout", retry_guide_timeout=True)
+    with store.db() as db:
+        assert db.get(store.models.LibraryJob, identity).status == stopped_status
+        assert db.query(store.models.LibraryJob).filter_by(kind="guide").count() == 1
 
 
 def _paper_response():
@@ -929,15 +1299,93 @@ def test_full_guide_then_local_embedding_publishes_one_current_source_pipeline(s
         assert {'lexical', 'vector', 'rerank'} <= set(found['items'][0]['routes'])
         assert found['retrieval']['graph_entities'] == 2
         assert found['items'][0]['parse_version'] == document.parse_version
+        # Simulate reuse of a full record produced for a different library copy.
+        cached = db.query(store.models.LibraryArtifact).filter_by(kind='guide_paper').one()
+        cached.user_id, cached.paper_id, cached.document_id = 'other-owner', 'other-paper', 'other-doc'
+        db.commit()
     # An explicit repeat reuses both paid page and paper caches and all exact vectors.
     repeat = _guide_task(store)
     asyncio.run(jobs.run_job(None, user, repeat))
     with store.db() as db:
         rerun = db.get(store.models.LibraryJob, repeat)
         assert rerun.result['reused_pages'] == 2 and rerun.result['cost'] == 0
+        record = db.query(store.models.LibraryArtifact).filter_by(kind='guide_paper', paper_id='paper').one()
+        assert record.document_id == 'doc' and record.source_version == version and record.cache_key == rerun.result['paper_key']
         repeat_embed = rerun.result['embedding_job_id']
     asyncio.run(jobs.run_job(None, user, repeat_embed))
     assert sorted(reads) == [0, 1] and model_calls == ['paper'] and len(embed_calls) == 3
+
+
+@pytest.mark.parametrize("cached_graph_kind", ["local", "manual", "other_model"])
+def test_full_guide_cache_reviews_only_old_automatic_local_graphs(store, monkeypatch, cached_graph_kind):
+    from open_webui.utils.library import graph_client, guide
+
+    monkeypatch.setenv("LIBRARY_GRAPH_URL", "http://unused")
+    monkeypatch.setenv("LIBRARY_SEMANTIC_TOKEN", "test-token")
+    monkeypatch.setattr(guide, "calibrate_page_regions", lambda path, page, regions: regions)
+
+    async def read_page(path, page, **kwargs):
+        return _guide_page(page["page_index"])
+
+    async def complete(*args, **kwargs):
+        return _paper_response()
+
+    async def extract_old_graph(*args, **kwargs):
+        response = json.loads(_paper_response()["text"])
+        return {**response["graph"], "relations": []}
+
+    monkeypatch.setattr(guide, "read_page", read_page)
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    monkeypatch.setattr(graph_client, "from_pages", extract_old_graph)
+    user = SimpleNamespace(id="owner")
+    asyncio.run(jobs.run_job(None, user, _guide_task(store)))
+    with store.db() as db:
+        saved = db.query(store.models.LibraryArtifact).filter_by(kind="guide_paper").one()
+        graph_artifact = db.query(store.models.LibraryArtifact).filter_by(kind="graph").one()
+        assert saved.data["graph"]["relations"] == []
+        if cached_graph_kind == "other_model":
+            saved.data = {**saved.data, "graph_model": "other-model"}
+        if cached_graph_kind == "manual":
+            graph_artifact.data = {**graph_artifact.data, "manually_edited": True}
+        saved_id, graph_id, before = saved.id, graph_artifact.id, saved.data
+        db.commit()
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("a full cache hit must skip paid work and batch extraction")
+
+    reviews = []
+
+    async def generate(client, scope, system, prompt, *, request_id):
+        reviews.append(request_id)
+        candidate, = json.loads(prompt)["candidates"]
+        option, = candidate["options"]
+        return {"relations": [{**option, "sentence_id": candidate["id"]}]}
+
+    monkeypatch.setattr(guide, "read_page", unexpected)
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: unexpected)
+    monkeypatch.setattr(graph_client, "from_pages", unexpected)
+    monkeypatch.setattr(graph_client, "generate", generate)
+    retry = _guide_task(store)
+    asyncio.run(jobs.run_job(None, user, retry))
+    with store.db() as db:
+        task = db.get(store.models.LibraryJob, retry)
+        assert task.status == "completed" and task.result["cost"] == 0 and task.result["reused_pages"] == 2
+        saved = db.get(store.models.LibraryArtifact, saved_id)
+        graph = db.query(store.models.LibraryArtifact).filter_by(kind="graph").one()
+        assert {key: value for key, value in saved.data.items() if key != "graph"} == {
+            key: value for key, value in before.items() if key != "graph"}
+        if cached_graph_kind == "local":
+            assert saved.data["graph"]["relations"][0]["predicate"] == "uses"
+            assert graph.data["relations"][0]["predicate"] == "uses"
+            assert task.result["pipeline"]["graph"]["relations"] == 1
+            assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_local_graph_batch").count() == 1
+        else:
+            assert saved.data == before and graph.data["relations"] == []
+        if cached_graph_kind == "manual":
+            assert graph.id == graph_id and graph.data["manually_edited"]
+    if cached_graph_kind == "local":
+        asyncio.run(jobs.run_job(None, user, _guide_task(store)))
+    assert reviews == ([retry] if cached_graph_kind == "local" else [])
 
 
 def test_failed_page_never_synthesizes_a_full_record_and_retry_reuses_successful_pages(store, monkeypatch):
@@ -1003,6 +1451,49 @@ def test_failed_paper_call_retains_reader_text_and_free_index_continuation(store
         assert db.query(store.models.LibraryArtifact).filter_by(kind='translation', source_version=f'hash:{current}').count() == 2
         assert db.query(store.models.LibraryArtifact).filter_by(kind='guide_page').count() == 2
     assert sorted(reads) == [0, 1]
+
+
+def test_guide_cache_only_retry_never_starts_paid_page_recognition(store, monkeypatch):
+    from open_webui.utils.library import guide
+
+    calls = []
+
+    def gateway(*args, timeout_seconds=180, **kwargs):
+        async def complete(*args, **kwargs):
+            calls.append(timeout_seconds)
+            return _paper_response()
+        return complete
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail('cache-only synthesis must reuse all page recognition')
+
+    monkeypatch.setattr(guide, 'read_page', forbidden)
+    monkeypatch.setattr(guide, 'calibrate_page_regions', lambda path, page, regions: regions)
+    monkeypatch.setattr(jobs, 'openwebui_complete', gateway)
+    for count in (1, 2):
+        with store.db() as db:
+            document = db.get(store.models.LibraryDocument, 'doc')
+            document.page_count = 2
+            document.meta = {'pages': [{'page_index': index, 'width': 612, 'height': 792} for index in range(2)]}
+            index = count - 1
+            db.add(store.models.LibraryArtifact(id=f'cached-{index}', user_id='owner', paper_id='paper',
+                document_id=document.id, kind='guide_page',
+                cache_key=guide.page_key(document.sha256, 'vision', 'zh-CN', {}, index),
+                model_id='vision', source_version=f'{document.sha256}:{document.parse_version}',
+                data=_guide_page(index), created_at=1))
+            task = store.service.enqueue_job(db, 'owner', 'paper', 'guide', 'vision', guide_cache_only=True)
+            db.commit()
+            task_id = task.id
+        asyncio.run(jobs.run_job(None, SimpleNamespace(id='owner'), task_id))
+        with store.db() as db:
+            task = db.get(store.models.LibraryJob, task_id)
+            if count == 1:
+                assert task.status == 'failed' and task.error == 'guide_page_cache_incomplete'
+                assert not calls
+            else:
+                assert task.status == 'completed'
+                assert task.result['reused_pages'] == 2 and task.result['pages_cost'] == 0
+                assert task.result['usage']['model_calls'] == 1 and calls == [600]
 
 
 @pytest.mark.parametrize('selection', [[], [True], [-1], [2], 'all'])

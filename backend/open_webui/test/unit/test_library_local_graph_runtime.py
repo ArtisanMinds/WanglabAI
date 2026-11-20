@@ -1,0 +1,302 @@
+import asyncio
+import json
+from threading import Event
+
+from fastapi.testclient import TestClient
+import pytest
+
+from open_webui.utils.library import graph_client, guide
+from open_webui.utils.library.graph_index import graph_from_guide
+from open_webui.utils.library.local_graph_runtime import Submission, TaskQueue, create_app
+
+
+def submission(scope, key, prompt=None):
+    return Submission(scope=scope, key=key, system="", prompt=prompt or key)
+
+
+class Runtime:
+    active = False
+    loaded = False
+
+    def __init__(self):
+        self.order = []
+        self.started = Event()
+
+    def installed(self):
+        return True
+
+    def generate(self, system, prompt, cancel):
+        self.active = self.loaded = True
+        self.order.append(prompt)
+        self.started.set()
+        if prompt == "waiting":
+            assert cancel.wait(5)
+        return "{}"
+
+    def close(self):
+        self.active = self.loaded = False
+
+
+def test_graph_contract_authentication_bounds_idempotency_and_ttl():
+    now = [0]
+    queue = TaskQueue(Runtime(), max_pending=2, max_per_scope=1, result_ttl=3, queued_ttl=5, now=lambda: now[0])
+    client = TestClient(create_app(queue, "test-token"))
+    headers = {"Authorization": "Bearer test-token"}
+    payload = submission("a", "1").model_dump()
+    assert client.get("/health").status_code == 401
+    assert client.post("/tasks", json=payload).status_code == 401
+    assert client.get("/health", headers=headers).json()["installed"] is True
+    first = client.post("/tasks", json=payload, headers=headers).json()
+    assert first["status"] == "queued"
+    assert client.post("/tasks", json=payload, headers=headers).json() == first
+    assert client.post("/tasks", json={**payload, "prompt": "other"}, headers=headers).status_code == 409
+    assert client.post("/tasks", json={**payload, "key": "2"}, headers=headers).status_code == 429
+    assert client.post("/tasks", json={**payload, "scope": "b"}, headers=headers).status_code == 200
+    assert client.post("/tasks", json={**payload, "scope": "c"}, headers=headers).status_code == 429
+    path = f"/tasks/{first['id']}"
+    assert client.delete(path).status_code == 401
+    assert client.delete(path, headers=headers).json()["status"] == "cancelled"
+    now[0] += 3
+    assert client.get(path, headers=headers).status_code == 404
+    now[0] += 2
+    waiting = next(iter(queue.tasks.values()))
+    assert client.get(f"/tasks/{waiting.id}", headers=headers).json()["error"] == "graph_queue_expired"
+    assert client.post("/tasks", json=payload, headers=headers).json()["id"] != first["id"]
+
+
+def test_graph_queue_rotates_scopes_and_cancels_running_tasks():
+    async def exercise():
+        runtime = Runtime()
+        queue = TaskQueue(runtime)
+        active = queue.submit(submission("a", "a0", "waiting"))
+        a1 = queue.submit(submission("a", "a1"))
+        a2 = queue.submit(submission("a", "a2"))
+        worker = asyncio.create_task(queue.run())
+        try:
+            assert await asyncio.to_thread(runtime.started.wait, 5)
+            b1 = queue.submit(submission("b", "b1"))
+            b2 = queue.submit(submission("b", "b2"))
+            assert queue.cancel(active.id).status == "cancelled"
+            async with asyncio.timeout(5):
+                while b2.status != "completed" or a2.status != "completed":
+                    await asyncio.sleep(.01)
+            assert runtime.order == ["waiting", "b1", "a1", "b2", "a2"]
+            assert all(task.response(detail=True)["text"] == "{}" for task in (a1, a2, b1, b2))
+            assert "text" not in active.response(detail=True)
+        finally:
+            queue.stop()
+            await worker
+        assert not runtime.loaded
+
+    asyncio.run(exercise())
+
+
+def test_graph_segments_keep_each_quoted_clause_and_rebind_to_the_original_region(monkeypatch):
+    first = "Finite element analysis estimates stress concentration."
+    last = "A numerical mesh resolves the displacement field."
+    region = {"kind": "text", "bbox": None, "text": first.ljust(6000) + last}
+    pages = {0: {"regions": [region]}}
+    source_id = guide._anchor_regions([region], 0)[0]["region_id"]
+    cache, requests = {}, []
+    monkeypatch.setenv("LIBRARY_GRAPH_URL", "http://unused")
+    monkeypatch.setenv("LIBRARY_SEMANTIC_TOKEN", "test-token")
+
+    async def generate(client, scope, system, prompt, *, request_id):
+        requests.append(request_id)
+        passages = json.loads(prompt)
+        assert len(passages) == 2 and passages[0]["id"] != passages[1]["id"]
+        entities, relations = [], []
+        for passage, source, target, quote in zip(passages,
+            ("Finite element analysis", "numerical mesh"), ("stress concentration", "displacement field"),
+            (first, last), strict=True):
+            assert quote in passage["text"]
+            entities.extend({"name": name, "type": "concept", "source_ids": [passage["id"]]}
+                            for name in (source, target))
+            relations.append({"source": source, "target": target, "predicate": "estimates",
+                              "evidence": [{"source_id": passage["id"], "quote": quote}]})
+        return {"entities": entities, "relations": relations}
+
+    async def read(key):
+        return cache.get(key)
+
+    async def write(key, data):
+        cache[key] = data
+
+    monkeypatch.setattr(graph_client, "generate", generate)
+
+    async def exercise():
+        options = dict(scope="user:test", language="en", read_cache=read, write_cache=write)
+        result = await graph_client.from_pages(pages, **options, request_id="first")
+        assert len(result["entities"]) == 4
+        assert all(entity["source_ids"] == [source_id] for entity in result["entities"])
+        assert [edge["evidence"] for edge in result["relations"]] == [
+            [{"source_id": source_id, "quote": quote}] for quote in (first, last)
+        ]
+        assert next(iter(cache.values()))["cost"] == 0
+        assert await graph_client.from_pages(pages, **options, request_id="repeat") == result
+        assert requests == ["first"]
+
+    asyncio.run(exercise())
+
+
+def test_local_graph_discards_supplement_lists_and_generic_headings():
+    scope = dict(user_id="owner", document_id="doc", parse_version="v1")
+    headings = ["Figs. S1 and S2", "Movies S1 and S2", "Tables S1 to S4", "References", "Materials and Methods"]
+    blocks = [{**scope, "id": "block", "kind": "heading", "meta": {"region_id": "region"},
+               "text": "\n".join([*headings, "Algorithm 4: RapidPlanner"])}]
+    graph = graph_from_guide({"entities": [
+        {"name": heading, "type": "concept", "source_ids": ["region"]}
+        for heading in [*headings, "Algorithm 4"]
+    ], "relations": []}, blocks, **scope)
+    assert [entry["label"] for entry in graph["entities"]] == ["RapidPlanner"]
+
+
+def test_zero_edge_guide_reviews_once_and_binds_the_original_sentence(monkeypatch):
+    earlier = "Finite element analysis was introduced. Stress concentration was defined."
+    sentence = r"In Eq. (1), with $x = 0.5$ and DOI 10.1000/paper.v2, FEA" + "\npredicts stress concentration."
+    list_sentence = "FEA and stress concentration appear in a list."
+    regions = [{"kind": "paragraph", "bbox": None, "text": passage}
+               for passage in (earlier, sentence, list_sentence, sentence)]
+    pages = {0: {"regions": regions}}
+    cache, calls = {}, []
+    monkeypatch.setenv("LIBRARY_GRAPH_URL", "http://unused")
+    monkeypatch.setenv("LIBRARY_SEMANTIC_TOKEN", "test-token")
+
+    async def generate(client, scope, system, prompt, *, request_id):
+        payload = json.loads(prompt)
+        if isinstance(payload, list):
+            calls.append("extract")
+            source_id = payload[0]["id"]
+            return {"entities": [
+                {"name": "Finite element analysis", "type": "method", "aliases": ["FEA"], "source_ids": [source_id]},
+                {"name": "stress concentration", "type": "concept", "source_ids": [source_id]},
+            ], "relations": [{"source": "Finite element analysis", "target": "stress concentration",
+                              "predicate": "predicts", "evidence": [{"source_id": source_id, "quote": "fabricated"}]}]}
+        calls.append("review")
+        supported, = payload["candidates"]
+        assert supported["sentence"] == sentence
+        assert supported["entities"][0]["mention"] == "FEA"
+        source, target = [entity["id"] for entity in supported["entities"]]
+        valid = {"sentence_id": supported["id"], "source": source, "target": target,
+                 "predicate": "predicts", "predicate_span": "predicts", "quote": "fabricated"}
+        assert supported["options"] == [{"source": source, "target": target, "predicate_span": "predicts"}]
+        return {"relations": [valid, {**valid, "source": "e999"}, {**valid, "predicate_span": "improves"},
+                              {**valid, "sentence_id": "s2", "predicate_span": "and"}]}
+
+    async def read(key):
+        if key not in cache and calls == ["extract"]:
+            return {"entities": [], "relations": [], "relation_review_version": "graph-relation-review-v2"}
+        return cache.get(key)
+
+    async def write(key, data):
+        cache[key] = data
+
+    monkeypatch.setattr(graph_client, "generate", generate)
+
+    async def exercise():
+        options = dict(scope="user:test", language="en", read_cache=read, write_cache=write)
+        result = await graph_client.from_pages(pages, **options, request_id="first")
+        source_id = guide._anchor_regions(regions, 0)[1]["region_id"]
+        assert result["relations"] == [{"source": "Finite element analysis", "target": "stress concentration",
+            "predicate": "predicts", "evidence": [{"source_id": source_id, "quote": sentence}]}]
+        assert len(cache) == 2 and all(data["cost"] == 0 for data in cache.values())
+        assert await graph_client.from_pages(pages, **options, request_id="repeat") == result
+        assert await graph_client.review_relations(pages, result, **options) is result
+        historical = {**result, "relations": []}
+        assert await graph_client.review_relations(pages, historical, **options) == result
+        assert calls == ["extract", "review"]
+
+    asyncio.run(exercise())
+
+
+def test_optional_review_preserves_empty_graph_on_timeout_and_propagates_cancellation(monkeypatch):
+    region = {"kind": "paragraph", "bbox": None, "text": "Finite element analysis predicts stress concentration."}
+    pages = {0: {"regions": [region]}}
+    blocks = guide._anchor_regions([region], 0)
+    graph = {"entities": [
+        {"name": name, "type": "concept", "source_ids": [blocks[0]["region_id"]]}
+        for name in ("Finite element analysis", "stress concentration")
+    ], "relations": []}
+    monkeypatch.setenv("LIBRARY_GRAPH_URL", "http://unused")
+    monkeypatch.setenv("LIBRARY_SEMANTIC_TOKEN", "test-token")
+
+    async def read(key):
+        return None
+
+    async def write(key, data):
+        pytest.fail("an interrupted review must leave the cache empty")
+
+    async def exercise():
+        progress = asyncio.Event()
+        options = dict(scope="user:test", language="en", read_cache=read, write_cache=write)
+
+        async def generate(*args, **kwargs):
+            progress.set()
+            await asyncio.Future()
+
+        monkeypatch.setattr(graph_client, "generate", generate)
+        monkeypatch.setattr(graph_client, "REVIEW_SECONDS", .01)
+        assert await graph_client.review_relations(pages, graph, **options) is graph
+        assert progress.is_set()
+
+        progress.clear()
+        monkeypatch.setattr(graph_client, "REVIEW_SECONDS", 10)
+        task = asyncio.create_task(graph_client.review_relations(pages, graph, **options))
+        await asyncio.wait_for(progress.wait(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(("source", "target", "span", "sentence"), [
+    ("Neural networks", "mobile robots", "rely on", "One key axis for comparing such systems is the mobility of "
+     "their individual units: systems like neural networks and wireless sensor networks typically rely on fixed "
+     "topology and consistent neighbour relationships, whereas mobile robots or ants may encounter each other once "
+     "and never meet again."),
+    ("flocking agents", "Neural networks", "encode information in", "Formations: spatial relationships provide an "
+     "informational substrate over short or long timescales (examples in images from left to right: flocking "
+     "agents escape predators and traps; connection strengths encode information in natural and artificial neural networks)."),
+    ("depth estimation", "Surgical-SAM-2", "utilized for", r"Specifically, the $\pi^3$ model [27] is integrated to "
+     "provide depth estimation, and Surgical-SAM-2 [19] is utilized for efficient segmentation of soft tissues "
+     "and surgical instruments."),
+    ("EPE", "Physics3D", "achieves lower", "2, our method consistently achieves lower RE and EPE than Physics3D "
+     "and PhysFlow in most cases and remains competitive with GIC, demonstrating its effectiveness in estimating "
+     "material properties and capturing deformation."),
+    ("EPE", "PorcineEndo", "results on", "Ablation results (RE ↓ / EPE↓ / FID↓) on the PorcineEndo dataset."),
+    ("Shared manipulation tasks", "Force cues", "provide force cues to", "For instance, in shared manipulation "
+     "tasks, where a group of mobile agents needs to work together to move a large object, the movement of that "
+     "shared object can itself provide force cues to the agents manipulating it."),
+    ("depth estimation", "Gaussian splats representation", "integrate with", "We first integrate 4DGS with "
+     "pre-trained depth estimation and segmentation to generate the Gaussian splats representation for the "
+     "surgical scene."),
+    ("Estimator", "depth", "predict", "The estimator does not predict depth."),
+    ("Estimator", "depth", "predicts", "The estimator predicts depth, unless the view is occluded."),
+    ("Estimator", "depth", "predicts", "The estimator predicts disparity from depth."),
+    ("Estimator", "depth", "predicts", "The estimator that the baseline predicts depth with is obsolete."),
+])
+def test_relation_review_rejects_claims_without_adjacent_grammatical_endpoints(source, target, span, sentence):
+    candidate = {"id": "s1", "sentence": sentence, "entities": [
+        {"id": "e1", "name": source, "mention": source}, {"id": "e2", "name": target, "mention": target},
+    ]}
+    claim = {"sentence_id": "s1", "source": "e1", "target": "e2", "predicate_span": span}
+    assert graph_client._selected_relations([claim], [("region", candidate)]) == []
+
+
+@pytest.mark.parametrize(("source", "aliases", "target", "span", "literal", "sentence"), [
+    ("4D Gaussian Splatting", ["4DGS"], "segmentation", "integrated with", "integrated with",
+     "Our approach utilizes 4D Gaussian Splatting (4DGS) integrated with pre-trained segmentation and depth "
+     "estimation to represent deformable tissues and tools."),
+    ("Depth", [], "Finite element analysis", "was predicted by", "was\npredicted by",
+     "Depth [27] was\npredicted by finite element analysis."),
+])
+def test_relation_review_keeps_the_literal_passive_predicate(source, aliases, target, span, literal, sentence):
+    candidate = {"id": "s1", "sentence": sentence, "entities": [
+        {"id": "e1", "name": source, "mention": source, "aliases": aliases},
+        {"id": "e2", "name": target, "mention": target},
+    ]}
+    claim = {"sentence_id": "s1", "source": "e1", "target": "e2", "predicate_span": span, "predicate": "uses"}
+    assert graph_client._selected_relations([claim], [("region", candidate)]) == [
+        {"source": source, "target": target, "predicate": literal, "evidence": [{"source_id": "region", "quote": sentence}]}
+    ]

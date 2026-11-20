@@ -6,11 +6,12 @@ retaining source qualifications and claim-level citations without extra model ca
 
 import asyncio
 from typing import Literal, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from open_webui.utils.library.bibliography import normalize_type_and_month
 from open_webui.utils.library.guide import MATERIAL_KINDS
 
 
@@ -45,12 +46,18 @@ def library_tool_definition(capability: dict) -> dict:
             "Scope: in a paper conversation the current paper is already selected: omit paper_ids to search it "
             "(the scope cannot be widened). Elsewhere, omitting paper_ids searches the whole personal library. "
             "Queries in any language match English or Chinese papers. "
-            "Each result has title, page, text, score (0-1, higher is more relevant; score_kind says whether it "
+            "Each result has title, text, score (0-1, higher is more relevant; score_kind says whether it "
             "is a reranker probability, a fused rank or keyword coverage), citation_id and "
-            "viewer_url. Support each factual claim with a returned source as a Markdown link "
-            "[title, p. N](viewer_url) and preserve citation_id exactly. Cite a user-selected passage with "
+            "viewer_url. Support each factual claim with a returned source as a Markdown link and preserve "
+            "citation_id exactly. Use [title, p. N](viewer_url) for PDF passages and the article title with "
+            "its original url when available for saved related articles. Cite a user-selected passage with "
             "its supplied page link; do not invent a citation_id. Preserve exact quantities, equations, units "
             "and the authors' qualifications, and distinguish reported findings from your interpretation. "
+            "Use catalogue tags and keywords to find sources; verify claims in source passages. Cite the "
+            "primary paper for a study's own findings. Attribute the review's synthesis, cited studies' "
+            "findings, supplementary documents and related articles to their respective sources. A related "
+            "Chinese article can be cited in Chinese once; cross-check claims about the study in the primary "
+            "paper. Video filenames and captions support only what their text says. "
             "If the evidence cannot answer the question, state what is missing instead of guessing; no results "
             "is not evidence that a claim is false, and a semantic_index status other than ready means recall "
             "may be incomplete. Start from a supplied passage when it answers the question, reuse earlier "
@@ -160,15 +167,30 @@ async def execute_library_search(user_id: str, session, arguments: dict) -> dict
 
     def retrieve():
         with get_db() as db:
+            search_ids = paper_ids
+            links = {}
             if paper_ids:
-                for paper_id in paper_ids:
-                    service.require_paper(db, user_id, paper_id)
-            result = service.search(db, user_id, parsed.query, paper_ids=paper_ids, limit=parsed.limit)
+                from open_webui.utils.library.groups import processed_supplements_for_search
+
+                papers = [service.require_paper(db, user_id, paper_id) for paper_id in paper_ids]
+                links = processed_supplements_for_search(db, user_id, papers)
+                search_ids = list(dict.fromkeys([*paper_ids, *links]))
+                db.commit()
+            result = service.search(db, user_id, parsed.query, paper_ids=search_ids, limit=parsed.limit,
+                                    **({"supplement_ids": links} if links else {}))
         index = result.get("semantic_index")
+        items = [_search_item(item) for item in result.get("results", [])]
+        for item in items:
+            if item["paper_id"] in links and item["paper_id"] not in paper_ids and "page" in item:
+                parent, attachment, share = links[item["paper_id"]]
+                query = {"supplement": attachment, "supplementPage": item["page"]}
+                if share:
+                    query["share"] = share
+                item["viewer_url"] = f"/library/papers/{quote(parent, safe='')}?{urlencode(query)}"
         return {"status": result.get("status", "no_results"), "scope": scope,
                 **({"semantic_index": {key: index.get(key) for key in ("status", "indexed_blocks", "total_blocks")}}
                    if isinstance(index, dict) else {}),
-                "results": [_search_item(item) for item in result.get("results", [])]}
+                "results": items}
 
     return await asyncio.to_thread(retrieve)
 
@@ -196,7 +218,7 @@ class LibraryNoteInput(BaseModel):
 
 class LibraryReferenceAbstract(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    index: int = Field(ge=0, lt=300)
+    index: int = Field(ge=0)
     abstract: str = Field(min_length=40, max_length=6000)
     source_url: str = Field(pattern=r"^https?://\S+$", max_length=1000)
     doi: Optional[str] = Field(default=None, max_length=200)
@@ -367,14 +389,14 @@ def compact_graph(graph: dict, *, limit: int = 40) -> dict:
 
 
 def paper_record(db, user_id: str, paper_id: str, sections) -> dict:
-    from open_webui.models.library import LibraryArtifact, LibraryDocument
-    from open_webui.utils.library import service
+    from open_webui.models.library import LibraryDocument
+    from open_webui.utils.library import geometry, references, service
 
     paper = service.require_paper(db, user_id, paper_id)
     document = db.get(LibraryDocument, paper.document_id)
     source_version = f"{document.sha256}:{document.parse_version}"
     metadata = paper.metadata_json or {}
-    bib = dict(metadata.get("bib") or {})
+    bib = normalize_type_and_month(metadata.get("bib") or {})
     wanted = set(sections or ["record", "summary", "guide", "materials"])
     result = {"paper_id": paper.id, "title": paper.title, "source_version": source_version}
     if "index" in wanted:
@@ -395,7 +417,7 @@ def paper_record(db, user_id: str, paper_id: str, sections) -> dict:
                   and key != "summary"}
         if isinstance(record.get("abstract"), str):
             record["abstract"] = record["abstract"][:4000]
-        result.update({"record": record, "tags": list(paper.tags or []), "edited_fields": bib.get("edited", [])})
+        result.update({"record": record, "tags": service.paper_tags(paper), "edited_fields": bib.get("edited", [])})
     if "summary" in wanted:
         result["summary"] = bib.get("summary") or None
     if "guide" in wanted:
@@ -405,9 +427,9 @@ def paper_record(db, user_id: str, paper_id: str, sections) -> dict:
     for kind in ("materials", "references"):
         if kind not in wanted:
             continue
-        row = db.query(LibraryArtifact.data).filter_by(user_id=user_id, paper_id=paper.id, kind=kind).first()
-        items = list(((row[0] if row else None) or {}).get("items", []))
         if kind == "materials":
+            row = service.current_artifact(db, paper.id, user_id, document, kind)
+            items, _ = geometry.saved_material_crops(db, row)
             result[kind] = [{"region_id": item.get("region_id"),
                              "crop_available": item.get("crop_available", item.get("bbox_source") != "page"),
                              **({"crop_url": f"/api/v1/library/papers/{quote(paper.id, safe='')}/materials/{index}/image"}
@@ -418,9 +440,10 @@ def paper_record(db, user_id: str, paper_id: str, sections) -> dict:
                              "page": item.get("page_index", 0) + 1, "caption": item.get("caption", "")[:600],
                              "caption_translation": item.get("caption_translation", "")[:600]} for index, item in enumerate(items[:200])]
         else:
+            items = references.visible_items(db, paper, document)
             result[kind] = [{"index": index, **{key: item.get(key) for key in ("label", "title", "authors", "venue", "year", "doi")
                              if item.get(key)}, **({} if item.get("abstract") else {"missing_abstract": True})}
-                            for index, item in enumerate(items[:300])]
+                            for index, item in list(items.items())[:300]]
     result["viewer_url"] = f"/library/papers/{quote(paper.id, safe='')}"
     return result
 
@@ -449,14 +472,15 @@ def update_paper(db, user_id: str, paper_id: str, parsed: LibraryUpdateArguments
             if "title" in changed and bib.get("title"):
                 paper.title = bib["title"][:1000]
             paper.metadata_json = {**(paper.metadata_json or {}), "bib": bib}
-    tags = list(paper.tags or [])
-    updated_tags = [tag for tag in tags if tag not in set(parsed.remove_tags)]
+    tags = service.paper_tags(paper)
+    removed_tags = {tag.strip() for tag in parsed.remove_tags}
+    updated_tags = [tag for tag in tags if tag not in removed_tags]
     for tag in parsed.add_tags:
         tag = tag.strip()[:100]
         if tag and tag not in updated_tags:
             updated_tags.append(tag)
     if updated_tags != tags:
-        paper.tags = updated_tags[:50]
+        service.replace_paper_tags(paper, updated_tags[:100])
         changed.append("tags")
     note_id = None
     now = int(time.time())
@@ -469,7 +493,7 @@ def update_paper(db, user_id: str, paper_id: str, parsed: LibraryUpdateArguments
         paper.updated_at = now
         service.refresh_search(paper)
     return {"paper_id": paper.id, "changed": changed, "kept_user_edits": kept, "note_id": note_id,
-            "tags": list(paper.tags or []),
+            "tags": service.paper_tags(paper),
             **({"reference_abstracts": saved_abstracts} if parsed.reference_abstracts else {})}
 
 
@@ -479,12 +503,11 @@ def save_reference_abstracts(db, user_id: str, paper, found: list[LibraryReferen
     from open_webui.utils.library import bibliography, references
 
     document = db.get(LibraryDocument, paper.document_id)
-    row = db.query(LibraryArtifact).filter_by(user_id=user_id, paper_id=paper.id, document_id=document.id, kind="references",
-        source_version=f"{document.sha256}:{document.parse_version}").order_by(LibraryArtifact.created_at.desc()).first()
-    items = list(((row.data if row else None) or {}).get("items", []))
+    version = f"{document.sha256}:{document.parse_version}"
+    row, items, visible = references.reference_rows(db, paper, document)
     results = []
     for entry in found:
-        if entry.index >= len(items):
+        if entry.index not in visible:
             results.append({"index": entry.index, "saved": False, "reason": "no such reference"}); continue
         if items[entry.index].get("abstract"):
             results.append({"index": entry.index, "saved": False, "reason": "already has an abstract"}); continue
@@ -497,6 +520,14 @@ def save_reference_abstracts(db, user_id: str, paper, found: list[LibraryReferen
             **({"doi": doi, "doi_source": "web"} if doi else {})})
         results.append({"index": entry.index, "saved": True})
     if any(item["saved"] for item in results):
+        if row is None:
+            import time
+            import uuid
+
+            row = LibraryArtifact(id=str(uuid.uuid4()), user_id=user_id, paper_id=paper.id, document_id=document.id,
+                kind="printed_references", source_version=version, cache_key=f"printed-references:{version}",
+                data={}, created_at=int(time.time()))
+            db.add(row)
         row.data = {**row.data, "items": items}
     return results
 

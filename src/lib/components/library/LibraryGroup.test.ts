@@ -216,6 +216,11 @@ describe('Research group navigation and loading', () => {
   expect(dependencies.openGroupShare).toHaveBeenCalledWith('synthetic-token','share-1');
   expect(dependencies.goto).toHaveBeenCalledWith('/library/papers/paper-1?group=group-a&share=share-1&panel=discussion');
  });
+ it('opens a supplementary search hit at its page in the shared paper reader', async () => {
+  const {view, dependencies} = group();
+  await view.open({id:'share-1'}, '', {id:'attachment-1', page:4});
+  expect(dependencies.goto).toHaveBeenCalledWith('/library/papers/paper-1?group=group-a&share=share-1&supplement=attachment-1&supplementPage=4');
+ });
  it('combines tag filters and changes sharing date order without leaving the group', async () => {
   const {view, dependencies}=group(); await view.load('group-a');
   view.filterTag('Methods'); view.filterTag('Review'); view.toggleShareSort();

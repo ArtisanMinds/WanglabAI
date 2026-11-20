@@ -20,21 +20,21 @@ export interface WorkspaceOperations {
   /** Undo one move to trash, returning the entry to `path`. */
   restore: (path: string, trashId: string, signal: AbortSignal) => Promise<void>
   upload: (path: string, file: File, signal: AbortSignal, progress: (loaded: number, total: number) => void, relativePath?: string) => Promise<void>
-  download: (path: string) => string
   /** Download one original file or one ZIP of the selected files and directories. */
   downloadEntries: (entries: readonly { path: string; name: string; directory: boolean }[], signal: AbortSignal) => Promise<void>
 }
 
 /** Bind file controls to one captured embedded surface, never the current URL after an await. */
 export function createWorkspaceOperations(base: URL, failed: string): WorkspaceOperations {
-  const globals = globalThis as { __DSH_STORAGE_NAMESPACE__?: string }
+  const globals = globalThis as { __DSH_STORAGE_NAMESPACE__?: string; __DSH_BASE_PATH__?: string }
   const account = globals.__DSH_STORAGE_NAMESPACE__
+  const surface = globals.__DSH_BASE_PATH__
   const foldersChanged = (): void => {
     const host = window as Window & { __DSH_EMBED_HOST__?: Window }
     ;(host.__DSH_EMBED_HOST__ ?? host.parent).dispatchEvent(new CustomEvent('wangh:folders-changed'))
   }
   const checkAccount = (): void => {
-    if (globals.__DSH_STORAGE_NAMESPACE__ !== account) throw new Error(failed)
+    if (globals.__DSH_STORAGE_NAMESPACE__ !== account || globals.__DSH_BASE_PATH__ !== surface) throw new Error(failed)
   }
   const endpoint = (path: string): URL => {
     checkAccount()
@@ -94,7 +94,6 @@ export function createWorkspaceOperations(base: URL, failed: string): WorkspaceO
       const value = await check(await uploadRequest(url.href, file, signal, progress))
       if (value !== null && typeof value === 'object' && 'folders_changed' in value && value.folders_changed) foldersChanged()
     },
-    download: downloadUrl,
     downloadEntries: async (entries, signal) => {
       if (entries.length === 0) return
       const only = entries.length === 1 ? entries[0] : undefined

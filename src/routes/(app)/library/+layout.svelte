@@ -1,11 +1,18 @@
 <script lang="ts">
 	import type { Writable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
-	import { getContext } from 'svelte';
-	import { config, showSidebar, showSettings, WEBUI_NAME } from '$lib/stores';
+	import { getContext, setContext } from 'svelte';
+	import { page } from '$app/stores';
+	import { config, user, showSidebar, showSettings, WEBUI_NAME } from '$lib/stores';
+	import LibraryCatalog from '$lib/components/library/LibraryCatalog.svelte';
 	import SidebarIcon from '$lib/components/icons/Sidebar.svelte';
 	import LibraryNotifications from '$lib/components/library/LibraryNotifications.svelte';
 	const i18n = getContext<Writable<I18n>>('i18n');
+	let loadedFor: string | undefined;
+	let catalog: LibraryCatalog;
+	$: atCatalog = $page.route.id === '/(app)/library';
+	$: if (atCatalog) loadedFor = $user?.id;
+	setContext('libraryCatalogChanged', () => catalog?.markChanged());
 </script>
 
 <svelte:head><title>{$i18n.t('Library')} • {$WEBUI_NAME}</title></svelte:head>
@@ -18,7 +25,14 @@
 			{#if $config?.features?.library_visible !== false}<div class="ml-auto"><LibraryNotifications /></div>{/if}
 		</header>
 		{#if $config?.features?.library_visible !== false}
-			<main class="min-h-0 flex-1 overflow-hidden"><slot /></main>
+			<main class="min-h-0 flex-1 overflow-hidden">
+				{#if atCatalog || (loadedFor && loadedFor === $user?.id)}
+					{#key $user?.id}
+						<div hidden={!atCatalog} class="h-full"><LibraryCatalog bind:this={catalog} active={atCatalog} /></div>
+					{/key}
+				{/if}
+				<slot />
+			</main>
 		{:else}
 			<div class="m-auto space-y-3 text-center text-sm text-gray-500">
 				<p>{$i18n.t('Enable Library in Settings')}</p>

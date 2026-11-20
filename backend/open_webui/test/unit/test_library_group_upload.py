@@ -66,10 +66,19 @@ def guide_jobs(lab, paper_id):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("collection", ["output", "shared"])
-async def test_direct_upload_stays_in_the_group_and_starts_the_guide_once(guided, collection):
+async def test_direct_upload_stays_in_the_group_and_starts_the_guide_once(guided, collection, monkeypatch):
+    from open_webui.utils.library import model_gateway
+
     lab = guided
+    monkeypatch.setattr(model_gateway, "library_model_catalog", lambda _request, user: {
+        "vision-model": {"catalogProvider": "deepseek", "catalogModelId": "deepseek-flash"},
+    } if user.id == "root" else {})
     async with client(lab) as http:
         await fund(lab, http)
+        act(lab, "root")
+        response = await http.put("/library/settings", json={"guide_reasoning_effort": "max"})
+        assert response.status_code == 200
+        act(lab, "alice")
         params = {"collection": collection, "tags": ["Workload"], "note": "Our study"}
         if collection == "output":
             assert (await direct_upload(http, pdf_bytes(), **params)).status_code == 422  # the role is required
@@ -104,6 +113,7 @@ async def test_direct_upload_stays_in_the_group_and_starts_the_guide_once(guided
         assert (await http.post("/library/search", json={"query": "workload attention"})).json()["items"] == []
         [guide] = guide_jobs(lab, paper_id)
         assert (guide.model_id, guide.options["target_language"], guide.status) == ("vision-model", "zh-CN", "queued")
+        assert guide.options["_reasoning_effort"] == guide.options["_guide_cache_effort"] == "max"
         assert guide.user_id == "root"  # billed to the group's manager
         assert service.start_auto_guides("root", paper.document_id) == []
         assert len(guide_jobs(lab, paper_id)) == 1
@@ -151,11 +161,12 @@ async def test_direct_upload_skips_the_guide_without_a_model_or_credit(guided, m
 
 
 @pytest.mark.asyncio
-async def test_group_paper_dates_by_its_bibliography_and_publishes_the_finished_guide(guided):
+@pytest.mark.parametrize("tags_edited", [False, True])
+async def test_group_paper_dates_by_its_bibliography_and_publishes_the_finished_guide(guided, tags_edited):
     lab = guided
     async with client(lab) as http:
         await fund(lab, http)
-        share = (await direct_upload(http, pdf_bytes(), name="upload.pdf", collection="output", role="led")).json()
+        share = (await direct_upload(http, pdf_bytes(), name="upload.pdf", collection="output", role="led", tags_edited=tags_edited)).json()
         with lab.db() as db:
             row = db.get(models.LibraryGroupShare, share["id"])
             assert row.data["published"] is None and row.data["dated_at"] is None and row.title == "upload"
@@ -167,7 +178,8 @@ async def test_group_paper_dates_by_its_bibliography_and_publishes_the_finished_
             paper.metadata_json = {key: value for key, value in paper.metadata_json.items() if key != "auto_guide"}
             db.add(models.LibraryBlock(id="b0", document_id=document.id, user_id="root", page_index=0, block_index=0,
                                        text="Workload", kind="text", meta={}, parse_version="v1"))
-            for kind, data in (("guide_paper", {"bib": {"title": "Workload and attention", "year": 2024, "month": 3},
+            for kind, data in (("guide_paper", {"bib": {"title": "Workload and attention", "year": 2024, "month": 3,
+                                                          "categories": ["认知负荷"]},
                                                 "guide": [{"title": "Findings", "content": "Attention drops."}]}),
                                ("translation", {"block_id": "b0", "translation": "负荷", "target_language": "zh-CN"})):
                 db.add(models.LibraryArtifact(id=kind, paper_id=paper.id, document_id=document.id, user_id="root",
@@ -180,6 +192,7 @@ async def test_group_paper_dates_by_its_bibliography_and_publishes_the_finished_
         [listed] = (await http.get("/library/groups/lab/shares")).json()["items"]
         assert listed["title"] == "Workload and attention" and listed["shared_day"] == "2024-03-01"
         assert listed["bib"]["year"] == 2024
+        assert listed["tags"] == ([] if tags_edited else ["认知负荷"])
         opened = (await http.post(f"/library/groups/shares/{share['id']}/library")).json()
         assert opened["metadata"]["guide"]["sections"] == [{"title": "Findings", "content": "Attention drops."}]
         translations = (await http.get(f"/library/papers/{opened['id']}/artifacts", params={"kind": "translation"})).json()
@@ -195,8 +208,10 @@ def test_supplement_classes():
         ("Informed consent form.pdf", "pdf"): "archive", ("Software license.pdf", "pdf"): "archive",
         ("伦理批件.pdf", "pdf"): "archive", ("知情同意书.pdf", "pdf"): "archive", ("生物安全许可证书.pdf", "pdf"): "archive",
         ("实验动物备案.pdf", "pdf"): "archive", ("技术服务合同.pdf", "pdf"): "archive",
-        ("Supplementary Information.pdf", "pdf"): "translate", ("mmc1.pdf", "pdf"): "translate",
-        ("Methods appendix (third version).pdf", "pdf"): "translate",
+        ("Supplementary Information.pdf", "pdf"): "archive", ("mmc1.pdf", "pdf"): "archive",
+        ("Methods appendix (third version).pdf", "pdf"): "archive",
+        ("公众号文章.pdf", "pdf"): "index", ("WeChat article.pdf", "pdf"): "index",
+        ("微信推送.pdf", "pdf"): "index",
         ("Movie S1.mp4", "video"): "archive", ("Data S1.xlsx", "data"): "archive", ("code.zip", "archive"): "archive",
         ("figure.png", "image"): "archive",
     }
@@ -204,57 +219,127 @@ def test_supplement_classes():
 
 
 @pytest.mark.asyncio
-async def test_translated_supplements_get_a_hidden_processed_paper_and_archives_nothing(guided):
+@pytest.mark.parametrize(("filename", "options", "display", "category"), [
+    ("Research report.pdf", {"category": "wechat"}, "wechat1.pdf", "wechat"),
+    ("WeChat report.pdf", {"processing": "index"}, "supplement1.pdf", None),
+])
+async def test_indexed_supplement_is_searchable_by_a_member_without_a_guide(guided, filename, options, display, category, monkeypatch):
+    import pymupdf
+    from open_webui.utils.library import semantic
+
+    vector = [1.0] + [0.0] * (semantic.DIMENSION - 1)
+
+    monkeypatch.setattr(semantic, "get_db", guided.db)
+    monkeypatch.setattr(semantic, "configured", lambda: True)
+    monkeypatch.setattr(semantic, "_request", lambda _route, payload, **_kwargs: {
+        "model_id": semantic.EMBED_MODEL, "revision": semantic.EMBED_REVISION,
+        "dimension": semantic.DIMENSION, "vectors": [vector] * len(payload["texts"]),
+    })
+
     lab = guided
-    appendix = pdf_bytes("Supplementary methods describe the workload task.")
-    permit = pdf_bytes("Ethics committee approval letter.")
     async with client(lab) as http:
         await fund(lab, http)
-        share = (await direct_upload(http, pdf_bytes(), collection="output", role="led")).json()
+        share = (await direct_upload(http, pdf_bytes("Main work discusses cerebral dynamics."),
+                                     auto_guide=False)).json()
         base = f"/library/groups/shares/{share['id']}/supplements"
-        lab.scheduled.clear()
-        item = (await http.post(base, params={"name": "Supplementary Information.pdf"}, content=appendix)).json()
-        archived = (await http.post(base, params={"name": "Ethics approval.pdf"}, content=permit)).json()
-        video = (await http.post(base, params={"name": "Movie S1.mp4", "processing": "translate"}, content=b"v" * 64)).json()
-        assert (item["processing"], item["guide"], item["state"]) == ("translate", "started", "running")
-        assert (archived["processing"], archived["paper_id"]) == ("archive", None) and "guide" not in archived
-        assert (video["processing"], video["paper_id"]) == ("archive", None)
-        with lab.db() as db:
-            linked = db.get(models.LibraryPaper, item["paper_id"]) if item["paper_id"] else db.query(models.LibraryPaper).filter(
-                models.LibraryPaper.user_id == "root", models.LibraryPaper.title == "Supplementary Information").one()
-            assert linked.user_id == "root" and linked.metadata_json["supplement_of"]["share_id"] == share["id"]
-            linked_id = linked.id
-            assert linked.metadata_json["auto_guide"]["model_id"] == "vision-model"
-        [parse] = [job for job in lab.scheduled if job["kind"] == "parse"]
-        assert parse["paper_id"] == linked_id
-        assert (await http.get("/library/papers")).json()["items"] == []
-
-        # Parsed and indexed for search, labelled as the parent's supplementary material; then the guide.
+        with pymupdf.open() as pdf:
+            for text in ("A supplementary report describes quasistatic calibration.",
+                         "The verification repeats quasistatic calibration."):
+                pdf.new_page().insert_text((50, 80), text)
+            response = await http.post(base, params={"name": filename, **options}, content=pdf.tobytes())
+        assert response.status_code == 200, response.text
+        item = response.json()
+        assert (item["name"], item["category"]) == (display, category)
+        assert item["processing"] == "index" and item["state"] == "running" and "guide" not in item
+        parse = next(job for job in lab.scheduled if job["kind"] == "parse" and job["options"].get("local_index"))
         await run_parse(lab, parse)
         with lab.db() as db:
-            kinds = {job.kind for job in db.query(models.LibraryJob).filter_by(paper_id=linked_id)}
-        assert kinds == {"parse", "embed", "guide"}
-        act(lab, "root")
-        found = (await http.post("/library/search", json={"query": "supplementary methods workload"})).json()["items"]
-        act(lab, "alice")
-        assert found and {hit["title"] for hit in found} == {"s41586-paper（补充材料：Supplementary Information）"}
-
-        # Whoever added it, or a manager, chooses the class; switching back keeps the results.
+            jobs = {job.kind: service.record_dict(job) for job in db.query(models.LibraryJob).filter_by(paper_id=parse["paper_id"])}
+            assert set(jobs) == {"parse", "embed"}
+            graph = db.query(models.LibraryArtifact).filter_by(paper_id=parse["paper_id"], kind="graph").one()
+            assert graph.data["method"] == "local_passages"
+            assert any(node["label"] == "quasistatic" and len(node["block_ids"]) == 2 for node in graph.data["entities"])
         act(lab, "bob")
-        assert (await http.patch(f"{base}/{item['id']}", json={"processing": "archive"})).status_code == 403
-        act(lab, "alice")
-        kept = (await http.patch(f"{base}/{item['id']}", json={"processing": "archive"})).json()
-        assert kept["processing"] == "archive"
-        assert (await http.patch(f"{base}/{video['id']}", json={"processing": "translate"})).status_code == 422
-        act(lab, "root")
-        lab.scheduled.clear()
-        switched = (await http.patch(f"{base}/{archived['id']}", json={"processing": "translate"})).json()
-        assert switched["processing"] == "translate" and switched["guide"] == "started"
-        assert [job["kind"] for job in lab.scheduled] == ["parse"]
+        assert (await http.get(base)).json()["items"][0]["state"] == "running"
+        opened = await http.post(f"{base}/{item['id']}/paper")
+        assert opened.status_code == 200, opened.text
+        await run_parse(lab, jobs["embed"])
+        assert (await http.get(base)).json()["items"][0]["state"] == "done"
+        main = (await http.post(f"/library/groups/shares/{share['id']}/library")).json()
+        response = await http.post("/library/search", json={"query": "quasistatic calibration", "paper_ids": [main["id"]]})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert any(hit["page"] in {1, 2} and display[:-4] in hit["title"] for hit in result["items"])
+        assert result["retrieval"]["graph_entities"] > 0
+        with lab.db() as db:
+            member_doc = db.query(models.LibraryPaper).filter_by(id=result["items"][0]["paper_id"]).one()
+            assert member_doc.user_id == "bob"
+            assert semantic.readiness(db, "bob", paper_ids=[member_doc.id])["indexed_blocks"] == 2
+            assert db.query(models.LibraryArtifact).filter_by(paper_id=member_doc.id, kind="translation").count() == 0
 
 
 @pytest.mark.asyncio
-async def test_personal_supplement_class_switch_starts_processing(guided):
+async def test_group_upload_numbers_neutral_wechat_pdfs_and_renames_without_processing_again(guided):
+    lab = guided
+    async with client(lab) as http:
+        await fund(lab, http)
+        share = (await direct_upload(http, pdf_bytes(), auto_guide=False)).json()
+        base = f"/library/groups/shares/{share['id']}/supplements"
+        lab.scheduled.clear()
+        for number, filename in enumerate(("Report.pdf", "Interview.pdf"), 1):
+            response = await http.post(base, params={"name": filename, "category": "wechat", "processing": "translate"},
+                                       content=pdf_bytes(f"Article number {number}."))
+            assert response.status_code == 200
+            item = response.json()
+            assert (item["name"], item["category"], item["processing"]) == (f"wechat{number}.pdf", "wechat", "index")
+        ordinary = await http.post(base, params={"name": "WeChat draft.pdf", "processing": "archive"},
+                                   content=pdf_bytes("Private draft."))
+        assert ordinary.status_code == 200
+        assert (ordinary.json()["name"], ordinary.json()["category"]) == ("supplement1.pdf", None)
+        scheduled = [(job["id"], job["paper_id"]) for job in lab.scheduled if job["kind"] == "parse"]
+        assert len(scheduled) == 2
+        with lab.db() as db:
+            before = db.query(models.LibraryJob).count()
+
+        edit = f"{base}/{item['id']}"
+        act(lab, "bob")
+        assert (await http.patch(edit, json={"name": "Unapproved.pdf"})).status_code == 403
+        act(lab, "alice")
+        renamed = await http.patch(edit, json={"name": "Interview transcript.pdf"})
+        assert renamed.status_code == 200
+        assert (renamed.json()["name"], renamed.json()["category"]) == ("Interview transcript.pdf", "wechat")
+        assert (await http.patch(edit, json={"processing": "translate"})).status_code == 422
+        act(lab, "root")
+        assert (await http.patch(edit, json={"name": "Final interview.pdf"})).status_code == 200
+        with lab.db() as db:
+            assert db.query(models.LibraryJob).count() == before
+        assert [(job["id"], job["paper_id"]) for job in lab.scheduled if job["kind"] == "parse"] == scheduled
+        act(lab, "bob")
+        assert [entry["name"] for entry in (await http.get(base)).json()["items"]] == [
+            "wechat1.pdf", "Final interview.pdf", "supplement1.pdf"
+        ]
+
+
+@pytest.mark.asyncio
+async def test_ordinary_attachments_are_archived_even_from_older_clients(guided):
+    lab = guided
+    async with client(lab) as http:
+        await fund(lab, http)
+        share = (await direct_upload(http, pdf_bytes())).json()
+        base = f"/library/groups/shares/{share['id']}/supplements"
+        lab.scheduled.clear()
+        for mode in ({}, {"processing": "translate"}):
+            result = await http.post(base, params={"name": "Appendix.pdf", **mode}, content=pdf_bytes("Appendix"))
+            assert result.status_code == 200
+            item = result.json()
+            assert item["processing"] == "archive" and item["paper_id"] is None
+            assert "guide" not in item and "summary" not in item
+            assert (await http.patch(f"{base}/{item['id']}", json={"processing": "translate"})).status_code == 422
+        assert not lab.scheduled
+
+
+@pytest.mark.asyncio
+async def test_personal_supplement_cannot_start_a_guide(guided):
     lab = guided
     async with client(lab) as http:
         act(lab, "alice")
@@ -263,8 +348,7 @@ async def test_personal_supplement_class_switch_starts_processing(guided):
         base = f"/library/papers/{paper['id']}/supplements"
         item = (await http.post(base, params={"name": "伦理批件.pdf"}, content=pdf_bytes("Approval"))).json()
         assert (item["processing"], item["paper_id"]) == ("archive", None)
-        switched = (await http.patch(f"{base}/{item['id']}", json={"processing": "translate"})).json()
-        assert switched["guide"] == "started" and switched["paper_id"]
+        assert (await http.patch(f"{base}/{item['id']}", json={"processing": "translate"})).status_code == 422
         # The supplement's paper sits beside its paper, not on the bookshelf.
         assert [entry["id"] for entry in (await http.get("/library/papers")).json()["items"]] == [paper["id"]]
         act(lab, "bob")
@@ -277,14 +361,14 @@ async def test_removing_a_direct_upload_clears_the_groups_hidden_copies(guided):
     async with client(lab) as http:
         await fund(lab, http)
         share = (await direct_upload(http, pdf_bytes())).json()
-        item = (await http.post(f"/library/groups/shares/{share['id']}/supplements", params={"name": "SI.pdf"},
+        item = (await http.post(f"/library/groups/shares/{share['id']}/supplements", params={"name": "SI.pdf", "processing": "index"},
                                 content=pdf_bytes("Supplementary methods."))).json()
         kept = (await direct_upload(http, pdf_bytes("Another study on attention."), name="kept.pdf")).json()
         on_shelf = (await http.post(f"/library/groups/shares/{kept['id']}/save", json={})).json()["id"]
         with lab.db() as db:
             hidden = db.get(models.LibraryGroupShare, share["id"]).paper_id
             linked = db.query(models.LibraryPaper).filter(models.LibraryPaper.user_id == "root",
-                                                          models.LibraryPaper.title == "SI").one().id
+                                                          models.LibraryPaper.title == "supplement1").one().id
 
         act(lab, "root")
         assert (await http.delete(f"/library/groups/shares/{share['id']}")).status_code == 200
@@ -421,13 +505,14 @@ async def test_member_guide_on_a_shared_paper_is_billed_to_the_pi(guided, monkey
         [guide] = guide_jobs(lab, paper["id"])
         # The job, its results and its terms stay the member's; only the payer is the PI.
         assert guide.user_id == "alice" and guide.options["_payer_id"] == "root"
+        assert guide.options["_guide_group_id"] == "lab"
         assert guide.options["glossary"] == {"workload": "负荷"}
 
         # A client cannot name a payer.
         monkeypatch.setattr(model_gateway, "library_model_catalog", lambda *_args: {"vision-model": {}})
         own = (await http.post(f"/library/papers/{paper['id']}/jobs", json={
-            "kind": "guide", "model_id": "vision-model", "options": {"_payer_id": "root"}})).json()
-        assert "_payer_id" not in own["options"]
+            "kind": "guide", "model_id": "vision-model", "options": {"_payer_id": "root", "_guide_group_id": "elsewhere"}})).json()
+        assert "_payer_id" not in own["options"] and "_guide_group_id" not in own["options"]
 
         billed = []
 

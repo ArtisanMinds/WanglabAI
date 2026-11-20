@@ -477,12 +477,10 @@ def convert_chat_completions_to_responses_payload(
     reasoning_effort = chat_payload.get("reasoning_effort")
     if isinstance(reasoning_effort, str) and reasoning_effort.strip():
         normalized_effort = reasoning_effort.strip().lower()
-        if normalized_effort not in ("instant", "none"):
-            if normalized_effort in ("low", "medium", "high", "xhigh", "max"):
-                responses_payload["reasoning"] = {
-                    "effort": normalized_effort,
-                    "summary": "auto",
-                }
+        if normalized_effort == "none":
+            responses_payload["reasoning"] = {"effort": normalized_effort}
+        elif normalized_effort in ("minimal", "low", "medium", "high", "xhigh", "max"):
+            responses_payload["reasoning"] = {"effort": normalized_effort, "summary": "auto"}
 
     responses_payload["store"] = False
 
@@ -549,6 +547,9 @@ def convert_responses_to_chat_completions(
             usage["completion_tokens"] = usage.get("output_tokens", 0)
 
     finish_reason = _responses_finish_reason(output)
+    if responses_data.get("status") == "incomplete":
+        reason = (responses_data.get("incomplete_details") or {}).get("reason")
+        finish_reason = "content_filter" if reason == "content_filter" else "length"
 
     message: dict[str, Any] = {
         "role": "assistant",

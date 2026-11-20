@@ -40,6 +40,8 @@ async def test_paper_supplements_stream_with_ranges_and_keep_metadata(lab):
         partial = await http.get(content, headers={"Range": "bytes=100-199"})
         assert partial.status_code == 206 and partial.content == VIDEO[100:200]
         assert partial.headers["content-range"] == f"bytes 100-199/{len(VIDEO)}"
+        original = await http.get(content, params={"download": True})
+        assert original.headers["content-disposition"].startswith("attachment") and original.content == VIDEO
         download = await http.get(f"{base}/{data['id']}/content")
         assert download.headers["content-disposition"].startswith("attachment") and download.content == b"a,b\n1,2\n"
         assert download.headers["content-security-policy"] == "sandbox"
@@ -50,13 +52,86 @@ async def test_paper_supplements_stream_with_ranges_and_keep_metadata(lab):
         # Editing the paper's metadata never drops the list.
         assert (await http.patch(f"/library/papers/{paper['id']}", json={"metadata": {"supplements": []}})).status_code == 422
         listed = (await http.get(base)).json()
-        assert listed["can_edit"] and [item["name"] for item in listed["items"]] == ["trial run.MOV", "table S1.csv"]
+        assert listed["can_edit"] and [item["name"] for item in listed["items"]] == ["video1.mov", "table S1.csv"]
 
         assert (await http.delete(f"{base}/{data['id']}")).status_code == 200
         assert not blob(b"a,b\n1,2\n").exists()
         act(lab, "bob")
         assert (await http.get(base)).status_code == 404
         assert (await http.get(content)).status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("extension", "media_type"), [
+    ("mp4", "video/mp4"), ("m4v", "video/mp4"), ("mov", "video/mp4"),
+    ("webm", "video/webm"), ("ogv", "video/ogg"),
+])
+async def test_known_video_containers_keep_inline_types(lab, monkeypatch, extension, media_type):
+    monkeypatch.setattr(supplements.mimetypes, "guess_type", lambda _name: (None, None))
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await upload(http)
+        base = f"/library/papers/{paper['id']}/supplements"
+        video = await attach(http, base, VIDEO, f"clip.{extension.upper()}")
+        assert video["preview"] == "video"
+        head = await http.head(f"{base}/{video['id']}/content")
+        assert head.status_code == 200 and head.headers["content-type"] == media_type
+
+
+@pytest.mark.asyncio
+async def test_attachment_numbers_are_independent_and_survive_rename(lab):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await upload(http)
+        base = f"/library/papers/{paper['id']}/supplements"
+        first = await attach(http, base, VIDEO, "Original recording.MOV")
+        renamed = await http.patch(f"{base}/{first['id']}", json={"name": "Conference recording.mov"})
+        assert renamed.status_code == 200 and renamed.json()["name"] == "Conference recording.mov"
+        second = await attach(http, base, VIDEO, "Another recording.mp4")
+        pdf = b"%PDF-1.7\ncertificate\n%%EOF"
+        ordinary = await http.post(base, params={"name": "WeChat certificate.pdf"}, content=pdf)
+        assert ordinary.status_code == 200
+        assert (ordinary.json()["name"], ordinary.json()["category"], ordinary.json()["processing"]) == (
+            "supplement1.pdf", None, "archive")
+        invalid = await http.post(base, params={"name": "clip.mp4", "category": "wechat"}, content=VIDEO)
+        assert invalid.status_code == 422
+        assert first["name"] == "video1.mov" and second["name"] == "video2.mp4"
+        assert [item["name"] for item in (await http.get(base)).json()["items"]] == [
+            "Conference recording.mov", "video2.mp4", "supplement1.pdf"
+        ]
+        third = await attach(http, base, VIDEO, "camera take.mp4")
+        assert (await http.patch(f"{base}/{third['id']}", json={"name": "Video2.MP4"})).status_code == 409
+        assert (await http.delete(f"{base}/{third['id']}")).status_code == 200
+        assert (await attach(http, base, VIDEO, "new take.mov"))["name"] == "video4.mov"
+
+
+@pytest.mark.asyncio
+async def test_legacy_attachment_names_and_wechat_category_remain_visible(lab):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await upload(http)
+        base = f"/library/papers/{paper['id']}/supplements"
+        first = await attach(http, base, VIDEO, "clip.MOV")
+        content = b"%PDF-1.7\nArchived article\n%%EOF"
+        legacy_pdf = await http.post(base, params={"name": "article.pdf", "processing": "archive"}, content=content)
+        assert legacy_pdf.status_code == 200
+        with lab.db() as db:
+            record = db.get(models.LibraryPaper, paper["id"])
+            video, article = [{key: value for key, value in item.items()
+                               if key not in ("category", "original_name", "sequence", "processing")}
+                              for item in supplements.items_of(record)]
+            record.metadata_json = {**record.metadata_json, "supplements": [
+                {**video, "name": "Legacy export.MOV"},
+                {**article, "name": "WeChat archive.pdf"},
+            ]}
+            db.commit()
+        items = (await http.get(base)).json()["items"]
+        assert [(item["name"], item["category"]) for item in items] == [
+            ("Legacy export.MOV", None), ("WeChat archive.pdf", "wechat")
+        ]
+        assert (await http.get(f"{base}/{first['id']}/content")).content == VIDEO
+        next_video = await attach(http, base, VIDEO, "Next.mp4")
+        assert next_video["name"] == "video2.mp4"
 
 
 @pytest.mark.asyncio
@@ -98,29 +173,38 @@ async def test_share_publishes_selected_supplements_and_editors_change_them(lab)
         act(lab, "bob")
         listed = (await http.get(shared)).json()
         # Every member adds supplementary materials; only managers remove them.
-        assert listed["can_edit"] and not listed["can_remove"] and [item["name"] for item in listed["items"]] == ["clip.mp4"]
+        assert listed["can_edit"] and not listed["can_remove"] and [item["name"] for item in listed["items"]] == ["video1.mp4"]
         assert listed["items"][0]["added_by_name"] == "Alice"
         partial = await http.get(f"{shared}/{video['id']}/content", headers={"Range": "bytes=0-9"})
         assert partial.status_code == 206 and partial.content == VIDEO[:10]
         mine = await attach(http, shared, b"bob", "mine.txt")
+        assert (await http.patch(f"{shared}/{video['id']}", json={"name": "not-mine.mp4"})).status_code == 403
+        assert (await http.patch(f"{shared}/{mine['id']}", json={"name": "invalid.csv"})).status_code == 422
+        renamed = await http.patch(f"{shared}/{mine['id']}", json={"name": "Member notes.txt"})
+        assert renamed.status_code == 200 and renamed.json()["name"] == "Member notes.txt"
         assert (await http.delete(f"{shared}/{video['id']}")).status_code == 403
         assert not (await http.get(f"/library/groups/shares/{share['id']}/comments")).json()["items"]
 
         act(lab, "alice")
         assert (await http.delete(f"{shared}/{mine['id']}")).status_code == 403
+        assert (await http.patch(f"{shared}/{mine['id']}", json={"name": "not-mine.txt"})).status_code == 403
         act(lab, "root")
         added = await attach(http, shared, b"slides", "slides.pptx")
         assert added["kind"] == "document" and (await http.get(shared)).json()["can_remove"]
+        renamed = await http.patch(f"{shared}/{added['id']}", json={"name": "Lab slides.pptx"})
+        assert renamed.status_code == 200 and renamed.json()["name"] == "Lab slides.pptx"
+        assert (await http.patch(f"{shared}/{video['id']}", json={"name": "Published clip.mp4"})).status_code == 200
+        assert (await http.get(f"{shared}/{video['id']}/content", params={"download": True})).content == VIDEO
         assert (await http.delete(f"{shared}/{added['id']}")).status_code == 200
         assert (await http.delete(f"{shared}/{mine['id']}")).status_code == 200
         assert not blob(b"slides").exists()
 
         log = (await http.get("/library/groups/lab/log", params={"share_id": share["id"]})).json()["items"]
         events = [(item["action"], item.get("supplement"), item["user_name"]) for item in log if "supplement" in item["action"]]
-        assert events == [("supplement_removed", {"name": "mine.txt", "size": 3, "kind": "document"}, "Root"),
-                          ("supplement_removed", {"name": "slides.pptx", "size": 6, "kind": "document"}, "Root"),
-                          ("supplement_added", {"name": "slides.pptx", "size": 6, "kind": "document"}, "Root"),
-                          ("supplement_added", {"name": "mine.txt", "size": 3, "kind": "document"}, "Bob")]
+        assert events == [("supplement_removed", {"name": "Member notes.txt", "size": 3, "kind": "document"}, "Root"),
+                          ("supplement_removed", {"name": "Lab slides.pptx", "size": 6, "kind": "document"}, "Root"),
+                          ("supplement_added", {"name": "document2.pptx", "size": 6, "kind": "document"}, "Root"),
+                          ("supplement_added", {"name": "document1.txt", "size": 3, "kind": "document"}, "Bob")]
         with lab.db() as db:
             assert not db.query(models.LibraryGroupNotification).filter_by(kind="supplement").count()
             assert db.query(models.LibraryGroupNotification).count() == 2  # the share itself, for Bob and Root
@@ -185,13 +269,13 @@ async def test_pdf_supplement_opens_as_a_paper_without_copying(lab, monkeypatch)
         video = await attach(http, base, VIDEO, "clip.webm")
         assert (await http.post(f"{base}/{video['id']}/paper")).status_code == 415
         opened = (await http.post(f"{base}/{item['id']}/paper")).json()
-        assert opened["title"] == "Appendix S1" and opened["folder_id"] == paper["folder_id"]
+        assert opened["title"] == "supplement1" and opened["folder_id"] == paper["folder_id"]
         assert opened["metadata"]["supplement_of"] == {"paper_id": paper["id"], "supplement_id": item["id"],
                                                        "title": paper["title"]}
         assert opened["job"]["kind"] == "parse"
         again = (await http.post(f"{base}/{item['id']}/paper")).json()
         assert again["id"] == opened["id"] and again["job"] is None
-        assert (await http.get(base)).json()["items"][0]["paper_id"] == opened["id"]
+        assert (await http.get(base)).json()["items"][0]["paper_id"] is None
         with lab.db() as db:
             document = db.get(models.LibraryDocument, opened["document_id"])
             from open_webui.utils.library import storage
@@ -203,7 +287,7 @@ async def test_pdf_supplement_opens_as_a_paper_without_copying(lab, monkeypatch)
         assert (await http.get(shared)).json()["items"][0]["paper_id"] is None
         mine = (await http.post(f"{shared}/{item['id']}/paper")).json()
         assert mine["id"] != opened["id"] and mine["metadata"]["supplement_of"]["share_id"] == share["id"]
-        assert (await http.get(shared)).json()["items"][0]["paper_id"] == mine["id"]
+        assert (await http.get(shared)).json()["items"][0]["paper_id"] is None
         assert (await http.get(f"/library/papers/{mine['id']}/content")).content == appendix
         with lab.db() as db:
             assert db.get(models.LibraryDocument, mine["document_id"]).storage_key == document.storage_key

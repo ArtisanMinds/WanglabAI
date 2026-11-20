@@ -94,6 +94,14 @@ def _is_claude_sonnet_5(model: Any) -> bool:
     return "claude-sonnet-5" in _model_name(model)
 
 
+def _supports_native_xhigh(model: Any) -> bool:
+    name = _model_name(model)
+    return any(marker in name for marker in (
+        "claude-fable-5", "claude-haiku-5-5", "claude-opus-4-7", "claude-opus-4-8",
+        "claude-opus-5", "claude-sonnet-5",
+    ))
+
+
 def _is_deepseek_v4(model: Any) -> bool:
     return "deepseek-v4" in _model_name(model)
 
@@ -103,7 +111,10 @@ def _is_claude_adaptive_model(model: Any) -> bool:
     return any(
         marker in name
         for marker in (
+            "claude-fable-5",
+            "claude-haiku-5-5",
             "claude-opus-5",
+            "claude-opus-4-8",
             "claude-opus-4-7",
             "claude-opus-4-6",
             "claude-sonnet-4-6",
@@ -1399,12 +1410,15 @@ async def generate_chat_completion(
     stream = bool(payload.get("stream", True))
 
     cfg = api_config or {}
-    effort = _normalize_effort(payload.pop("reasoning_effort", None))
+    requested_effort = payload.pop("reasoning_effort", None)
+    effort = _normalize_effort(requested_effort)
     tools = payload.get("tools") or []
 
     upstream_model, resolved_effort, provider_family = _resolve_anthropic_target_model(
         cfg, requested_model, effort
     )
+    if str(requested_effort or "").strip().lower() == "xhigh" and _supports_native_xhigh(upstream_model):
+        resolved_effort = "xhigh"
     api_base = _normalize_anthropic_api_base(url)
 
     system_blocks, anthropic_messages = await _openai_messages_to_anthropic(
@@ -1445,15 +1459,19 @@ async def generate_chat_completion(
                 "effort": _claude_effort_for_api(upstream_model, resolved_effort)
             }
         elif _is_claude_haiku_4_5(upstream_model):
-            budget_tokens, max_tokens = _manual_thinking_budget(
-                resolved_effort, anthropic_payload["max_tokens"]
-            )
-            anthropic_payload["max_tokens"] = max_tokens
-            anthropic_payload["thinking"] = {
-                "type": "enabled",
-                "budget_tokens": budget_tokens,
-                "display": "summarized",
-            }
+            limit = getattr(request.state, "library_output_limit", None)
+            if limit is not None and anthropic_payload["max_tokens"] < MIN_THINKING_BUDGET * 2:
+                anthropic_payload["thinking"] = {"type": "disabled"}
+            else:
+                budget_tokens, max_tokens = _manual_thinking_budget(
+                    resolved_effort, anthropic_payload["max_tokens"]
+                )
+                anthropic_payload["max_tokens"] = max_tokens
+                anthropic_payload["thinking"] = {
+                    "type": "enabled",
+                    "budget_tokens": budget_tokens,
+                    "display": "summarized",
+                }
         else:
             anthropic_payload["thinking"] = {"type": "enabled"}
             anthropic_payload["output_config"] = {"effort": resolved_effort}

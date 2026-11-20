@@ -73,6 +73,69 @@ describe('normalizeMath', () => {
 		expect(isBareLatex('x_{k+1} = A x_k')).toBe(true);
 	});
 
+	it('keeps coordinates and the neighboring formulas in a saved translation', () => {
+		const text = '$B_{xy}$ 表示 $B$ 的 $x$–$y$ 平面分量，$B_{xz}$ 表示 $B$ 的 $x$–$z$ 平面分量；即 $B_{xy} = [B_x, B_y]^{\\mathrm{T}}$。';
+		const result = render(normalizeMath(text, 'paragraph'));
+		expect(result.errors).toEqual([]);
+		expect(result.leftovers).toEqual([]);
+		expect(result.formulas.map(({ text }) => text)).toEqual(['B_{xy}', 'B', 'x', 'y', 'B_{xz}', 'B', 'x', 'z', 'B_{xy} = [B_x, B_y]^{\\mathrm{T}}']);
+		expect(marked.parse(normalizeMath(text, 'paragraph'))).toContain('x–y 平面分量');
+	});
+
+	it('renders the saved actuator and pendulum coordinate pairs as inline math', () => {
+		const text = '参数化为 $(\\alpha, \\beta)$。摆的第二对角度自由度为 $(\\varphi, \\theta)$。磁场为 $\\boldsymbol{b}$。';
+		const result = render(normalizeMath(text, 'paragraph'));
+		expect(result.errors).toEqual([]);
+		expect(result.leftovers).toEqual([]);
+		expect(result.formulas).toEqual([
+			{ text: '(\\alpha, \\beta)', display: false },
+			{ text: '(\\varphi, \\theta)', display: false },
+			{ text: '\\boldsymbol{b}', display: false }
+		]);
+	});
+
+	it('keeps an aligned display and the printed number of each row', () => {
+		const text = String.raw`\begin{aligned}
+a &= b \tag{37}\\
+  &= c \tag{38}
+\end{aligned}`;
+		const normalized = normalizeMath(text, 'formula');
+		expect(normalizeMath(normalized, 'formula')).toBe(normalized);
+		const result = render(normalized);
+		expect(result.errors).toEqual([]);
+		expect(result.formulas).toHaveLength(1);
+		const html = katex.renderToString(result.formulas[0].text, { displayMode: true, throwOnError: true });
+		expect(html).toContain('>37<');
+		expect(html).toContain('>38<');
+	});
+
+	it('keeps a same-line display intact while recognizing a following display line', () => {
+		const result = render('Text $$x = 1$$.\nNext line.\n$$\ny = 2\n$$');
+		expect(result.errors).toEqual([]);
+		expect(result.leftovers).toEqual([]);
+		expect(result.formulas.map(formula => formula.text.trim())).toEqual(['x = 1', 'y = 2']);
+	});
+
+	it('normalizes axes around a delimited dash and keeps separately delimited math fragments', () => {
+		const text = '在 x$–$y、x$–$z 与 $x_i$−$z^{2}$ 平面内，以及 $x\\text{–}y$ 平面。';
+		const normalized = normalizeMath(text, 'paragraph');
+		const result = render(normalized);
+		expect(result.errors).toEqual([]);
+		expect(result.leftovers).toEqual([]);
+		expect(result.formulas.map(({ text }) => text)).toEqual(['x', 'y', 'x', 'z', 'x_i', 'z^{2}', 'x\\text{–}y']);
+		expect(normalizeMath(normalized, 'paragraph')).toBe(normalized);
+	});
+
+	it('does not consume currency as math or skip its neighboring formula', () => {
+		const text = 'Costs range from $12.50–$20.00. Measure $x-y$ and $2$.';
+		const normalized = normalizeMath(text, 'paragraph');
+		expect(normalized).toBe(text);
+		const result = render(normalized);
+		expect(result.errors).toEqual([]);
+		expect(result.formulas.map(({ text }) => text)).toEqual(['x-y', '2']);
+		expect(result.leftovers.join('')).toContain('$12.50–$20.00');
+	});
+
 	it('keeps algorithm code assignments literal alongside explicit math', () => {
 		const text = normalizeMath('4:    x <- weighted_fit(x, p, q)\n5: $x_{k+1} = \\hat{x}_k$', 'algorithm');
 		expect(marked.parse(text)).toContain('x &lt;- weighted_fit(x, p, q)');

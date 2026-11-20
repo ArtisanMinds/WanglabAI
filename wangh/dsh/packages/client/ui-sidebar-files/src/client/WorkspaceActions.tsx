@@ -21,7 +21,7 @@ export interface EntrySelection {
 }
 
 /** File management for one tab; a remount or scope change cancels every transfer. Trash is the owner's undoable batch. */
-export function WorkspaceActions({ root, operations, scope, selected, onDismiss, onTrash, refresh, t, onDropReady, directories = [], onBrowse }: {
+export function WorkspaceActions({ root, operations, scope, selected, onDismiss, onTrash, onDownload, refresh, t, onDropReady, directories = [], onBrowse }: {
   root: string
   directories?: readonly { path: string; name: string; parent: string }[]
   onBrowse?: (path: string) => void
@@ -31,6 +31,7 @@ export function WorkspaceActions({ root, operations, scope, selected, onDismiss,
   onDropReady: (accept: ((transfer: DataTransfer, directory?: string) => void) | undefined) => void
   onDismiss: () => void
   onTrash: (entry: EntrySelection) => void
+  onDownload: (entry: { path: string; name: string; directory: boolean }) => void
   refresh: () => void
   t: TranslateNS<'sidebarFiles'>
 }): ReactNode {
@@ -114,7 +115,7 @@ export function WorkspaceActions({ root, operations, scope, selected, onDismiss,
         ...(binding?.availableBytes === undefined ? [] : [{ id: 'quota', label: t('file.remaining', { size: fileSizeText(binding.availableBytes) }), disabled: true }]),
       ]} onSelect={(id) => {
         if (id === 'files' || id === 'folder') { destination.current = menuPath; if (canUpload) (id === 'files' ? input : folder).current?.click() }
-        else if (id === 'download') { const anchor = document.createElement('a'); anchor.href = operations.download(menuPath); anchor.download = selected?.name ?? menuPath.split('/').at(-1) ?? ''; anchor.click() }
+        else if (id === 'download') onDownload({ path: menuPath, name: selected?.name ?? menuPath.split('/').at(-1) ?? '', directory })
         else if (id === 'trash') { if (selected !== undefined) onTrash(selected) }
         else if (id === 'move') { setError(undefined); setEdit({ path: menuPath, action: 'move', name: root }); onBrowse?.(root) }
         else if (id === 'create' || id === 'mkdir' || id === 'rename') { selectRename.current = id === 'rename'; setError(undefined); setEdit({ path: menuPath, action: id, directory, name: id === 'rename' ? selected?.name ?? menuPath.split('/').at(-1) ?? '' : '' }) }

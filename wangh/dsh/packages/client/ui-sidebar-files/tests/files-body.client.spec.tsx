@@ -35,7 +35,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 function fileManagement(change = vi.fn(), restore = vi.fn()): WorkspaceOperations {
   return { compare: vi.fn(), binding: async () => ({ root: ROOT, uploadEnabled: true }),
-    createFile: vi.fn(), mkdir: vi.fn(), change, restore, upload: vi.fn(), download: () => '', downloadEntries: vi.fn() }
+    createFile: vi.fn(), mkdir: vi.fn(), change, restore, upload: vi.fn(), downloadEntries: vi.fn() }
 }
 
 /** Row labels in document order. */
@@ -347,7 +347,7 @@ describe('FilesBody', () => {
     const useFileChanges: SnapshotSelectorHook<WorkspaceEdit[]> = (select) => { readChanges(); return select(changes) }
     const listChanges = vi.fn(() => changes)
     const management: WorkspaceOperations = { listChanges, compare: vi.fn(), binding: async () => ({ root: ROOT, uploadEnabled: true }),
-      createFile: vi.fn(), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(), download: () => '', downloadEntries: vi.fn() }
+      createFile: vi.fn(), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(), downloadEntries: vi.fn() }
     const { view, script, instance, tabActions } = mountBody(ROOT, undefined, { management, useFileChanges })
     await act(() => script.watches.ready(ROOT))
     await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
@@ -794,7 +794,7 @@ it('uses host folder roots for history and comparison labels when cwd differs an
     folders: [{ id: 'folder', name: 'patent', root: folderRoot }] }
   const changes: WorkspaceEdit[] = [{ id: 'legacy', time: 1, path: `${folderRoot}/report.md` }]
   const management: WorkspaceOperations = { listChanges: () => changes, compare: vi.fn(),
-    binding: async () => ({ root, uploadEnabled: true }), createFile: vi.fn(), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(), download: () => '', downloadEntries: vi.fn() }
+    binding: async () => ({ root, uploadEnabled: true }), createFile: vi.fn(), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(), downloadEntries: vi.fn() }
   vi.stubGlobal('__DSH_EMBEDDED__', true)
   vi.stubGlobal('__WANGH_WORKSPACE__', binding)
   const ctx = new Context()
@@ -899,6 +899,28 @@ it('shows busy feedback and a shared error toast when manual refresh fails', asy
   expect(reload.disabled).toBe(false)
   expect(view.getAllByRole('alert').some(alert => alert.parentElement === document.body && alert.textContent === zh['error.notFound'])).toBe(true)
   expect(view.getByRole('button', { name: 'README.md' })).toBeTruthy()
+})
+
+it('downloads the context-menu file independently of the selected rows and allows retry', async () => {
+  const management = fileManagement()
+  management.downloadEntries = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined)
+  const { view, script } = mountBody(ROOT, undefined, { management })
+  await act(() => script.watches.ready(ROOT))
+  const name = '中文 file.txt'
+  await act(() => script.settle({ ok: true, value: { truncated: false, entries: [
+    { name, type: 'file' }, { name: 'other.txt', type: 'file' },
+  ] } }))
+  const select = view.getByRole('checkbox', { name: /other\.txt/ })
+  fireEvent.click(select)
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    if (attempt === 1) fireEvent.click(view.getByRole('button', { name: zh['file.actions'] + ': ' + name }))
+    else fireEvent.contextMenu(view.getByRole('button', { name }))
+    fireEvent.click(view.getByRole('menuitem', { name: zh['file.download'] }))
+    await waitFor(() => expect(management.downloadEntries).toHaveBeenCalledTimes(attempt))
+    expect(management.downloadEntries).toHaveBeenLastCalledWith([{ path: ROOT + '/' + name, name, directory: false }], expect.any(AbortSignal))
+    if (attempt === 1) expect((await view.findByRole('alert')).textContent).toBe(zh['file.downloadFailed'])
+  }
+  expect(view.queryByRole('alert')).toBeNull()
 })
 
 it('downloads selected directories once, keeps selection on failure, and locks batch actions until settled', async () => {

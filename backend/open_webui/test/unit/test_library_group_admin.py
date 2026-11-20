@@ -1,10 +1,13 @@
 """Admin > Users > Research groups: create with a PI, roster, managers and join requests."""
 
 import time
+from contextlib import contextmanager
 
 import pytest
 
 from open_webui.models.groups import Group
+from open_webui.models.library import LibraryGroupSetting
+from open_webui.models.users import User
 from open_webui.routers import library_groups
 from open_webui.test.unit.test_library_api import setup  # noqa: F401  (fixture reuse)
 from open_webui.test.unit.test_library_groups import act, client, lab  # noqa: F401  (fixture reuse)
@@ -52,6 +55,33 @@ async def test_creation_requires_a_pi_who_is_a_member_and_manager(lab):
         act(lab, "carol")
         [visible] = [item for item in (await http.get("/library/groups")).json()["items"] if item["id"] == detail["id"]]
         assert (visible["role"], visible["pi_name"]) == ("manager", "Carol")
+
+
+@pytest.mark.asyncio
+async def test_create_sixteen_members_with_production_session_settings(lab, monkeypatch):
+    @contextmanager
+    def get_db():
+        with lab.db() as db:
+            db.autoflush = False
+            yield db
+
+    monkeypatch.setattr(library_groups, "get_db", get_db)
+    members = [f"student-{i}" for i in range(15)]
+    now = int(time.time())
+    with get_db() as db:
+        db.add_all([User(id=uid, name=uid, email=f"{uid}@lab.test", role="user", profile_image_url="",
+                         created_at=now, updated_at=now, last_active_at=now) for uid in members])
+        db.commit()
+    async with client(lab) as http:
+        act(lab, "root", "admin")
+        response = await http.post(BASE, json={"name": "Wanglab", "pi_id": "carol", "user_ids": members})
+        assert response.status_code == 200, response.text
+        detail = response.json()
+        assert len(roster(detail)) == 16
+        assert detail["main_manager_id"] == "carol"
+        with get_db() as db:
+            log = db.get(LibraryGroupSetting, detail["id"]).data["member_log"]
+            assert [entry["member"] for entry in log if entry["action"] == "joined"] == ["carol", *members]
 
 
 @pytest.mark.asyncio

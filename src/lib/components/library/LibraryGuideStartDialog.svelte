@@ -1,14 +1,3 @@
-<script context="module" lang="ts">
-	/** AI guide reads page images, so only chat models that accept images are offered. */
-	export function guideModelOptions(catalog: any[]) {
-		return catalog.filter((item) => {
-			const capabilities = item.info?.meta?.capabilities ?? item.meta?.capabilities ?? item.capabilities;
-			return !capabilities?.is_image_model && !item.isImageModel && capabilities?.vision !== false
-				&& !['image', 'image_generation', 'tool'].includes(item.type) && !['web_search', 'web_fetch', 'web_research'].includes(item.id);
-		}).map((item) => ({ value: item.id as string, label: (item.name || item.id) as string }));
-	}
-</script>
-
 <script lang="ts">
 	import type { Writable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
@@ -28,6 +17,7 @@
 	import Sparkles from '$lib/components/icons/Sparkles.svelte';
 	import X from '$lib/components/icons/XMark.svelte';
 	import LibraryBudgetDialog, { overBudget } from './LibraryBudgetDialog.svelte';
+	import LibraryGuideModelFields, { guideModelOptions, savedGuideReasoningEffort } from './LibraryGuideModelFields.svelte';
 	const i18n = getContext<Writable<I18n>>('i18n');
 
 	export let paperIds: string[];
@@ -40,8 +30,9 @@
 	// One paper lists the term tables of its own groups; several papers list all of them.
 	const paperId = paperIds.length === 1 ? paperIds[0] : undefined;
 	let settings: LibrarySettings | null = null;
-	let models: { value: string; label: string }[] = [];
+	let models: ReturnType<typeof guideModelOptions> = [];
 	let model = '';
+	let reasoningEffort: string | null = null;
 	let language = 'zh-CN';
 	let mode: 'parallel' | 'serial' = localStorage.getItem('libraryGuideMode') === 'serial' ? 'serial' : 'parallel';
 	let personal = true;
@@ -67,21 +58,22 @@
 			models = guideModelOptions(catalog);
 			settings = value;
 			model = [value.translation_model_id, value.default_guide_model_id].find((id) => id && models.some((item) => item.value === id)) ?? models[0]?.value ?? '';
+			reasoningEffort = savedGuideReasoningEffort(value, model);
 			language = value.target_language || 'zh-CN';
 			tablesOff = new Set(value.glossary_tables_off ?? []);
 			personal = value.personal_glossary ?? true;
 		} catch (reason) { error = message(reason); }
 	});
 
-	$: void estimate(paperIds, model, language, tablesOff, personal, pageIndices);
-	async function estimate(ids: string[], id: string, target: string, off: Set<string>, usePersonal: boolean, indices: number[] | null) {
+	$: void estimate(paperIds, model, reasoningEffort, language, tablesOff, personal, pageIndices);
+	async function estimate(ids: string[], id: string, effort: string | null, target: string, off: Set<string>, usePersonal: boolean, indices: number[] | null) {
 		controller?.abort();
 		estimates = [];
 		if (!id) { estimating = false; return; }
 		const request = new AbortController(); controller = request;
 		estimating = true;
 		const results: Quote[] = [];
-		const options = { model_id: id, target_language: target, glossary_tables_off: [...off], personal_glossary: usePersonal, page_indices: indices };
+		const options = { model_id: id, reasoning_effort: effort, target_language: target, glossary_tables_off: [...off], personal_glossary: usePersonal, page_indices: indices };
 		for (let index = 0; index < ids.length && !request.signal.aborted; index += 6) {
 			results.push(...(await Promise.all(ids.slice(index, index + 6)
 				.map((paper) => estimateGuide(localStorage.token, paper, options, request.signal).catch(() => null))))
@@ -109,9 +101,11 @@
 			localStorage.setItem('libraryGuideMode', mode);
 			const off = [...tablesOff];
 			const savedOff = settings.glossary_tables_off ?? [];
+			const savedModel = reasoningEffort === null ? (settings.translation_model_id ?? settings.default_guide_model_id) : settings.translation_model_id;
 			// The choice becomes the saved default, so the reader and PDF export use this run's translation.
 			const changes: Partial<LibrarySettings> = {
-				...(model !== (settings.translation_model_id ?? settings.default_guide_model_id) ? { translation_model_id: model } : {}),
+				...(model !== savedModel ? { translation_model_id: model } : {}),
+				...(reasoningEffort !== (settings.guide_reasoning_effort ?? null) ? { guide_reasoning_effort: reasoningEffort } : {}),
 				...(language !== settings.target_language ? { target_language: language } : {}),
 				...(off.length !== savedOff.length || off.some((key) => !savedOff.includes(key)) ? { glossary_tables_off: off } : {}),
 				...(personal !== (settings.personal_glossary ?? true) ? { personal_glossary: personal } : {})
@@ -119,7 +113,7 @@
 			const saved = Object.keys(changes).length ? await saveLibrarySettings(localStorage.token, changes, paperId) : settings;
 			for (const id of paperIds) {
 				await createLibraryJob(localStorage.token, id, 'guide', model, {
-					target_language: language, mode, glossary_tables_off: off, personal_glossary: personal,
+					target_language: language, mode, reasoning_effort: reasoningEffort, glossary_tables_off: off, personal_glossary: personal,
 					...(pageIndices ? { page_indices: pageIndices } : {})
 				});
 			}
@@ -137,7 +131,8 @@
 	{#if !settings && !error}
 		<div class="flex h-40 items-center justify-center"><Spinner className="size-4" /></div>
 	{:else if settings}
-		<div class="space-y-2"><span>{$i18n.t('AI guide model')}</span><Selector bind:value={model} items={models} ariaLabel={$i18n.t('AI guide model')} placeholder={$i18n.t(models.length ? 'Select a model' : 'No models available')} /></div>
+		<LibraryGuideModelFields {models} bind:model bind:reasoningEffort
+			reasoningOptions={settings.guide_reasoning_options} disabled={starting} />
 		<div class="space-y-2"><span>{$i18n.t('Target language')}</span><Selector bind:value={language} searchEnabled={false} items={[{ value: 'zh-CN', label: '简体中文' }, { value: 'en', label: 'English' }]} ariaLabel={$i18n.t('Target language')} /></div>
 		{#if personalCount || groupTables.length}
 			<fieldset class="space-y-2"><legend class="mb-2">{$i18n.t('Term tables')}</legend>

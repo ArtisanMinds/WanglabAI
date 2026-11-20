@@ -42,6 +42,32 @@ def test_bad_graph_does_not_discard_completed_page_recognition():
         assert graph["entities"] == [] and graph["relations"] == []
 
 
+def test_local_algorithm_numbers_resolve_only_in_the_defining_document():
+    from open_webui.utils.library.graph_analysis import _concepts
+    from open_webui.utils.library.graph_index import is_locator
+
+    names = []
+    for doc, method in [("a", "PivotWalkerMotionPlanning"), ("b", "TumblingCorrection")]:
+        sources = [{**block(document=doc), "text": "Algorithm 4 uses Dataset Beta."},
+                   {**block("definition", document=doc), "kind": "algorithm",
+                    "text": f"Algorithm 4: {method}.\nRequire: initial positions."}]
+        data = record()
+        data["entities"][0]["name"] = "Algorithm 4"
+        data["relations"][0].update(source="Algorithm 4",
+            evidence=[{"source_id": "page-1-region-abc", "quote": "Algorithm 4 uses Dataset Beta."}])
+        sources[1]["meta"] = {"region_id": "algorithm-title"}
+        graph = graph_from_guide(data, sources, user_id="u", document_id=doc, parse_version="v2")
+        node, dataset = graph["entities"]
+        assert node["label"] == method and node["block_ids"] == ["definition", "owned"]
+        assert graph["relations"][0]["source"] == node["id"]
+        names.append({**node, "paper_id": doc, "aliases": ["Algorithm 4"]})
+        assert len(graph_from_guide(data, sources[:1], user_id="u",
+                                    document_id=doc, parse_version="v2")["entities"]) == 1
+    assert len(_concepts(names)) == 2
+    assert all(map(is_locator, ("Algorithm 4", "Fig. 2", "Eq. (8)", "公式（２）", "表 1")))
+    assert not any(map(is_locator, ("3D location", "OctoMag", "Algorithm 4-based planning")))
+
+
 def test_usage_normalizes_native_and_compatible_cache_receipts():
     total = {}
     add_receipt(total, {"usage": {"prompt_tokens": 1000, "completion_tokens": 100,

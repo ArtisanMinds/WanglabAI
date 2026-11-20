@@ -167,6 +167,12 @@ class CreditDeduct:
                 self.idempotency_key,
             )
             return
+        library_prefix = f"library:{self.user.id}:"
+        request_suffix = f":{self.new_api_request_id}"
+        key = self.idempotency_key or ""
+        library_job_id = key[len(library_prefix):-len(request_suffix)] if (
+            key.startswith(library_prefix) and key.endswith(request_suffix)
+        ) else ""
         _credit, created = Credits.add_credit_by_user_id_once(
             form_data=AddCreditForm(
                 user_id=self.user.id,
@@ -185,6 +191,7 @@ class CreditDeduct:
                             else {"id": self.model_id}
                         ),
                         "is_stream": self.is_stream,
+                        **({"library_job_id": library_job_id} if library_job_id else {}),
                     },
                     desc=f"updated by {self.__class__.__name__}",
                 ),

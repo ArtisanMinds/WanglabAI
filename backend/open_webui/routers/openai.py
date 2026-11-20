@@ -1173,11 +1173,13 @@ async def generate_chat_completion(
             if provider_request_id:
                 request.state.new_api_request_id = provider_request_id
                 usage = response.get("usage") if isinstance(response, dict) else None
+                billing_key = _credit_idempotency_key(request, provider_request_id)
                 enriched, _record = await resolve_new_api_usage(
                     usage if isinstance(usage, dict) else {},
                     base_url=url,
                     api_key=key,
                     request_id=provider_request_id,
+                    **({"wait_for_receipt": True} if billing_key.startswith(f"library:{user.id}:") else {}),
                 )
                 if isinstance(response, dict):
                     response["usage"] = enriched

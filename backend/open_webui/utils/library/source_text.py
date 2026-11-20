@@ -11,13 +11,17 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+from threading import Lock
 
 
-def ocr_textpage(page):
+_OCR_LOCK = Lock()
+
+
+def ocr_textpage(page, *, language=None):
     """Recognize an image-only page with local language data, or leave it unlocated."""
     if page.get_text().strip() or not page.get_image_info():
         return None
-    language = os.environ.get("LIBRARY_OCR_LANGUAGE", "eng")
+    language = language or os.environ.get("LIBRARY_OCR_LANGUAGE", "eng")
     if not re.fullmatch(r"[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*", language):
         return None
     configured = os.environ.get("LIBRARY_OCR_TESSDATA") or os.environ.get("TESSDATA_PREFIX")
@@ -28,7 +32,9 @@ def ocr_textpage(page):
     if not all((directory / f"{code}.traineddata").is_file() for code in language.split("+")):
         return None
     try:
-        return page.get_textpage_ocr(language=language, dpi=300, full=True, tessdata=str(directory))
+        # MuPDF's Leptonica backend allows one OCR call per process.
+        with _OCR_LOCK:
+            return page.get_textpage_ocr(language=language, dpi=300, full=True, tessdata=str(directory))
     except (RuntimeError, ValueError):
         return None
 

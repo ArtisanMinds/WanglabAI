@@ -101,8 +101,13 @@
 	}
 	$: revealSelected(selected, rows);
 	$: visible = rows.filter((row) => row.ancestors.every((id) => expanded.has(id)));
-	$: shownTags = allTags ? tags : [...tags.slice(0, TAG_LIMIT), ...tags.slice(TAG_LIMIT).filter((tag) => selectedTags.includes(tag.name))];
-	$: shownGroupTags = allTags ? groupTags : [...groupTags.slice(0, TAG_LIMIT), ...groupTags.slice(TAG_LIMIT).filter((tag) => groupSelectedTags.includes(tag.name))];
+	$: shownTags = visibleTags(tags, selectedTags, allTags);
+	$: shownGroupTags = visibleTags(groupTags, groupSelectedTags, allTags);
+	function visibleTags(options: Facet[], chosen: string[], showAll: boolean) {
+		const available = showAll ? options : options.filter((tag, index) => index < TAG_LIMIT || chosen.includes(tag.name));
+		const names = new Set(options.map((tag) => tag.name));
+		return [...available, ...chosen.filter((name) => !names.has(name)).map((name) => ({ name, count: 0 }))];
+	}
 	function revealSelected(id: string | null, tree: typeof rows) {
 		if (id === revealedSelection) return;
 		const row = tree.find((item) => item.folder.id === id);
@@ -223,7 +228,7 @@
 							{:else if 'count' in section}{@render tally(section.count)}{/if}
 						</button>
 					{/each}
-					{#if groupTags.length}
+					{#if shownGroupTags.length}
 						{@render header('group-tags', $i18n.t('Tags'), groupTagsAction)}
 						{#if !collapsed.has('group-tags')}{@render tagRows(shownGroupTags, groupTags.length, groupSelectedTags, (next) => onGroupFilter({ tags: next }))}{/if}
 					{/if}
@@ -268,7 +273,7 @@
 					{/each}
 				</div>
 			{/if}
-			{#if tags.length}
+			{#if shownTags.length}
 				<div class="hidden md:block">
 					{@render header('tags', $i18n.t('Tags'), personalTagsAction)}
 					{#if !collapsed.has('tags')}{@render tagRows(shownTags, tags.length, selectedTags, onTags)}{/if}

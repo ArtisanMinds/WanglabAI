@@ -6,10 +6,9 @@
 	import { getLibrarySettings, saveLibrarySettings, type LibrarySettings } from '$lib/apis/library';
 	import { config, settings as chatSettings } from '$lib/stores';
 	import Selector from '$lib/components/common/Selector.svelte';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
-	import Info from '$lib/components/icons/InfoCircle.svelte';
+	import LibraryGuideModelFields, { guideModelOptions, savedGuideReasoningEffort } from './LibraryGuideModelFields.svelte';
 	import LibraryGlossaryEditor from './LibraryGlossaryEditor.svelte';
 	import { toast } from 'svelte-sonner';
 	const i18n = getContext<Writable<I18n>>('i18n');
@@ -18,8 +17,7 @@
 	export let embedded = false;
 	export let paperId: string | undefined = undefined;
 	export let disabled = false;
-	let models: { value: string; label: string }[] = [];
-	let recognitionModels: typeof models = [];
+	let models: ReturnType<typeof guideModelOptions> = [];
 	let glossary: Record<string, string> = {};
 	let instructions = '';
 	let personal = true;
@@ -27,6 +25,8 @@
 	let loading = true;
 	let translationModel = '';
 	let initialModel = '';
+	let reasoningEffort: string | null = null;
+	let initialReasoningEffort: string | null = null;
 	let language = 'zh-CN';
 	// Group term tables left out of my translations; a new table applies until turned off.
 	let tablesOff = new Set<string>();
@@ -38,14 +38,12 @@
 	onMount(async () => {
 		try {
 			const [settings, catalog] = await Promise.all([value ? Promise.resolve(value) : getLibrarySettings(localStorage.token, paperId), getModels(localStorage.token)]);
-			const textModels = catalog.filter((model) => !(model.info?.meta?.capabilities ?? model.meta?.capabilities ?? model.capabilities)?.is_image_model && !model.isImageModel && !['image', 'image_generation', 'tool'].includes(model.type) && !['web_search', 'web_fetch', 'web_research'].includes(model.id));
-			models = textModels.map((model) => ({ value: model.id, label: model.name || model.id }));
-			recognitionModels = textModels.filter((model) => (model.info?.meta?.capabilities ?? model.meta?.capabilities ?? model.capabilities)?.vision !== false).map((model) => ({ value: model.id, label: model.name || model.id }));
-			const preferred = [$chatSettings?.models?.[0], ...($config?.default_models?.split(',') ?? [])].find((id) => models.some((model) => model.value === id)) ?? models[0]?.value ?? '';
+			models = guideModelOptions(catalog);
 			value = settings;
-			// AI guide reads page images, so only models that accept images are offered.
-			initialModel = translationModel = [settings.translation_model_id, settings.default_guide_model_id, preferred]
-				.find((id) => recognitionModels.some((model) => model.value === id)) ?? recognitionModels[0]?.value ?? '';
+			initialModel = translationModel = [settings.translation_model_id, settings.default_guide_model_id,
+				$chatSettings?.models?.[0], ...($config?.default_models?.split(',') ?? [])]
+				.find((id) => models.some((model) => model.value === id)) ?? models[0]?.value ?? '';
+			initialReasoningEffort = reasoningEffort = savedGuideReasoningEffort(settings, translationModel);
 			language = settings.target_language;
 			glossary = { ...settings.glossary }; instructions = settings.translation_instructions ?? '';
 			tablesOff = new Set(settings.glossary_tables_off ?? []);
@@ -56,12 +54,16 @@
 	async function save() {
 		saving = true;
 		try {
+			const effortChanged = reasoningEffort !== initialReasoningEffort;
+			const modelChanged = translationModel !== initialModel || (effortChanged && reasoningEffort !== null && translationModel !== value?.translation_model_id);
 			value = await saveLibrarySettings(localStorage.token, {
-				...(translationModel !== initialModel ? { translation_model_id: translationModel || null } : {}),
+				...(modelChanged ? { translation_model_id: translationModel } : {}),
+				...(modelChanged || effortChanged ? { guide_reasoning_effort: reasoningEffort } : {}),
 				target_language: language,
 				glossary, translation_instructions: instructions, glossary_tables_off: [...tablesOff], personal_glossary: personal
 			}, paperId);
 			initialModel = translationModel;
+			initialReasoningEffort = reasoningEffort = savedGuideReasoningEffort(value, translationModel);
 			toast.success($i18n.t('Saved'));
 		} catch (reason) { toast.error(reason instanceof Error ? reason.message : String(reason)); }
 		finally { saving = false; }
@@ -69,8 +71,9 @@
 </script>
 
 <div class="space-y-4 text-sm" class:p-4={!embedded}>
-		<div class="space-y-2"><span class="flex items-center gap-1">{$i18n.t('AI guide model')}<Tooltip content={$i18n.t('Reads page images, translates them and writes the paper information, summary and guide. Only models that accept images are listed.')}><Info className="size-3.5 text-gray-400" /></Tooltip></span><Selector bind:value={translationModel} items={recognitionModels} ariaLabel={$i18n.t('AI guide model')} /></div>
-		<div class="space-y-2"><span>{$i18n.t('Target language')}</span><Selector bind:value={language} searchEnabled={false} items={[{value:'zh-CN',label:'简体中文'},{value:'en',label:'English'}]} ariaLabel={$i18n.t('Target language')} /></div>
+	<LibraryGuideModelFields {models} bind:model={translationModel} bind:reasoningEffort
+		reasoningOptions={value?.guide_reasoning_options} disabled={disabled || loading || saving} showModelHelp />
+	<div class="space-y-2"><span>{$i18n.t('Target language')}</span><Selector bind:value={language} searchEnabled={false} items={[{value:'zh-CN',label:'简体中文'},{value:'en',label:'English'}]} ariaLabel={$i18n.t('Target language')} /></div>
 	{#if !loading}
 		<details open class="space-y-2"><summary class="cursor-pointer text-xs text-gray-500">{$i18n.t('My glossary')}{#if Object.keys(glossary).length} · {Object.keys(glossary).length}{/if}</summary>
 			<div class="flex h-7 items-center justify-between gap-3 text-xs"><span>{$i18n.t('Use my glossary')}</span><Switch bind:state={personal} /></div>

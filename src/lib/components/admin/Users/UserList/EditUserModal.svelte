@@ -26,8 +26,7 @@
 	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
 	import UserProfileImage from '$lib/components/chat/Settings/Account/UserProfileImage.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
-	import ResearchGroupMemberships from './ResearchGroupMemberships.svelte';
-	import { config } from '$lib/stores';
+	import { isResearchGroup } from '$lib/apis/groups';
 	import {
 		formatCredit,
 		creditAdjustmentValues,
@@ -277,7 +276,7 @@
 			toast.error(String((error as any)?.message ?? error));
 			return null;
 		});
-		if (userId === selectedUser?.id) userGroups = groups;
+		if (userId === selectedUser?.id) userGroups = groups?.filter((group) => !isResearchGroup(group)) ?? [];
 	};
 
 	const loadSubscription = async () => {
@@ -744,12 +743,6 @@
 												{/each}
 											</div>
 										</div>
-									{/if}
-
-									{#if sessionUser?.role === 'admin' && $config?.features?.enable_library && selectedUser?.id}
-										{#key selectedUser.id}
-											<ResearchGroupMemberships userId={selectedUser.id} userTags={_user.user_tags} onChanged={loadUserGroups} />
-										{/key}
 									{/if}
 
 									<div class="flex gap-3 w-full">

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LibraryBlock } from '$lib/apis/library';
-import { bibliographyText, libraryTranslationFlow, pageTranslationFlow, translationFragmentText } from './libraryTranslation';
+import { bibliographyText, libraryTranslationFlow, pageTranslationContent, pageTranslationFlow, translationFragmentText } from './libraryTranslation';
 const block = (id: string, kind: string, text: string, bbox: [number, number, number, number], page = 1): LibraryBlock => ({ id, kind, text, bbox, page, page_index: page - 1, paper_id: 'synthetic', source_id: id });
 
 describe('source-preserving translation flow', () => {
@@ -50,8 +50,47 @@ describe('source-preserving translation flow', () => {
 		expect(flow.groups.get('tail')?.map(item => item.page)).toEqual([1]);
 		expect(flow.groups.get('next')?.map(item => item.page)).toEqual([2]);
 		expect(flow.hidden.has('next')).toBe(false);
+		expect([...flow.continued]).toEqual(['next']);
 		const table = block('table', 'table', '| value |', [.07, .05, .49, .3], 2);
 		expect(libraryTranslationFlow({ 1: { blocks: [first] }, 2: { blocks: [table, next] } }).groups.size).toBe(0);
+	});
+	it('recognizes page and column continuations below Fig. 1 in the saved Nature layout', () => {
+		const left = block('left', 'paragraph', 'Internal auxin in response', [.066667, .605809, .498008, .860923]);
+		const right = block('right', 'paragraph', 'to changes in solar position.', [.514285, .605728, .943052, .656998]);
+		const heading = block('section', 'heading', 'Real-time in situ magnetization reprogramming', [.514285, .619404, .942603, .643383]);
+		const tail = block('tail', 'paragraph', 'Magnetic particles along its axis have varying magnetization directions, with each', [.514285, .7009, .943098, .860907]);
+		const caption = block('caption', 'caption', 'Fig. 1 | See next page for caption.', [.066619, .870992, .24218, .879863], 2);
+		const next = block('next', 'paragraph', 'particle representing a separate magnetic unit. They can take the', [.066667, .904707, .495506, .942479], 2);
+		const across = block('across', 'paragraph', 'form of nested tubes. This approach embodies a', [.514285, .904796, .942955, .942427], 2);
+		const third = block('third', 'paragraph', 'universal framework that can be adapted.', [.066667, .252384, .497817, .548257], 3);
+		const flow = pageTranslationFlow({ 1: { blocks: [left, right, heading, tail] }, 2: { blocks: [caption, next, across] }, 3: { blocks: [third] } });
+		expect(flow.groups.get('left')?.map(part => part.block.id)).toEqual(['left', 'right']);
+		expect(flow.groups.get('next')?.map(part => [part.block.id, part.page])).toEqual([['next', 2], ['across', 2]]);
+		expect([...flow.continued]).toEqual(['next', 'third']);
+		expect([...flow.hidden]).toEqual(['right', 'across']);
+	});
+	it('uses an explicitly known paragraph boundary and renders known continuations without a loaded predecessor', () => {
+		const first = block('tail', 'text', 'The expression includes the', [.51, .89, .93, .94]);
+		const start = { ...block('start', 'paragraph', 'new paragraph.', [.07, .4, .49, .5], 2), meta: { paragraph_start: true } };
+		const next = { ...start, id: 'next', text: 'N. Smith estimator.', meta: { paragraph_start: false } };
+		expect(pageTranslationFlow({ 1: { blocks: [first] }, 2: { blocks: [start] } }).continued.size).toBe(0);
+		expect([...pageTranslationFlow({ 2: { blocks: [next] } }).continued]).toEqual(['next']);
+	});
+	it('keeps study notes and saved author information on their original pages', () => {
+		const left = block('left', 'paragraph', 'Expressions are evaluated with the', [.1, .5, .45, .86]);
+		const note = block('footnote', 'footnote', 'Variable values are rounded.', [.1, .91, .43, .93]);
+		const right = block('right', 'paragraph', 'following constraints.', [.52, .2, .94, .7]);
+		const header = block('header', 'header', 'Nature | Vol 645', [.62, .965, .94, .98]);
+		const affiliation = { id: 'affiliation', kind: 'metadata', page_index: 0, metadata_type: 'affiliations', text: '¹ Physical Intelligence Department' } as const;
+		const publisher = { ...affiliation, id: 'footer', metadata_type: 'header', text: 'Nature | Vol 645 | 11 September 2025 | 375' };
+		const later = { ...affiliation, id: 'later', page_index: 1 };
+		const notes = [{ id: note.id, kind: 'footnote' as const, page_index: 0, text: note.text, marker: '*' }, affiliation, publisher, later];
+		const firstPage = pageTranslationContent(1, [left, note, header, right], notes);
+		expect(firstPage.body.map(item => item.id)).toEqual(['left', 'right']);
+		expect(firstPage.footnotes.map(item => [item.id, item.meta?.label, item.page])).toEqual([['footnote', '*', 1]]);
+		expect(firstPage.metadata.map(item => [item.id, item.page])).toEqual([['affiliation', 1]]);
+		expect(pageTranslationContent(2, [], notes).footnotes).toEqual([]);
+		expect(pageTranslationFlow({ 1: { blocks: firstPage.body } }).groups.get('left')?.map(part => part.block.id)).toEqual(['left', 'right']);
 	});
 	it('joins visual wraps within a source paragraph while preserving math and lists', () => {
 		expect(translationFragmentText('保留完整\n\n段落与 $x_1$\n及结果。', false, true)).toBe('保留完整段落与 $x_1$ 及结果。');

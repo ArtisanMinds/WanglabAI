@@ -24,6 +24,10 @@ def original_figure(path, page_index, bbox):
         # The SVG device preserves those together and their PDF clipping/transforms.
         page.clip_to_rect(clip)
         page.set_cropbox(clip + (page.cropbox.x0, page.cropbox.y0, page.cropbox.x0, page.cropbox.y0))
+        # The SVG device can embed a four-channel JPEG verbatim. Browsers can
+        # invert its inks, so let the PDF renderer interpret its color space first.
+        if any(image["colorspace"] == 4 for image in page.get_image_info()):
+            page.recolor(components=3)
         return page.get_svg_image(text_as_path=True).encode()
 
 

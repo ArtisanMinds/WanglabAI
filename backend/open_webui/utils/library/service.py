@@ -10,7 +10,7 @@ import unicodedata
 import uuid
 
 from fastapi import HTTPException
-from sqlalchemy import Text, case, cast, func, or_, select
+from sqlalchemy import Text, and_, case, cast, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from open_webui.internal.db import get_db
@@ -19,8 +19,12 @@ from open_webui.models.library import (
     LibraryPaper, LibrarySetting,
 )
 from open_webui.models.users import User
+from open_webui.utils.library.bibliography import MONTH_NAMES, normalize_type_and_month
 from open_webui.utils.library.search import canonical, entity_keys, mentions, search_term, stem
 from open_webui.utils.library.storage import StoredPDF, discard_staged_pdf, get_document_path, link_pdf
+
+GUIDE_RETRY_KEY = "guide-retry:"
+LEGACY_GUIDE_RETRY_KEY = "wanglab-0917-paper-retry:"
 
 
 def require_paper(db, user_id: str, paper_id: str, *, lock: bool = False):
@@ -38,6 +42,12 @@ def require_document(db, paper):
     if document is None:
         raise HTTPException(404, "Document not found")
     return document
+
+
+def current_artifact(db, paper_id, user_id, document, kind):
+    return db.query(LibraryArtifact).filter_by(user_id=user_id, paper_id=paper_id,
+        document_id=document.id, kind=kind, source_version=f"{document.sha256}:{document.parse_version}"
+    ).order_by(LibraryArtifact.created_at.desc(), LibraryArtifact.id.desc()).first()
 
 
 def paper_scope_for_chat(user_id: str, chat_id: str) -> dict:
@@ -94,7 +104,19 @@ def paper_tags(paper) -> list[str]:
                               if isinstance(value, str) and value.strip()))
 
 
+def replace_paper_tags(paper, tags: list[str]) -> None:
+    """Save a deliberate tag edit, including an empty selection before the AI guide runs."""
+    metadata = paper.metadata_json or {}
+    bib = metadata.get("bib") or {}
+    paper.tags = tags
+    paper.metadata_json = {**metadata, "bib": {**bib, "categories": [],
+        "edited": list(dict.fromkeys([*(bib.get("edited") or []), "categories"]))}}
+
+
 def paper_dict(paper, document) -> dict:
+    metadata = {**(document.meta or {}), **(paper.metadata_json or {})}
+    if isinstance(metadata.get("bib"), dict):
+        metadata["bib"] = normalize_type_and_month(metadata["bib"])
     return {
         "id": paper.id, "user_id": paper.user_id, "document_id": paper.document_id,
         "folder_id": paper.folder_id,
@@ -103,7 +125,7 @@ def paper_dict(paper, document) -> dict:
         "parse_version": document.parse_version,
         "source_version": f"{document.sha256}:{document.parse_version}", "tags": paper_tags(paper),
         "favorite": paper.favorite, "read_progress": paper.read_progress,
-        "metadata": {**(document.meta or {}), **(paper.metadata_json or {})},
+        "metadata": metadata,
         "created_at": paper.created_at, "updated_at": paper.updated_at,
     }
 
@@ -250,6 +272,7 @@ def group_upload_paper(db, user_id: str, stored: StoredPDF, group_id: str):
     document = db.query(LibraryDocument).filter_by(user_id=user_id, sha256=stored.sha256).first()
     existing = document and db.query(LibraryPaper).filter(
         LibraryPaper.user_id == user_id, LibraryPaper.document_id == document.id, LibraryPaper.deleted_at.is_(None),
+        func.coalesce(LibraryPaper.metadata_json["group_upload"].as_string(), group_id) == group_id,
         *(func.coalesce(LibraryPaper.metadata_json[key].as_string(), "") == "" for key in ("group_share_id", "supplement_of")),
     ).order_by(LibraryPaper.created_at, LibraryPaper.id).first()
     if existing:
@@ -289,7 +312,7 @@ def start_auto_guides(user_id: str, document_id: str) -> list[dict]:
             metadata = dict(paper.metadata_json)
             options = metadata.pop("auto_guide")
             paper.metadata_json = metadata
-            if not readable:
+            if not readable or metadata.get("supplement_of"):
                 continue
             key = f"auto-guide:{paper.id}:{document.sha256}"
             job = db.query(LibraryJob).filter_by(user_id=user_id, idempotency_key=key).first()
@@ -299,7 +322,8 @@ def start_auto_guides(user_id: str, document_id: str) -> list[dict]:
                 job = enqueue_job(db, user_id, paper.id, "guide", options["model_id"], {
                     "target_language": options.get("target_language") or "zh-CN", "mode": options.get("mode") or "parallel",
                     "glossary": effective["glossary"], "instructions": effective.get("instructions") or ""},
-                    key, reasoning_effort=options.get("reasoning_effort"), payer_id=options.get("payer_id"))
+                    key, reasoning_effort=options.get("reasoning_effort"), payer_id=options.get("payer_id"),
+                    guide_cache_effort=options.get("guide_cache_effort"), guide_group_id=options.get("share_group_id"))
                 jobs.append(record_dict(job))
         db.commit()
         return jobs
@@ -432,7 +456,7 @@ def paper_filters(db, user_id: str, *, favorite=None, folder_id=None, tag=None, 
             else:
                 array = case((func.json_typeof(column) == "array", column))
                 values = func.json_array_elements_text(array).table_valued("value").render_derived()
-            matches.append(select(values.c.value).select_from(values).correlate(LibraryPaper))
+            matches.append(select(func.trim(values.c.value).label("value")).select_from(values).correlate(LibraryPaper))
         available = matches[0].union_all(matches[1]).subquery()
         matched = select(func.count(func.distinct(available.c.value))).where(available.c.value.in_(wanted))
         filters.append(matched.scalar_subquery() == len(wanted))
@@ -453,13 +477,20 @@ def _venue():
                                                 bib["venue"].as_string())), "")
 
 
+def _publication_month():
+    month = func.trim(LibraryPaper.metadata_json["bib"]["month"].as_string())
+    return func.coalesce(
+        case({str(number): number for number in range(1, 13)}, value=func.ltrim(month, "0")),
+        case(MONTH_NAMES, value=func.lower(func.rtrim(month, "."))),
+    )
+
+
 # name → (sort expressions, natural direction). Missing values sort last in both directions.
 SORTS = {
     "updated": (lambda: [LibraryPaper.updated_at], "desc"),
     "added": (lambda: [LibraryPaper.created_at], "desc"),
     "title": (lambda: [func.lower(LibraryPaper.title)], "asc"),
-    "year": (lambda: [LibraryPaper.metadata_json["bib"]["year"].as_integer(),
-                      LibraryPaper.metadata_json["bib"]["month"].as_integer()], "desc"),
+    "year": (lambda: [LibraryPaper.metadata_json["bib"]["year"].as_integer(), _publication_month()], "desc"),
     "journal": (lambda: [_venue()], "asc"),
     "impact": (lambda: [LibraryPaper.metadata_json["bib"]["metrics"]["impact_factor"].as_float()], "desc"),
 }
@@ -474,6 +505,17 @@ def sort_order(sort: str | None):
     return [*order, LibraryPaper.created_at.desc(), LibraryPaper.id]
 
 
+DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2212"
+
+
+def like_patterns(term: str) -> list[str]:
+    """Escaped LIKE patterns for a search term; PDF text keeps typographic hyphens (X‑ray), so a
+    dashed term also matches each dash variant."""
+    term = re.sub(f"[{DASHES}]", "-", term)
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return [f"%{escaped.replace('-', dash)}%" for dash in (DASHES if "-" in term else "-")]
+
+
 def paper_query(db, user_id: str, query=None, folder_id=None, tags=None, favorite=None, *, tag=None):
     """Catalog scope, including descendant bookshelves and unprepared papers, for list/graph reuse."""
     rows = db.query(LibraryPaper).join(
@@ -481,10 +523,9 @@ def paper_query(db, user_id: str, query=None, folder_id=None, tags=None, favorit
     ).filter(LibraryDocument.user_id == user_id,
              *paper_filters(db, user_id, favorite=favorite, folder_id=folder_id, tag=tag, tags=tags))
     for term in (query or "").lower().split()[:8]:
-        escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        rows = rows.filter(or_(LibraryPaper.title.ilike(f"%{escaped}%", escape="\\"),
-                               LibraryDocument.filename.ilike(f"%{escaped}%", escape="\\"),
-                               LibraryPaper.search_text.like(f"%{escaped}%", escape="\\")))
+        rows = rows.filter(or_(*(condition for pattern in like_patterns(term) for condition in (
+            LibraryPaper.title.ilike(pattern, escape="\\"), LibraryDocument.filename.ilike(pattern, escape="\\"),
+            LibraryPaper.search_text.like(pattern, escape="\\")))))
     return rows
 
 
@@ -535,13 +576,30 @@ def delete_paper(db, user_id: str, paper_id: str):
         db.query(model).filter_by(user_id=user_id, paper_id=paper_id).delete(synchronize_session=False)
 
 
+SUPPLEMENT_TASKS = {"parse", "embed"}
+
+
 def enqueue_job(db, user_id: str, paper_id: str, kind: str, model_id=None,
-                options=None, idempotency_key=None, *, reasoning_effort=None, payer_id=None):
+                options=None, idempotency_key=None, *, reasoning_effort=None, payer_id=None,
+                guide_cache_effort=None, guide_group_id=None, guide_cache_only=False):
     paper = require_paper(db, user_id, paper_id, lock=True)
     document = require_document(db, paper)
     if kind not in {"parse", "layout", "recognize", "translate", "index", "embed", "render",
                     "metadata", "guide"}:
         raise HTTPException(422, "Unsupported Library task")
+    if (paper.metadata_json or {}).get("supplement_of") and kind not in SUPPLEMENT_TASKS:
+        raise HTTPException(422, "Supplementary PDFs support only local indexing")
+    if kind == "index":
+        from open_webui.utils.library import graph_client
+        if graph_client.configured():
+            model_id = graph_client.MODEL
+            if not guide_group_id:
+                guide_group_id = (paper.metadata_json or {}).get("group_upload")
+                share_id = (paper.metadata_json or {}).get("group_share_id")
+                if share_id:
+                    from open_webui.models.library import LibraryGroupShare
+                    guide_group_id = db.query(LibraryGroupShare.group_id).filter_by(
+                        id=share_id, revoked_at=None).scalar()
     if kind in {"translate", "index", "recognize", "guide"} and not model_id:
         raise HTTPException(422, "Choose a model for this task")
     readable_statuses = {"ready", "no_text", "needs_ocr", "partial"} if kind in {"layout", "recognize", "embed", "guide"} else {"ready", "partial"}
@@ -553,6 +611,12 @@ def enqueue_job(db, user_id: str, paper_id: str, kind: str, model_id=None,
                  "_parse_version": document.parse_version}
     if reasoning_effort is not None:
         requested["_reasoning_effort"] = reasoning_effort
+    if guide_cache_effort is not None:
+        requested["_guide_cache_effort"] = guide_cache_effort
+    if guide_group_id is not None:
+        requested["_guide_group_id"] = guide_group_id
+    if kind == "guide" and guide_cache_only:
+        requested["_guide_cache_only"] = True
     if payer_id is not None:
         # Only the server sets who pays (a group PI for a member's group paper); "_" options never come from clients.
         requested["_payer_id"] = str(payer_id)
@@ -571,7 +635,7 @@ def enqueue_job(db, user_id: str, paper_id: str, kind: str, model_id=None,
             previous_public = {k: v for k, v in (previous.options or {}).items() if not k.startswith("_")}
             if (previous.paper_id, previous.kind, previous.model_id, previous_public) != (
                 paper_id, kind, model_id, supplied_options,
-            ):
+            ) or bool((previous.options or {}).get("_guide_cache_only")) != guide_cache_only:
                 raise HTTPException(409, "This request identifier belongs to a different task")
             return previous
     now = int(time.time())
@@ -588,7 +652,8 @@ def enqueue_job(db, user_id: str, paper_id: str, kind: str, model_id=None,
             raise
         # Same-owner submissions can race from separate tabs.
         return enqueue_job(db, user_id, paper_id, kind, model_id, supplied_options, idempotency_key,
-                           reasoning_effort=reasoning_effort, payer_id=payer_id)
+                           reasoning_effort=reasoning_effort, payer_id=payer_id, guide_cache_effort=guide_cache_effort,
+                           guide_group_id=guide_group_id, guide_cache_only=guide_cache_only)
     return job
 
 
@@ -601,6 +666,143 @@ def require_job(db, user_id: str, job_id: str):
         for paper_id in (job.options or {}).get("paper_ids", []):
             require_paper(db, user_id, paper_id)
     return job
+
+
+def require_guide_retry_payer(db, paper, document, options):
+    from open_webui.utils.library import groups, supplements
+
+    owner = paper.user_id
+    payer = options.get("_payer_id") or owner
+    metadata = paper.metadata_json or {}
+    origin = metadata.get("supplement_of") or {}
+    group_upload = metadata.get("group_upload")
+    group_id = options.get("_guide_group_id") or group_upload
+    if group_upload and group_id != group_upload:
+        raise HTTPException(403, "The original guide's group is no longer available")
+    if share_id := metadata.get("group_share_id") or origin.get("share_id"):
+        share, _ = groups.require_share(db, owner, share_id)
+        if group_id and group_id != share.group_id:
+            raise HTTPException(403, "The original guide's group is no longer available")
+        group_id = share.group_id
+        revision = share.sha256
+        if origin.get("share_id"):
+            revision = supplements.find(supplements.items_of(share), origin.get("supplement_id"))["sha256"]
+        if revision != document.sha256:
+            raise HTTPException(409, "The original guide's PDF has changed")
+    elif options.get("_guide_group_id") and not group_upload:
+        share = db.query(LibraryGroupShare.id).filter_by(group_id=group_id, paper_id=paper.id,
+                                                         sha256=document.sha256, revoked_at=None).first()
+        if share is None:
+            raise HTTPException(404, "The original group publication is no longer available")
+    if group_id:
+        groups.require_member(db, owner, group_id)
+    group_funded = options.get("_payer_id") or options.get("_guide_group_id") or group_upload or (
+        origin.get("share_id") and not metadata.get("supplement_copy"))
+    if group_funded and (not group_id or (groups.funding_manager(db, group_id) or owner) != payer):
+        raise HTTPException(403, "The original group payer no longer funds this guide")
+    if payer != owner and db.get(User, payer) is None:
+        raise HTTPException(403, "The original group payer is unavailable")
+
+
+def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
+    from open_webui.models.storage import _begin_sqlite_write
+    from open_webui.utils.library import guide
+
+    _begin_sqlite_write(db)
+    original = require_job(db, user_id, job_id)
+    if original.kind != "guide" or not original.model_id or original.status not in {"failed", "partial", "completed"}:
+        raise HTTPException(409, "This task cannot be retried")
+    paper = require_paper(db, user_id, original.paper_id, lock=True)
+    if (paper.metadata_json or {}).get("supplement_of"):
+        raise HTTPException(422, "Supplementary PDFs support only local indexing")
+    document = require_document(db, paper)
+    options, result = original.options or {}, original.result or {}
+    if document.sha256 != options.get("_source_revision"):
+        raise HTTPException(409, "The original guide's PDF has changed")
+    require_guide_retry_payer(db, paper, document, options)
+
+    identity = f"{GUIDE_RETRY_KEY}{original.id}"
+    previous = db.query(LibraryJob).filter_by(user_id=user_id, paper_id=paper.id, kind="guide", model_id=original.model_id).filter(
+        or_(LibraryJob.idempotency_key == identity,
+            (LibraryJob.idempotency_key == f"{LEGACY_GUIDE_RETRY_KEY}{original.id}")
+            & LibraryJob.options["_guide_cache_only"].as_boolean().is_(True)),
+        LibraryJob.options["_source_revision"].as_string() == document.sha256).first()
+    if previous is not None:
+        return previous, False
+
+    expected_version = result.get("parse_version") or options.get("_parse_version")
+    if document.parse_version != expected_version:
+        raise HTTPException(409, "The original guide's parsed source has changed")
+    if db.query(LibraryJob.id).filter_by(user_id=user_id, paper_id=paper.id, kind="guide").filter(
+            LibraryJob.status.in_(("queued", "running", "paused"))).first():
+        raise HTTPException(409, "A guide task already exists for this PDF")
+
+    count = document.page_count
+    if type(count) is not int or count < 1 or result.get("total", result.get("total_pages", count)) != count:
+        raise HTTPException(409, "The original guide's page range is unavailable")
+    pages = set(range(count))
+    requested = options.get("page_indices")
+    if requested is not None and (not isinstance(requested, list) or not requested
+            or any(type(index) is not int or index not in pages for index in requested)):
+        raise HTTPException(409, "The original guide's page range is unavailable")
+    requested = pages if requested is None else set(requested)
+    done = {index for index in result.get("done", []) if type(index) is int and index in pages}
+
+    split_retry = (original.error in guide.PAPER_SPLIT_RETRY_ERRORS
+                   and result.get("paper_output_policy") != guide.PAPER_OUTPUT_POLICY)
+    summary = (original.status == "failed" and result.get("stage") == "paper"
+               and (split_retry or original.error in {"guide_summary_timeout", "library_task_failed", "task_failed"})
+               and done == pages and not result.get("failed") and not result.get("failed_pages"))
+    errors = result.get("errors") or {}
+    timed_out = {index for index in requested - done if errors.get(str(index)) == "guide_page_timeout"}
+    if not summary and (result.get("stage") not in {None, "pages", "references", "saving_pages"} or not timed_out
+                        or (original.status == "completed" and result.get("status") != "partial")):
+        raise HTTPException(409, "This guide has no eligible saved work to retry")
+
+    timeout_stage = "paper" if original.error == "guide_summary_timeout" else "pages" if not summary else None
+    timeout_retries = options.get("_guide_timeout_retries") or []
+    if timeout_stage in timeout_retries:
+        raise HTTPException(409, "This guide already used its timeout retry for this stage")
+    if automatic and (timeout_stage is None or (timeout_stage == "pages"
+            and set(errors.values()) != {"guide_page_timeout"})):
+        raise HTTPException(409, "This guide has no eligible automatic timeout retry")
+
+    language = str(options.get("target_language") or "zh-CN")[:80]
+    glossary = options.get("glossary") or {}
+    instructions = str(options.get("instructions") or "").strip()[:8000]
+    keys = {guide.page_key(document.sha256, original.model_id, language, glossary, index, instructions,
+                           reasoning_effort=options.get("_guide_cache_effort")): index
+            for index in sorted(pages if summary else timed_out)}
+    cached = set()
+    identities = list(keys)
+    for offset in range(0, len(identities), 500):
+        rows = db.query(LibraryArtifact.cache_key, LibraryArtifact.data).filter(
+            LibraryArtifact.kind == "guide_page", LibraryArtifact.cache_key.in_(identities[offset:offset + 500]),
+            LibraryArtifact.data["status"].as_string() == "ready").yield_per(16)
+        cached.update(keys[key] for key, data in rows if data.get("regions"))
+
+    copied = {key: value for key, value in options.items() if not key.startswith("_")}
+    if summary:
+        if cached != pages:
+            raise HTTPException(409, "Some saved guide pages are unavailable for a summary retry")
+    elif missing := sorted(timed_out - cached):
+        copied["page_indices"] = missing
+    else:
+        raise HTTPException(409, "The timed-out pages are already saved")
+
+    job = enqueue_job(db, user_id, paper.id, "guide", original.model_id, copied, identity,
+                      reasoning_effort=options.get("_reasoning_effort"), payer_id=options.get("_payer_id"),
+                      guide_cache_effort=options.get("_guide_cache_effort"), guide_group_id=options.get("_guide_group_id"),
+                      guide_cache_only=summary)
+    segmented = (split_retry or timeout_stage == "paper" or options.get("_guide_segmented")
+                 or result.get("paper_output_policy") == guide.PAPER_OUTPUT_POLICY)
+    if segmented:
+        job.options = {**job.options, "_guide_segmented": True}
+    if timeout_stage:
+        timeout_retries = [*timeout_retries, timeout_stage]
+    if timeout_retries:
+        job.options = {**job.options, "_guide_timeout_retries": timeout_retries}
+    return job, True
 
 
 def recover_interrupted_jobs(db, user_id: str, *, paper_id=None):
@@ -616,16 +818,43 @@ def recover_interrupted_jobs(db, user_id: str, *, paper_id=None):
 
 
 def cancel_job(db, user_id: str, job_id: str):
+    from open_webui.models.storage import _begin_sqlite_write
+
+    _begin_sqlite_write(db)
     job = require_job(db, user_id, job_id)
-    if job.status in {"queued", "running"}:
-        db.query(LibraryJob).filter(LibraryJob.id == job_id, LibraryJob.user_id == user_id,
-                                   LibraryJob.status.in_(("queued", "running"))).update({
-            "status": "cancelled", "lease_token": None, "lease_until": 0,
-            "updated_at": int(time.time()),
-        }, synchronize_session=False)
-        db.flush()
-        db.refresh(job)
+    owned = db.query(LibraryJob).filter_by(user_id=user_id, paper_id=job.paper_id)
+    current = owned.filter_by(id=job.id).populate_existing().with_for_update().one()
+    while current is not None:
+        if current.status in {"queued", "running"}:
+            current.status, current.lease_token, current.lease_until = "cancelled", None, 0
+            current.updated_at = int(time.time())
+        retry_id = (current.result or {}).get("automatic_retry_id")
+        if not retry_id:
+            break
+        current = owned.filter_by(id=retry_id, kind="guide",
+                                  idempotency_key=f"{GUIDE_RETRY_KEY}{current.id}").with_for_update().first()
     return job
+
+
+def eligible_job_slots(db, now):
+    """One exclusive task, or up to two guides on separate PDFs, per owner."""
+    running = db.query(LibraryJob.user_id, LibraryJob.kind, LibraryPaper.document_id).join(
+        LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).filter(
+        LibraryJob.status == "running", LibraryJob.lease_until >= now).subquery()
+    owners = db.query(running.c.user_id, func.count().label("load"),
+        func.count().filter(running.c.kind != "guide").label("exclusive")).group_by(running.c.user_id).subquery()
+    # Let local parsing and embedding drain when the running guides finish.
+    waiting_exclusive = select(LibraryJob.user_id).join(LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).where(
+        LibraryJob.status == "queued", LibraryJob.kind != "guide", LibraryPaper.deleted_at.is_(None)).correlate(None)
+    same_document = select(1).select_from(running).where(
+        running.c.user_id == LibraryJob.user_id, running.c.document_id == LibraryPaper.document_id).exists()
+    return db.query(LibraryJob.id.label("id"), func.coalesce(owners.c.load, 0).label("load")).join(
+        LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).outerjoin(
+        owners, owners.c.user_id == LibraryJob.user_id).filter(
+        LibraryJob.status == "queued", LibraryPaper.deleted_at.is_(None), LibraryPaper.user_id == LibraryJob.user_id,
+        or_(owners.c.load.is_(None), and_(LibraryJob.kind == "guide", owners.c.load == 1,
+                                          owners.c.exclusive == 0, ~same_document,
+                                          ~LibraryJob.user_id.in_(waiting_exclusive))))
 
 
 def claim_job(job_id: str, user_id: str, lease_seconds: int = 300):
@@ -639,16 +868,17 @@ def claim_job(job_id: str, user_id: str, lease_seconds: int = 300):
             from open_webui.models.storage import _begin_sqlite_write
             _begin_sqlite_write(db)
         job = require_job(db, user_id, job_id)
-        active = db.query(LibraryJob.id).filter(
-            LibraryJob.user_id == user_id, LibraryJob.status == "running", LibraryJob.lease_until >= now,
-        ).first()
-        if active is not None:
+        if eligible_job_slots(db, now).filter(LibraryJob.id == job.id).first() is None:
             return None
         # A lost paid call is not automatically retried: that could charge twice.
-        changed = db.query(LibraryJob).filter_by(id=job_id, user_id=user_id, status="queued").update({
+        fields = {
             "status": "running", "lease_token": token,
             "lease_until": now + lease_seconds, "updated_at": now,
-        }, synchronize_session=False)
+        }
+        if job.kind == "guide":
+            fields["result"] = {**(job.result or {}), "timing": {"started_at": now}}
+        changed = db.query(LibraryJob).filter_by(id=job_id, user_id=user_id, status="queued").update(
+            fields, synchronize_session=False)
         db.commit()
         if not changed:
             return None
@@ -673,15 +903,15 @@ def checkpoint_job(job_id: str, user_id: str, lease_token: str, apply, *, lease_
 
 
 def finish_job(job_id: str, user_id: str, lease_token: str, status: str,
-               result=None, error=None, apply=None) -> bool:
+               result=None, error=None, apply=None, retry_guide_timeout=False) -> bool:
     if status not in {"completed", "failed", "cancelled"}:
         raise ValueError("Invalid completed task status")
     return _write_job(job_id, user_id, lease_token, status=status, result=result,
-                      error=error, apply=apply)
+                      error=error, apply=apply, retry_guide_timeout=retry_guide_timeout)
 
 
 def _write_job(job_id, user_id, lease_token, *, status=None, result=None,
-               error=None, apply=None, lease_seconds=300):
+               error=None, apply=None, lease_seconds=300, retry_guide_timeout=False):
     now = int(time.time())
     with get_db() as db:
         job = db.query(LibraryJob).filter(
@@ -691,7 +921,15 @@ def _write_job(job_id, user_id, lease_token, *, status=None, result=None,
         ).with_for_update().first()
         if job is None:
             return False
-        require_paper(db, user_id, job.paper_id)
+        paper = require_paper(db, user_id, job.paper_id)
+        group_id = None
+        if status == "completed" and job.kind == "guide" and (result or {}).get("paper_key"):
+            from open_webui.utils.library import groups
+
+            group_id = (job.options or {}).get("_guide_group_id") or (paper.metadata_json or {}).get("group_upload")
+            if group_id:
+                groups._lock_group(db, group_id)
+        timing = (job.result or {}).get("timing") if job.kind == "guide" else None
         if apply is not None:
             apply(db, job)
         job.updated_at = now
@@ -703,6 +941,26 @@ def _write_job(job_id, user_id, lease_token, *, status=None, result=None,
             if result is not None or status == "completed":
                 job.result = result
             job.error = error
+        if timing:
+            stage = status or (job.result or {}).get("stage")
+            timing = dict(timing)
+            if stage:
+                timing.setdefault(stage, now)
+            job.result = {**(job.result or {}), "timing": timing}
+        if retry_guide_timeout:
+            retry_stages = (job.options or {}).get("_guide_timeout_retries")
+            if retry_stages:
+                job.result = {**(job.result or {}), "timeout_retry_stages": retry_stages}
+            try:
+                with db.begin_nested():
+                    retry, _ = retry_guide_job(db, user_id, job.id, automatic=True)
+                    job.result = {**(job.result or {}), "automatic_retry_id": retry.id}
+            except HTTPException:
+                # Preserve the original failure when its saved work or authority changed.
+                pass
+        if group_id:
+            db.flush()
+            groups.publish_finished_guide(db, group_id, paper, job)
         db.commit()
         return True
 
@@ -719,7 +977,8 @@ def folder_visible(user_id: str, db=None) -> bool:
 def settings_dict(db, user_id: str):
     from open_webui.utils.library.workspace import library_folder_id
     record = db.get(LibrarySetting, user_id)
-    return {"translation_model_id": None, "conversation_model_id": None, "index_model_id": None,
+    return {"translation_model_id": None, "guide_reasoning_effort": None,
+            "conversation_model_id": None, "index_model_id": None,
             "recognition_model_id": None, "auto_recognize": False,
             "target_language": "zh-CN", "glossary": {}, "translation_instructions": "", "enabled": True,
             "personal_glossary": True,
@@ -767,7 +1026,8 @@ def _relevant(keys, query_form: str, stems: set) -> int:
                    for key in keys))
 
 
-def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=None, tag=None, tags=None, favorite=None):
+def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=None, tag=None, tags=None, favorite=None,
+           supplement_ids=()):
     """Select bounded, owned current-revision candidates before graph ranking."""
     from open_webui.utils.library.search import search_library
     from open_webui.utils.library import semantic
@@ -776,14 +1036,24 @@ def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=N
     # The catalog sends [] for its unrestricted scope; keep readiness and recall aligned.
     paper_ids = paper_ids or None
     if not paper_ids or folder_id or tag or tags or favorite is not None:
-        selected = db.query(LibraryPaper.id).filter(*paper_filters(
-            db, user_id, folder_id=folder_id, tag=tag, tags=tags, favorite=favorite, supplements=True))
+        selected = db.query(LibraryPaper).filter(*paper_filters(
+            db, user_id, folder_id=folder_id, tag=tag, tags=tags, favorite=favorite))
         if paper_ids:
             selected = selected.filter(LibraryPaper.id.in_(paper_ids))
-        paper_ids = [identity for (identity,) in selected]
+        papers = selected.all()
+        paper_ids = [paper.id for paper in papers]
         if not paper_ids:
             return {"status": "no_results", "items": [], "results": []}
+        from open_webui.utils.library.groups import processed_supplements_for_search
 
+        supplement_ids = processed_supplements_for_search(db, user_id, papers)
+        paper_ids.extend(supplement_ids)
+    visible = func.coalesce(LibraryPaper.metadata_json["supplement_of"].as_string(), "") == ""
+    paper_ids = [identity for identity, in db.query(LibraryPaper.id).filter(
+        LibraryPaper.user_id == user_id, LibraryPaper.deleted_at.is_(None), LibraryPaper.id.in_(paper_ids),
+        or_(visible, LibraryPaper.id.in_(supplement_ids)))]
+    if not paper_ids:
+        return {"status": "no_results", "items": [], "results": []}
     words = list(dict.fromkeys(tokenize(query)))[:24]
     # Stems keep the SQL prefilter aligned with BM25: "estimated" also finds "estimates".
     tokens = list(dict.fromkeys(search_term(stem(word)) for word in words))
@@ -829,7 +1099,7 @@ def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=N
     ).join(LibraryDocument, LibraryDocument.id == LibraryBlock.document_id).join(
         LibraryPaper, LibraryPaper.id == LibraryArtifact.paper_id,
     ).filter(
-        *scope, LibraryArtifact.user_id == user_id, LibraryBlock.user_id == user_id,
+        *scope, visible, LibraryArtifact.user_id == user_id, LibraryBlock.user_id == user_id,
         LibraryArtifact.kind == "translation", LibraryArtifact.document_id == LibraryDocument.id,
         LibraryPaper.document_id == LibraryDocument.id,
         LibraryBlock.parse_version == LibraryDocument.parse_version,
@@ -919,7 +1189,8 @@ def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=N
     if vector_rank:
         from open_webui.utils.user_memory.text import estimate_tokens
         ranked, used = [], 0
-        for item in semantic.rerank(query, result["results"]):
+        scope = semantic.retrieval_scope(db, user_id, [item["paper_id"] for item in result["results"]])
+        for item in semantic.rerank(query, result["results"], **({"scope": scope} if semantic.QUERY_INSTRUCTION else {})):
             cost = estimate_tokens(item["text"])
             if used + cost > 4000:
                 continue
@@ -929,15 +1200,6 @@ def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=N
                 break
         result["results"] = ranked
         result["status"] = "ready" if ranked else "no_results"
-    # Saved articles about a paper (e.g. WeChat write-ups) are searched with it, in a few reserved places.
-    from open_webui.utils.library.articles import search_articles
-    articles = search_articles(db, user_id, words, paper_ids=paper_ids, limit=min(2, max(1, limit // 4)))
-    if articles and vector_rank:
-        # Same reranker scale as the passages they are listed with.
-        articles = semantic.rerank(query, articles)
-    if articles:
-        result["results"] = [*result["results"][:max(0, limit - len(articles))], *articles]
-        result["status"] = "ready"
     return {**result, "items": result["results"], "semantic_index": semantic_index,
             "retrieval": {"routes": sorted({route for item in result["results"]
                                              for route in item.get("routes", [])}),

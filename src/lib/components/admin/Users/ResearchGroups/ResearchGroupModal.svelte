@@ -21,6 +21,7 @@
 	import ChevronLeft from '$lib/components/icons/ChevronLeft.svelte';
 	import GarbageBin from '$lib/components/icons/GarbageBin.svelte';
 	import UserPicker from './UserPicker.svelte';
+	import ResearchGroupFields from './ResearchGroupFields.svelte';
 
 	const i18n = getContext<any>('i18n');
 
@@ -163,7 +164,6 @@
 
 	const compactSelector = '!h-7 !rounded-lg !px-2 !py-0 !bg-transparent hover:!bg-gray-100 dark:hover:!bg-gray-850 [&>*]:!text-xs';
 	const compactMenu = 'min-w-36 [&_[role=option]]:py-1.5 [&_[role=option]]:text-xs';
-	const field = 'mt-1 w-full rounded-lg bg-gray-50 px-2.5 py-1.5 text-sm text-gray-900 outline-none dark:bg-gray-850 dark:text-white';
 	const rowGrid = 'grid grid-cols-[minmax(0,1fr)_7.5rem_6.5rem_1.75rem] items-center gap-2';
 </script>
 
@@ -332,15 +332,7 @@
 								on:change={(event) => setEnabled(event.detail)} />
 						{/key}
 					</div>
-					<label class="text-xs text-gray-500">{$i18n.t('Research group name')}
-						<input class={field} bind:value={form.name} maxlength="200" required />
-					</label>
-					<label class="text-xs text-gray-500">{$i18n.t('Research group section')}
-						<input class={field} bind:value={form.section} maxlength="80" placeholder={$i18n.t('Optional')} />
-					</label>
-					<label class="text-xs text-gray-500">{$i18n.t('Research group description')}
-						<textarea class="{field} resize-none" rows="4" bind:value={form.description} maxlength="4000" placeholder={$i18n.t('Optional')}></textarea>
-					</label>
+					<ResearchGroupFields bind:name={form.name} bind:section={form.section} bind:description={form.description} />
 					<div class="flex justify-end">
 						<button type="submit" disabled={!formChanged || !form.name.trim() || Boolean(busy)}
 							class="flex items-center gap-2 rounded-full bg-black px-3.5 py-1.5 text-sm font-medium text-white transition hover:bg-gray-900 disabled:opacity-40 dark:bg-white dark:text-black dark:hover:bg-gray-100">

@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 import asyncio
+import hashlib
 from importlib.util import module_from_spec, spec_from_file_location
 from io import BytesIO
 from pathlib import Path
@@ -122,11 +123,58 @@ async def upload(client, content=PDF, filename="paper.pdf"):
 
 
 @pytest.mark.asyncio
+async def test_reader_blocks_return_source_page_notes_without_private_fields(setup):
+    import pymupdf
+
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((45, 220), "This is the main body of the paper.", fontsize=12)
+        page.insert_text((45, 712), "* Data from a separate calibration.", fontsize=7)
+        page.insert_text((45, 814), "Nature | Vol 645 | 11 September 2025 | 375", fontsize=8)
+        pdf.new_page()
+        content = pdf.tobytes()
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        paper = await upload(client, content)
+        with setup.db() as db:
+            document = db.query(models.LibraryDocument).one()
+            document.status, document.parse_version, document.page_count = "ready", "reader-notes-test", 2
+            document.meta = {"pages": [{"page_index": 0, "metadata_regions": [
+                {"region_id": "affiliation", "metadata_type": "affiliations", "text": "Example University",
+                 "translation": "Private PI translation", "bbox": [0, 0, 1, 1], "bbox_source": "page"},
+                {"region_id": "footer", "metadata_type": "header", "text": "Nature | Vol 645 | 375"},
+            ]}, {"page_index": 1}]}
+            for index, (identity, text, kind, bbox) in enumerate([
+                    ("body", "This is the main body of the paper.", "paragraph", [.1, .25, .4, .28]),
+                    ("footnote", "* Data from a separate calibration.", "paragraph", [.1, .83, .4, .86]),
+                    ("page-number", "Nature | Vol 645 | 11 September 2025 | 375", "paragraph", [.1, .957, .4, .98]),
+                    ("second-note", "[1] Another verified note", "footnote", [.1, .88, .4, .90]),
+            ]):
+                db.add(models.LibraryBlock(id=identity, document_id=document.id, user_id=setup.user.id,
+                    page_index=0, block_index=index, text=text, kind=kind, bbox=bbox,
+                    meta={}, parse_version=document.parse_version))
+            db.commit()
+
+        path = f"/library/papers/{paper['id']}/blocks"
+        result = (await client.get(path, params={"page_index": 0, "limit": 1})).json()
+        assert result["parse_version"] == "reader-notes-test"
+        assert result["total"] == 1
+        assert [row["id"] for row in result["items"]] == ["body"]
+        assert {row["id"] for row in result["page_notes"]} == {"affiliation", "footnote", "second-note"}
+        assert result["page_notes"][0] == {"id": "affiliation", "page_index": 0, "kind": "metadata",
+                                           "metadata_type": "affiliations", "text": "Example University"}
+        assert (await client.get(path, params={"page_index": 1})).json()["page_notes"] == []
+        setup.user.id = "bob"
+        assert (await client.get(path, params={"page_index": 0})).status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_guide_job_resolves_default_once_and_preserves_explicit_library_preferences(setup, monkeypatch):
     from open_webui.utils.library import model_gateway
 
     flash = {"catalogProvider": "deepseek", "catalogModelId": "deepseek-flash"}
     catalog = {"library-flash": flash}
+    setup.user.settings = {"wangh": {"reasoning_efforts": {"library-flash": "off"}}}
     monkeypatch.setattr(model_gateway, "library_model_catalog", lambda *_args: catalog)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
         uploaded = await upload(client)
@@ -140,6 +188,7 @@ async def test_guide_job_resolves_default_once_and_preserves_explicit_library_pr
         settings = (await client.get("/library/settings")).json()
         assert settings["translation_model_id"] is None
         assert settings["default_guide_model_id"] == "library-flash"
+        assert settings["guide_reasoning_options"]["library-flash"]["default"] == "high"
         initial = (await client.post(path, json=request)).json()
         assert initial["model_id"] == "library-flash"
         assert initial["options"]["_reasoning_effort"] == "high"
@@ -152,6 +201,52 @@ async def test_guide_job_resolves_default_once_and_preserves_explicit_library_pr
         chosen = (await client.post(path, json={"kind": "guide"})).json()
         assert chosen["model_id"] == "chosen-vision"
         assert "_reasoning_effort" not in chosen["options"]
+
+
+@pytest.mark.asyncio
+async def test_guide_effort_persists_for_its_model_and_allows_single_run_overrides(setup, monkeypatch):
+    from open_webui.routers import library_metadata
+    from open_webui.utils.library import group_analysis, model_gateway
+
+    catalog = {
+        "library-flash": {"catalogProvider": "deepseek", "catalogModelId": "deepseek-flash"},
+        "gemini": {"catalogProvider": "google", "catalogModelId": "gemini-3-flash-preview"},
+        "vision": {},
+    }
+    monkeypatch.setattr(model_gateway, "library_model_catalog", lambda *_args: catalog)
+    monkeypatch.setattr(library_metadata, "get_db", setup.db)
+    monkeypatch.setattr(group_analysis, "balance", lambda _user: 10)
+    monkeypatch.setattr(library_metadata, "_estimate", lambda *_args, reasoning_effort, **_kwargs:
+                        {"available": True, "reuse_variant": reasoning_effort})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        uploaded = await upload(client)
+        with setup.db() as db:
+            document = db.query(models.LibraryDocument).one()
+            document.status, document.parse_version = "ready", "test-parser"
+            db.query(models.LibraryJob).update({"status": "completed"})
+            db.commit()
+        settings = "/library/settings"
+        path = f"/library/papers/{uploaded['id']}"
+        response = await client.put(settings, json={"translation_model_id": "gemini", "guide_reasoning_effort": "medium"})
+        assert response.status_code == 200
+        assert response.json()["guide_reasoning_options"]["gemini"]["levels"] == ["minimal", "low", "medium", "high"]
+        assert response.json()["guide_reasoning_options"]["library-flash"]["default"] == "high"
+        assert "vision" not in response.json()["guide_reasoning_options"]
+        assert (await client.get(settings)).json()["guide_reasoning_effort"] == "medium"
+        for options, expected in (({}, "medium"), ({"reasoning_effort": "low"}, "low"), ({"reasoning_effort": None}, None)):
+            job = await client.post(path + "/jobs", json={"kind": "guide", "options": options})
+            assert job.status_code == 200
+            assert job.json()["options"].get("_reasoning_effort") == expected
+            assert job.json()["options"].get("_guide_cache_effort") == expected
+            quote = await client.post(path + "/guide/estimate", json={
+                "model_id": "gemini", "target_language": "en", **options})
+            assert quote.status_code == 200
+            assert quote.json()["estimate"]["reuse_variant"] == expected
+        invalid = await client.put(settings, json={"translation_model_id": "vision", "guide_reasoning_effort": "medium"})
+        assert invalid.status_code == 422
+        assert (await client.get(settings)).json()["guide_reasoning_effort"] == "medium"
+        changed = await client.put(settings, json={"translation_model_id": "vision"})
+        assert changed.json()["guide_reasoning_effort"] is None
 
 
 @pytest.mark.asyncio
@@ -191,17 +286,50 @@ async def test_private_upload_deduplicates_and_reads_ranges_without_workspace(se
         assert len(list((setup.tmp_path / "library" / "objects").glob("*.pdf"))) == 1
         listing = (await client.get("/library/papers?query=paper&page_size=1")).json()
         assert listing["total"] == 1 and len(listing["items"]) == 1
+        record_path = f"/library/papers/{first['id']}"
+        with setup.db() as db:
+            doc = db.get(models.LibraryDocument, first["document_id"])
+            doc.page_count = 2
+            doc.meta = {"pages": [{"page_index": 0, "width": 600, "height": 780, "structure_regions": ["layout"]}]}
+            db.commit()
+        full_page = (await client.get(record_path)).json()["metadata"]["pages"][0]
+        reader_page = (await client.get(record_path, params={"reader": "true"})).json()["metadata"]["pages"][0]
+        assert reader_page == {key: value for key, value in full_page.items() if key != "structure_regions"}
+        progress = {"page": 2, "scale": 1.25}
+        saved = await client.patch(record_path, json={"read_progress": progress}, headers={"Prefer": "return=minimal"})
+        assert saved.status_code == 204 and not saved.content
+        assert (await client.get(record_path, params={"reader": "true"})).json()["read_progress"] == progress
+        assert (await client.patch(record_path, json={"read_progress": {"page": 3}}, headers={"Prefer": "return=minimal"})).status_code == 422
         path = f"/library/papers/{first['id']}/content"
         head = await client.head(path)
         assert head.status_code == 200 and head.content == b""
         assert head.headers["accept-ranges"] == "bytes"
-        partial = await client.get(path, headers={"Range": "bytes=0-9"})
+        assert head.headers["cache-control"] == "private, no-cache"
+        assert head.headers["vary"] == "Cookie, Authorization, X-API-Key"
+        etag = head.headers["etag"]
+        assert etag == f'"{hashlib.sha256(PDF).hexdigest()}"'
+        for method in (client.get, client.head):
+            cached = await method(path, headers={"If-None-Match": f'"old", W/{etag}'})
+            assert cached.status_code == 304 and cached.content == b""
+            assert cached.headers["etag"] == etag
+            assert cached.headers["cache-control"] == head.headers["cache-control"]
+            assert cached.headers["vary"] == head.headers["vary"]
+        full = await client.get(path, headers={"If-None-Match": '"old"'})
+        assert full.status_code == 200 and full.content == PDF
+        partial = await client.get(path, headers={"Range": "bytes=0-9", "If-Range": etag})
         assert partial.status_code == 206 and partial.content == PDF[:10]
+        assert partial.headers["content-range"] == f"bytes 0-9/{len(PDF)}"
+        assert partial.headers["etag"] == etag
+        stale_range = await client.get(path, headers={"Range": "bytes=0-9", "If-Range": '"old"'})
+        assert stale_range.status_code == 200 and stale_range.content == PDF
         setup.user.id, setup.user.role = "bob", "admin"
-        assert (await client.get(path)).status_code == 404
+        assert (await client.get(path, headers={"If-None-Match": etag})).status_code == 404
         assert (await client.get("/library/papers")).json()["items"] == []
         other = await upload(client)
         assert other["document_id"] != first["document_id"]
+        setup.user.id = "alice"
+        monkeypatch.setattr(storage, "get_document_path", lambda _document: setup.tmp_path / "missing.pdf")
+        assert (await client.get(path, headers={"If-None-Match": etag})).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -359,6 +487,141 @@ async def test_jobs_idempotency_owner_payer_and_lease_fencing(setup, monkeypatch
         assert recovered["status"] == "failed" and recovered["error"] == "interrupted"
 
 
+def _failed_guide(db, paper, *, stage, error, cached=(), requested=None, payer=None, group=None):
+    from open_webui.utils.library import guide
+
+    document = db.get(models.LibraryDocument, paper["document_id"])
+    document.status, document.parse_version, document.page_count = "ready", "native-v1", 4
+    options = {"target_language": "zh-CN", "glossary": {"control": "controller"},
+               "instructions": "Use established terms", "mode": "serial"}
+    if requested is not None:
+        options["page_indices"] = requested
+    job = service.enqueue_job(db, "alice", paper["id"], "guide", "original-model", options,
+                              reasoning_effort="high", guide_cache_effort="high", payer_id=payer, guide_group_id=group)
+    document.parse_version = "recognized-v1"
+    job.status, job.error = "failed", error
+    job.result = {"stage": stage, "total": 4, "done": [0, 1, 2, 3] if stage == "paper" else [0],
+                  "parse_version": document.parse_version}
+    for index in cached:
+        key = guide.page_key(document.sha256, job.model_id, options["target_language"], options["glossary"], index,
+                             options["instructions"], reasoning_effort="high")
+        db.add(models.LibraryArtifact(id=f"page-cache-{index}", paper_id=paper["id"], document_id=document.id,
+            user_id="alice", kind="guide_page", cache_key=key, model_id=job.model_id, created_at=job.updated_at,
+            source_version=f"{document.sha256}:native-v1", data={"status": "ready", "regions": [{"text": "Text"}]}))
+    return job
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", ["library_task_failed", "task_failed", "guide_summary_timeout", "model_output_truncated", "invalid_model_result"])
+async def test_guide_summary_retry_keeps_saved_request_and_is_idempotent(setup, error):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        paper = await upload(client)
+        with setup.db() as db:
+            original = _failed_guide(db, paper, stage="paper", error=error, cached=[0, 1, 2, 3], requested=[2])
+            original.result = {**original.result, "paper_output_policy": "compact-30000-v1"}
+            db.commit()
+        endpoint = f"/library/jobs/{original.id}/retry"
+        first, repeated = await asyncio.gather(client.post(endpoint), client.post(endpoint))
+        assert first.status_code == repeated.status_code == 200, (first.text, repeated.text)
+        retry = first.json()
+        assert retry["id"] == repeated.json()["id"] != original.id
+        assert retry["model_id"] == original.model_id
+        assert retry["options"] == {**original.options, "_parse_version": "recognized-v1", "_guide_cache_only": True,
+                                    **({"_guide_segmented": True} if error in {"model_output_truncated", "invalid_model_result", "guide_summary_timeout"} else {}),
+                                    **({"_guide_timeout_retries": ["paper"]} if error == "guide_summary_timeout" else {})}
+        assert [job["id"] for job in setup.scheduled if job["kind"] == "guide"] == [retry["id"]]
+        with setup.db() as db:
+            assert db.get(models.LibraryJob, original.id).status == "failed"
+            child = db.get(models.LibraryJob, retry["id"])
+            child.status = "completed"
+            document = db.get(models.LibraryDocument, paper["document_id"])
+            document.parse_version = "completed-v2"
+            db.commit()
+        assert (await client.post(endpoint)).json()["id"] == retry["id"]
+        other_owner = setup.user.id
+        setup.user.id = "bob"
+        assert (await client.post(endpoint)).status_code == 404
+        setup.user.id = other_owner
+
+
+@pytest.mark.asyncio
+async def test_guide_summary_retry_rejects_missing_cache_and_invalid_task_state(setup):
+    from open_webui.utils.library import guide
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        paper = await upload(client)
+        with setup.db() as db:
+            original = _failed_guide(db, paper, stage="paper", error="library_task_failed", cached=[0, 1, 2])
+            db.commit()
+        endpoint = f"/library/jobs/{original.id}/retry"
+        response = await client.post(endpoint)
+        assert response.status_code == 409 and "saved guide pages" in response.json()["detail"]
+        for error in ("model_output_truncated", "invalid_model_result"):
+            with setup.db() as db:
+                job = db.get(models.LibraryJob, original.id)
+                job.error = error
+                job.result = {**job.result, "paper_output_policy": guide.PAPER_OUTPUT_POLICY}
+                db.commit()
+            response = await client.post(endpoint)
+            assert response.status_code == 409 and "no eligible saved work" in response.json()["detail"]
+        for status, kind in (("paused", "guide"), ("running", "guide"), ("failed", "translate")):
+            with setup.db() as db:
+                job = db.get(models.LibraryJob, original.id)
+                job.status, job.kind = status, kind
+                db.commit()
+            assert (await client.post(endpoint)).status_code == 409
+        assert all(job["kind"] == "parse" for job in setup.scheduled)
+
+
+@pytest.mark.asyncio
+async def test_guide_page_retry_checks_original_request_and_group_payer(setup):
+    from open_webui.test.unit.test_library_groups import seed
+    from open_webui.utils.library import groups
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        paper = await upload(client)
+        with setup.db() as db:
+            seed(db)
+            group = db.get(Group, "lab")
+            group.data = {"library": {"enabled": True, "main_manager_id": "root"}}
+            original = _failed_guide(db, paper, stage=None, error="recognition_incomplete", cached=[1],
+                                     requested=[0, 1, 2], payer="root", group="lab")
+            original.status = "completed"
+            original.result = {**original.result, "status": "partial", "errors": {
+                "0": "guide_page_timeout", "1": "guide_page_timeout", "2": "guide_page_timeout", "3": "guide_page_timeout"}}
+            share, _ = groups.share_paper(db, "alice", "lab", paper["id"], note="", include_translations=False,
+                                         include_annotations=False)
+            db.commit()
+        endpoint = f"/library/jobs/{original.id}/retry"
+        with setup.db() as db:
+            group = db.get(Group, "lab")
+            group.data = {"library": {"enabled": True}}
+            db.commit()
+        assert (await client.post(endpoint)).status_code == 403
+        with setup.db() as db:
+            group = db.get(Group, "lab")
+            group.data = {"library": {"enabled": True, "main_manager_id": "root"}}
+            persisted_share = db.get(models.LibraryGroupShare, share.id)
+            persisted_share.revoked_at = 1
+            db.commit()
+        assert (await client.post(endpoint)).status_code == 404
+        with setup.db() as db:
+            persisted_share = db.get(models.LibraryGroupShare, share.id)
+            persisted_share.revoked_at = None
+            document = db.get(models.LibraryDocument, paper["document_id"])
+            document.parse_version = "unrelated-parser"
+            db.commit()
+        assert (await client.post(endpoint)).status_code == 409
+        with setup.db() as db:
+            db.get(models.LibraryDocument, paper["document_id"]).parse_version = "recognized-v1"
+            db.commit()
+        response = await client.post(endpoint)
+        assert response.status_code == 200, response.text
+        retry = response.json()
+        assert retry["options"] == {**original.options, "page_indices": [2], "_parse_version": "recognized-v1",
+                                    "_guide_timeout_retries": ["pages"]}
+
+
 @pytest.mark.asyncio
 async def test_search_filters_owner_active_revision_and_deleted_paper(setup):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
@@ -448,7 +711,8 @@ def test_import_from_library_tree_binds_existing_file_without_second_copy(setup)
 def test_migration_matches_models_and_is_additive(tmp_path):
     migrations = []
     for name in ("c5e6f7a8b9d0_add_personal_library.py", "d7e8f9a0b1c2_add_library_research_groups.py",
-                 "e8f9a0b1c2d3_add_library_search_text_and_mentions.py"):
+                 "e8f9a0b1c2d3_add_library_search_text_and_mentions.py",
+                 "f9a0b1c2d3e4_split_library_share_publication.py"):
         spec = spec_from_file_location(name[:-3], Path(__file__).parents[2] / "migrations/versions" / name)
         migrations.append(module_from_spec(spec))
         spec.loader.exec_module(migrations[-1])
@@ -468,6 +732,33 @@ def test_migration_matches_models_and_is_additive(tmp_path):
                 migration.downgrade()
         assert connection.exec_driver_sql("SELECT value FROM preserved").scalar() == "unchanged"
         assert inspect(connection).get_table_names() == ["preserved"]
+    engine.dispose()
+
+
+def test_share_publication_moves_out_of_list_data_and_back(tmp_path):
+    import json
+
+    migrations = []
+    for name in ("d7e8f9a0b1c2_add_library_research_groups.py", "f9a0b1c2d3e4_split_library_share_publication.py"):
+        spec = spec_from_file_location(name[:-3], Path(__file__).parents[2] / "migrations/versions" / name)
+        migrations.append(module_from_spec(spec))
+        spec.loader.exec_module(migrations[-1])
+    first, split = migrations
+    data = {"tags": ["Ours"], "published_complete": True, "published_parse": {"parse_version": "v1"},
+            "published_artifacts": [{"kind": "graph", "data": {}}]}
+    engine = create_engine(f"sqlite:///{tmp_path / 'split.db'}")
+    with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+        first.upgrade()
+        connection.exec_driver_sql(
+            "INSERT INTO library_group_share (id, group_id, user_id, paper_id, document_id, sha256, title, note, data,"
+            " created_at, updated_at) VALUES ('s', 'g', 'u', 'p', 'd', 'h', 't', '', ?, 1, 1)", (json.dumps(data),))
+        split.upgrade()
+        split.upgrade()
+        moved, published = connection.exec_driver_sql("SELECT data, published FROM library_group_share").one()
+        assert json.loads(moved) == {"tags": ["Ours"], "published_complete": True}
+        assert json.loads(published) == {key: data[key] for key in ("published_artifacts", "published_parse")}
+        split.downgrade()
+        assert json.loads(connection.exec_driver_sql("SELECT data FROM library_group_share").scalar()) == data
     engine.dispose()
 
 

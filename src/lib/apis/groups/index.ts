@@ -1,5 +1,8 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
 
+export const isResearchGroup = (group: { data?: { library?: { enabled?: boolean } } | null }) =>
+	typeof group.data?.library?.enabled === 'boolean';
+
 export const createNewGroup = async (token: string, group: object) => {
 	let error = null;
 

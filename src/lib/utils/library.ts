@@ -26,7 +26,9 @@ export function libraryTaskError(code: string | null | undefined): string {
 		invalid_translation: 'The model returned an unusable translation. Try again or choose another model.',
 		invalid_model_result: 'The model response could not be read. Try again or choose another model.',
 		translation_settings_mismatch: 'Translate a page using the current settings before exporting.',
-		group_payer_unavailable: 'The group PI who pays for this AI guide is no longer available.'
+		group_payer_unavailable: 'The group PI who pays for this AI guide is no longer available.',
+		guide_summary_timeout: 'The paper summary timed out. Completed pages are saved.',
+		guide_page_timeout: 'Page reading timed out. Completed pages are saved.'
 	};
 	return messages[code ?? ''] ?? 'The task could not finish. Saved results are available.';
 }
@@ -114,14 +116,12 @@ export function libraryKeywords(bib: LibraryBib): { zh: string[]; en: string[] }
 	return { zh: values('zh'), en: values('en') };
 }
 
-/** Zotero-style creator summary: "Li", "Li and Wang", "Li et al." (等 for Chinese UI). */
-export function authorSummary(bib: LibraryBib, etAl = 'et al.', and = 'and'): string {
+/** Compact byline for group paper lists. */
+export function authorSummary(bib: LibraryBib): string {
 	const authors = bib.authors ?? [];
-	const short = (author: LibraryAuthor) => author.family || authorName(author);
 	if (!authors.length) return '';
-	if (authors.length === 1) return short(authors[0]);
-	if (authors.length === 2) return `${short(authors[0])} ${and} ${short(authors[1])}`;
-	return `${short(authors[0])} ${etAl}`;
+	const first = authors[0].family || authorName(authors[0]);
+	return authors.length > 1 ? `${first} et al.` : first;
 }
 
 export function publicationDate(bib: LibraryBib): string {

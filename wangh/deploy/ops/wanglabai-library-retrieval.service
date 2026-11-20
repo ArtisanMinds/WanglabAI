@@ -1,0 +1,14 @@
+[Unit]
+Description=WanglabAI library embeddings and reranking on GPU 0
+
+[Service]
+Type=exec
+Environment=LIBRARY_SEMANTIC_MEMORY_MIB=7168
+ExecStart=/usr/bin/bash /home/SATA/WanglabAI/library-development/start-retrieval.sh
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=30s
+UMask=0077
+
+[Install]
+WantedBy=default.target

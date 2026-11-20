@@ -161,6 +161,25 @@ def test_author_roles_use_printed_matching_symbols_and_validated_source_evidence
     assert record["graph"] == {"entities": [], "relations": []}
 
 
+def test_envelope_marks_corresponding_authors_in_bylines_and_email_notes():
+    byline, note = "Li Zhang2,✉ and Ben Wang1,✉", "✉e-mail: benwang@szu.edu.cn; lizhang@cuhk.edu.hk"
+    regions = guide.page_regions({"regions": [
+        region("metadata", byline, [60, 100, 940, 140], metadata_type="authors"),
+        region("metadata", note, [60, 900, 940, 940], metadata_type="correspondence"),
+    ]}, [0, 0, 1, 1])
+    byline_id, note_id = (item["region_id"] for item in guide._anchor_regions(regions, 0))
+    record = guide.paper_record({"authors": [
+        {"name": "Li Zhang", "markers": ["2", "✉"], "corresponding": True,
+         "evidence": [{"page_index": 0, "region_id": byline_id, "text": "Li Zhang2,✉", "role": "corresponding"}]},
+        {"name": "Ben Wang", "markers": ["1", "✉"], "email": "benwang@szu.edu.cn", "corresponding": True,
+         "evidence": [{"page_index": 0, "region_id": note_id, "text": note, "role": "corresponding"}]},
+        # An envelope beside another author's e-mail is no evidence for this one.
+        {"name": "Tiantian Xu", "markers": ["3"], "corresponding": True,
+         "evidence": [{"page_index": 0, "region_id": note_id, "text": note, "role": "corresponding"}]},
+    ]}, pages={0: {"regions": regions}})
+    assert [author["corresponding"] for author in record["bib"]["authors"]] == [True, True, False]
+
+
 def test_funding_metadata_keeps_grants_and_recipient_with_exact_source_and_rejects_invented_evidence():
     statement = "Supported by Example Foundation under grant 123456789012345678901234 to A. Author."
     regions = guide.page_regions({"regions": [region("metadata", statement, [60, 800, 940, 900], metadata_type="funding")]}, [0, 0, 1, 1])
@@ -176,6 +195,13 @@ def test_funding_metadata_keeps_grants_and_recipient_with_exact_source_and_rejec
     assert item["award_numbers"] == ["123456789012345678901234"]
     assert item["funder"] == "Example Foundation" and item["recipient"] == "A. Author"
     assert item["evidence"] == [evidence]
+
+
+def test_guide_canonicalizes_publication_metadata_and_requests_funding_in_source_order():
+    record = guide.paper_record({"item_type": "journal_article", "month": "September"})
+    assert record["bib"] == {"item_type": "journalArticle", "month": 9}
+    assert "appear in the paper" in guide.prompt("paper", target_language="zh")
+    assert "the supporting evidence in the same entry" in guide.prompt("paper", target_language="zh")
 
 
 def test_original_material_crop_uses_unrotated_cropbox_coordinates(tmp_path):
@@ -194,6 +220,30 @@ def test_original_material_crop_uses_unrotated_cropbox_coordinates(tmp_path):
     center = image.pixel(image.width // 2, image.height // 2)
     assert center == (255, 0, 0)
     assert image.width == image.height == 200
+
+
+def test_cmyk_figure_exports_pdf_colors_in_browser_rgb_and_keeps_vector_paths(tmp_path):
+    from io import BytesIO
+    from xml.etree import ElementTree
+    from PIL import Image
+    from open_webui.utils.library.material_sources import original_figure
+
+    pdf = tmp_path / "print.pdf"
+    jpeg = BytesIO()
+    Image.new("CMYK", (80, 40), (0, 220, 240, 10)).save(jpeg, "JPEG")
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=80, height=40)
+        page.insert_image(page.rect, stream=jpeg.getvalue())
+        page.draw_line((0, 0), (10, 10), color=(0, 0, 1))
+        doc.save(pdf)
+        expected = page.get_pixmap().pixel(40, 20)
+    svg = ElementTree.fromstring(original_figure(pdf, 0, [0, 0, 1, 1]))
+    assert svg.find(".//{*}path") is not None
+    image = svg.find(".//{*}image")
+    url = image.get("{http://www.w3.org/1999/xlink}href")
+    with Image.open(BytesIO(base64.b64decode(url.split(",", 1)[1]))) as decoded:
+        assert decoded.mode == "RGB" and decoded.size == (80, 40)
+        assert max(abs(x-y) for x, y in zip(decoded.getpixel((40, 20)), expected)) <= 2
 
 
 def test_a_figure_only_page_is_valid_and_keeps_a_crop():
@@ -216,13 +266,13 @@ def test_guide_sections_are_not_repeated_and_author_year_labels_are_not_numbers(
 def test_summary_rewrite_receives_year_verified_authors_and_affiliations():
     import asyncio
     import json
-    bib = {"summary": "本文提出一种方法。", "year": "2018", "venue": "Nature Communications",
+    bib = {"summary": "本文提出一种方法。", "year": "2018", "venue": "Nature Communications", "venue_short": "Nat Commun",
            "authors": [{"name": "Bethany Lusch", "family": "Lusch", "affiliation": ["University of Washington"]},
                        {"name": "Steven L. Brunton", "family": "Brunton", "corresponding": True,
                         "affiliation": ["University of Washington"]}],
            "affiliations": [{"name": "University of Washington"}]}
-    rewritten = ("2018年，University of Washington 的 Lusch 与通讯作者 Brunton 在 Nature Communications 发表了这一研究。"
-                 "研究针对非线性动力学难以获得简洁表示的问题，利用深度学习寻找可由线性动力学演化的坐标，并通过多个动力系统检验所学表示的重构和预测能力。")
+    rewritten = ("华盛顿大学的 Bethany Lusch 与 Steven L. Brunton 团队在 Nature Communications (2018) 提出了一种学习非线性动力学表示的方法。"
+                 "该方法用深度学习寻找可按线性动力学演化的坐标。研究在多个动力系统中检验了所学表示的状态重构和预测能力。")
     calls = []
     async def complete(model, system, payload):
         calls.append(json.loads(payload))
@@ -232,6 +282,10 @@ def test_summary_rewrite_receives_year_verified_authors_and_affiliations():
     assert calls[0]["authors"][1]["corresponding"] is True
     assert record["bib"]["summary"] == rewritten and cost == .001
     assert guide.summary_problems(rewritten, "zh-CN", bib) == []
+    assert guide.summary_problems(rewritten.replace("Nature Communications", "Nat Commun"), "zh-CN", bib) == []
+    assert guide.summary_problems(rewritten.replace("Nature Communications (2018)", "期刊"), "zh-CN", bib) == [
+        "publication_year", "publication_venue"]
+    assert guide.summary_problems(rewritten + "该研究的通讯作者为 Brunton。", "zh-CN", bib) == ["separate_author_roles"]
 
 
 def test_ai_guide_translation_contract_preserves_terms_and_never_duplicates_source_prose():
@@ -249,6 +303,21 @@ def test_translation_requirements_are_applied_and_separate_nonempty_page_caches(
     assert "Use concise prose" in system and "exact glossary terms" in system
 
 
+def test_segmented_synthesis_keeps_all_source_when_it_fits(monkeypatch):
+    monkeypatch.setattr(guide, "PAPER_SECTION_LENGTH", 2_000)
+    pages = {
+        0: {"regions": [
+            region("paragraph", "Earlier body text. " * 60, [.1, .1, .4, .4]),
+            region("paragraph", "The primary result is 12.4 mm.", [.1, .5, .4, .6]),
+        ]},
+        1: {"regions": [region("paragraph", "A short final page.", [.1, .1, .4, .4])]},
+    }
+    full = guide.paper_text(pages)
+    assert len(full) < guide.PAPER_SECTION_LENGTH
+    assert "The primary result is 12.4 mm." in full
+    assert guide.paper_text(pages, bounded=True) == full
+
+
 def test_paper_summary_version_refreshes_only_paper_cache(monkeypatch):
     page = guide.page_key("source", "model", "zh-CN", {}, 0)
     paper = guide.paper_key("source", "model", "zh-CN", ["recognized-page"])
@@ -257,3 +326,27 @@ def test_paper_summary_version_refreshes_only_paper_cache(monkeypatch):
     monkeypatch.setattr(guide, "PAPER_VERSION", "future-summary-requirements")
     assert page == guide.page_key("source", "model", "zh-CN", {}, 0)
     assert paper != guide.paper_key("source", "model", "zh-CN", ["recognized-page"])
+
+
+def test_whole_paper_prompt_and_cache_use_only_the_supplied_canonical_labels():
+    vocabulary = [" 路径规划 ", "English", "超声成像", "超声成像", "成像、导航", "路径规划/强化学习"]
+    args = ("source", "model", "en", ["recognized-page"])
+    generic = guide.paper_key(*args)
+    group = guide.paper_key(*args, vocabulary=vocabulary)
+    assert group != generic and group != guide.paper_key(*args, vocabulary=["超声成像"])
+    assert group == guide.paper_key(*args, vocabulary=["超声成像", "路径规划"])
+    assert generic == guide.paper_key(*args, vocabulary=["English"])
+    prompt = guide.prompt("paper", target_language="en", vocabulary=vocabulary)
+    assert 'Controlled vocabulary for categories: ["超声成像", "路径规划"]' in prompt
+    assert "2 to 8 Chinese characters" in prompt
+    assert "Controlled vocabulary" not in guide.prompt("page", target_language="en", vocabulary=vocabulary)
+
+
+def test_category_candidates_are_short_chinese_labels_and_leave_paper_keywords_intact():
+    record = guide.paper_record({"categories": [" Reinforcement learning ", "路径规划、强化学习", "路径 规划",
+        " 超声导航 ", "超声导航", "路径规划", "极小型机器人控制研究", "强化学习"],
+        "keywords_zh": ["路径规划、强化学习", "基于深度强化学习的实时路径规划"],
+        "keywords_en": ["Planning and reinforcement learning", "Deep reinforcement learning for real-time planning"]})
+    assert record["bib"]["categories"] == ["超声导航", "路径规划", "强化学习"]
+    assert record["bib"]["keywords_zh"] == ["路径规划、强化学习", "基于深度强化学习的实时路径规划"]
+    assert record["bib"]["keywords_en"][0] == "Planning and reinforcement learning"

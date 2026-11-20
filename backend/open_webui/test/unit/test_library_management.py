@@ -209,6 +209,31 @@ async def test_sort_directions_keep_missing_values_last(setup):
 
 
 @pytest.mark.asyncio
+async def test_legacy_months_sort_with_numeric_months_and_read_as_canonical_metadata(setup):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url='http://library') as client:
+        months = {'september': 'September', 'october': 10, 'february': '02', 'unknown': 'fall'}
+        papers = {name: await _paper(client, setup, name) for name in months}
+        with setup.db() as db:
+            for name, month in months.items():
+                row = db.get(models.LibraryPaper, papers[name]['id'])
+                row.metadata_json = {**row.metadata_json, 'bib': {
+                    'year': 2026, 'month': month, 'item_type': 'journal_article',
+                    'provenance': {'item_type': 'crossref'}, 'edited': ['year']}}
+            db.commit()
+
+        for sort, expected in [('year', ['october', 'september', 'february', 'unknown']),
+                               ('year:asc', ['february', 'september', 'october', 'unknown'])]:
+            response = await client.get('/library/papers', params={'sort': sort})
+            assert response.status_code == 200, response.text
+            items = response.json()['items']
+            assert [item['id'] for item in items] == [papers[name]['id'] for name in expected]
+            record = next(item['metadata']['bib'] for item in items if item['id'] == papers['september']['id'])
+            assert record == {'year': 2026, 'month': 9, 'item_type': 'journalArticle',
+                              'provenance': {'item_type': 'crossref'}, 'edited': ['year']}
+            assert 'month' not in items[-1]['metadata']['bib']
+
+
+@pytest.mark.asyncio
 async def test_bookshelf_multiple_tags_and_legacy_categories_share_search_scope(setup):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url='http://library') as client:
         shelf = await _folder(client, 'Synthetic bookshelf')
@@ -304,6 +329,15 @@ async def test_unified_tags_preserve_full_legacy_lists_and_retired_research_cann
         response = await client.patch('/library/papers/' + paper['id'], json={'tags': combined})
         assert response.status_code == 200, response.text
         assert response.json()['tags'] == combined
+        untagged = await _paper(client, setup, 'untagged')
+        response = await client.patch('/library/papers/' + untagged['id'], json={'tags': []})
+        assert response.status_code == 200 and response.json()['tags'] == []
+        from open_webui.utils.library import metadata
+
+        with setup.db() as db:
+            row = db.get(models.LibraryPaper, untagged['id'])
+            bib = metadata.merge(row.metadata_json['bib'], {'categories': ['导读标签']}, source='ai')
+            assert 'categories' in bib['edited'] and not bib.get('categories')
         response = await client.post('/library/papers/' + paper['id'] + '/jobs', json={'kind': 'research', 'model_id': 'synthetic'})
         assert response.status_code == 422
         assert (await client.post('/library/research', json={'paper_ids': [paper['id']]})).status_code == 404

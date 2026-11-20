@@ -12,9 +12,9 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 it('captures the directory separately from the folder hierarchy before asynchronous drop collection', async () => {
   const upload = vi.fn().mockResolvedValue(undefined)
   const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }),
-    createFile: vi.fn(), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload, download: () => '', downloadEntries: vi.fn(), compare: vi.fn() }
+    createFile: vi.fn(), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload, downloadEntries: vi.fn(), compare: vi.fn() }
   const onDropReady = vi.fn()
-  render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={undefined} onDismiss={vi.fn()} onTrash={vi.fn()}
+  render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={undefined} onDismiss={vi.fn()} onDownload={vi.fn()} onTrash={vi.fn()}
     onDropReady={onDropReady} refresh={vi.fn()} t={makeTranslate(zh)} />)
   await waitFor(() => { expect(onDropReady.mock.lastCall?.[0]).toBeTypeOf('function') })
   const accept = onDropReady.mock.lastCall![0] as (transfer: DataTransfer, directory: string) => void
@@ -58,8 +58,8 @@ it.each([
   [{ root: '/other', uploadEnabled: true }, zh['file.workspaceChanged']],
 ] as const)('explains why upload menu items cannot be used', async (binding, reason) => {
   const operations: WorkspaceOperations = { binding: async () => binding, createFile: vi.fn(), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(),
-    upload: vi.fn(), download: () => '', downloadEntries: vi.fn(), compare: vi.fn() }
-  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={undefined} onDismiss={vi.fn()} onTrash={vi.fn()}
+    upload: vi.fn(), downloadEntries: vi.fn(), compare: vi.fn() }
+  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={undefined} onDismiss={vi.fn()} onDownload={vi.fn()} onTrash={vi.fn()}
     onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
   await waitFor(() => { expect(view.queryByText(zh['file.checkingWorkspace'])).toBeNull() })
   fireEvent.click(view.getByRole('button', { name: zh['file.actions'] }))
@@ -70,10 +70,10 @@ it.each([
 
 it('keeps the synthetic shared conversation root immutable while allowing operations inside it', async () => {
   const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }), createFile: vi.fn(), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(),
-    download: () => '', downloadEntries: vi.fn(), compare: vi.fn() }
+    downloadEntries: vi.fn(), compare: vi.fn() }
   const selected = { path: '/work/.folder-files/.conversation-files/hash-id', name: 'Previous conversation', directory: true, shared: true,
     rect: { left: 0, top: 0, right: 30, bottom: 20, width: 30, height: 20 } }
-  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected} onDismiss={vi.fn()} onTrash={vi.fn()}
+  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected} onDismiss={vi.fn()} onDownload={vi.fn()} onTrash={vi.fn()}
     onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
   await waitFor(() => { expect((view.getByRole('menuitem', { name: zh['file.upload'] }) as HTMLButtonElement).disabled).toBe(false) })
   expect(view.queryByRole('menuitem', { name: zh['file.rename'] })).toBeNull()
@@ -87,9 +87,9 @@ it('keeps the synthetic shared conversation root immutable while allowing operat
 it('uses shared child virtual paths for rename and displays their listed names', async () => {
   const path = '/work/.folder-files/.conversation-files/hash-id/report.txt'
   const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }), createFile: vi.fn(), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(),
-    download: () => '', downloadEntries: vi.fn(), compare: vi.fn() }
+    downloadEntries: vi.fn(), compare: vi.fn() }
   const selected = { path, name: 'report.txt', directory: false, rect: { left: 0, top: 0, right: 30, bottom: 20, width: 30, height: 20 } }
-  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected} onDismiss={vi.fn()} onTrash={vi.fn()}
+  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected} onDismiss={vi.fn()} onDownload={vi.fn()} onTrash={vi.fn()}
     onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
   fireEvent.click(view.getByRole('menuitem', { name: zh['file.rename'] }))
   expect((view.getByRole('textbox', { name: zh['file.name'] }) as HTMLInputElement).value).toBe('report.txt')
@@ -108,11 +108,11 @@ it.each([
 ])('preselects the rename stem of %s only on the initial focus', async (name, directory, stem) => {
   const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }),
     createFile: vi.fn(), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(),
-    download: () => '', downloadEntries: vi.fn(), compare: vi.fn() }
+    downloadEntries: vi.fn(), compare: vi.fn() }
   const selected = { path: `/work/${name}`, name, directory,
     rect: { left: 0, top: 0, right: 30, bottom: 20, width: 30, height: 20 } }
   const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected}
-    onDismiss={vi.fn()} onTrash={vi.fn()} onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
+    onDismiss={vi.fn()} onDownload={vi.fn()} onTrash={vi.fn()} onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
   fireEvent.click(view.getByRole('menuitem', { name: zh['file.rename'] }))
   const field = view.getByRole('textbox', { name: zh['file.name'] }) as HTMLInputElement
   await waitFor(() => { expect(document.activeElement).toBe(field) })
@@ -128,11 +128,11 @@ it('hands a menu trash to the owner without a confirmation dialog', () => {
   const change = vi.fn()
   const onTrash = vi.fn()
   const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }),
-    createFile: vi.fn(), mkdir: vi.fn(), change, restore: vi.fn(), upload: vi.fn(), download: () => '', downloadEntries: vi.fn(), compare: vi.fn() }
+    createFile: vi.fn(), mkdir: vi.fn(), change, restore: vi.fn(), upload: vi.fn(), downloadEntries: vi.fn(), compare: vi.fn() }
   const selected = { path: '/work/report.md', name: 'report.md', directory: false,
     rect: { left: 0, top: 0, right: 30, bottom: 20, width: 30, height: 20 } }
   const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected}
-    onDismiss={vi.fn()} onTrash={onTrash} onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
+    onDismiss={vi.fn()} onDownload={vi.fn()} onTrash={onTrash} onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
   fireEvent.click(view.getByRole('menuitem', { name: zh['file.trash'] }))
   expect(onTrash).toHaveBeenCalledWith(selected)
   expect(view.queryByRole('dialog')).toBeNull()
@@ -173,8 +173,24 @@ it('checks a single file then hands its original authenticated URL to the browse
   try {
     const operations = createWorkspaceOperations(new URL('https://chat.example/chat/'), 'failed')
     await operations.downloadEntries([{ path: '/work/中文 file.txt', name: '中文 file.txt', directory: false }], new AbortController().signal)
-    expect(fetch).toHaveBeenCalledWith(operations.download('/work/中文 file.txt'), expect.objectContaining({ method: 'HEAD', credentials: 'same-origin' }))
-    expect(links).toEqual([operations.download('/work/中文 file.txt')])
+    const url = new URL('https://chat.example/chat/_wangh/workspace/download')
+    url.searchParams.set('path', '/work/中文 file.txt')
+    expect(fetch).toHaveBeenCalledWith(url.href, expect.objectContaining({ method: 'HEAD', credentials: 'same-origin' }))
+    expect(links).toEqual([url.href])
+  } finally { click.mockRestore() }
+})
+
+it('does not start the previous chat download when the embedded conversation changes during HEAD', async () => {
+  vi.stubGlobal('__DSH_BASE_PATH__', '/chat/a')
+  vi.stubGlobal('fetch', vi.fn(async () => {
+    vi.stubGlobal('__DSH_BASE_PATH__', '/chat/b')
+    return { ok: true }
+  }))
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  try {
+    const operations = createWorkspaceOperations(new URL('https://chat.example/chat/a/'), 'failed')
+    await expect(operations.downloadEntries([{ path: 'report.pdf', name: 'report.pdf', directory: false }], new AbortController().signal)).rejects.toThrow('failed')
+    expect(click).not.toHaveBeenCalled()
   } finally { click.mockRestore() }
 })
 
@@ -192,11 +208,11 @@ it('recognizes an old executor without handing an error response to the browser 
 
  it('browses a destination with the shared folder menu and moves without renaming', async () => {
   const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }), createFile: vi.fn(), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(),
-    download: () => '', downloadEntries: vi.fn(), compare: vi.fn() }
+    downloadEntries: vi.fn(), compare: vi.fn() }
   const onBrowse = vi.fn()
   const selected = { path: '/work/report.txt', name: 'report.txt', directory: false,
     rect: { left: 0, top: 0, right: 30, bottom: 20, width: 30, height: 20 } }
-  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected} onDismiss={vi.fn()} onTrash={vi.fn()}
+  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected} onDismiss={vi.fn()} onDownload={vi.fn()} onTrash={vi.fn()}
     onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} onBrowse={onBrowse}
     directories={[{ path: '/work/papers', name: 'papers', parent: '/work' }]} />)
   fireEvent.click(view.getByRole('menuitem', { name: zh['file.move'] }))

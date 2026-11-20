@@ -201,6 +201,29 @@ def title_matches(title: str, text: str) -> bool:
     return bool(words) and sum(word in flat for word in words) >= 0.7 * len(words)
 
 
+def native_publication_doi(path, title):
+    """Use the original PDF's first page, independent of recognized guide text."""
+    import pymupdf
+
+    if not title:
+        return None
+    try:
+        with pymupdf.open(path) as pdf:
+            if pdf.is_pdf and not pdf.needs_pass and pdf.page_count:
+                return bibliography.publication_doi(pdf[0].get_text(), title)
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+def apply_native_doi(bib: dict, doi: str | None) -> dict:
+    """Record verified source text while retaining DOI edits and field provenance."""
+    provenance = bib.get("provenance") or {}
+    if not doi or "doi" in (bib.get("edited") or []) or "doi" in provenance:
+        return bib
+    return {**bib, "doi": doi, "provenance": {**provenance, "doi": "pdf"}}
+
+
 async def lookup(identifier: dict, *, client=None) -> tuple[dict | None, str | None]:
     """(record, source) for {"doi", "arxiv_id"}; a journal DOI reported by arXiv is preferred."""
     if identifier.get("doi"):

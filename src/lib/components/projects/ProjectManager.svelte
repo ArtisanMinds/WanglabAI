@@ -14,6 +14,7 @@
 	import Search from '$lib/components/icons/Search.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import IconButton from '$lib/components/common/IconButton.svelte';
+	import StorageUsageFooter from '$lib/components/common/StorageUsageFooter.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
@@ -188,39 +189,10 @@
 			{#if loading}<div class="nav-status"><Spinner className="size-4" /></div>{/if}
 			{#if error}<p class="nav-error text-red-600 dark:text-red-400" role="alert">{error}</p>{/if}
 		</div>
-		<div
-			class="storage-summary border-t border-gray-100 dark:border-gray-800"
-			aria-label={$i18n.t('Workspace storage')}
-		>
-			{#if overview}
-				<div class="flex items-center justify-between gap-2">
-					<span>{$i18n.t('Workspace storage')}</span><span class="tabular-nums"
-						>{formatFileSize(overview.quota_bytes)}</span
-					>
-				</div>
-				<progress
-					class="w-full h-1.5 my-2 accent-blue-500"
-					value={overview.quota_used_bytes}
-					max={overview.quota_bytes || 1}
-					aria-label={$i18n.t('Storage used')}
-				></progress>
-				<div class="flex flex-wrap justify-between gap-1 text-gray-500">
-					<span
-						>{$i18n.t('{{size}} used', { size: formatFileSize(overview.quota_used_bytes) })}</span
-					><span
-						>{$i18n.t('{{size}} available', {
-							size: formatFileSize(overview.available_bytes)
-						})}</span
-					>
-				</div>
-			{:else if !usageError}<Spinner className="size-4" />{/if}
-			{#if usageError}<button
-					type="button"
-					class="text-red-600 dark:text-red-400 text-left"
-					title={usageError}
-					on:click={refreshUsage}
-					>{$i18n.t('Storage usage unavailable')} · {$i18n.t('Retry')}</button
-				>{/if}
+		<div class="-mx-2.5 shrink-0">
+			<StorageUsageFooter label={$i18n.t('Workspace storage')} used={overview?.quota_used_bytes ?? null}
+				quota={overview?.quota_bytes ?? null} available={overview?.available_bytes ?? null}
+				failed={Boolean(usageError)} retry={refreshUsage} />
 		</div>
 	</aside>
 	<main class="workspace-main">
@@ -251,7 +223,7 @@
 		flex-direction: column;
 		flex: 0 0 230px;
 		min-width: 0;
-		padding: 0 10px 12px;
+		padding: 0 10px;
 		border-right-width: 1px;
 	}
 	h1 {
@@ -328,12 +300,6 @@
 		padding: 8px;
 		overflow-wrap: anywhere;
 		font-size: 12px;
-	}
-	.storage-summary {
-		flex-shrink: 0;
-		margin-top: 12px;
-		padding: 14px 8px 0;
-		font-size: 11px;
 	}
 	.workspace-main {
 		min-width: 0;

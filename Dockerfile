@@ -150,7 +150,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.0
+ARG BUILD_VERSION=0.10.1-rc.1
 LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
       org.opencontainers.image.description="Shared native DSH worker and WangH gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -222,7 +222,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.0
+ARG BUILD_VERSION=0.10.1-rc.1
 LABEL org.opencontainers.image.title="WanglabAI Executor" \
       org.opencontainers.image.description="Per-user OpenTerminal and WangH execution gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -308,7 +308,7 @@ RUN chmod 0755 /app/unified-entrypoint.sh /app/ensure-provider-config.py /app/he
     && chown -R user:user /app/backend /app/build /app/agent-runtime /app/VERSION_NOTES.md /app/package.json
 
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.0
+ARG BUILD_VERSION=0.10.1-rc.1
 ENV PYTHONPATH=/app/backend \
     HOME=/home/user \
     PORT=8080 \

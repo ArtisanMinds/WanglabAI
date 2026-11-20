@@ -1,0 +1,66 @@
+"""Infer in-text citation conventions from the paper's native typography."""
+from __future__ import annotations
+
+from collections import defaultdict
+from functools import lru_cache
+import re
+
+
+_NUMBERS = r"[1-9]\d{0,2}(?:\s*[,;–—−-]\s*[1-9]\d{0,2})*"
+_MARKER = re.compile(rf"\[\s*(?P<bracketed>{_NUMBERS})\s*\]|\(\s*(?P<parenthesized>{_NUMBERS})\s*\)")
+_YEAR = re.compile(r"\([A-Z][\w’'-]+(?:\s+et al\.|\s+(?:and|&)\s+[A-Z][\w’'-]+)?[,]?\s+(?:19|20)\d{2}[a-z]?\)"
+                   r"|\b[A-Z][\w’'-]+(?: et al\.| and [A-Z][\w’'-]+)\s*\((?:19|20)\d{2}[a-z]?\)")
+_LOCAL = re.compile(r"\b(?:eqs?|equations?|figs?|figures?|tables?|steps?|points?|cases?|theorems?|algorithms?|sections?)\.?\s*$", re.I)
+_BIB_ENTRY = re.compile(r"^\s*(?:\[\d+\]|\d+\.)\s+[A-Z]")
+_WORDS = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
+_PERSON = re.compile(r"[\s,*†‡]*(?:[A-ZÀ-Þ][^\W\d_]+[ -]+){1,3}[A-ZÀ-Þ][^\W\d_]+")
+_UNIT = re.compile(r"\b(?:[mcnkµμ]?m|s|Hz|Pa|V|W|A)$")
+
+
+@lru_cache(maxsize=128)
+def citation_styles(path: str, sha256: str) -> tuple[str, ...]:
+    """A document-wide prior for ambiguous markers. Lack of native evidence stays unknown."""
+    import pymupdf
+
+    samples = defaultdict(set)
+    try:
+        with pymupdf.open(path) as document:
+            for page_index in range(min(8, len(document))):
+                page = document[page_index]
+                blocks = page.get_text("dict", flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)["blocks"]
+                for block in blocks:
+                    lines = block.get("lines", [])
+                    if not lines or block["bbox"][1] > .91 * page.rect.height:
+                        continue
+                    prose = " ".join("".join(s["text"] for s in line["spans"]) for line in lines)
+                    if len(_WORDS.findall(prose)) < 4 or _BIB_ENTRY.match(prose):
+                        continue
+                    for match in _MARKER.finditer(prose):
+                        before = prose[:match.start()].rstrip()
+                        after = prose[match.end():].lstrip()
+                        # In ordinary prose, a numeric parenthesis at the start of a list
+                        # or equation has much weaker evidence than a sentence-end citation.
+                        if not re.search(r"(?:[^\W\d_]{2}|[\u3400-\u9fff])$", before) or _LOCAL.search(before):
+                            continue
+                        if match.lastgroup == "parenthesized" and after and after[0] not in ".,;:，。；：":
+                            continue
+                        samples[match.lastgroup].add(match[0])
+                    for match in _YEAR.finditer(prose):
+                        samples["author-year"].add(match[0])
+                    for line in lines:
+                        spans = line["spans"]
+                        for previous, marker in zip(spans, spans[1:]):
+                            text = marker["text"].strip()
+                            preceding = previous["text"].rstrip()
+                            if (not re.fullmatch(_NUMBERS, text) or not preceding or not preceding[-1].isalpha()
+                                    or len(_WORDS.findall(preceding)) < 2
+                                    or (page_index == 0 and _PERSON.fullmatch(preceding))
+                                    or (_UNIT.search(preceding) and text in {"2", "3"})):
+                                continue
+                            raised = marker["origin"][1] < previous["origin"][1] - .12 * previous["size"]
+                            if marker["size"] < .88 * previous["size"] and (marker["flags"] & 1 or raised):
+                                samples["superscript"].add(text)
+    except (OSError, ValueError, RuntimeError):
+        return ()
+    strongest = max(map(len, samples.values()), default=0)
+    return tuple(sorted(style for style, examples in samples.items() if len(examples) >= max(2, strongest / 4)))

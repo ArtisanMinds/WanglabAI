@@ -9,7 +9,6 @@
 	import Search from '$lib/components/icons/Search.svelte';
 	import LibraryIcon from '$lib/components/icons/ArchiveBox.svelte';
 	import Check from '$lib/components/icons/Check.svelte';
-	import Link from '$lib/components/icons/Link.svelte';
 	import UserGroup from '$lib/components/icons/UserGroup.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
 	import LibraryTagEditor from './LibraryTagEditor.svelte';
@@ -19,6 +18,8 @@
 	import HistoryIcon from '$lib/components/icons/ClockRotateRight.svelte';
 	import WorkspaceFileMenu from '$lib/components/projects/WorkspaceFileMenu.svelte';
 	import { authorSummary, publicationDate } from '$lib/utils/library';
+	import InfoCircle from '$lib/components/icons/InfoCircle.svelte';
+	import LibraryPaperInfoDialog from './LibraryPaperInfoDialog.svelte';
 	import Pencil from '$lib/components/icons/Pencil.svelte';
 	import Trash from '$lib/components/icons/GarbageBin.svelte';
 	import ArrowPath from '$lib/components/icons/ArrowPath.svelte';
@@ -94,7 +95,6 @@
 	let graphRole: LibraryOutputRole | '' = '';
 	let historyShare: LibraryGroupShare | null = null;
 	let supplementsShare: LibraryGroupShare | null = null;
-	let supplementFocus: { id: string; page?: number } | null = null;
 	let showSupplements = false;
 	let showHistory = false;
 	let savingShare: LibraryGroupShare | null = null;
@@ -128,7 +128,6 @@
 	let editingShare: LibraryGroupShare | null = null;
 	let editTags: string[] = [];
 	let editNote = '';
-	let editLinks = '';
 	let editShareTime = '';
 	let editAuthors: LibraryAuthorMark[] = [];
 	let editMembers: number[] = [];
@@ -161,6 +160,11 @@
 	$: versionOptions = selectedVersionPaper && !ownPapers.some(item => item.value === selectedVersionPaper?.value)
 		? [selectedVersionPaper, ...ownPapers] : ownPapers;
 	let loadedTab = '';
+	export let active = true;
+	let infoId = '';
+	let showInfo = false;
+	$: if (!active) { showGraph = false; showSupplements = false; showHistory = false; showProfile = false; showInfo = false; }
+	export function refreshPapers() { return searchShares(false, shareStart); }
 	let shareRequest = 0;
 	let loadRequest = 0;
 	let memberSort = 'role';
@@ -323,14 +327,13 @@
 		else if (action === 'graph') openGraph(share);
 		else if (action === 'discussion') void open(share, action);
 		else if (action === 'history') { historyShare = share; showHistory = true; }
-		else if (action === 'supplements') { supplementsShare = share; supplementFocus = null; showSupplements = true; }
+		else if (action === 'supplements') { supplementsShare = share; showSupplements = true; }
 		else if (action === 'version') void chooseVersion(share);
 		else if (action === 'delete' && manager) { removing = share; confirmRemove = true; }
 		else if (action === 'edit') {
 			editingShare = share;
 			editTags = [...share.tags];
 			editNote = share.note;
-			editLinks = (share.links ?? []).map((link) => link.url).join('\n');
 			editShareTime = shanghaiInputValue(share.created_at);
 			editAuthors = share.collection === 'output' ? authorMarks(share.bib) : [];
 			editMembers = (share.member_authors ?? []).map((item) => item.index);
@@ -346,8 +349,6 @@
 			const changes: LibraryShareChanges & LibraryOutputChanges = {};
 			if (JSON.stringify(editTags) !== JSON.stringify(editingShare.tags)) changes.tags = editTags;
 			if (editNote.trim() !== editingShare.note) changes.note = editNote.trim();
-			const nextLinks = editLinks.split('\n').map((line) => line.trim()).filter(Boolean);
-			if (JSON.stringify(nextLinks) !== JSON.stringify((editingShare.links ?? []).map((link) => link.url))) changes.links = nextLinks;
 			const output = editingShare.collection === 'output';
 			if (output) outputChanges(editingShare, changes);
 			const timestamp = Date.parse(`${editShareTime}+08:00`) / 1000;
@@ -378,13 +379,18 @@
 		if (!editAuthors.length && editRole && editRole !== share.role) changes.role = editRole;
 		return changes;
 	}
-	async function open(share: Pick<LibraryGroupShare, 'id'>, panel = '') {
+	async function open(share: Pick<LibraryGroupShare, 'id'>, panel = '', supplement?: { id: string; page?: number }) {
 		if (opening) return;
 		opening = share.id;
 		try {
 			const paperId = (await openGroupShare(localStorage.token, share.id)).id;
 			shares = shares.map((item) => item.id === share.id ? { ...item, is_new: false } : item);
+			if (panel === 'info') { if (active) { infoId = paperId; showInfo = true; } return; }
 			const params = new URLSearchParams({ group: groupId, share: share.id, ...(panel ? { panel } : {}) });
+			if (supplement) {
+				params.set('supplement', supplement.id);
+				if (supplement.page !== undefined) params.set('supplementPage', String(supplement.page));
+			}
 			await goto(`/library/papers/${encodeURIComponent(paperId)}?${params}`);
 		} catch (reason) { toast.error(message(reason)); }
 		finally { opening = ''; }
@@ -564,6 +570,7 @@
 	</div>
 {/snippet}
 
+<LibraryPaperInfoDialog bind:show={showInfo} paperId={infoId} />
 <ConfirmDialog bind:show={confirmRemove} title={$i18n.t('Remove from group')} message={$i18n.t('Remove "{{title}}" from the group? Its discussion is kept in the records.', { title: removing?.title ?? '' })} confirmLabel={$i18n.t('Remove')} onConfirm={removeShare} />
 <ConfirmDialog bind:show={confirmRemoveMember} title={$i18n.t('Remove member')} message={$i18n.t('Remove {{name}} from this research group? Papers in their own library are kept.', { name: removingMember?.name ?? '' })} confirmLabel={$i18n.t('Remove')} onConfirm={removeMember} />
 <Modal bind:show={showGraph} size="xl"><div class="flex h-[min(86dvh,820px)] flex-col">
@@ -598,7 +605,13 @@
 			<div class="min-w-0"><h2 class="text-base font-medium">{$i18n.t('Supplementary materials')}</h2><p class="truncate text-xs text-gray-500" title={supplementsShare?.title}>{supplementsShare?.title ?? ''}</p></div>
 			<button type="button" class="rounded-lg p-1 hover:bg-gray-100 dark:hover:bg-gray-850" aria-label={$i18n.t('Close')} on:click={() => showSupplements = false}><X className="size-4" /></button>
 		</div>
-		<div class="mt-3 min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">{#if showSupplements && supplementsShare}{@const id = supplementsShare.id}<LibrarySupplements owner={{ shareId: id }} initial={supplementFocus} onChange={(items) => countSupplements(id, items)} />{/if}</div>
+		<div class="mt-3 min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+			{#if showSupplements && supplementsShare}
+				{@const id = supplementsShare.id}
+				<LibrarySupplements owner={{ shareId: id }} onChange={(items) => countSupplements(id, items)}
+					onPreview={(item) => { void open({ id }, '', { id: item.id }); }} />
+			{/if}
+		</div>
 	</div>
 </Modal>
 <Modal bind:show={showSave} size="sm">{#if showSave && savingShare}<LibrarySaveShareDialog shareId={savingShare.id} title={savingShare.title} onClose={() => showSave = false} onSaved={() => markSaved(savingShare?.id)} />{/if}</Modal>
@@ -610,7 +623,6 @@
 			<LibraryTagEditor values={editTags} options={tagOptions} disabled={saving} onChange={next => editTags = next} />
 		</div>
 		<label class="block space-y-2"><span class="text-xs text-gray-500">{$i18n.t('Summary')}</span><textarea bind:value={editNote} maxlength="4000" class="min-h-28 w-full resize-y rounded-xl bg-gray-50 p-3 outline-none dark:bg-gray-850"></textarea></label>
-		<label class="block space-y-2"><span class="text-xs text-gray-500">{$i18n.t('Links')}</span><textarea bind:value={editLinks} rows="2" class="w-full resize-y rounded-xl bg-gray-50 p-3 text-xs outline-none dark:bg-gray-850" placeholder={$i18n.t('One link per line, such as the WeChat article')}></textarea></label>
 		{#if editingShare?.collection === 'output'}
 			<LibraryOutputFields authors={editAuthors} bind:checked={editMembers} bind:role={editRole} bind:published={editPublished} />
 		{:else}
@@ -711,9 +723,14 @@
 					<div class="relative min-w-0 flex-1 pl-3.5">
 						<LibraryStatusDot state={share.processing} />
 						<button class="block w-full text-left text-sm font-medium leading-snug hover:text-blue-600 dark:hover:text-blue-400" disabled={Boolean(opening)} on:click={() => open(share)}><span class="line-clamp-2">{share.title}{#if share.is_new}<span class="ml-1.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">{$i18n.t('Newly shared')}</span>{/if}</span></button>
-						<div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-gray-500">
+						<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs leading-5 text-gray-500">
 							{#if share.collection === 'output'}<LibraryOutputTag role={share.role} authors={share.member_authors} />{/if}
-							{#if bibliography.authors?.length}<span>{authorSummary(bibliography, $i18n.t('et al.'), $i18n.t('and'))}</span>{/if}
+							<span class="inline-flex items-start gap-1">
+								<Tooltip as="span" content={$i18n.t('Paper information')}><button type="button" aria-label={`${$i18n.t('Paper information')} · ${share.title}`}
+									class="inline-flex size-5 shrink-0 items-center justify-center rounded text-gray-500 hover:bg-gray-100 hover:text-gray-900 focus-visible:ring-2 dark:hover:bg-gray-800 dark:hover:text-gray-100"
+									disabled={Boolean(opening)} on:click={() => open(share, 'info')}><InfoCircle className="size-3.5" /></button></Tooltip>
+								{#if bibliography.authors?.length}<span>{authorSummary(bibliography)}</span>{/if}
+							</span>
 							{#if venue}<span class="max-w-full break-words">{venue}</span>{/if}
 							{#if bibliography.year}<span class="tabular-nums">{publicationDate(bibliography)}</span>{/if}
 							{#if issue || bibliography.pages}<span class="tabular-nums">{[issue, bibliography.pages].filter(Boolean).join(', ')}</span>{/if}
@@ -722,9 +739,9 @@
 							{#if metrics?.cas_quartile}<span>{$i18n.t('CAS quartile')} {metrics.cas_quartile}</span>{/if}
 						</div>
 						{#if share.note || bibliography.summary}<p class="mt-1.5 line-clamp-2 whitespace-pre-wrap text-xs leading-relaxed text-gray-600 dark:text-gray-300" title={share.note || bibliography.summary}>{share.note || bibliography.summary}</p>{/if}
-						{#if share.supplement_hit}{@const hit = share.supplement_hit}<button type="button" class="mt-1.5 flex w-full min-w-0 items-baseline gap-1.5 text-left text-xs text-gray-500 hover:text-gray-900 dark:hover:text-white" title={hit.text || hit.name} on:click={() => { supplementsShare = share; supplementFocus = { id: hit.supplement_id, page: hit.page }; showSupplements = true; }}><Paperclip class="size-3 shrink-0 self-center" /><span class="max-w-[40%] shrink-0 truncate font-medium">{hit.name}</span>{#if hit.page}<span class="shrink-0 tabular-nums text-gray-400">p.{hit.page}</span>{/if}{#if hit.text}<span class="truncate">{hit.text}</span>{/if}</button>{/if}
+						{#if share.supplement_hit}{@const hit = share.supplement_hit}<button type="button" class="mt-1.5 flex w-full min-w-0 items-baseline gap-1.5 text-left text-xs text-gray-500 hover:text-gray-900 dark:hover:text-white" title={hit.text || hit.name} on:click={() => open(share, '', { id: hit.supplement_id, page: hit.page })}><Paperclip class="size-3 shrink-0 self-center" /><span class="max-w-[40%] shrink-0 truncate font-medium">{hit.name}</span>{#if hit.page}<span class="shrink-0 tabular-nums text-gray-400">p.{hit.page}</span>{/if}{#if hit.text}<span class="truncate">{hit.text}</span>{/if}</button>{/if}
 						{#if share.tags.length}<div class="mt-2"><LibraryTagList tags={share.tags} selected={selectedTags} onTag={filterTag} /></div>{/if}
-						<div class="mt-2 flex min-h-4 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">{#if share.collection !== 'output'}<span class="inline-flex items-center gap-1.5">{#if share.user_id && share.sharer_name}<ProfileImage userId={share.user_id} className="size-4 shrink-0" />{/if}{$i18n.t('Shared by {{name}}', { name: share.sharer_name })}</span>{/if}{#if shareView === 'list'}<time datetime={dayjs(share.created_at * 1000).toISOString()}>{share.shared_day}</time>{/if}{#if share.version > 1}<Tooltip content={$i18n.t('Updated {{date}}', { date: dayjs(share.updated_at * 1000).format('YYYY-MM-DD') })}><span class="tabular-nums">v{share.version}</span></Tooltip>{/if}<LibrarySupplementBadge summary={share.supplement_summary} onClick={() => shareAction(share, 'supplements')} />{#each share.links ?? [] as link (link.url)}<Tooltip content={link.url}><a href={link.url} target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-gray-500 hover:text-gray-900 hover:underline dark:hover:text-gray-100" on:click|stopPropagation><Link className="size-3" />{$i18n.t(link.kind === 'wechat' ? 'WeChat article' : 'Link')}</a></Tooltip>{/each}{#if share.in_library}<span class="inline-flex items-center gap-1 text-gray-500"><Check className="size-3" strokeWidth="2.5" />{$i18n.t('In my library')}</span>{/if}{#if opening === share.id}<Spinner className="size-3" />{/if}</div>
+						<div class="mt-2 flex min-h-4 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">{#if share.collection !== 'output'}<span class="inline-flex items-center gap-1.5">{#if share.user_id && share.sharer_name}<ProfileImage userId={share.user_id} className="size-4 shrink-0" />{/if}{$i18n.t('Shared by {{name}}', { name: share.sharer_name })}</span>{/if}{#if shareView === 'list'}<time datetime={dayjs(share.created_at * 1000).toISOString()}>{share.shared_day}</time>{/if}{#if share.version > 1}<Tooltip content={$i18n.t('Updated {{date}}', { date: dayjs(share.updated_at * 1000).format('YYYY-MM-DD') })}><span class="tabular-nums">v{share.version}</span></Tooltip>{/if}<LibrarySupplementBadge summary={share.supplement_summary} onClick={() => { void open(share, 'supplements'); }} />{#if share.in_library}<span class="inline-flex items-center gap-1 text-gray-500"><Check className="size-3" strokeWidth="2.5" />{$i18n.t('In my library')}</span>{/if}{#if opening === share.id}<Spinner className="size-3" />{/if}</div>
 					</div>
 					<WorkspaceFileMenu name={share.title} baseActions={false} disabled={Boolean(opening)} extraActions={shareActions(manager, share.in_library)} on:action={(event) => shareAction(share, event.detail)} />
 				</div>
@@ -854,7 +871,7 @@
 			</table></div>
 			{#if manager && members.some((member) => member.profile.note)}<p class="mt-3 text-xs text-gray-400">{$i18n.t('Manager notes are visible only to group managers')}</p>{/if}
 		{:else}
-			<LibraryGroupTerms {groupId} {manager} tables={glossaries}
+			<LibraryGroupTerms {groupId} {manager} tables={glossaries} vocabulary={group?.settings?.guide_vocabulary ?? []}
 				onSaved={(settings) => { glossaries = settings.glossaries; if (group) group = { ...group, settings }; }} />
 		{/if}
 	</div>

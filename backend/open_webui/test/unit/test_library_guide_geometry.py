@@ -1,12 +1,14 @@
 """AI content only gets a precise source box when local PDF evidence confirms it."""
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from threading import Barrier, Lock
 
 import pymupdf
 import pytest
 
-from open_webui.utils.library import guide, layout
+from open_webui.utils.library import guide, layout, source_text
 
 
 def _region(kind, text, *, label="", bbox=None):
@@ -17,6 +19,36 @@ def _region(kind, text, *, label="", bbox=None):
 
 def _align(path, regions, structure=None):
     return guide.calibrate_page_regions(path, {"page_index": 0, "structure_regions": structure or []}, regions)
+
+
+def test_scan_pages_serialize_mupdf_ocr(tmp_path, monkeypatch):
+    monkeypatch.setenv("LIBRARY_OCR_TESSDATA", str(tmp_path))
+    (tmp_path / "eng.traineddata").touch()
+    ready = Barrier(2)
+    backend = Lock()
+
+    class ScanPage:
+        def get_text(self):
+            return ""
+
+        def get_image_info(self):
+            ready.wait(timeout=5)
+            return [{}]
+
+        def get_textpage_ocr(self, **kwargs):
+            assert backend.acquire(blocking=False), "Leptonica cannot run two OCR calls at once"
+            try:
+                # Give the other page a chance to reach the OCR backend.
+                from time import sleep
+                sleep(.05)
+                return self
+            finally:
+                backend.release()
+
+    pages = [ScanPage(), ScanPage()]
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        results = list(workers.map(source_text.ocr_textpage, pages))
+    assert results == pages
 
 
 def test_native_text_corrects_bad_model_boxes_without_changing_evidence_or_bilingual_content(tmp_path):
@@ -90,6 +122,61 @@ def test_two_equal_size_native_images_keep_their_own_caption_and_crop(tmp_path):
         crop = layout.crop_page(path, 0, figures[label]["bbox"], max_pixels=200)
         image = pymupdf.Pixmap(base64.b64decode(crop["image"].split(",", 1)[1]))
         assert image.pixel(image.width // 2, image.height // 2) == color
+
+
+def test_adjacent_figures_with_independent_captions_stay_separate(tmp_path):
+    path = tmp_path / "separate-figures.pdf"
+    figures = [[.05, .12, .47, .32], [.53, .12, .95, .32]]
+    captions = [[.05, .34, .47, .37], [.53, .34, .95, .37]]
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        page.insert_text((20, 182), "Fig. 1. Independent control")
+        page.insert_text((212, 182), "Fig. 2. Separate experiment.")
+        pdf.save(path)
+    structure = [{"kind": "figure", "bbox": bbox} for bbox in figures] + [
+        {"kind": "caption", "label": "figure_caption", "bbox": bbox} for bbox in captions]
+    regions = [_region("figure", "", label="Fig. 1"), _region("figure", "", label="Fig. 2"),
+               _region("caption", "Fig. 1. Independent control", label="Fig. 1"),
+               _region("caption", "Fig. 2. Separate experiment.", label="Fig. 2")]
+    aligned = _align(path, regions, structure)
+    found = {region["label"]: region["bbox"] for region in aligned if region["kind"] == "figure"}
+    assert found == {"Fig. 1": figures[0], "Fig. 2": figures[1]}
+
+
+def test_stacked_figures_keep_each_printed_caption_when_both_are_close(tmp_path):
+    path = tmp_path / "stacked-figures.pdf"
+    figures = [[.06, .06, .64, .37], [.06, .448, .64, .82]]
+    captions = [[.06, .379, .64, .431], [.06, .83, .64, .94]]
+    texts = ["Fig. 1. Photographs of the apparatus.\nThe second line describes the top panels.",
+             "Fig. 2. Experimental results for the two shelters."]
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=600, height=750)
+        for figure, caption, text in zip(figures, captions, texts, strict=True):
+            page.draw_rect(pymupdf.Rect([n * (600 if i % 2 == 0 else 750) for i, n in enumerate(figure)]), fill=(1, 0, 0))
+            page.insert_text((36, caption[1] * 750 + 10), text, fontsize=10)
+        pdf.save(path)
+    structure = [{"kind": "figure", "bbox": box} for box in figures] + [
+        {"kind": "caption", "label": "figure_caption", "bbox": box} for box in captions]
+    regions = [region for index, text in enumerate(texts, start=1) for region in
+               (_region("figure", "", label=f"Fig. {index}"), _region("caption", text, label=f"Fig. {index}"))]
+    aligned = _align(path, regions, structure)
+    assert {item["label"]: item["bbox"] for item in aligned if item["kind"] == "figure"} == {
+        "Fig. 1": figures[0], "Fig. 2": figures[1]}
+
+
+def test_native_vector_panels_follow_a_side_caption_without_taking_the_prose(tmp_path):
+    path = tmp_path / "side-caption.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        page.draw_rect(pymupdf.Rect(28, 90, 125, 217), fill=(1, 0, 0))
+        page.draw_rect(pymupdf.Rect(145, 90, 244, 217), fill=(0, 0, 1))
+        page.insert_text((256, 110), "Fig. 1. Trend by group.\n(a) Group A.\n(b) Group B.", fontsize=9)
+        page.insert_text((35, 244), "Body text begins beneath the figure and runs across the width of the page.")
+        pdf.save(path)
+    regions = [_region("figure", "", label="Fig. 1"), _region("caption", "Fig. 1. Trend by group. (a) Group A. (b) Group B.", label="Fig. 1")]
+    figure, = [item for item in _align(path, regions) if item["kind"] == "figure"]
+    assert figure["crop_available"]
+    assert figure["bbox"] == [.07, .18, .61, .434]
 
 
 def test_equation_numbers_select_source_formulas_even_when_model_order_is_wrong(tmp_path):

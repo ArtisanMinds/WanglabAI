@@ -25,7 +25,7 @@ from pathlib import Path
 from fastapi import HTTPException, Request
 from sqlalchemy import Text, cast, func
 
-from open_webui.models.library import LibraryDocument, LibraryGroupShare, LibraryJob, LibraryPaper
+from open_webui.models.library import LibraryArtifact, LibraryBlock, LibraryDocument, LibraryEmbedding, LibraryGroupShare, LibraryJob, LibraryPaper
 from open_webui.models.users import User
 from open_webui.utils.library import service, storage
 from open_webui.utils.upload_limits import MAX_SUPPLEMENT_BYTES, SUPPLEMENT_TOO_LARGE
@@ -46,13 +46,11 @@ KINDS = {
 PLAYABLE = {"mp4", "webm", "mov", "m4v", "ogv", "mp3", "m4a", "wav", "ogg", "oga", "opus", "aac", "flac", "weba"}
 # Served inline only when a browser renders them without running scripts.
 INLINE_IMAGES = {"png", "jpg", "jpeg", "gif", "webp", "avif", "bmp"}
-# QuickTime H.264 plays in every browser when announced as MP4.
-MEDIA_TYPES = {"mov": "video/mp4", "m4v": "video/mp4", "m4a": "audio/mp4"}
-PROCESSING = ("translate", "archive")
-# Administrative PDFs (certificates, permits, ethics approvals, consent forms, contracts) are kept, not translated.
-ARCHIVE_NAMES = re.compile(
-    r"certific|licen[cs]|permit|approv|ethic|consent|biosafety|bio-safety|(?<![a-z])irb(?![a-z])|iacuc"
-    r"|animal[\s_-]*(?:use[\s_-]*)?protocol|证书|证明|许可|批件|批复|批准|伦理|知情同意|备案|资质|合同|协议|授权", re.I)
+# Serve known video containers consistently, including attachments with legacy MIME metadata.
+MEDIA_TYPES = {"mp4": "video/mp4", "mov": "video/mp4", "m4v": "video/mp4",
+               "webm": "video/webm", "ogv": "video/ogg", "m4a": "audio/mp4"}
+PROCESSING = ("translate", "archive", "index")
+WECHAT_NAMES = re.compile(r"公众号|微信|推送|wechat", re.I)
 
 
 @dataclass(frozen=True)
@@ -78,13 +76,25 @@ def classify(name: str, mime: str) -> str:
     return major if major in {"video", "audio", "image"} else "pdf" if mime == "application/pdf" else "other"
 
 
-def default_processing(name: str, kind: str) -> str:
-    """Translate (parse, index, AI guide) ordinary PDF supplements; keep everything else as an archive."""
-    return "translate" if kind == "pdf" and not ARCHIVE_NAMES.search(Path(name).stem) else "archive"
+def default_processing(name: str, kind: str, *, legacy: bool = True) -> str:
+    """Older WeChat PDFs used filenames in place of an explicit category."""
+    if kind != "pdf":
+        return "archive"
+    stem = Path(name).stem
+    if legacy and WECHAT_NAMES.search(stem):
+        return "index"
+    return "archive"
 
 
 def processing_of(item: dict) -> str:
-    return item.get("processing") or default_processing(item["name"], item["kind"])
+    return "archive" if item.get("processing") == "translate" else item.get("processing") or default_processing(item["name"], item["kind"])
+
+
+def is_wechat(item: dict) -> bool:
+    return item.get("category") == "wechat" or (
+        "sequence" not in item and item["kind"] == "pdf" and processing_of(item) == "index"
+        and bool(WECHAT_NAMES.search(item["name"]))
+    )
 
 
 def clean_name(name: str) -> str:
@@ -196,11 +206,33 @@ def release(db, sha256s) -> None:
                 blob_path(sha256).unlink(missing_ok=True)
 
 
-def entry(staged: Staged, user_id: str, processing: str | None = None) -> dict:
-    return {"id": uuid.uuid4().hex, "name": staged.name, "size": staged.size, "mime": staged.mime,
+def attachment_prefix(kind: str, wechat: bool) -> str:
+    return "wechat" if wechat else {"pdf": "supplement", "other": "file"}.get(kind, kind)
+
+
+def assigned_name(kind: str, wechat: bool, original_name: str, items: list[dict], sequences=None) -> tuple[str, int]:
+    prefix = attachment_prefix(kind, wechat)
+    siblings = [item for item in items if attachment_prefix(item["kind"], is_wechat(item)) == prefix]
+    sequence = max((sequences or {}).get(prefix, 0), len(siblings),
+                   max((item.get("sequence", 0) for item in siblings), default=0)) + 1
+    names = {Path(item["name"]).stem.casefold() for item in items}
+    while f"{prefix}{sequence}" in names:
+        sequence += 1
+    return f"{prefix}{sequence}{Path(original_name).suffix.lower()}", sequence
+
+
+def entry(staged: Staged, user_id: str, processing: str | None = None, category: str | None = None,
+          *, items: list[dict], sequences=None) -> dict:
+    if category == "wechat":
+        if staged.kind != "pdf":
+            raise HTTPException(422, "Choose a PDF file")
+        processing = "index"
+    name, sequence = assigned_name(staged.kind, category == "wechat", staged.name, items, sequences)
+    return {"id": uuid.uuid4().hex, "name": name, "original_name": staged.name,
+            "sequence": sequence, "size": staged.size, "mime": staged.mime,
             "kind": staged.kind, "sha256": staged.sha256, "note": "", "added_at": int(time.time()),
-            "added_by": user_id,
-            "processing": (processing or default_processing(staged.name, staged.kind)) if staged.kind == "pdf" else "archive"}
+            "added_by": user_id, **({"category": category} if category else {}),
+            "processing": "index" if staged.kind == "pdf" and processing == "index" else "archive"}
 
 
 def summary(item: dict) -> dict:
@@ -210,6 +242,15 @@ def summary(item: dict) -> dict:
 def items_of(record) -> list[dict]:
     data = record.metadata_json if isinstance(record, LibraryPaper) else record.data
     return list((data or {}).get("supplements") or [])
+
+
+def add_entry(data: dict | None, staged: Staged, user_id: str, processing: str | None, category: str | None):
+    data = data or {}
+    items = data.get("supplements") or []
+    sequences = data.get("supplement_sequences") or {}
+    item = entry(staged, user_id, processing, category, items=items, sequences=sequences)
+    prefix = attachment_prefix(staged.kind, category == "wechat")
+    return item, {**data, "supplements": [*items, item], "supplement_sequences": {**sequences, prefix: item["sequence"]}}
 
 
 def find(items: list[dict], supplement_id: str) -> dict:
@@ -231,21 +272,13 @@ def opened_papers(db, user_id: str, sha256s) -> dict[str, str]:
     return dict(rows.all())
 
 
-def translated(item: dict) -> bool:
-    return item["kind"] == "pdf" and processing_of(item) == "translate"
-
-
-def _one_line(text, limit=200) -> str:
-    text = " ".join(str(text or "").split())
-    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+def indexed(item: dict) -> bool:
+    return item["kind"] == "pdf" and processing_of(item) == "index"
 
 
 def processing_states(db, user_id: str, sha256s, *, processor_id: str | None = None) -> dict[str, dict]:
-    """By PDF sha256: the viewer's own paper for it (`paper_id`), and the processing that counts (`state`,
-    a one-line `summary` from its AI guide). That processing is the viewer's own unless `processor_id`
-    names the account that processes them (a group's funding manager); the viewer's copy shows where that
-    account has none."""
-    from open_webui.utils.library.groups import processing_state
+    """Local index readiness for requested PDF hashes in the viewer or group scope."""
+    from open_webui.utils.library import semantic
 
     sha256s = set(sha256s)
     if not sha256s:
@@ -253,38 +286,55 @@ def processing_states(db, user_id: str, sha256s, *, processor_id: str | None = N
     own = opened_papers(db, user_id, sha256s)
     processed = {**own, **(opened_papers(db, processor_id, sha256s) if processor_id and processor_id != user_id else {})}
     rows = {row.id: row for row in db.query(
-        LibraryPaper.id, LibraryPaper.user_id, LibraryPaper.metadata_json["guide"].label("guide"),
-        LibraryPaper.metadata_json["bib"]["summary"].as_string().label("summary"),
+        LibraryPaper.id, LibraryPaper.user_id,
     ).filter(LibraryPaper.id.in_(set(processed.values())))} if processed else {}
-    active = {paper_id for paper_id, owner in db.query(LibraryJob.paper_id, LibraryJob.user_id).filter(
+    jobs = [(paper_id, kind) for paper_id, owner, kind in db.query(LibraryJob.paper_id, LibraryJob.user_id, LibraryJob.kind).filter(
         LibraryJob.paper_id.in_(list(rows)), LibraryJob.status.in_(("queued", "running")))
-        if rows[paper_id].user_id == owner} if rows else set()
+        if rows[paper_id].user_id == owner] if rows else []
+    indexing = {paper_id for paper_id, kind in jobs if kind in {"parse", "embed"}}
+    graphs = db.query(LibraryArtifact.paper_id).join(
+        LibraryDocument, LibraryDocument.id == LibraryArtifact.document_id,
+    ).filter(LibraryArtifact.paper_id.in_(rows), LibraryArtifact.kind == "graph",
+        LibraryArtifact.source_version == LibraryDocument.sha256 + ":" + LibraryDocument.parse_version)
+    if rows and semantic.configured():
+        current_vectors = db.query(LibraryEmbedding.id).filter(
+            LibraryEmbedding.block_id == LibraryBlock.id,
+            LibraryEmbedding.user_id == LibraryBlock.user_id,
+            LibraryEmbedding.document_id == LibraryBlock.document_id,
+            LibraryEmbedding.source_version == LibraryArtifact.source_version,
+            LibraryEmbedding.model_id == semantic.EMBED_MODEL, LibraryEmbedding.model_revision == semantic.EMBED_REVISION,
+            LibraryEmbedding.dimension == semantic.DIMENSION).correlate(LibraryBlock, LibraryArtifact)
+        missing = db.query(LibraryBlock.id).filter(
+            LibraryBlock.document_id == LibraryDocument.id, LibraryBlock.user_id == LibraryDocument.user_id,
+            LibraryBlock.parse_version == LibraryDocument.parse_version, func.length(func.trim(LibraryBlock.text)) > 0,
+            ~current_vectors.exists()).correlate(LibraryDocument, LibraryArtifact)
+        graphs = graphs.filter(~missing.exists())
+    indexed_papers = {paper_id for paper_id, in graphs} if rows else set()
     result = {}
     for sha256 in sha256s:
         row = rows.get(processed.get(sha256))
-        guide = row.guide if row is not None and isinstance(row.guide, dict) else {}
-        sections = [section for section in guide.get("sections") or [] if isinstance(section, dict)]
         result[sha256] = {
             "paper_id": own.get(sha256),
-            "state": processing_state(guide, {"active_job": row.id in active}) if row is not None else "none",
-            "summary": _one_line((row.summary if row is not None else "") or (sections[0].get("content") if sections else "")),
+            "state": "running" if row is not None and row.id in indexing else (
+                "done" if row is not None and row.id in indexed_papers else "none"),
         }
     return result
 
 
 def public_items(db, user_id: str, items: list[dict], *, processor_id: str | None = None) -> list[dict]:
-    """`state` is the processing of a PDF to translate: AI guide done, running, or none (see processing_states).
-    `paper_id` is the viewer's own reading of it, if any."""
+    """Expose local index readiness only for indexed attachments."""
     names = {row.id: row.name for row in db.query(User.id, User.name).filter(
         User.id.in_({item.get("added_by") for item in items}))} if items else {}
-    states = processing_states(db, user_id, [item["sha256"] for item in items if item["kind"] == "pdf"],
+    states = processing_states(db, user_id, [item["sha256"] for item in items if indexed(item)],
                                processor_id=processor_id)
     result = []
     for item in items:
-        state = states.get(item["sha256"]) or {"paper_id": None, "state": "none", "summary": ""}
+        state = states.get(item["sha256"]) if indexed(item) else None
+        state = state or {"paper_id": None, "state": "none"}
         result.append({**{key: item.get(key) for key in ("id", "name", "size", "mime", "kind", "note", "added_at", "added_by")},
                        "added_by_name": names.get(item.get("added_by"), ""), "preview": preview(item),
-                       "duration": item.get("duration"), "processing": processing_of(item), **state})
+                       "duration": item.get("duration"), "processing": processing_of(item),
+                       "category": "wechat" if is_wechat(item) else None, **state})
     return result
 
 
@@ -300,15 +350,15 @@ def composition(items: list[dict]) -> dict | None:
 
 
 def summaries(db, user_id: str, lists: dict[str, list[dict]], *, processor_id: str | None = None) -> dict[str, dict | None]:
-    """A compact summary per paper or share, with one processing state for its PDFs to translate:
-    running if any runs, done when all are done, none otherwise, and None when none is translated."""
-    states = processing_states(db, user_id, [item["sha256"] for items in lists.values() for item in items if translated(item)],
+    """Summarize file types and local indexes without loading paper guide records."""
+    states = processing_states(db, user_id, [item["sha256"] for items in lists.values() for item in items if indexed(item)],
                                processor_id=processor_id)
     result = {}
     for key, items in lists.items():
         summary = composition(items)
         if summary is not None:
-            tracked = [states[item["sha256"]]["state"] for item in items if translated(item)]
+            tracked = [states[item["sha256"]]["state"]
+                       for item in items if indexed(item)]
             summary["state"] = None if not tracked else "running" if "running" in tracked else (
                 "done" if all(state == "done" for state in tracked) else "none")
         result[key] = summary
@@ -389,15 +439,14 @@ def response(item: dict, *, download: bool = False):
         raise
 
 
-def add_to_paper(db, user_id: str, paper_id: str, staged: Staged, processing: str | None = None) -> dict:
+def add_to_paper(db, user_id: str, paper_id: str, staged: Staged, processing: str | None = None, category: str | None = None) -> dict:
     paper = service.require_paper(db, user_id, paper_id, lock=True)
     if (paper.metadata_json or {}).get("group_share_id"):
         raise HTTPException(409, "Add supplementary materials to papers in your own library")
     items = items_of(paper)
     if len(items) >= MAX_SUPPLEMENTS:
         raise HTTPException(409, "This paper already has 100 supplementary materials")
-    item = entry(staged, user_id, processing)
-    paper.metadata_json = {**(paper.metadata_json or {}), "supplements": [*items, item]}
+    item, paper.metadata_json = add_entry(paper.metadata_json, staged, user_id, processing, category)
     paper.updated_at = int(time.time())
     return item
 
@@ -406,21 +455,86 @@ def update_on_paper(db, user_id: str, paper_id: str, supplement_id: str, changes
     paper = service.require_paper(db, user_id, paper_id, lock=True)
     items = items_of(paper)
     item = find(items, supplement_id)
-    if "name" in changes:
-        changes["name"] = clean_name(changes["name"])
-        if extension(changes["name"]) != extension(item["name"]):
-            raise HTTPException(422, "Keep the file extension")
-    check_processing(item, changes.get("processing"))
-    updated = {**item, **changes}
+    updated = updated_entry(item, changes, items)
+    if updated["name"] != item["name"]:
+        rename_readings(db, paper_id, item["id"], updated["name"], shared=False)
     paper.metadata_json = {**(paper.metadata_json or {}),
                            "supplements": [updated if entry is item else entry for entry in items]}
     paper.updated_at = int(time.time())
     return updated
 
 
+def updated_entry(item: dict, changes: dict, items: list[dict]) -> dict:
+    if "name" in changes:
+        changes["name"] = clean_name(changes["name"])
+        if extension(changes["name"]) != extension(item["name"]):
+            raise HTTPException(422, "Keep the file extension")
+        if any(other["id"] != item["id"] and other["name"].casefold() == changes["name"].casefold() for other in items):
+            raise HTTPException(409, "A file with this name already exists")
+    check_processing(item, changes.get("processing"))
+    updated = {**item, **changes}
+    if is_wechat(item):
+        updated["category"] = "wechat"
+    return updated
+
+
+def rename_readings(db, owner_id: str, supplement_id: str, name: str, *, shared: bool):
+    origin = LibraryPaper.metadata_json["supplement_of"]
+    for paper in db.query(LibraryPaper).filter(
+        origin["share_id" if shared else "paper_id"].as_string() == owner_id,
+        origin["supplement_id"].as_string() == supplement_id, LibraryPaper.deleted_at.is_(None),
+    ):
+        paper.title = Path(name).stem or name
+        service.refresh_search(paper)
+
+
 def check_processing(item: dict, processing: str | None):
-    if processing == "translate" and item["kind"] != "pdf":
-        raise HTTPException(422, "Only PDF supplementary materials are translated")
+    if processing and processing != "index" and is_wechat(item):
+        raise HTTPException(422, "WeChat PDFs are indexed in their original language")
+    if processing == "translate":
+        raise HTTPException(422, "AI guides are available for main papers only")
+    if processing == "index" and item["kind"] != "pdf":
+        raise HTTPException(422, "Only PDF supplementary materials are indexed")
+
+
+def save_local_graph(db, paper, document, blocks) -> bool:
+    from open_webui.utils.library.graph_index import local_passage_graph
+    from open_webui.utils.library.model_gateway import cache_key
+
+    version = f"{document.sha256}:{document.parse_version}"
+    existing = db.query(LibraryArtifact.id).filter_by(user_id=paper.user_id, paper_id=paper.id,
+        source_version=version, kind="graph").first()
+    if existing or not blocks:
+        return bool(existing)
+    data = local_passage_graph(blocks, user_id=paper.user_id, document_id=document.id,
+                               parse_version=document.parse_version)
+    db.add(LibraryArtifact(id=str(uuid.uuid4()), user_id=paper.user_id, paper_id=paper.id,
+        document_id=document.id, kind="graph", cache_key=cache_key("supplement-local-graph-v1", version),
+        source_version=version, data=data, created_at=int(time.time())))
+    return True
+
+
+def index_paper(db, user_id: str, item: dict, origin: dict, *, folder_id: str | None = None) -> list[dict]:
+    from open_webui.utils.library import semantic
+
+    paper, document, _, _ = open_as_paper(db, user_id, item, origin, folder_id=folder_id, parse=False)
+    paper = service.require_paper(db, user_id, paper.id, lock=True)
+    current = db.query(LibraryJob.kind, LibraryJob.options["local_index"].as_boolean()).filter_by(user_id=user_id, paper_id=paper.id).filter(
+        LibraryJob.kind.in_(("parse", "embed")), LibraryJob.status.in_(("queued", "running"))).all()
+    active = {kind for kind, _ in current}
+    if "parse" in active or not document.parse_version or document.status in {"uploaded", "no_text", "needs_ocr"}:
+        if any(kind == "parse" and local for kind, local in current):
+            return []
+        return [service.record_dict(service.enqueue_job(db, user_id, paper.id, "parse", options={"local_index": True}))]
+    blocks = [service.record_dict(block) for block in db.query(LibraryBlock).filter_by(
+        user_id=user_id, document_id=document.id, parse_version=document.parse_version)]
+    save_local_graph(db, paper, document, blocks)
+    if "embed" in active or not blocks or not semantic.configured():
+        return []
+    status = semantic.readiness(db, user_id, paper_ids=[paper.id])
+    if status["status"] == "ready":
+        return []
+    return [service.record_dict(service.enqueue_job(db, user_id, paper.id, "embed"))]
 
 
 def remove_from_paper(db, user_id: str, paper_id: str, supplement_id: str) -> str:

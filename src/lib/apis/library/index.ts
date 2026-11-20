@@ -49,9 +49,12 @@ export type LibraryFolder = {
 	id: string; parent_id: string | null; name: string; is_default: boolean;
 	workspace_root: string; paper_count: number; direct_paper_count?: number;
 };
+export type LibraryGuideReasoningOptions = Record<string, { levels: string[]; default: string | null }>;
 export type LibrarySettings = {
 	translation_model_id: string | null; index_model_id: string | null; conversation_model_id?: string | null;
 	default_guide_model_id?: string | null;
+	guide_reasoning_effort?: string | null;
+	guide_reasoning_options?: LibraryGuideReasoningOptions;
 	recognition_model_id?: string | null; auto_recognize?: boolean;
 	target_language: string; glossary: Record<string, string>; enabled?: boolean; folder_id?: string | null;
 	/** The Library folder among the user's folders; hidden, its files no longer count toward storage. */
@@ -183,7 +186,7 @@ export type LibraryGroupStats = {
 export type LibraryGlossaryTable = { id: string; name: string; instructions: string; terms: Record<string, string> };
 /** `glossary` and `translation_instructions` merge every table; the earlier table wins a shared term. */
 export type LibraryGroupSettings = { glossaries: LibraryGlossaryTable[]; glossary: Record<string, string>; translation_instructions: string;
-	categories: string[]; affiliation_keywords?: string[] };
+	categories: string[]; affiliation_keywords?: string[]; guide_vocabulary?: string[] };
 export type LibraryMemberProfile = { identity?: string; cohort?: string; topic?: string; status?: string; note?: string };
 export type LibraryGroupMember = {
 	user_id: string; name: string; email: string; role: LibraryGroupRole; profile: LibraryMemberProfile; joined_at: number | null;
@@ -254,7 +257,11 @@ export type LibraryBlock = {
 	id: string; paper_id: string; source_id: string; page_index: number; page: number; text: string;
 	bbox?: [number, number, number, number];
 	kind?: string;
-	meta?: { region_id?: string; page_id?: string; label?: string; heading_id?: string; material_region_id?: string; [key: string]: unknown };
+	meta?: { region_id?: string; page_id?: string; label?: string; heading_id?: string; material_region_id?: string; paragraph_start?: boolean; [key: string]: unknown };
+};
+export type LibraryPageNote = {
+	id: string; page_index: number; kind: 'footnote' | 'metadata'; text: string;
+	bbox?: LibraryBlock['bbox'] | null; marker?: string; metadata_type?: string;
 };
 export type LibraryArtifact = {
 	id: string; kind: string; model_id: string | null; created_at: number;
@@ -339,13 +346,16 @@ export const updateLibraryFolder = (token: string, folderId: string, patch: { na
 	request<LibraryFolder>(token, `/folders/${id(folderId)}`, { method: 'PATCH', body: JSON.stringify(patch) });
 export const deleteLibraryFolder = (token: string, folderId: string) =>
 	request<void>(token, `/folders/${id(folderId)}`, { method: 'DELETE' });
-export const getPaper = (token: string, paperId: string, signal?: AbortSignal) =>
-	request<LibraryPaper>(token, `/papers/${id(paperId)}`, { signal });
+export const getPaper = (token: string, paperId: string, signal?: AbortSignal, reader = false) =>
+	request<LibraryPaper>(token, `/papers/${id(paperId)}${reader ? '?reader=true' : ''}`, { signal });
+export const saveReadingProgress = (token: string, paperId: string, progress: LibraryPaper['read_progress']) =>
+	request<void>(token, `/papers/${id(paperId)}`, { method: 'PATCH', keepalive: true,
+		headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ read_progress: progress }) });
 export const updatePaper = (token: string, paperId: string, patch: Partial<LibraryPaper>, options: Pick<RequestInit, 'keepalive'> = {}) =>
 	request<LibraryPaper>(token, `/papers/${id(paperId)}`, { ...options, method: 'PATCH', body: JSON.stringify(patch) });
 export const paperContentUrl = (paperId: string) => `${endpoint}/papers/${id(paperId)}/content`;
 export const listBlocks = (token: string, paperId: string, pageIndex: number, signal?: AbortSignal) =>
-	request<Items<LibraryBlock>>(token, `/papers/${id(paperId)}/blocks?page_index=${pageIndex}&limit=500`, { signal });
+	request<Items<LibraryBlock> & { page_notes?: LibraryPageNote[] }>(token, `/papers/${id(paperId)}/blocks?page_index=${pageIndex}&limit=500`, { signal });
 export const getLibrarySettings = (token: string, paperId?: string) => request<LibrarySettings>(token, `/settings${paperId ? `?paper_id=${id(paperId)}` : ''}`);
 export const saveLibrarySettings = (token: string, settings: Partial<LibrarySettings>, paperId?: string) =>
 	request<LibrarySettings>(token, `/settings${paperId ? `?paper_id=${id(paperId)}` : ''}`, { method: 'PUT', body: JSON.stringify(settings) });
@@ -394,6 +404,8 @@ export const createLibraryJob = (token: string, paperId: string, kind: string, m
 	});
 export const cancelLibraryJob = (token: string, jobId: string) =>
 	request<LibraryJob>(token, `/jobs/${id(jobId)}/cancel`, { method: 'POST' });
+export const retryLibraryGuideJob = (token: string, jobId: string) =>
+	request<LibraryJob>(token, `/jobs/${id(jobId)}/retry`, { method: 'POST' });
 export const searchLibrary = (token: string, query: string, paperIds: string[] = [], signal?: AbortSignal, filters: LibraryFilters = {}) =>
 	request<{ items: LibrarySearchHit[]; status?: string }>(token, '/search', {
 		method: 'POST', body: JSON.stringify({ query, paper_ids: paperIds, limit: 12, folder_id: filters.folder_id, tags: filters.tags, tag: filters.tag, favorite: filters.favorite }), signal
@@ -467,6 +479,11 @@ export const getGroupStats = (token: string, groupId: string, period: LibraryGro
 	request<LibraryGroupStats>(token, `/groups/${id(groupId)}/stats?${new URLSearchParams({ period, ...(period === 'custom_weeks' && range ? { start_week: range.start, end_week: range.end } : period === 'custom' ? range : {}) })}`);
 export const listGroupTags = (token: string, groupId: string, signal?: AbortSignal) =>
 	request<Items<{ name: string; count: number }>>(token, `/groups/${id(groupId)}/tags`, { signal });
+/** Labels the group's papers carry that its reading guide vocabulary lacks; managers only. */
+export const getVocabularySuggestions = (token: string, groupId: string) =>
+	request<Items<{ name: string; count: number }>>(token, `/groups/${id(groupId)}/vocabulary/suggestions`);
+export const getSuggestedGroupTags = (token: string, groupId: string, paperId: string, signal?: AbortSignal) =>
+	request<Items<string>>(token, `/groups/${id(groupId)}/papers/${id(paperId)}/suggested-tags`, { signal });
 
 /** 课题组分析: the Papers filters plus graph entities; `start`/`end` are inclusive Beijing dates. */
 export type LibraryAnalysisRangeKind = 'all' | '3m' | '6m' | '12m' | 'year' | 'custom';
@@ -575,6 +592,7 @@ export type LibraryGroupUpload = {
 export function uploadToGroup(token: string, groupId: string, file: File, input: LibraryGroupUpload) {
 	const body = new FormData(); body.append('file', file);
 	const query = new URLSearchParams();
+	if (input.tags?.length === 0) query.set('tags_edited', 'true');
 	for (const [key, value] of Object.entries(input)) {
 		if (Array.isArray(value)) value.forEach((item) => query.append(key, item));
 		else if (value !== undefined && value !== '') query.set(key, String(value));
@@ -584,7 +602,7 @@ export function uploadToGroup(token: string, groupId: string, file: File, input:
 export const revokeGroupShare = (token: string, shareId: string) => request<void>(token, `/groups/shares/${id(shareId)}`, { method: 'DELETE' });
 /** The paper this member reads for a share: their own copy of the same PDF, or a private reading entry kept in the group space. */
 export const openGroupShare = (token: string, shareId: string) =>
-	request<LibraryPaper>(token, `/groups/shares/${id(shareId)}/library`, { method: 'POST' });
+	request<Pick<LibraryPaper, 'id'>>(token, `/groups/shares/${id(shareId)}/library?identity_only=true`, { method: 'POST' });
 /** Add a shared paper to my own bookshelf; `already` when I own the same PDF. Notes and progress stay. */
 export const saveShareToLibrary = (token: string, shareId: string, folderId: string | null) =>
 	request<LibraryPaper & { already: boolean }>(token, `/groups/shares/${id(shareId)}/save`, { method: 'POST', body: JSON.stringify({ folder_id: folderId }) });
@@ -637,8 +655,6 @@ export const addPaperLink = (token: string, paperId: string, url: string) =>
 	request<{ link: LibraryLink; links: LibraryLink[] }>(token, `/papers/${id(paperId)}/links`, { method: 'POST', body: JSON.stringify({ url }) });
 export const deletePaperLink = (token: string, paperId: string, linkId: string) =>
 	request<{ links: LibraryLink[] }>(token, `/papers/${id(paperId)}/links/${id(linkId)}`, { method: 'DELETE' });
-export const getLinkArticle = (token: string, paperId: string, linkId: string) =>
-	request<{ url: string; title: string; text: string; links: string[] }>(token, `/papers/${id(paperId)}/links/${id(linkId)}/article`);
 export type LibraryRelatedPaper = { id: string; title: string; year?: number | null; venue?: string; authors?: string };
 export const getRelatedPapers = (token: string, paperId: string) =>
 	request<{ cites: LibraryRelatedPaper[]; cited_by: LibraryRelatedPaper[]; references: number }>(token, `/papers/${id(paperId)}/related`);
@@ -680,7 +696,8 @@ export type LibraryGuideStatus = {
 export const getGuideStatus = (token: string, paperId: string, modelId?: string | null, signal?: AbortSignal) =>
 	request<LibraryGuideStatus>(token, `/papers/${id(paperId)}/guide${modelId ? `?model_id=${id(modelId)}` : ''}`, { signal });
 export const estimateGuide = (token: string, paperId: string, options: {
-	model_id: string; target_language: string; glossary_tables_off: string[]; personal_glossary: boolean; page_indices: number[] | null
+	model_id: string; reasoning_effort?: string | null; target_language: string;
+	glossary_tables_off: string[]; personal_glossary: boolean; page_indices: number[] | null
 }, signal?: AbortSignal) =>
 	request<Pick<LibraryGuideStatus, 'estimate' | 'balance'>>(token, `/papers/${id(paperId)}/guide/estimate`,
 		{ method: 'POST', body: JSON.stringify(options), signal });
@@ -697,7 +714,10 @@ export const listMaterials = (token: string, paperId: string, signal?: AbortSign
 export async function materialImage(token: string, paperId: string, index: number, signal?: AbortSignal, cropVersion?: string, original = false) {
 	const params = new URLSearchParams();
 	if (cropVersion) params.set('crop_version', cropVersion);
-	if (original) params.set('original', 'true');
+	if (original) {
+		params.set('original', 'true');
+		params.set('render', 'rgb1');
+	}
 	const version = params.size ? `?${params}` : '';
 	const response = await fetch(`${endpoint}/papers/${id(paperId)}/materials/${index}/image${version}`, { headers: { Authorization: `Bearer ${token}` }, signal });
 	if (!response.ok) throw new Error(`Request failed (${response.status})`);
@@ -706,35 +726,20 @@ export async function materialImage(token: string, paperId: string, index: numbe
 export type LibraryReference = {
 	label: string; number: number | null; text: string; page_index: number; title?: string; authors?: string;
 	venue?: string; year?: string; doi?: string; abstract?: string; cited_by_count?: number;
-	index?: number; abstract_source?: string; abstract_url?: string; abstract_checked_at?: number;
+	index?: number; abstract_source?: string; abstract_url?: string; abstract_checked_at?: number; abstract_ai_retry_at?: number;
+	abstract_pending?: boolean;
 };
+export type LibraryCitationStyle = 'superscript' | 'bracketed' | 'parenthesized' | 'author-year';
 export const listReferences = (token: string, paperId: string, signal?: AbortSignal) =>
-	request<Items<LibraryReference>>(token, `/papers/${id(paperId)}/references`, { signal });
-export const getReferenceAbstracts = (token: string, paperId: string, indices: number[]) =>
-	request<Items<LibraryReference> & { retry_after?: number }>(token, `/papers/${id(paperId)}/references/abstracts?indices=${indices.join(',')}`);
+	request<Items<LibraryReference> & { citation_styles?: LibraryCitationStyle[] }>(token, `/papers/${id(paperId)}/references`, { signal });
+export const getReferenceAbstracts = (token: string, paperId: string, indices: number[], signal?: AbortSignal) =>
+	request<Items<LibraryReference> & { retry_after?: number }>(token, `/papers/${id(paperId)}/references/abstracts?indices=${indices.join(',')}`, { signal });
 export type LibraryCitationCounts = { cited_by_count?: number; references_count?: number; checked_at?: number };
 export const getPaperCitation = (token: string, paperId: string, signal?: AbortSignal) =>
 	request<{ formats: Record<(typeof citationFormats)[number], string> }>(token, `/papers/${id(paperId)}/citation`, { signal });
 /** Free refresh by the paper's own DOI or title: published details and citation counts; edited fields stay. */
 export const refreshBibliography = (token: string, paperId: string) =>
 	request<{ found: boolean; source: string | null; changed: string[]; paper: LibraryPaper }>(token, `/papers/${id(paperId)}/bibliography/refresh`, { method: 'POST' });
-export type LibrarySavedLink = LibraryLink & { cover_url?: string | null; images?: number; images_missing?: number; cleaned?: boolean; removed?: number };
-export type LibraryLinkArticle = {
-	link_id: string; url: string; title: string; text: string; markdown?: string; images?: string[];
-	cleaned?: boolean; removed?: number; cleanup_cost?: number;
-};
-export const getSavedLinkArticle = (token: string, paperId: string, linkId: string) =>
-	request<LibraryLinkArticle>(token, `/papers/${id(paperId)}/links/${id(linkId)}/article`);
-export async function savedArticleImage(token: string, paperId: string, linkId: string, name: string, signal?: AbortSignal) {
-	const response = await fetch(`${endpoint}/papers/${id(paperId)}/links/${id(linkId)}/images/${id(name)}`, { headers: { Authorization: `Bearer ${token}` }, signal });
-	if (!response.ok) throw new Error('Failed to load file');
-	return URL.createObjectURL(await response.blob());
-}
-/** Remove ads and boilerplate paragraphs with the user's model, or restore the article as fetched. */
-export const cleanupLinkArticle = (token: string, paperId: string, linkId: string, restore = false) =>
-	request<{ markdown: string; removed: number; reason: string; cost: number; cleaned: boolean; links: LibrarySavedLink[] }>(
-		token, `/papers/${id(paperId)}/links/${id(linkId)}/cleanup`, { method: 'POST', body: JSON.stringify({ restore }) });
-
 export type LibraryGraphScope = { folder_id?: string | null; group_id?: string; tags?: string[]; favorite?: boolean; query?: string;
 	author?: string; sharer?: string[]; days?: number | null; collection?: LibraryGroupCollection; role?: LibraryOutputRole };
 /** With `group_id` the graph maps the group's active shares: `paper_ids` are share IDs and items
@@ -758,21 +763,18 @@ export const getLibraryGraph = (token: string, paperIds: string[], scope: Librar
 
 /** Supplementary materials (补充材料): files of any type next to a paper or a group share. */
 export type LibrarySupplementKind = 'video' | 'audio' | 'image' | 'pdf' | 'document' | 'data' | 'archive' | 'code' | 'other';
-/** `translate`: a PDF parsed, indexed and translated by the AI guide; `archive`: kept to view or download. */
-export type LibrarySupplementProcessing = 'translate' | 'archive';
+export type LibrarySupplementProcessing = 'index' | 'archive';
 export type LibrarySupplement = {
 	id: string; name: string; size: number; mime: string; kind: LibrarySupplementKind; note: string;
+	category?: 'wechat' | null;
 	preview: 'video' | 'audio' | 'image' | 'pdf' | null;
 	added_at: number; added_by: string; added_by_name: string; paper_id: string | null;
 	processing: LibrarySupplementProcessing;
-	/** Processing of a PDF to translate (in a group, the group's): AI guide ready, running, or not yet. */
 	state: LibraryProcessing;
-	/** One line from the AI guide of a processed PDF. */
-	summary?: string;
 	/** Seconds of a video or audio file, once measured; null when unknown. */
 	duration?: number | null;
-} & LibraryGuideStart;
-/** A paper's or share's supplementary materials at a glance; `state` sums up its PDFs to translate (null: none). */
+};
+/** File counts, total size and local PDF indexing status. */
 export type LibrarySupplementSummary = {
 	count: number; size: number; kinds: Partial<Record<LibrarySupplementKind, number>>; state: LibraryProcessing | null;
 };
@@ -784,22 +786,16 @@ export const listSupplements = (token: string, owner: LibrarySupplementOwner) =>
 /** Media elements authenticate with the session cookie, so this URL works in <video src> and links. */
 export const supplementUrl = (owner: LibrarySupplementOwner, supplementId: string, download = false) =>
 	`${endpoint}${supplementPath(owner)}/${id(supplementId)}/content${download ? '?download=true' : ''}`;
-export const renameSupplement = (token: string, paperId: string, supplementId: string, name: string) =>
-	request<LibrarySupplement>(token, `${supplementPath({ paperId })}/${id(supplementId)}`, { method: 'PATCH', body: JSON.stringify({ name }) });
-/** Whoever may edit the material (in a group: who added it, or a manager); "translate" starts the processing. */
-export const setSupplementProcessing = (token: string, owner: LibrarySupplementOwner, supplementId: string, processing: LibrarySupplementProcessing) =>
-	request<LibrarySupplement>(token, `${supplementPath(owner)}/${id(supplementId)}`, { method: 'PATCH', body: JSON.stringify({ processing }) });
+export const renameSupplement = (token: string, owner: LibrarySupplementOwner, supplementId: string, name: string) =>
+	request<LibrarySupplement>(token, `${supplementPath(owner)}/${id(supplementId)}`, { method: 'PATCH', body: JSON.stringify({ name }) });
 export const removeSupplement = (token: string, owner: LibrarySupplementOwner, supplementId: string) =>
 	request<void>(token, `${supplementPath(owner)}/${id(supplementId)}`, { method: 'DELETE' });
-/** The reader for a PDF supplementary material (its translation), kept beside the paper; in a group, the group's processing. */
-export const openSupplementAsPaper = (token: string, owner: LibrarySupplementOwner, supplementId: string) =>
-	request<LibraryPaper>(token, `${supplementPath(owner)}/${id(supplementId)}/paper`, { method: 'POST' });
 /** Streams the file as the raw request body, reporting upload progress (0–1). */
 export function uploadSupplement(token: string, owner: LibrarySupplementOwner, file: File,
-	onProgress: (fraction: number) => void = () => {}, signal?: AbortSignal, processing?: LibrarySupplementProcessing) {
+	onProgress: (fraction: number) => void = () => {}, signal?: AbortSignal, processing?: LibrarySupplementProcessing, category?: 'wechat') {
 	return new Promise<LibrarySupplement>((resolve, reject) => {
 		const xhr = new XMLHttpRequest();
-		xhr.open('POST', `${endpoint}${supplementPath(owner)}?${new URLSearchParams({ name: file.name, ...(processing ? { processing } : {}) })}`);
+		xhr.open('POST', `${endpoint}${supplementPath(owner)}?${new URLSearchParams({ name: file.name, ...(processing ? { processing } : {}), ...(category ? { category } : {}) })}`);
 		xhr.setRequestHeader('Authorization', `Bearer ${token}`);
 		xhr.setRequestHeader('X-File-Size', String(file.size));
 		xhr.responseType = 'json';

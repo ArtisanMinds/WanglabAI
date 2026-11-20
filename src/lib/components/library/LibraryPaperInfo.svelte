@@ -12,22 +12,20 @@
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
 	import Trash from '$lib/components/icons/GarbageBin.svelte';
 	import Download from '$lib/components/icons/ArrowDownTray.svelte';
-	import LibraryLinks from './LibraryLinks.svelte';
-	import LibrarySupplements from './LibrarySupplements.svelte';
 	import LibraryAuthors from './LibraryAuthors.svelte';
+	import LibraryTagEditor from './LibraryTagEditor.svelte';
 	import ChevronLeft from '$lib/components/icons/ChevronLeft.svelte';
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import Clipboard from '$lib/components/icons/Clipboard.svelte';
 	import ArrowPath from '$lib/components/icons/ArrowPath.svelte';
-	import DocumentArrowUp from '$lib/components/icons/DocumentArrowUp.svelte';
-	import LibraryReplacePdf from './LibraryReplacePdf.svelte';
-	import { copyToClipboard, formatFileSize } from '$lib/utils';
+	import { ChevronDown, ChevronUp } from 'lucide-svelte';
+	import { copyToClipboard } from '$lib/utils';
 	import {
 		citationFormats, exportCitations, getPaper,
 		getRelatedPapers, saveBibliography, updatePaper, getPaperCitation, refreshBibliography,
-		paperVersionUrl, type LibraryAuthor, type LibraryCitationCounts, type LibraryBib, type LibraryPaper, type LibraryPaperVersion,
+		type LibraryAuthor, type LibraryCitationCounts, type LibraryBib, type LibraryPaper,
 		type LibraryRelatedPaper
 	} from '$lib/apis/library';
 	import { authorAffiliations, authorName, cleanLibraryDoi, libraryKeywords, libraryPaperTags } from '$lib/utils/library';
@@ -35,7 +33,6 @@
 
 	export let paperId: string;
 	export let onSaved: (paper: LibraryPaper) => void = () => {};
-	export let onReplaced: (paper: LibraryPaper) => void | Promise<void> = () => {};
 	export let compact = false;
 	const itemTypes = [['journalArticle', 'Journal article'], ['conferencePaper', 'Conference paper'], ['preprint', 'Preprint'], ['bookSection', 'Book section'], ['book', 'Book'], ['thesis', 'Thesis'], ['report', 'Report'], ['other', 'Other']];
 	const formatLabels: Record<string, string> = { bibtex: 'BibTeX', ris: 'RIS', csljson: 'CSL JSON', gbt7714: 'GB/T 7714', apa: 'APA' };
@@ -44,23 +41,22 @@
 	let title = '';
 	let authors: LibraryAuthor[] = [];
 	let editing = -1;
+	let editingFunding = -1;
+	let monthInput: HTMLInputElement;
 	let citations: Record<string, string> = {};
 	let keywordsZh: { name: string }[] = [];
 	let keywordsEn: { name: string }[] = [];
-	let tags: { name: string }[] = [];
+	let tags: string[] = [];
 	let related: { cites: LibraryRelatedPaper[]; cited_by: LibraryRelatedPaper[]; references: number } | null = null;
 	let busy = '';
 	let dirty = false;
-	let replacer: LibraryReplacePdf;
-	let replacing = false;
-	$: versions = [...((paper?.metadata?.versions ?? []) as LibraryPaperVersion[])].reverse();
 	let format: (typeof citationFormats)[number] = 'bibtex';
 
 	function apply(value: LibraryPaper) {
 		paper = value; bib = structuredClone((value.metadata?.bib ?? {}) as LibraryBib); bib.doi = cleanLibraryDoi(bib.doi);
 		title = value.title;
-		tags = libraryPaperTags(value).map((name) => ({ name }));
-		fill(bib); dirty = false;
+		tags = libraryPaperTags(value);
+		fill(bib); editingFunding = -1; dirty = false;
 	}
 	function fill(value: LibraryBib) {
 		const identities = new Set<string>();
@@ -93,14 +89,14 @@
 		try { await work(); } catch (reason) { toast.error(message(reason)); } finally { busy = ''; }
 	}
 	async function persist() {
-		const names = tags.map((item) => item.name);
-		if (paper && (names.join('\n') !== paper.tags.join('\n') || bib.categories?.length)) await updatePaper(localStorage.token, paperId, { tags: names });
+		if (paper && (JSON.stringify(tags) !== JSON.stringify(paper.tags) || bib.categories?.length)) await updatePaper(localStorage.token, paperId, { tags });
 		const saved = await saveBibliography(localStorage.token, paperId, collect());
 		apply(saved); onSaved(saved);
 	}
 	const save = () => run('save', async () => { await persist(); toast.success($i18n.t('Saved')); void loadCitation(); });
 	// A DOI typed here is saved first, so the update fetches that paper's record.
 	const refresh = () => run('refresh', async () => {
+		if (!monthInput.reportValidity()) return;
 		if (dirty) await persist();
 		const result = await refreshBibliography(localStorage.token, paperId);
 		apply(result.paper); onSaved(result.paper); void loadCitation();
@@ -119,6 +115,16 @@
 	function moveAuthor(index: number, offset: number) {
 		const next = [...authors]; const [author] = next.splice(index, 1); next.splice(index + offset, 0, author);
 		changeAuthors(next, index + offset);
+	}
+	function moveFunding(index: number, offset: number) {
+		const next = [...(bib.funding ?? [])];
+		const destination = index + offset;
+		if (destination < 0 || destination >= next.length) return;
+		[next[index], next[destination]] = [next[destination], next[index]];
+		bib.funding = next;
+		if (editingFunding === index) editingFunding = destination;
+		else if (editingFunding === destination) editingFunding = index;
+		dirty = true;
 	}
 	$: affiliations = [...new Set(authors.flatMap((author) => (author.affiliation ?? []).map((item) => item.trim()).filter(Boolean)))];
 	$: counts = ((bib as LibraryBib & { citations?: LibraryCitationCounts }).citations ?? {}) as LibraryCitationCounts;
@@ -174,15 +180,34 @@
 			{#if affiliations.length}<ol class="space-y-0.5 text-xs text-gray-500">{#each affiliations as affiliation, index}<li><sup>{index + 1}</sup> {affiliation}</li>{/each}</ol>{/if}
 		</section>
 		<section class="space-y-2 border-t border-gray-100 pt-3 dark:border-gray-850" aria-label={$i18n.t('Funding information')}>
-			<div class="flex items-center justify-between"><h3 class="text-xs font-medium text-gray-500">{$i18n.t('Funding information')}</h3><button type="button" class="author-tool" aria-label={$i18n.t('Add funding')} on:click={() => { bib.funding = [...(bib.funding ?? []), { funder: '', award_numbers: [] }]; dirty = true; }}><Plus className="size-3.5" /></button></div>
+			<div class="flex items-center justify-between"><h3 class="text-xs font-medium text-gray-500">{$i18n.t('Funding information')} <span class="tabular-nums">{bib.funding?.length || ''}</span></h3><button type="button" class="author-tool" title={$i18n.t('Add funding')} aria-label={$i18n.t('Add funding')} on:click={() => { editingFunding = bib.funding?.length ?? 0; bib.funding = [...(bib.funding ?? []), { funder: '', award_numbers: [] }]; dirty = true; }}><Plus className="size-3.5" /></button></div>
+			<ol class="max-h-60 overflow-y-auto overscroll-contain">
 			{#each bib.funding ?? [] as funding, index}
-				<div class="space-y-2 rounded-lg bg-gray-50 p-2.5 dark:bg-gray-850">
-					<div class="flex items-center gap-1"><input class={field} bind:value={funding.funder} maxlength="500" placeholder={$i18n.t('Funder')} aria-label={$i18n.t('Funder')} /><button type="button" class="author-tool" aria-label={$i18n.t('Remove funding')} on:click={() => { bib.funding = bib.funding?.filter((_, at) => at !== index); dirty = true; }}><XMark className="size-3.5" /></button></div>
-					<input class={field} value={(funding.award_numbers ?? []).join('; ')} maxlength="2000" placeholder={$i18n.t('Grant numbers')} aria-label={$i18n.t('Grant numbers')} on:input={(event) => funding.award_numbers = event.currentTarget.value.split(/[;；]/).map((value) => value.trim()).filter(Boolean)} />
+				<li class="border-b border-gray-100 last:border-0 dark:border-gray-850">
+					<div class="flex items-center gap-0.5">
+					<button type="button" class="flex h-8 min-w-0 flex-1 items-center gap-2 rounded px-1 text-left text-xs hover:bg-gray-50 dark:hover:bg-gray-850" aria-expanded={editingFunding === index} on:click={() => editingFunding = editingFunding === index ? -1 : index}>
+						<span class="w-5 shrink-0 text-right tabular-nums text-gray-400">{index + 1}.</span>
+						<span class="min-w-0 flex-1 truncate" title={funding.funder || funding.text}>{funding.funder || funding.text || $i18n.t('Funder')}</span>
+						{#if funding.award_numbers?.length}<span class="max-w-[36%] truncate tabular-nums text-gray-500" title={funding.award_numbers.join(', ')}>{funding.award_numbers.join(', ')}</span>{/if}
+						<ChevronDown class="size-3.5 shrink-0 text-gray-500 {editingFunding === index ? 'rotate-180' : ''}" />
+					</button>
+					{#if (bib.funding?.length ?? 0) > 1}
+						<button type="button" class="author-tool" title={$i18n.t('Move up')} aria-label={$i18n.t('Move up')} disabled={index === 0} on:click={() => moveFunding(index, -1)}><ChevronUp class="size-3.5" /></button>
+						<button type="button" class="author-tool" title={$i18n.t('Move down')} aria-label={$i18n.t('Move down')} disabled={index + 1 === bib.funding?.length} on:click={() => moveFunding(index, 1)}><ChevronDown class="size-3.5" /></button>
+					{/if}
+					</div>
+					{#if editingFunding === index}
+					<div class="space-y-1.5 pb-2 pl-3">
+					<div class="flex items-center gap-1"><input class="{field} min-w-0 flex-1" bind:value={funding.funder} maxlength="500" placeholder={$i18n.t('Funder')} aria-label={$i18n.t('Funder')} />
+						<button type="button" class="author-tool" title={$i18n.t('Remove funding')} aria-label={$i18n.t('Remove funding')} on:click={() => { bib.funding = bib.funding?.filter((_, at) => at !== index); editingFunding = -1; dirty = true; }}><XMark className="size-3.5" /></button></div>
+					<input class={field} value={(funding.award_numbers ?? []).join('; ')} maxlength="2000" placeholder={$i18n.t('Grant numbers')} aria-label={$i18n.t('Grant numbers')} on:change={(event) => funding.award_numbers = event.currentTarget.value.split(/[;；]/).map((value) => value.trim()).filter(Boolean)} />
 					<input class={field} bind:value={funding.recipient} maxlength="500" placeholder={$i18n.t('Funding recipient')} aria-label={$i18n.t('Funding recipient')} />
 					<textarea class={field} bind:value={funding.text} maxlength="4000" placeholder={$i18n.t('Funding statement')} aria-label={$i18n.t('Funding statement')}></textarea>
-				</div>
-			{:else}<p class="text-xs text-gray-400">{$i18n.t('No funding information')}</p>{/each}
+					</div>
+					{/if}
+				</li>
+			{:else}<li class="text-xs text-gray-400">{$i18n.t('No funding information')}</li>{/each}
+			</ol>
 		</section>
 		<section class="space-y-2 border-t border-gray-100 pt-3 dark:border-gray-850" aria-label={$i18n.t('Publication information')}>
 		<h3 class="text-xs font-medium text-gray-500">{$i18n.t('Publication information')}</h3>
@@ -194,16 +219,16 @@
 		<div class="grid grid-cols-2 gap-3">
 			<label class="col-span-2 block space-y-1"><span class="text-xs text-gray-500">{$i18n.t('Title')}</span><input class={field} bind:value={title} maxlength="1000" required /></label>
 			<label class="col-span-2 block space-y-1"><span class="text-xs text-gray-500">{$i18n.t('Translated title')}</span><input class={field} bind:value={bib.title_translation} maxlength="1000" /></label>
-			<div class="space-y-1"><span class="text-xs text-gray-500">{$i18n.t('Item type')}</span><Selector bind:value={bib.item_type} searchEnabled={false} placeholder={$i18n.t('Choose')} items={itemTypes.map(([value, label]) => ({ value, label: $i18n.t(label) }))} ariaLabel={$i18n.t('Item type')} /></div>
+			<div class="space-y-1"><span class="text-xs text-gray-500">{$i18n.t('Item type')}</span><Selector bind:value={bib.item_type} onSelect={() => dirty = true} searchEnabled={false} placeholder={$i18n.t('Choose')} items={itemTypes.map(([value, label]) => ({ value, label: $i18n.t(label) }))} ariaLabel={$i18n.t('Item type')} /></div>
 			<label class="block space-y-1"><span class="text-xs text-gray-500">DOI</span><input class={field} bind:value={bib.doi} maxlength="300" /></label>
 			<label class="col-span-2 block space-y-1"><span class="text-xs text-gray-500">{$i18n.t('Journal or conference')}</span><input class={field} bind:value={bib.venue} maxlength="500" /></label>
 			<label class="block space-y-1"><span class="text-xs text-gray-500">{$i18n.t('Abbreviation')}</span><input class={field} bind:value={bib.venue_short} maxlength="200" /></label>
-			<div class="grid grid-cols-2 gap-2"><label class="block space-y-1"><span class="text-xs text-gray-500">{$i18n.t('Year')}</span><input class={field} bind:value={bib.year} inputmode="numeric" maxlength="4" /></label><label class="block space-y-1"><span class="text-xs text-gray-500">{$i18n.t('Month')}</span><input class={field} bind:value={bib.month} inputmode="numeric" maxlength="2" /></label></div>
+			<div class="grid grid-cols-2 gap-2"><label class="block space-y-1"><span class="text-xs text-gray-500">{$i18n.t('Year')}</span><input class={field} bind:value={bib.year} inputmode="numeric" maxlength="4" /></label><label class="block space-y-1"><span class="text-xs text-gray-500">{$i18n.t('Month')}</span><input class={field} bind:this={monthInput} bind:value={bib.month} type="number" inputmode="numeric" min="1" max="12" /></label></div>
 			<div class="col-span-2 grid grid-cols-3 gap-2"><label class="block space-y-1"><span class="text-xs text-gray-500">{$i18n.t('Volume')}</span><input class={field} bind:value={bib.volume} maxlength="40" /></label><label class="block space-y-1"><span class="text-xs text-gray-500">{$i18n.t('Issue')}</span><input class={field} bind:value={bib.issue} maxlength="40" /></label><label class="block space-y-1"><span class="text-xs text-gray-500">{$i18n.t('Pages')}</span><input class={field} bind:value={bib.pages} maxlength="40" /></label></div>
 			{#if bib.metrics?.impact_factor || bib.metrics?.jcr_quartile || bib.metrics?.cas_quartile}<p class="col-span-2 text-xs text-gray-500">{$i18n.t('Impact factor')} {bib.metrics.impact_factor ?? '–'} · JCR {bib.metrics.jcr_quartile ?? '–'} · {$i18n.t('CAS quartile')} {bib.metrics.cas_quartile ?? '–'}{#if bib.metrics.year} ({bib.metrics.year}){/if}</p>{/if}
 			<div class="col-span-2 space-y-1"><span class="text-xs text-gray-500">{$i18n.t('Chinese keywords')}</span><div class="rounded-lg bg-gray-50 px-3 py-1.5 dark:bg-gray-850"><Tags tags={keywordsZh} allowSpaces={true} placeholder={$i18n.t('Add a keyword...')} on:add={(event) => { keywordsZh = [...keywordsZh, { name: event.detail }]; dirty = true; }} on:delete={(event) => { keywordsZh = keywordsZh.filter((item) => item.name !== event.detail); dirty = true; }} /></div></div>
 			<div class="col-span-2 space-y-1"><span class="text-xs text-gray-500">{$i18n.t('English keywords')}</span><div class="rounded-lg bg-gray-50 px-3 py-1.5 dark:bg-gray-850"><Tags tags={keywordsEn} allowSpaces={true} placeholder={$i18n.t('Add a keyword...')} on:add={(event) => { keywordsEn = [...keywordsEn, { name: event.detail }]; dirty = true; }} on:delete={(event) => { keywordsEn = keywordsEn.filter((item) => item.name !== event.detail); dirty = true; }} /></div></div>
-			<div class="col-span-2 space-y-1"><span class="text-xs text-gray-500">{$i18n.t('Tags')}</span><div class="rounded-lg bg-gray-50 px-3 py-1.5 dark:bg-gray-850"><Tags tags={tags} allowSpaces={true} placeholder={$i18n.t('Add tag')} on:add={(event) => { if (!tags.some((item) => item.name === event.detail)) { tags = [...tags, { name: event.detail }]; dirty = true; } }} on:delete={(event) => { tags = tags.filter((item) => item.name !== event.detail); dirty = true; }} /></div></div>
+			<div class="col-span-2 space-y-1"><span class="text-xs text-gray-500">{$i18n.t('Tags')}</span><LibraryTagEditor values={tags} disabled={Boolean(busy)} placeholder={$i18n.t('Add tag')} onChange={(next) => { tags = next; dirty = true; }} /></div>
 			{#if bib.summary}<p class="col-span-2 rounded-lg bg-gray-50 p-3 text-xs leading-relaxed text-gray-600 dark:bg-gray-850 dark:text-gray-300">{bib.summary}</p>{/if}
 			<details class="col-span-2"><summary class="cursor-pointer text-xs text-gray-500">{$i18n.t('Abstract and URL')}</summary><div class="mt-2 space-y-2"><textarea class="{field} min-h-24 resize-y" bind:value={bib.abstract} maxlength="20000" aria-label={$i18n.t('Abstract')}></textarea><input class={field} bind:value={bib.url} maxlength="2000" placeholder="URL" aria-label="URL" /></div></details>
 		</div>
@@ -225,28 +250,6 @@
 		</div>
 	</section>
 
-	<div class={compact ? 'px-4' : ''}><LibraryLinks {paperId} doi={bib.doi} /></div>
-	<div class={compact ? 'px-4' : ''}><LibrarySupplements owner={{ paperId }} /></div>
-
-	<section class="mt-5 space-y-2 border-t border-gray-100 pt-4 text-sm dark:border-gray-850 {compact ? 'px-4' : ''}" aria-label={$i18n.t('PDF file')}>
-		<div class="flex items-center justify-between gap-2">
-			<span class="text-xs font-medium text-gray-500">{$i18n.t('PDF file')}</span>
-			{#if !paper.metadata?.group_share_id}<button type="button" class="flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs text-gray-400 hover:bg-gray-100 hover:text-gray-900 disabled:opacity-50 dark:hover:bg-gray-850 dark:hover:text-gray-100" disabled={replacing} on:click={() => replacer.open()}>{#if replacing}<Spinner className="size-3" />{:else}<DocumentArrowUp className="size-3.5" />{/if}{$i18n.t('Replace PDF')}</button>{/if}
-		</div>
-		<p class="truncate" title={paper.filename}>{paper.filename}</p>
-		<p class="text-xs text-gray-500">{formatFileSize(paper.size)}{#if paper.page_count} · {$i18n.t('{{count}} pages', { count: paper.page_count })}{/if}</p>
-		{#if versions.length}
-			<div class="pt-1 text-xs text-gray-500">{$i18n.t('Version history')}</div>
-			{#each versions as version (version.document_id)}
-				<div class="flex items-center gap-2 text-xs">
-					<span class="min-w-0 flex-1"><span class="block truncate" title={version.filename}>{version.filename}</span>
-						<span class="text-gray-500">{$i18n.t('Replaced {{date}}', { date: dayjs(version.replaced_at * 1000).format('YYYY-MM-DD') })}{#if version.page_count} · {$i18n.t('{{count}} pages', { count: version.page_count })}{/if}</span></span>
-					<Tooltip content={$i18n.t('Download')}><a class="author-tool" href={paperVersionUrl(paperId, version.document_id)} download={version.filename} aria-label={$i18n.t('Download')}><Download className="size-3.5" /></a></Tooltip>
-				</div>
-			{/each}
-		{/if}
-	</section>
-	<LibraryReplacePdf bind:this={replacer} bind:busy={replacing} {paperId} onReplaced={async (replaced) => { paper = replaced; await onReplaced(replaced); }} />
 
 	{#if related && (related.cites.length || related.cited_by.length || related.references)}
 		<section class="mt-5 space-y-2 border-t border-gray-100 pt-4 text-sm dark:border-gray-850 {compact ? 'px-4 pb-4' : ''}">

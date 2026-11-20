@@ -54,13 +54,17 @@ async def _while_active(awaitable, stopped):
 def _source(job):
     from open_webui.internal.db import get_db
     from open_webui.models.library import LibraryBlock
-    from open_webui.utils.library.service import require_paper, require_document, record_dict
+    from open_webui.utils.library.service import GUIDE_RETRY_KEY, SUPPLEMENT_TASKS, require_guide_retry_payer, require_paper, require_document, record_dict
     from open_webui.utils.library.storage import get_document_path
 
     with get_db() as db:
         paper = require_paper(db, job["user_id"], job["paper_id"])
         document = require_document(db, paper)
+        if (paper.metadata_json or {}).get("supplement_of") and job["kind"] not in SUPPLEMENT_TASKS:
+            raise ValueError("unsupported_supplement_task")
         options = job["options"]
+        if job["kind"] == "guide" and (job.get("idempotency_key") or "").startswith(GUIDE_RETRY_KEY):
+            require_guide_retry_payer(db, paper, document, options)
         if document.sha256 != options["_source_revision"]:
             raise ValueError("document_revision_changed")
         if job["kind"] != "parse" and document.parse_version != options["_parse_version"]:
@@ -163,13 +167,14 @@ def _render_inputs(job, document):
         return [row.data for row in rows], layout, next(iter(identities))
 
 
-def _save_artifact(job, document, key, kind, data, *, progress):
+def _save_artifact(job, document, key, kind, data, *, progress, reviewed_from=None, verified_doi=None):
     def apply(db, current):
         from open_webui.models.library import LibraryArtifact, LibraryDocument
 
         source = db.query(LibraryDocument).filter_by(id=document["id"], user_id=job["user_id"]).one()
         if source.sha256 != document["sha256"] or source.parse_version != document["parse_version"]:
             raise ValueError("document_revision_changed")
+        source_version = f"{source.sha256}:{source.parse_version}"
         if kind == "pdf_export":
             # Lock the selected translations through publication. An editor
             # either invalidates this export afterwards or wins before this check.
@@ -188,13 +193,28 @@ def _save_artifact(job, document, key, kind, data, *, progress):
             db.add(LibraryArtifact(id=str(uuid.uuid4()), user_id=job["user_id"], paper_id=job["paper_id"],
                                   document_id=document["id"], kind=kind, cache_key=key,
                                   model_id=data.get("model_id") if kind == "pdf_export" else job["model_id"],
-                                  source_version=f"{document['sha256']}:{document['parse_version']}",
+                                  source_version=source_version,
                                   data={"revision": 1, **data} if kind == "translation" else data,
                                   created_at=int(time.time())))
         elif kind == "guide_page":
             # Page caches contain AI source data, never a reader's manual edits.
             # Persist locally corrected geometry and its unchanged billing fingerprint.
             exists.data = data
+        elif kind == "guide_paper" and (exists.document_id != source.id or exists.source_version != source_version):
+            exists.document_id = source.id
+            exists.source_version = source_version
+            exists.data = data
+        elif kind == "guide_paper" and exists.kind == kind:
+            updated = dict(exists.data)
+            if reviewed_from is not None and updated.get("graph_model") == data.get("graph_model") \
+                    and updated.get("graph") == reviewed_from:
+                updated["graph"] = data["graph"]
+            if verified_doi:
+                from open_webui.utils.library import metadata
+
+                updated["bib"] = metadata.apply_native_doi(updated.get("bib") or {}, verified_doi)
+            if updated != exists.data:
+                exists.data = updated
         current.result = progress
     return apply
 
@@ -239,9 +259,15 @@ def _save_parse(job, document, parsed, *, request=None, user=None):
         if missing and parsed["blocks"]:
             source.status = "partial"
         source.meta = {**source.meta, "needs_ocr_pages": missing, "failed_pages": []}
+        local_index = bool((job.get("options") or {}).get("local_index"))
+        if local_index and parsed["blocks"]:
+            from open_webui.utils.library import supplements
+
+            supplements.save_local_graph(db, paper, source, parsed["blocks"])
         settings = settings_dict(db, job["user_id"])
         recognition_model, effort = None, None
-        if missing and settings.get("auto_recognize"):
+        supplement = bool((paper.metadata_json or {}).get("supplement_of"))
+        if missing and not local_index and not supplement and settings.get("auto_recognize"):
             from open_webui.utils.library.model_gateway import (
                 default_library_model, library_model_catalog, library_reasoning_effort,
             )
@@ -255,7 +281,7 @@ def _save_parse(job, document, parsed, *, request=None, user=None):
                         model_id=recognition_model, options={"page_indices": missing},
                         idempotency_key=f"parse-recognize:{job['id']}",
                         reasoning_effort=effort)
-        elif parsed["blocks"]:
+        elif parsed["blocks"] and (not supplement or local_index):
             # Commit this free local task with the parsed blocks. The dispatcher
             # claims it after this owner's parse task finishes, never inline.
             db.flush()
@@ -490,31 +516,45 @@ def _known_references(job, document) -> list[dict]:
 
 async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ensure_active):
     """Save reusable page evidence before full-paper synthesis and local indexing."""
-    from open_webui.utils.library import guide, metadata
+    from open_webui.internal.db import get_db
+    from open_webui.utils.library import groups, guide, metadata
     from open_webui.utils.library.parse import parse_pdf_isolated
+    from open_webui.utils.library.service import require_paper
 
     options, model_id = job["options"], job["model_id"]
     language = str(options.get("target_language") or "zh-CN")[:80]
     glossary = options.get("glossary") or {}
     instructions = str(options.get("instructions") or "").strip()[:8000]
+    glossary_hash, instructions_hash = cache_key(glossary), cache_key(instructions)
+    cache_effort = options.get("_guide_cache_effort")
     from open_webui.utils.library.usage import add_receipt
 
-    provider_complete = openwebui_complete(request, payer, job_id=job["id"], purpose="guide",
-                                           reasoning_effort=options.get("_reasoning_effort"))
+    def completion(**kwargs):
+        return openwebui_complete(request, payer, job_id=job["id"], purpose="guide",
+                                  reasoning_effort=options.get("_reasoning_effort"), **kwargs)
+
+    # Dense pages at high reasoning effort can finish after three minutes.
+    provider_complete = completion(timeout_seconds=300)
     usage = {}
     billed_cost = [0.0]
 
-    async def complete(*args, **kwargs):
-        try:
-            receipt = await provider_complete(*args, **kwargs)
-        except OutputTruncated as error:
-            add_receipt(usage, {"usage": error.usage})
-            billed_cost[0] += guide.cost_of({"usage": error.usage})
-            await checkpoint(save_usage)
-            raise
+    async def save_completion(receipt, *, paper):
         add_receipt(usage, receipt)
-        billed_cost[0] += guide.cost_of(receipt)
+        cost = guide.cost_of(receipt)
+        billed_cost[0] += cost
+        if paper:
+            spent["cost"] += cost
+            spent["paper_cost"] += cost
+            spent["tokens"] += guide.tokens_of(receipt)
         await checkpoint(save_usage)
+
+    async def complete(*args, provider=provider_complete, paper=False, **kwargs):
+        try:
+            receipt = await provider(*args, **kwargs)
+        except OutputTruncated as error:
+            await save_completion({"usage": error.usage}, paper=paper)
+            raise
+        await save_completion(receipt, paper=paper)
         return receipt
     pages = [page for page in (document.get("meta") or {}).get("pages", []) if "width" in page]
     if len(pages) != (document.get("page_count") or len(pages)) or not pages:
@@ -522,6 +562,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                                           expected_sha256=document["sha256"]))["pages"]
     all_pages = list(pages)
     everything = len(pages)
+    cached_pages_only = options.get("_guide_cache_only", False)
     requested = options.get("page_indices")
     if requested is not None:
         if (not isinstance(requested, list) or not requested or any(type(index) is not int
@@ -531,22 +572,41 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
         pages = [page for page in pages if page["page_index"] in wanted]
     serial = options.get("mode") == "serial"
     system = guide.prompt("page", target_language=language, glossary=glossary, instructions=instructions)
+    from open_webui.utils.library.citation_style import citation_styles
+    styles = await asyncio.to_thread(citation_styles, str(path), document["sha256"])
+    if styles:
+        system += "\nObserved in-text citation styles for this paper: " + ", ".join(styles) + "."
+    # Pages can run in parallel. Give their readers the last available body passage from
+    # the preceding page, without feeding a publisher footer or a translated sentence back in.
+    page_tails = {}
+    for block in blocks:
+        box = block.get("bbox")
+        if (block.get("kind") in {"text", "paragraph"} and (block.get("meta") or {}).get("role") != "metadata"
+                and (not box or box[1] < .9) and len((tail := str(block.get("text") or "").strip())) >= 32):
+            page_tails[block["page_index"]] = tail[-400:]
     done, failed, spent = {}, {}, {"cost": 0.0, "tokens": 0, "reused": 0, "paper_cost": 0.0}
     slots = asyncio.Semaphore(1 if serial else guide.PAGE_CONCURRENCY)
 
     stage = ["pages"]
 
+    def costs():
+        total = max(spent["cost"], billed_cost[0])
+        return {"cost": round(total, 6), "paper_cost": round(spent["paper_cost"], 6),
+                "pages_cost": round(total - spent["paper_cost"], 6),
+                "tokens": max(spent["tokens"], usage.get("total_tokens", 0))}
+
     def progress():
         return {"stage": stage[0], "done": sorted(done), "failed": sorted(failed), "errors": {str(k): v for k, v in failed.items()},
-                "total": everything, "requested_total": len(pages),
-                "cost": round(max(spent["cost"], billed_cost[0]), 6), "usage": dict(usage)}
+                "total": everything, "requested_total": len(pages), "reused_pages": spent["reused"],
+                **costs(), "usage": dict(usage)}
 
     def save_usage(db, current):
         current.result = {**(current.result or {}), **progress()}
 
     async def read(page, *, cache_only=False):
         index = page["page_index"]
-        key = guide.page_key(document["sha256"], model_id, language, glossary, index, instructions)
+        key = guide.page_key(document["sha256"], model_id, language, glossary, index, instructions,
+                             reasoning_effort=cache_effort)
         value = await asyncio.to_thread(guide.find_shared, key)
         if value:
             # Geometry repairs reuse the billed recognition and its paper record.
@@ -563,7 +623,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                     previous = done.get(index - 1) if serial else None
                     body = [region for region in guide.text_regions(previous["regions"])
                             if region["kind"] not in {"reference", "footnote"}] if previous else []
-                    context = body[-1]["text"][-600:] if body else ""
+                    context = body[-1]["text"][-600:] if body else page_tails.get(index - 1, "")
                     value = await guide.read_page(path, page, model_id=model_id, system=system, complete=complete,
                                                   columns=guide.two_columns(blocks, index), context=context)
                 except JobStopped:
@@ -571,7 +631,10 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                 except Exception as error:
                     if str(error) in {"vision_model_required", "text_model_required"}:
                         raise
-                    failed[index] = str(error) if str(error).replace("_", "").isalnum() else "recognition_failed"
+                    if isinstance(error, TimeoutError):
+                        failed[index] = "guide_page_timeout"
+                    else:
+                        failed[index] = str(error) if str(error).replace("_", "").isalnum() else "recognition_failed"
                     log.warning("AI guide page %s of task %s failed (%s)", index + 1, job["id"], failed[index])
                     snapshot = progress()
 
@@ -588,12 +651,16 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                                         {"regions": value["regions"], "recognition_key": value["recognition_key"],
                                          "status": "ready"}, progress=progress()))
 
-    if serial:
+    if cached_pages_only:
+        await asyncio.gather(*(read(page, cache_only=True) for page in all_pages))
+        if len(done) != everything:
+            raise ValueError("guide_page_cache_incomplete")
+    elif serial:
         for page in pages:
             await read(page)
     else:
         await asyncio.gather(*(read(page) for page in pages))
-    if requested is not None:
+    if requested is not None and not cached_pages_only:
         # Retry/selection authorizes paid work only for the selected pages.
         # Already-paid sibling pages can complete the full-paper pipeline for
         # free; a missing sibling cache never starts a provider request here.
@@ -604,16 +671,16 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
     await ensure_active()
     record = None
 
-    def staged(name):
+    def staged(name, **fields):
         stage[0] = name
         snapshot = progress()
 
         def apply(db, current):
-            current.result = {**(current.result or {}), **snapshot}
+            current.result = {**(current.result or {}), **snapshot, **fields}
         return apply
 
     materials = guide.materials(done)
-    cited = guide.references(done)
+    cited = guide.references(done, path=path, sha256=document["sha256"])
     if cited:
         await checkpoint(staged("references"))
         from open_webui.utils.library.references import keep_known, with_abstracts
@@ -625,9 +692,8 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
     result = {"status": "pending" if full_read else "partial", "recognition_complete": full_read,
               "total_pages": everything, "missing_pages": sorted(set(range(everything)) - set(done)),
               "pages": len(done), "failed_pages": sorted(failed), "errors": {str(k): v for k, v in failed.items()},
-              "reused_pages": spent["reused"], "pages_cost": round(spent["cost"] - spent["paper_cost"], 6),
-              "paper_cost": round(spent["paper_cost"], 6), "materials": len(materials), "references": len(cited),
-              "cost": round(spent["cost"], 6), "tokens": max(spent["tokens"], usage.get("total_tokens", 0)), "target_language": language,
+              "reused_pages": spent["reused"], "materials": len(materials), "references": len(cited),
+              **costs(), "target_language": language,
               "model_id": model_id, "usage": usage, "graph_mode": "guide"}
 
     def save_pages(db, current):
@@ -642,6 +708,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             LibraryBlock.user_id == source.user_id, LibraryBlock.parse_version == source.parse_version,
             LibraryBlock.page_index.in_(sorted(done))).all()
         now = int(time.time())
+        updated_translations = set()
         for row in rows:
             regions = guide.text_regions(done[row.page_index]["regions"])
             translation = regions[row.block_index]["translation"] if row.block_index < len(regions) else ""
@@ -649,20 +716,31 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                 continue
             key = cache_key("guide-translation", row.id, row.text, model_id, language)
             if db.query(LibraryArtifact.id).filter_by(user_id=job["user_id"], paper_id=job["paper_id"],
-                                                      cache_key=key).first():
-                continue
-            if db.query(LibraryArtifact.id).filter_by(user_id=job["user_id"], paper_id=job["paper_id"],
                 document_id=source.id, source_version=version, kind="translation").filter(
                     LibraryArtifact.data["block_id"].as_string() == row.id,
                     LibraryArtifact.data["target_language"].as_string() == language,
                     LibraryArtifact.data["manually_edited"].as_boolean().is_(True)).first():
                 continue
-            db.add(LibraryArtifact(id=str(uuid.uuid4()), user_id=job["user_id"], paper_id=job["paper_id"],
-                document_id=source.id, kind="translation", cache_key=key, model_id=model_id, source_version=version,
-                data={"revision": 1, "block_id": row.id, "page_index": row.page_index, "bbox": row.bbox,
-                      "source": row.text, "translation": translation, "target_language": language,
-                      "model_id": model_id, "glossary_hash": cache_key(glossary), "instructions_hash": cache_key(instructions), "formulas": [],
-                      "version": guide.GUIDE_VERSION}, created_at=now))
+            data = {"block_id": row.id, "page_index": row.page_index, "bbox": row.bbox,
+                    "source": row.text, "translation": translation, "target_language": language,
+                    "model_id": model_id, "glossary_hash": glossary_hash, "instructions_hash": instructions_hash,
+                    "formulas": [], "version": guide.GUIDE_VERSION}
+            saved = db.query(LibraryArtifact).filter_by(user_id=job["user_id"], paper_id=job["paper_id"],
+                cache_key=key).first()
+            if saved is None:
+                db.add(LibraryArtifact(id=str(uuid.uuid4()), user_id=job["user_id"], paper_id=job["paper_id"],
+                    document_id=source.id, kind="translation", cache_key=key, model_id=model_id, source_version=version,
+                    data={**data, "revision": 1}, created_at=now))
+            elif any(saved.data.get(field) != value for field, value in data.items()):
+                saved.data = {**data, "revision": (saved.data.get("revision") or 1) + 1}
+                saved.created_at = now
+                updated_translations.add(saved.id)
+        if updated_translations:
+            exports = db.query(LibraryArtifact).filter_by(user_id=job["user_id"], paper_id=job["paper_id"],
+                document_id=source.id, source_version=version, kind="pdf_export")
+            for export in exports:
+                if updated_translations.intersection((export.data or {}).get("translation_artifact_ids") or []):
+                    export.data = {**export.data, "translation_stale": True}
         for kind, items in (("materials", materials), ("references", cited)):
             # A page run replaces its finished pages and retains other current-source pages.
             previous_version = f"{document['sha256']}:{document['parse_version']}"
@@ -695,15 +773,15 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
         page_state = {page["page_index"]: dict(page) for page in (source.meta or {}).get("pages", [])}
         for index in done:
             page_state[index]["guide"] = {"version": guide.GUIDE_VERSION, "model_id": model_id,
-                "target_language": language, "glossary_hash": cache_key(glossary),
-                "instructions_hash": cache_key(instructions),
+                "target_language": language, "glossary_hash": glossary_hash,
+                "instructions_hash": instructions_hash,
                 "recognition_key": done[index]["recognition_key"]}
         source.meta = {**(source.meta or {}), "pages": [page_state[index] for index in sorted(page_state)]}
         coverage = sorted(index for index, page in page_state.items()
             if (page.get("guide") or {}).get("version") == guide.GUIDE_VERSION
             and page["guide"].get("model_id") == model_id and page["guide"].get("target_language") == language
-            and page["guide"].get("glossary_hash") == cache_key(glossary)
-            and page["guide"].get("instructions_hash", cache_key("")) == cache_key(instructions))
+            and page["guide"].get("glossary_hash") == glossary_hash
+            and page["guide"].get("instructions_hash", cache_key("")) == instructions_hash)
         missing = sorted(set(range(everything)) - set(coverage))
         translation_rows = db.query(LibraryBlock).filter_by(document_id=source.id, user_id=source.user_id,
             parse_version=source.parse_version).filter(LibraryBlock.kind != "reference").all()
@@ -744,28 +822,120 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
 
     # Whole-paper synthesis has no authority over a missing/failed page. The
     # finished page caches and reader data above remain reusable after failure.
+    verified_doi = None
     if full_read:
-        await checkpoint(staged("paper"))
+        from open_webui.utils.library.service import GUIDE_RETRY_KEY
+
         text = guide.paper_text(done)
+        segmented = everything >= 25 or len(text) > guide.PAPER_SECTION_LENGTH or options.get("_guide_segmented", False)
+        retry_key = job.get("idempotency_key") or ""
+        if not segmented and retry_key.startswith(GUIDE_RETRY_KEY):
+            # Old queued retries may have been submitted before this policy existed.
+            from open_webui.models.library import LibraryJob
+
+            def retries_paper_output():
+                with get_db() as db:
+                    original = db.get(LibraryJob, retry_key.removeprefix(GUIDE_RETRY_KEY))
+                    return original is not None and (
+                        original.error in guide.PAPER_SPLIT_RETRY_ERRORS
+                        or (original.result or {}).get("paper_output_policy") == guide.PAPER_OUTPUT_POLICY
+                    )
+
+            segmented = await asyncio.to_thread(retries_paper_output)
+        result["paper_output_policy"] = guide.PAPER_OUTPUT_POLICY if segmented else guide.SINGLE_PAPER_OUTPUT_POLICY
+        await checkpoint(staged("paper", paper_output_policy=result["paper_output_policy"]))
+
+        def read_vocabulary():
+            with get_db() as db:
+                paper = require_paper(db, job["user_id"], job["paper_id"])
+                group_id = options.get("_guide_group_id")
+                if group_id:
+                    groups.require_member(db, paper.user_id, group_id)
+                    return groups.guide_vocabulary(db, paper, group_id=group_id)
+                return groups.guide_vocabulary(db, paper)
+
+        from open_webui.utils.library import graph_client
+        local_graph = graph_client.configured()
+        vocabulary = await asyncio.to_thread(read_vocabulary)
         key = guide.paper_key(document["sha256"], model_id, language,
-                              [done[i]["recognition_key"] for i in sorted(done)])
-        record = await asyncio.to_thread(guide.find_shared, key)
+                              [done[i]["recognition_key"] for i in sorted(done)], reasoning_effort=cache_effort,
+                              vocabulary=vocabulary)
+        if local_graph:
+            key = cache_key(key, graph_client.MODEL, graph_client.REVISION, GRAPH_VERSION)
+
+        def read_record():
+            owned = _cached(job, key) if local_graph else None
+            return owned["data"] if owned else guide.find_shared(key)
+
+        record = await asyncio.to_thread(read_record)
+        source = {**document, "parse_version": result["parse_version"]}
+        reviewed_from = None
         if record is None:
-            receipt = await complete(model_id, guide.prompt("paper", target_language=language), text)
-            record = guide.paper_record(json_response(receipt["text"]), pages=done)
-            spent["cost"] += guide.cost_of(receipt)
-            spent["paper_cost"] = guide.cost_of(receipt)
-            spent["tokens"] += guide.tokens_of(receipt)
-            await checkpoint(_save_artifact(job, {**document, "parse_version": result["parse_version"]}, key,
-                "guide_paper", record, progress={**result, **progress()}))
+            provider = completion(timeout_seconds=600)
+
+            async def synthesize(section, text):
+                await ensure_active()
+                try:
+                    section_prompt = "paper_without_graph" if local_graph and section == "paper" else section
+                    receipt = await complete(model_id, guide.prompt(section_prompt, target_language=language, vocabulary=vocabulary),
+                                             text, provider=provider, paper=True)
+                except TimeoutError as error:
+                    raise ValueError("guide_summary_timeout") from error
+                return guide.require_paper_output(section, json_response(receipt["text"]))
+
+            if not segmented:
+                try:
+                    body_key = cache_key(key, "body-record")
+                    combined = await asyncio.to_thread(guide.find_shared, body_key) if local_graph else None
+                    if combined is None:
+                        combined = await synthesize("paper", text)
+                        if local_graph:
+                            await checkpoint(_save_artifact(job, source, body_key, "guide_paper_section", combined,
+                                progress={**result, **progress()}))
+                except ValueError as error:
+                    if str(error) not in guide.PAPER_SPLIT_RETRY_ERRORS:
+                        raise
+                    segmented = True
+                    result.update(paper_output_policy=guide.PAPER_OUTPUT_POLICY, paper_output_fallback=str(error))
+                    await checkpoint(staged("paper", paper_output_policy=result["paper_output_policy"],
+                                            paper_output_fallback=result["paper_output_fallback"]))
+            if segmented:
+                combined = {}
+                for section, fields in guide.PAPER_SECTIONS.items():
+                    if section == "paper_graph" and local_graph:
+                        continue
+                    section_key = cache_key(key, guide.PAPER_OUTPUT_POLICY, section)
+                    value = await asyncio.to_thread(guide.find_shared, section_key)
+                    if value is None:
+                        response = await synthesize(section, guide.paper_text(done, bounded=True,
+                                                                             bibliography=section == "paper_bibliography"))
+                        value = {field: response[field] for field in fields if field in response}
+                        await checkpoint(_save_artifact(job, source, section_key, "guide_paper_section", value,
+                            progress={**result, **progress()}))
+                    combined.update(value)
+            if local_graph:
+                combined["graph"] = await _local_graph(job, source, done, checkpoint, result, language)
+            record = guide.paper_record(combined, pages=done)
+            if local_graph:
+                record["graph_model"] = graph_client.MODEL
+        elif local_graph and record.get("graph_model") == graph_client.MODEL:
+            graph = record.get("graph")
+            if isinstance(graph, dict) and graph.get("relations") == [] and len(graph.get("entities") or []) >= 2:
+                reviewed = await _local_graph(job, source, done, checkpoint, result, language, cached_graph=graph)
+                if reviewed.get("relations"):
+                    reviewed_from = graph
+                    record = {**record, "graph": reviewed}
+        verified_doi = await asyncio.to_thread(metadata.native_publication_doi, path, record["bib"].get("title"))
+        if verified_doi:
+            record = {**record, "bib": metadata.apply_native_doi(record["bib"], verified_doi)}
+        await checkpoint(_save_artifact(job, source, key, "guide_paper", record,
+            progress={**result, **progress()}, reviewed_from=reviewed_from, verified_doi=verified_doi))
         result["paper_key"] = key
-    result.update(cost=round(max(spent["cost"], billed_cost[0]), 6),
-        pages_cost=round(max(spent["cost"], billed_cost[0]) - spent["paper_cost"], 6),
-        paper_cost=round(spent["paper_cost"], 6), tokens=max(spent["tokens"], usage.get("total_tokens", 0)))
+    result.update(costs())
 
     def apply(db, current):
         from open_webui.models.library import LibraryArtifact, LibraryBlock, LibraryDocument
-        from open_webui.utils.library.service import require_paper, record_dict
+        from open_webui.utils.library.service import record_dict
         from open_webui.utils.library.graph_index import graph_from_guide
 
         paper = require_paper(db, job["user_id"], job["paper_id"], lock=True)
@@ -777,13 +947,16 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
         state = dict((paper.metadata_json or {}).get("guide") or {})
         pipeline = {name: dict(value) for name, value in state.get("pipeline", {}).items()}
         if record is not None:
-            bib = metadata.merge((paper.metadata_json or {}).get("bib") or {}, record["bib"], source="ai")
+            saved = (paper.metadata_json or {}).get("bib") or {}
+            incoming = record["bib"]
+            if "categories" in incoming:
+                scope = {"group_id": options["_guide_group_id"]} if options.get("_guide_group_id") else {}
+                labels = groups.normalize_guide_categories(db, paper, incoming["categories"], **scope)
+                incoming = {**incoming, "categories": labels}
+                if not labels and "categories" not in (saved.get("edited") or []) and "categories" not in (saved.get("provenance") or {}):
+                    saved = {key: value for key, value in saved.items() if key != "categories"}
+            bib = metadata.apply_native_doi(metadata.merge(saved, incoming, source="ai"), verified_doi)
             metadata.store(paper, source, bib)
-            tags = list(paper.tags or [])
-            for tag in bib.get("categories") or []:
-                if tag not in tags and len(tags) < 20:
-                    tags.append(tag)
-            paper.tags = tags
             state["sections"] = record["guide"]
             state["paper_key"] = result["paper_key"]
             has_record = all(isinstance(record["bib"].get(field), str) and record["bib"][field].strip()
@@ -794,6 +967,8 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             graph = graph_from_guide(record.get("graph"), [record_dict(row) for row in rows],
                 user_id=job["user_id"], document_id=source.id, parse_version=source.parse_version)
             graph["source_version"] = version
+            if record.get("graph_model"):
+                graph["model"] = record["graph_model"]
             key = cache_key("guide-graph", guide.GUIDE_VERSION, source.sha256, source.parse_version)
             current_graphs = db.query(LibraryArtifact).filter_by(user_id=job["user_id"], paper_id=job["paper_id"],
                 document_id=source.id, source_version=version, kind="graph").all()
@@ -802,7 +977,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                     db.delete(row)
                 db.flush()
                 db.add(LibraryArtifact(id=str(uuid.uuid4()), user_id=job["user_id"], paper_id=job["paper_id"],
-                    document_id=source.id, kind="graph", cache_key=key, model_id=model_id,
+                    document_id=source.id, kind="graph", cache_key=key, model_id=record.get("graph_model", model_id),
                     source_version=version, data=graph, created_at=now))
             result.update(entities=len(graph["entities"]), relations=len(graph["relations"]))
             pipeline["graph"] = {"status": graph["status"],
@@ -833,6 +1008,38 @@ def _fail_guide_pipeline(job, error):
         paper.metadata_json = {**(paper.metadata_json or {}), "guide": state}
         current.result = {**(current.result or {}), "status": "failed", "complete": False, "pipeline": pipeline}
     return apply
+
+
+async def _local_graph(job, source, pages, checkpoint, progress, language, *, cached_graph=None):
+    from open_webui.utils.library import graph_client
+
+    group = job["options"].get("_guide_group_id")
+    scope = f"group:{group}" if group else f"user:{job['user_id']}"
+
+    async def read_batch(key):
+        saved = await asyncio.to_thread(_cached, job, key)
+        return saved["data"] if saved else None
+
+    async def write_batch(key, data):
+        await checkpoint(_save_artifact({**job, "model_id": graph_client.MODEL}, source, key,
+            "guide_local_graph_batch", data, progress={**progress, "stage": "graph"}))
+
+    options = dict(scope=scope, language=language, read_cache=read_batch, write_cache=write_batch, request_id=job["id"])
+    if cached_graph is None:
+        return await graph_client.from_pages(pages, **options)
+
+    def has_manual_graph():
+        from open_webui.internal.db import get_db
+        from open_webui.models.library import LibraryArtifact
+
+        with get_db() as db:
+            return db.query(LibraryArtifact.id).filter_by(user_id=job["user_id"], paper_id=job["paper_id"],
+                document_id=source["id"], source_version=f"{source['sha256']}:{source['parse_version']}",
+                kind="graph").filter(LibraryArtifact.data["manually_edited"].as_boolean().is_(True)).first() is not None
+
+    if await asyncio.to_thread(has_manual_graph):
+        return cached_graph
+    return await graph_client.review_relations(pages, cached_graph, **options)
 
 
 async def run_job(request, user, job_id: str) -> None:
@@ -878,12 +1085,13 @@ async def run_job(request, user, job_id: str) -> None:
         if job["kind"] == "parse":
             async with _CPU_SLOTS:
                 await ensure_active()
+                ocr_language = {"ocr_language": "chi_sim+eng"} if job["options"].get("local_index") else {}
                 parsed = await _while_active(parse_pdf_isolated(path, document_id=document["id"], user_id=str(user.id),
-                                                 expected_sha256=document["sha256"]), stopped)
+                                                 expected_sha256=document["sha256"], **ocr_language), stopped)
             if await asyncio.to_thread(service.finish_job, job_id, str(user.id), token, "completed",
                                        {"status": parsed["status"], "page_count": parsed["page_count"],
                                         "block_count": len(parsed["blocks"]), "parse_version": parsed["parse_version"]},
-                                       apply=_save_parse(job, document, parsed, request=request, user=user)):
+                                       apply=_save_parse(job, document, parsed, request=request, user=user)) and not ocr_language:
                 # An AI guide asked for at upload joins the queue; the dispatcher runs it as this owner.
                 await asyncio.to_thread(service.start_auto_guides, str(user.id), document["id"])
             return
@@ -893,10 +1101,34 @@ async def run_job(request, user, job_id: str) -> None:
             incomplete = bool(result.get("failed_pages"))
             await asyncio.to_thread(service.finish_job, job_id, str(user.id), token,
                                     "failed" if incomplete else "completed", result,
-                                    error="recognition_incomplete" if incomplete else None, apply=apply)
+                                    error="recognition_incomplete" if incomplete else None, apply=apply,
+                                    retry_guide_timeout=incomplete and set(result["errors"].values()) == {"guide_page_timeout"})
             return
         if not blocks and job["kind"] not in {"layout", "recognize"}:
             raise ValueError("no_source_blocks")
+        from open_webui.utils.library import graph_client
+        if job["kind"] == "index" and job["model_id"] == graph_client.MODEL and graph_client.configured():
+            from open_webui.utils.library import guide
+            from open_webui.utils.library.graph_index import graph_from_guide
+
+            pages, anchored = {}, []
+            for block in blocks:
+                metadata = block.get("meta") or {}
+                region = guide._anchor_regions([{**metadata, "kind": block["kind"], "text": block["text"],
+                    "bbox": block.get("bbox")}], block["page_index"])[0]
+                pages.setdefault(block["page_index"], {"regions": []})["regions"].append(region)
+                anchored.append({**block, "meta": {**metadata, "region_id": region["region_id"]}})
+            raw = await _while_active(_local_graph(job, document, pages, checkpoint, {},
+                job["options"].get("target_language") or "zh-CN"), stopped)
+            graph = graph_from_guide(raw, anchored, user_id=job["user_id"], document_id=document["id"],
+                                     parse_version=document["parse_version"])
+            graph.update(method="local_model", model=graph_client.MODEL)
+            key = cache_key(GRAPH_VERSION, graph_client.REVISION, document["sha256"], document["parse_version"],
+                            [b["id"] for b in blocks])
+            result = {"entities": len(graph["entities"]), "relations": len(graph["relations"]), "cost": 0}
+            await checkpoint(_save_artifact(job, document, key, "graph", graph, progress=result))
+            await asyncio.to_thread(service.finish_job, job_id, str(user.id), token, "completed", result)
+            return
         if job["kind"] == "recognize":
             effort = job["options"].get("_reasoning_effort")
             complete = openwebui_complete(request, payer, job_id=job_id, purpose="recognize",
@@ -1096,7 +1328,8 @@ async def run_job(request, user, job_id: str) -> None:
                 code = "insufficient_credit"
         log.warning("Library task %s failed (%s)", job_id, type(error).__name__)
         await asyncio.to_thread(service.finish_job, job_id, str(user.id), token, "failed", error=code,
-                                apply=_fail_guide_pipeline(job, code) if job["kind"] == "guide" else None)
+                                apply=_fail_guide_pipeline(job, code) if job["kind"] == "guide" else None,
+                                retry_guide_timeout=job["kind"] == "guide" and code in {"guide_summary_timeout", "guide_page_timeout"})
     finally:
         pulse.cancel()
         with contextlib.suppress(asyncio.CancelledError):

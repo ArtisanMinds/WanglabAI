@@ -1,6 +1,7 @@
 """Graph navigation reuses saved evidence and the catalog's permission scope."""
 import time
 import uuid
+from collections import Counter
 
 import httpx
 import pytest
@@ -187,10 +188,12 @@ async def test_dense_knowledge_graph_preserves_all_three_views_with_accurate_tru
         monkeypatch.setattr(graph_analysis, 'graph_evidence', lambda *args, **kwargs:
                             {'entities': entities, 'relations': relations})
         result = (await client.post('/library/graph', json={})).json()
-        assert len(result['nodes']) == 800 and len(result['edges']) == 1500
-        assert {'paper', 'author', 'institution', 'knowledge'} == {node['kind'] for node in result['nodes']}
-        assert {'citation', 'authorship', 'affiliation', 'knowledge'} == {edge['kind'] for edge in result['edges']}
-        assert len([node for node in result['nodes'] if node['kind'] == 'paper']) == len(papers)
+        kinds = Counter(node['kind'] for node in result['nodes'])
+        # Each view keeps its own budget: the dense knowledge map fills its own and nothing else's.
+        assert kinds == {'knowledge': 800, 'paper': len(papers), 'author': len(papers), 'institution': 1}
+        links = Counter(edge['kind'] for edge in result['edges'])
+        assert links['knowledge'] == 1500 and links['citation'] == len(papers)
+        assert links['authorship'] == len(papers) and links['affiliation'] == len(papers)
         assert result['summary']['truncated'] is True
         assert result['summary']['total_nodes'] > len(result['nodes'])
         assert result['summary']['total_edges'] > len(result['edges'])

@@ -586,7 +586,8 @@ async def test_failed_workspace_download_releases_response_and_preserves_access_
         dsh_web, "_resolve_terminal_target", AsyncMock(return_value=_executor_target())
     )
     upstream = MagicMock(status=status)
-    session = SimpleNamespace(request=AsyncMock(return_value=upstream))
+    responses = [MagicMock(status=403), upstream] if status == 403 else [upstream]
+    session = SimpleNamespace(request=AsyncMock(side_effect=responses))
     monkeypatch.setattr(dsh_web, "_get_proxy_session", AsyncMock(return_value=session))
     request = Request(
         {
@@ -602,7 +603,30 @@ async def test_failed_workspace_download_releases_response_and_preserves_access_
             request, context.chat_id, _user()
         )
     assert error.value.status_code == (status if status in (403, 404, 413) else 502)
-    upstream.release.assert_called_once()
+    for response in responses:
+        response.release.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+async def test_workspace_download_reconnects_once_before_streaming(monkeypatch, method):
+    context, user = _context(), _user()
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    old = _executor_target()
+    fresh = dsh_web.replace(old, base_url="http://fresh.test/agent")
+    resolve = AsyncMock(side_effect=[old, fresh])
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve)
+    session = SimpleNamespace(request=AsyncMock(side_effect=[
+        dsh_web.aiohttp.ServerDisconnectedError(), MagicMock(status=206),
+    ]))
+    monkeypatch.setattr(dsh_web, "_get_proxy_session", AsyncMock(return_value=session))
+    request = Request({"type": "http", "method": method, "path": "/", "query_string": b"path=report.bin",
+                       "headers": [(b"range", b"bytes=2-")]})
+    response = await dsh_web.download_dsh_chat_workspace_file(request, context.chat_id, user)
+    assert response.status_code == 206
+    assert resolve.await_args.kwargs["force_refresh"] is True
+    assert urlsplit(session.request.await_args.args[1]).hostname == "fresh.test"
+    assert session.request.await_args.kwargs["headers"]["Range"] == "bytes=2-"
 
 
 @pytest.mark.asyncio
@@ -625,9 +649,9 @@ async def test_workspace_resume_preserves_range_headers_and_status(monkeypatch, 
     assert response.headers["content-length"] == "4"
     assert response.headers["etag"] == '"stable"'
     assert session.request.call_args.args[0] == method
-    headers = session.request.call_args.kwargs["headers"]
+    headers = {key.lower(): value for key, value in session.request.call_args.kwargs["headers"].items()}
     assert headers["range"] == "bytes=2-5" and headers["if-range"] == '"stable"'
-    assert headers["Authorization"] == "Bearer route-key"
+    assert headers["authorization"] == "Bearer route-key"
 
 
 @pytest.mark.asyncio

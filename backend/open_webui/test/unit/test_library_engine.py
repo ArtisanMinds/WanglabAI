@@ -57,6 +57,20 @@ def test_empty_pdf_is_readable_but_never_claims_text_extraction(tmp_path):
     assert result["blocks"] == []
 
 
+def test_pdf_page_labels_can_start_after_the_first_page(tmp_path):
+    import pymupdf
+
+    path = tmp_path / "sparse-labels.pdf"
+    with pymupdf.open() as pdf:
+        pdf.new_page()
+        pdf.new_page()
+        pdf.set_page_labels([{"startpage": 1, "style": "D", "prefix": "S", "firstpagenum": 1}])
+        pdf.save(path)
+
+    result = parse.parse_pdf(path, document_id="doc", user_id="owner")
+    assert [page["label"] for page in result["pages"]] == ["1", "S1"]
+
+
 def test_graph_requires_exact_source_scope_and_verbatim_evidence():
     payload = graph_payload()
     valid = graph_index.validate_graph(payload, [block()], user_id="owner", document_id="doc", parse_version="v1")
@@ -244,6 +258,45 @@ def test_translation_output_budget_handles_long_blocks_without_accepting_truncat
     model_gateway.require_complete_response({"choices": [{"finish_reason": "stop"}]})
 
 
+def test_translation_splits_a_long_block_and_reassembles_every_part(monkeypatch):
+    monkeypatch.setattr(model_gateway, "TRANSLATION_SEGMENT_TOKENS", 80)
+    text = "\n".join(f"Observation {index}: the measured value E=mc2 was preserved." for index in range(400))
+    source = block(text=text, meta={"formulas": [{"text": "E=mc2"}]})
+    calls = []
+
+    async def translate(_model, _system, prompt):
+        part = json.loads(prompt)["paragraph"]
+        calls.append(part)
+        return {"text": json.dumps({"translation": part.replace("Observation", "观测")}), "usage": {"total_tokens": 5}}
+
+    result = asyncio.run(model_gateway.translate_block(source, model_id="text", target_language="zh-CN", glossary={}, complete=translate))
+    assert len(calls) > 1 and len(text) > 16000
+    assert result["translation"] == text.replace("Observation", "观测")
+    assert result["receipt"]["usage"]["total_tokens"] == len(calls) * 5
+
+
+def test_translation_splits_on_truncation_and_stops_when_a_small_segment_still_fails():
+    source = block(text="First segment. Second segment. Third segment. Fourth segment.")
+    calls = []
+
+    async def translate(_model, _system, prompt):
+        part = json.loads(prompt)["paragraph"]
+        calls.append(part)
+        if len(part) > 20:
+            raise model_gateway.OutputTruncated({"total_tokens": 3})
+        return {"text": json.dumps({"translation": part}), "usage": {"total_tokens": 5}}
+
+    result = asyncio.run(model_gateway.translate_block(source, model_id="text", target_language="zh-CN", glossary={}, complete=translate))
+    assert len(calls) == 7
+    assert result["translation"] == source["text"]
+    assert result["receipt"]["usage"]["total_tokens"] == 29
+
+    complete = AsyncMock(side_effect=model_gateway.OutputTruncated())
+    with pytest.raises(model_gateway.OutputTruncated):
+        asyncio.run(model_gateway.translate_block(source, model_id="text", target_language="zh-CN", glossary={}, complete=complete))
+    assert complete.await_count <= model_gateway.TRANSLATION_SPLIT_DEPTH + 1
+
+
 @pytest.mark.parametrize("rotation", [90, 180, 270])
 def test_rotated_export_keeps_coordinates_formula_and_figures(tmp_path, rotation):
     import pymupdf
@@ -373,6 +426,28 @@ def test_table_rejects_missing_or_changed_placeholders_without_paid_retry():
         assert complete.await_count == 1
 
 
+def test_translation_keeps_every_table_row_across_batches(monkeypatch):
+    monkeypatch.setattr(model_gateway, "TRANSLATION_SEGMENT_TOKENS", 80)
+    original_rows = [["Label", "Detail"], *[[f"Sample {index}", f"Recorded measurement {index * 2} µm"] for index in range(1, 15)]]
+    source = block(kind="table", text="\n".join("| " + " | ".join(row) + " |" for row in original_rows))
+    received = []
+
+    async def complete(_model, _system, prompt):
+        data = json.loads(prompt)
+        keys = {int(key.split(":")[0]) for key in data["cells"]}
+        assert len(data["row_context"]) == len(keys | {0})
+        received.extend(keys)
+        cells = {key: value.replace("Sample", "样品").replace("Recorded measurement", "测量记录")
+                 for key, value in data["cells"].items()}
+        return {"text": json.dumps({"cells": cells})}
+
+    result = asyncio.run(model_gateway.translate_block(source, model_id="text", target_language="zh-CN", glossary={}, complete=complete))
+    assert sorted(received) == list(range(len(original_rows)))
+    assert model_gateway.table_rows(result["translation"]) == [
+        [label.replace("Sample", "样品"), value.replace("Recorded measurement", "测量记录")]
+        for label, value in original_rows]
+
+
 def test_table_preserves_empty_cells_pipes_and_has_no_call_for_numeric_grid():
     assert model_gateway.table_rows('| | A \\| B | |\n| --- | --- | --- |\n| 2 | | 3 |') == [['', 'A | B', ''], ['2', '', '3']]
     complete = AsyncMock()
@@ -406,3 +481,11 @@ def test_retrieval_refills_the_per_paper_cap_and_centers_long_excerpts():
     assert hit["text"].startswith("…") and hit["text"].endswith("…")
     assert "Koopman embedding reaches 0.91" in hit["text"] and len(hit["text"]) <= search.EXCERPT_CHARS + 2
 
+
+
+def test_search_terms_match_typographic_hyphens_from_pdf_text():
+    from open_webui.utils.library.service import like_patterns
+
+    assert like_patterns("cell") == ["%cell%"]
+    assert "%x‑光%" in like_patterns("x-光") and "%x-光%" in like_patterns("x‑光")
+    assert like_patterns("50%_a-b")[0] == "%50\\%\\_a-b%"

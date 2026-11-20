@@ -641,6 +641,7 @@ async def resolve_new_api_usage(
     headers: Any = None,
     request_id: str | None = None,
     session: aiohttp.ClientSession | None = None,
+    wait_for_receipt: bool = False,
 ) -> tuple[dict[str, Any], NewAPIBillingRecord | None]:
     """Join a provider usage payload with its New API consume log.
 
@@ -659,6 +660,19 @@ async def resolve_new_api_usage(
         request_id=target,
         session=session,
     )
+    if wait_for_receipt and record is None:
+        # A successful reply can arrive before the token log is indexed.
+        try:
+            async with asyncio.timeout(15):
+                for delay in (1, 3, 6):
+                    await asyncio.sleep(delay)
+                    record = await lookup_new_api_billing(
+                        base_url=base_url, api_key=api_key, request_id=target, session=session,
+                    )
+                    if record is not None:
+                        break
+        except TimeoutError:
+            pass
     if record is None:
         pending = mark_new_api_billing_pending(original, target)
         pending["new_api_base_url"] = new_api_endpoint_identity(base_url)

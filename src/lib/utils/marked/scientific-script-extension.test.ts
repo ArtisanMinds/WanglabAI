@@ -9,7 +9,7 @@ const inlineTokens = (content: string) => (scientific.lexer(content)[0] as { tok
 
 describe('Library scientific script tokens', () => {
 	it('renders a complete numeric script inside the reference link as one semantic token', () => {
-		const content = linkLibraryCitations('Prior work<sup>28</sup>–<sup>31</sup>.', new Set([28, 29, 30, 31]));
+		const content = linkLibraryCitations('Prior work<sup>28</sup>–<sup>31</sup>.', new Set([28, 29, 30, 31]), [], '', ['superscript']);
 		const link = inlineTokens(content).find(token => token.type === 'link');
 		expect(link.href).toBe('#ref-28–31');
 		expect(link.tokens).toEqual([{type:'scientificScript',raw:'<sup>28–31</sup>',tag:'sup',text:'28–31'}]);

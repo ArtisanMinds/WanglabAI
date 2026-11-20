@@ -9,12 +9,24 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 
 from open_webui.utils.library.model_gateway import Complete, cache_key, json_response
-from open_webui.utils.user_memory.text import normalize_term
+from open_webui.utils.user_memory.text import normalize_term, tokenize
 
-# v2 adds entity aliases; v1 graphs stay valid and are read unchanged.
-GRAPH_VERSION = "evidence-graph-v2"
+GRAPH_VERSION = "evidence-graph-v3"
+_NUMBER = r"(?:[A-Z]?\d+(?:[.-]\d+)*[a-z]?|[ivxlcdm]+|[一二三四五六七八九十百]+)"
+_LOCATOR_NUMBER = r"[(（]?\s*" + _NUMBER + r"\s*[)）]?(?:\s*\([a-z]\))?"
+_LOCATOR = re.compile(
+    r"(?:supplementary\s+)?(?:alg(?:orithm)?|fig(?:ure)?|tab(?:le)?|eq(?:uation)?|sec(?:tion)?|"
+    r"appendix|chapter|theorem|lemma|proposition|definition|scheme|step|movie|video)s?\.?\s*"
+    + _LOCATOR_NUMBER + r"(?:\s*(?:[,，、-]|and\b|to\b)\s*" + _LOCATOR_NUMBER + r")*"
+    r"|(?:图|表|算法|公式|章节|附录|定理|步骤)\.?\s*" + _LOCATOR_NUMBER,
+    re.I,
+)
+_ALGORITHM_TITLE = re.compile(r"^[ \t]*(?P<label>(?:algorithm|算法)\s*" + _NUMBER + r")\s*[:：]\s*(?P<title>[^\n]{2,160})$", re.I | re.M)
+_SECTION_HEADINGS = {"materials and methods", "references", "references and notes", "supporting online material",
+                     "supplementary materials", "材料与方法", "参考文献", "补充材料"}
 ENTITY_TYPES = {"paper", "author", "method", "task", "dataset", "material", "metric", "concept"}
 MAX_ALIASES = 5
 SYSTEM = """Extract a small research knowledge graph from the supplied source blocks.
@@ -26,6 +38,8 @@ Return JSON {"entities":[{"name":"...","type":"method","aliases":["..."],"block_
 "evidence":[{"block_id":"...","quote":"verbatim source phrase"}]}]}.
 aliases lists up to 5 other names the blocks use or define for the same entity
 (abbreviation, full name, Chinese name); [] when none.
+Use the actual printed method name from an algorithm heading. Document-local numbers
+such as Algorithm 4, Table 1 and Eq. (2) belong only in source quotations.
 Every entity must occur in its source blocks. Each relation quote must contain both
 entity names. Use at most 24 entities and 32 relations, or empty arrays when unsupported.
 Never invent paper identifiers, authors, facts, causal links or evidence."""
@@ -34,12 +48,32 @@ Never invent paper identifiers, authors, facts, causal links or evidence."""
 def _contains(term: str, source: str) -> bool:
     """Both arguments are already normalized; ASCII terms match whole words only."""
     if re.fullmatch(r"[a-z0-9 _.-]+", term):
-        return bool(re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", source))
+        return bool(re.search(r"(?<![a-z0-9_])" + re.escape(term) + r"(?![a-z0-9_])", source))
     return term in source
 
 
 def _present(name: str, text: str) -> bool:
     return _contains(normalize_term(name), normalize_term(text))
+
+
+def is_locator(name: str) -> bool:
+    return bool(_LOCATOR.fullmatch(unicodedata.normalize("NFKC", name).strip(" \t\n.:：")))
+
+
+def _is_section_heading(name: str) -> bool:
+    return normalize_term(name).strip(".:：") in _SECTION_HEADINGS
+
+
+def _algorithm_titles(sources):
+    titles = {}
+    for block in sources.values():
+        if block.get("kind") not in {"algorithm", "heading", "caption"}:
+            continue
+        for match in _ALGORITHM_TITLE.finditer(block["text"]):
+            title = match["title"].strip().rstrip(".。").strip()
+            if len(title) >= 2 and not is_locator(title):
+                titles.setdefault(normalize_term(match["label"]), {}).setdefault(title, []).append(block["id"])
+    return titles
 
 
 def _aliases(values, key: str, present) -> list[str]:
@@ -50,7 +84,8 @@ def _aliases(values, key: str, present) -> list[str]:
             continue
         alias = " ".join(alias.split())
         normalized = normalize_term(alias)
-        if 1 < len(alias) <= 160 and normalized != key and normalized not in kept and present(normalized):
+        if (1 < len(alias) <= 160 and not is_locator(alias) and not _is_section_heading(alias)
+                and normalized != key and normalized not in kept and present(normalized)):
             kept[normalized] = alias
             if len(kept) == MAX_ALIASES:
                 break
@@ -72,6 +107,8 @@ def validate_graph(value: dict, blocks: list[dict], *, user_id: str,
     if len(value["entities"]) > 24 or len(value["relations"]) > 32:
         raise ValueError("graph_result_too_large")
     entities, by_name, by_alias, relations = {}, {}, {}, {}
+    titles = _algorithm_titles(sources)
+    local_names = {}
     corpus = None
 
     def printed(term):
@@ -85,12 +122,20 @@ def validate_graph(value: dict, blocks: list[dict], *, user_id: str,
             continue
         name, kind = item.get("name"), item.get("type")
         ids = item.get("block_ids")
-        if (not isinstance(name, str) or not 1 < len(name.strip()) <= 160 or not isinstance(kind, str)
+        if (not isinstance(name, str) or not 1 < len(name.strip()) <= 160 or _is_section_heading(name)
+                or not isinstance(kind, str)
                 or kind not in ENTITY_TYPES or not isinstance(ids, list)):
             continue
         ids = sorted({i for i in ids if isinstance(i, str) and i in sources and _present(name, sources[i]["text"])})
         if not ids:
             continue
+        local_label = name if is_locator(name) else None
+        if local_label:
+            definitions = titles.get(normalize_term(name), {})
+            if len(definitions) != 1:
+                continue
+            name, definition_ids = next(iter(definitions.items()))
+            ids = sorted(set(ids).union(definition_ids))
         # One entity per name within a document; same spelling is not identity across papers.
         key = normalize_term(name)
         aliases = _aliases(item.get("aliases"), key, printed)
@@ -103,14 +148,19 @@ def validate_graph(value: dict, blocks: list[dict], *, user_id: str,
             entities[eid] = {"id": eid, "label": name.strip(), "type": kind, "block_ids": ids,
                              **({"aliases": aliases} if aliases else {})}
             by_name[key] = eid
+        if local_label:
+            by_alias.setdefault(normalize_term(local_label), set()).add(by_name[key])
+            local_names.setdefault(by_name[key], set()).add(local_label)
         for alias in aliases:
-            by_alias.setdefault(normalize_term(alias), by_name[key])
+            by_alias.setdefault(normalize_term(alias), set()).add(by_name[key])
+    # An abbreviation shared by different entities cannot identify a relation endpoint.
+    unique_aliases = {key: next(iter(ids)) for key, ids in by_alias.items() if len(ids) == 1}
     for item in value["relations"]:
         if not isinstance(item, dict):
             continue
         if not all(isinstance(item.get(k), str) for k in ("source", "target")):
             continue
-        source, target = (by_name.get(key) or by_alias.get(key) for key in
+        source, target = (by_name.get(key) or unique_aliases.get(key) for key in
                           (normalize_term(item["source"]), normalize_term(item["target"])))
         predicate = item.get("predicate")
         if (not source or not target or source == target or not isinstance(predicate, str)
@@ -125,7 +175,8 @@ def validate_graph(value: dict, blocks: list[dict], *, user_id: str,
                     or normalize_term(quote) not in normalize_term(block["text"])):
                 continue
             text = normalize_term(quote)
-            if all(any(_contains(normalize_term(name), text) for name in (entity["label"], *entity.get("aliases", [])))
+            if all(any(_contains(normalize_term(name), text) for name in
+                       (entity["label"], *entity.get("aliases", []), *local_names.get(entity["id"], ())))
                    for entity in (entities[source], entities[target])):
                 evidence.append({"block_id": block["id"], "quote": quote})
         if evidence:
@@ -245,3 +296,26 @@ def graph_from_guide(value: dict | None, blocks: list[dict], *, user_id: str,
     complete = isinstance(value.get("entities"), list) and isinstance(value.get("relations"), list)
     return {**graph, "method": "guide", "cost": 0, "complete": complete,
             "status": "ready" if complete else "partial"}
+
+
+def local_passage_graph(blocks: list[dict], *, user_id: str, document_id: str, parse_version: str) -> dict:
+    """Index recurring printed terms and headings as nodes attached to their evidence blocks."""
+    from collections import defaultdict
+
+    mentions = defaultdict(list)
+    headings = set()
+    for block in blocks:
+        text = block["text"]
+        for token in set(tokenize(text)):
+            if _present(token, text):
+                mentions[token].append(block["id"])
+        title = " ".join(text.split())
+        if block.get("kind") == "heading" and 4 <= len(title) <= 80:
+            headings.add(title)
+            mentions[title].append(block["id"])
+    selected = sorted(mentions, key=lambda term: (term not in headings, -len(mentions[term]), -len(term), term))
+    entities = [{"name": term, "type": "concept", "block_ids": mentions[term][:20]}
+                for term in selected[:24] if term in headings or len(mentions[term]) > 1]
+    graph = validate_graph({"entities": entities, "relations": []}, blocks, user_id=user_id,
+                           document_id=document_id, parse_version=parse_version)
+    return {**graph, "method": "local_passages", "status": "ready", "complete": True, "cost": 0}

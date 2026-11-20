@@ -12,10 +12,32 @@ import math
 import re
 from pathlib import Path
 
+from open_webui.utils.library.bibliography import _funding, normalize_type_and_month
 from open_webui.utils.library.model_gateway import cache_key, json_response
 
 GUIDE_VERSION = "ai-guide-v8"
-PAPER_VERSION = "paper-record-v3"  # Refresh author/funding metadata while preserving paid page recognition.
+PAPER_VERSION = "paper-record-v9"
+PAPER_OUTPUT_POLICY = "segmented-30000-v1"
+SINGLE_PAPER_OUTPUT_POLICY = "compact-30000-v1"
+PAPER_SPLIT_RETRY_ERRORS = frozenset({"model_output_truncated", "invalid_model_result"})
+PAPER_SECTIONS = {
+    "paper_bibliography": ("item_type", "title", "title_translation", "authors", "affiliations", "funding",
+                           "venue", "venue_short", "year", "month", "volume", "issue", "pages", "doi", "abstract", "language"),
+    "paper_guide": ("keywords_en", "keywords_zh", "keywords", "categories", "summary", "guide"),
+    "paper_graph": ("graph",),
+}
+PAPER_SECTION_LENGTH = 100_000
+PAPER_SECTION_INSTRUCTIONS = {
+    "paper_bibliography": "Return only the bibliographic fields below. Include the title and report unknown fields as null.",
+    "paper_guide": "Return only the keywords, categories, summary and guide below. Ground attribution in the source.",
+    "paper_graph": "Return only the graph object under the key graph.",
+}
+PAPER_SECTION_REQUIRED = {
+    "paper": (("title", str), ("summary", str)),
+    "paper_bibliography": (("title", str),),
+    "paper_guide": (("summary", str),),
+    "paper_graph": (("graph", dict),),
+}
 PAGE_CONCURRENCY = 4  # parallel mode; serial mode reads one page at a time with the previous page's end
 MAX_PAPER_CHARS = 160_000
 KINDS = {"paragraph", "heading", "caption", "table", "formula", "algorithm", "figure", "footnote", "reference", "header", "metadata"}
@@ -25,6 +47,7 @@ METADATA_TYPES = {"authors", "affiliations", "correspondence", "contribution", "
 PUBLICATION_NOTE = re.compile(r"^(?:Manuscript (?:received|revised|accepted)|(?:Date of (?:publication|current version))|Digital Object Identifier|©|Copyright\b)", re.I)
 AUTHOR_NOTE = re.compile(r"\b(?:corresponding author|contributed equally|equal contribution|co[- ]first authors?|(?:is|are) with (?:the )?(?:department|school|university|institute|faculty|laboratory|college))\b", re.I)
 GUIDE_TITLES = ("一句话结论", "研究问题", "方法要点", "实验与结果", "创新点", "局限与启发")
+CHINESE_CATEGORY = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]{2,8}")
 
 
 def pipeline_status(stages: dict) -> str:
@@ -48,28 +71,60 @@ def skill() -> dict[str, str]:
     return sections
 
 
-def prompt(name: str, *, target_language: str, glossary: dict | None = None, instructions: str = "") -> str:
+def prompt(name: str, *, target_language: str, glossary: dict | None = None, instructions: str = "",
+           vocabulary: list[str] | None = None) -> str:
     terms = ""
     if glossary:
         pairs = "; ".join(f"{source} → {target}" for source, target in list(glossary.items())[:300])
         terms = f" Use these exact effective term translations where the source term appears; these specific entries take priority over broad style requirements: {pairs}."
     sections = skill()
-    result = (sections["model"] + "\n\n" + sections[name]).replace(
+    if name in {"paper", "paper_without_graph"}:
+        body = "\n\n".join(sections[section] for section in PAPER_SECTIONS
+                          if section != "paper_graph" or name == "paper")
+    elif name in PAPER_SECTIONS:
+        body = PAPER_SECTION_INSTRUCTIONS[name] + "\n" + sections[name]
+    else:
+        body = sections[name]
+    if name in {"paper", "paper_without_graph"} or name in PAPER_SECTIONS:
+        body = sections["paper_intro"] + "\n\n" + body
+    body = body.replace("{summary_style}", sections["summary_style"])
+    result = (sections["model"] + "\n\n" + body).replace(
         "{target_language}", target_language).replace("{glossary}", terms)
     if name == "page" and instructions.strip():
         result += ("\nReader translation requirements (style and format only; exact glossary terms, "
                    "source facts, math and citations take precedence; never include a duplicate source paragraph):\n"
                    + instructions.strip()[:8000])
+    if name in {"paper", "paper_without_graph", "paper_guide"} and (labels := category_vocabulary(vocabulary)):
+        result += "\n\nControlled vocabulary for categories: " + json.dumps(labels, ensure_ascii=False)
     return result
 
 
-def page_key(sha256: str, model_id: str, language: str, glossary: dict, page_index: int, instructions: str = "") -> str:
+def page_key(sha256: str, model_id: str, language: str, glossary: dict, page_index: int, instructions: str = "",
+             *, reasoning_effort: str | None = None) -> str:
     identity = ("guide-page", GUIDE_VERSION, sha256, model_id, language, glossary or {}, page_index)
-    return cache_key(*identity, instructions.strip()) if instructions.strip() else cache_key(*identity)
+    if instructions.strip():
+        identity += (instructions.strip(),)
+    if reasoning_effort:
+        identity += ({"reasoning_effort": reasoning_effort},)
+    return cache_key(*identity)
 
 
-def paper_key(sha256: str, model_id: str, language: str, pages: list[str]) -> str:
-    return cache_key("guide-paper", GUIDE_VERSION, PAPER_VERSION, sha256, model_id, language, pages)
+def paper_key(sha256: str, model_id: str, language: str, pages: list[str],
+              *, reasoning_effort: str | None = None, vocabulary: list[str] | None = None) -> str:
+    identity = ("guide-paper", GUIDE_VERSION, PAPER_VERSION, sha256, model_id, language, pages)
+    if reasoning_effort:
+        identity += ({"reasoning_effort": reasoning_effort},)
+    if labels := category_vocabulary(vocabulary):
+        identity += ({"categories": labels},)
+    return cache_key(*identity)
+
+
+def require_paper_output(section: str, response: dict) -> dict:
+    for field, field_type in PAPER_SECTION_REQUIRED[section]:
+        value = response.get(field)
+        if not isinstance(value, field_type) or not value or (isinstance(value, str) and not value.strip()):
+            raise ValueError("invalid_model_result")
+    return response
 
 
 def cost_of(receipt: dict) -> float:
@@ -127,7 +182,7 @@ def _metadata_type(region: dict, text: str, position) -> str | None:
     return None
 
 
-def page_regions(value: dict, crop, *, ordered: bool = True) -> list[dict]:
+def page_regions(value: dict, crop, *, ordered: bool = True, require_translation: bool = False) -> list[dict]:
     """Validate one image crop and keep every source box in normalized page coordinates."""
     if value.get("unreadable"):
         raise ValueError("recognition_page_unreadable")
@@ -149,15 +204,20 @@ def page_regions(value: dict, crop, *, ordered: bool = True) -> list[dict]:
         if not text and not (kind == "figure" and position):
             continue
         translation = region.get("translation")
-        translation = translation.strip()[:50000] if isinstance(translation, str) else ""
+        translation = translation.strip() if isinstance(translation, str) else ""
         metadata_type = _metadata_type(region, text, position)
         if kind in {"formula", "reference"}:
             translation = text if kind == "formula" else ""
+        if (require_translation and text and not translation and not metadata_type
+                and kind not in {"reference", "figure", "header", "metadata"}):
+            raise ValueError("guide_translation_missing")
         item = {"kind": kind, "text": text, "translation": translation,
                 "bbox": position or [round(x, 6) for x in crop],
                 "bbox_source": "model" if position else "page"}
         if metadata_type:
             item.update(role="metadata", metadata_type=metadata_type, translation="")
+        elif kind == "paragraph" and isinstance(region.get("paragraph_start"), bool):
+            item["paragraph_start"] = region["paragraph_start"]
         if isinstance(region.get("label"), str) and region["label"].strip():
             item["label"] = region["label"].strip()[:40]
         if kind == "reference" and isinstance(region.get("ref"), dict):
@@ -279,8 +339,9 @@ def materials(pages: dict[int, dict]) -> list[dict]:
     return items
 
 
-def references(pages: dict[int, dict]) -> list[dict]:
+def references(pages: dict[int, dict], *, path=None, sha256: str = "") -> list[dict]:
     from open_webui.utils.library.bibliography import clean_doi
+    from open_webui.utils.library.references import bibliography_indices, printed_references
 
     items = []
     for index in sorted(pages):
@@ -293,7 +354,8 @@ def references(pages: dict[int, dict]) -> list[dict]:
                 reference["doi"] = clean_doi(reference["doi"]) or ""
             items.append({"label": region.get("label", ""), "number": int(number.group(1)) if number else None,
                           "text": region["text"], "page_index": index, **reference})
-    return items
+    native = printed_references(str(path), sha256) if path and items and (items[0]["number"] or 0) > 1 else ()
+    return [items[index] for index in bibliography_indices(items, native)]
 
 
 async def _read(path, page, crops, *, model_id: str, system: str, complete, receipts: list,
@@ -317,7 +379,7 @@ async def _read(path, page, crops, *, model_id: str, system: str, complete, rece
                 raise
             receipts.append({key: value for key, value in receipt.items() if key != "text"})
             try:
-                regions.extend(page_regions(json_response(receipt["text"]), bounds, ordered=False))
+                regions.extend(page_regions(json_response(receipt["text"]), bounds, ordered=False, require_translation=True))
                 break
             except ValueError:
                 if attempt:
@@ -441,7 +503,7 @@ def find_shared(key: str):
 
     with get_db() as db:
         row = db.query(LibraryArtifact.data).filter(LibraryArtifact.cache_key == key,
-                                                    LibraryArtifact.kind.in_(("guide_page", "guide_paper"))).first()
+                                                    LibraryArtifact.kind.in_(("guide_page", "guide_paper", "guide_paper_section"))).first()
         return dict(row[0]) if row else None
 
 
@@ -472,7 +534,7 @@ def recognized(document: dict, pages: dict[int, dict], model_id: str) -> dict:
                                     "region_id": region["region_id"], "page_id": region["page_id"],
                                     "bbox_source": region.get("bbox_source", "model"),
                                     **{key: region[key] for key in ("geometry_version", "geometry_status", "source_rects",
-                                                                  "source_lines", "source_text_extraction") if key in region},
+                                                                  "source_lines", "source_text_extraction", "paragraph_start") if key in region},
                                     **({"label": region["label"]} if region.get("label") else {}),
                                     **({"heading_id": region["heading_id"]} if region.get("heading_id") else {}),
                                     **({"material_region_ids": caption_materials[region["region_id"]]}
@@ -490,13 +552,32 @@ def recognized(document: dict, pages: dict[int, dict], model_id: str) -> dict:
             "recognized_page_indices": sorted(pages)}
 
 
-def paper_text(pages: dict[int, dict]) -> str:
-    parts = [f"[Page {index + 1}]\n[page_index={index}]\n" + "\n\n".join(
-        f"[region_id={region['region_id']}; kind={region['kind']}"
-        + (f"; role=metadata; metadata_type={region['metadata_type']}" if region.get("role") == "metadata" else "")
-        + f"]\n{region['text']}" for region in _anchor_regions(pages[index]["regions"], index)
-        if region["text"] and region["kind"] != "reference")
-             for index in sorted(pages)]
+def paper_text(pages: dict[int, dict], *, bounded: bool = False, bibliography: bool = False) -> str:
+    # Separate output stages still receive the full source when it fits.
+    if bounded and len(full := paper_text(pages, bibliography=bibliography)) <= PAPER_SECTION_LENGTH:
+        return full
+    parts = []
+    page_limit = PAPER_SECTION_LENGTH // max(len(pages), 1) if bounded else None
+    metadata_types = {"authors", "affiliations", "correspondence", "contribution", "publication", "funding"}
+    for index in sorted(pages):
+        regions = [region for region in _anchor_regions(pages[index]["regions"], index)
+                   if region["text"] and region["kind"] != "reference"]
+        if bibliography:
+            regions.sort(key=lambda region: region.get("metadata_type") not in metadata_types)
+        lines = []
+        budget = page_limit
+        for region in regions:
+            role = (f"; role=metadata; metadata_type={region['metadata_type']}"
+                    if region.get("role") == "metadata" else "")
+            header = f"[region_id={region['region_id']}; kind={region['kind']}{role}]\n"
+            text = region["text"]
+            if budget is not None:
+                if budget <= len(header) + 80:
+                    break
+                text = text[:budget - len(header) - 2]
+                budget -= len(header) + len(text) + 2
+            lines.append(header + text)
+        parts.append(f"[Page {index + 1}]\n[page_index={index}]\n" + "\n\n".join(lines))
     return "\n\n".join(parts)[:MAX_PAPER_CHARS]
 
 
@@ -505,6 +586,17 @@ def _strings(value, *, limit=50, length=500) -> list[str]:
         value = [value]
     return list(dict.fromkeys(item.strip()[:length] for item in value[:limit]
                              if isinstance(item, str) and item.strip())) if isinstance(value, list) else []
+
+
+def category_candidates(value) -> list[str]:
+    """Keep standalone Chinese labels; compound strings belong in the keyword fields."""
+    return [term for term in _strings(value, length=100) if CHINESE_CATEGORY.fullmatch(term)][:3]
+
+
+def category_vocabulary(value) -> list[str]:
+    """The exact stable list used in the model input and whole-paper cache identity."""
+    return sorted({term.strip() for term in value if isinstance(term, str)
+                   and CHINESE_CATEGORY.fullmatch(term.strip())})[:300] if isinstance(value, list) else []
 
 
 def _evidence(value) -> list[dict]:
@@ -526,7 +618,8 @@ def evidence_roles(author: dict) -> dict[str, bool]:
     """AI author roles need a printed statement tied to that author's name or symbol."""
     patterns = {
         "co_first": r"contribut(?:ed|ion) equally|equal contribution|co[- ]first|共同第一作者|同等贡献|同等貢獻",
-        "corresponding": r"correspond(?:ing author|ence)|to whom.{0,30}(?:address|direct)|通讯作者|通訊作者",
+        # Springer Nature prints an envelope beside each corresponding author and before their e-mails.
+        "corresponding": r"correspond(?:ing author|ence)|to whom.{0,30}(?:address|direct)|通讯作者|通訊作者|\u2709",
     }
     name = re.sub(r"\W+", "", str(author.get("name") or "")).casefold()
     email = str(author.get("email") or "").strip().casefold()
@@ -558,9 +651,11 @@ def paper_record(value: dict, *, pages: dict[int, dict] | None = None) -> dict:
             return entries
         return [entry for entry in entries if entry["text"] in sources.get((entry["page_index"], entry["region_id"]), "")]
 
-    bib = {key: value.get(key) for key in ("item_type", "title", "title_translation", "venue", "venue_short",
-                                           "year", "month", "volume", "issue", "pages", "doi", "abstract",
-                                           "language", "categories", "summary")}
+    bib = normalize_type_and_month({
+        key: value.get(key) for key in ("item_type", "title", "title_translation", "venue", "venue_short",
+                                       "year", "month", "volume", "issue", "pages", "doi", "abstract",
+                                       "language", "summary")
+    })
     authors = []
     for author in value.get("authors") or []:
         if isinstance(author, dict) and isinstance(author.get("name"), str) and author["name"].strip():
@@ -599,7 +694,6 @@ def paper_record(value: dict, *, pages: dict[int, dict] | None = None) -> dict:
         if pages is not None and not evidence:
             continue
         funding.append({**item, "evidence": evidence})
-    from open_webui.utils.library.bibliography import _funding
     bib["funding"] = _funding(funding)
     pairs = [item for item in value.get("keywords") or [] if isinstance(item, dict)]
     bib["keywords"] = [str(item.get("source") or "").strip() for item in pairs if item.get("source")]
@@ -618,6 +712,8 @@ def paper_record(value: dict, *, pages: dict[int, dict] | None = None) -> dict:
             seen_content.add(identity)
             guide.append({"title": title, "content": content})
     result = {"bib": {key: item for key, item in bib.items() if item not in (None, "", [])}, "guide": guide[:8]}
+    if isinstance(value.get("categories"), list):
+        result["bib"]["categories"] = category_candidates(value["categories"])
     if isinstance(value.get("graph"), dict):
         result["graph"] = value["graph"]  # The job validates entities/relations against stored evidence.
     return result
@@ -629,23 +725,19 @@ def summary_problems(text: str, target_language: str, bib: dict | None = None) -
         return ["empty"]
     problems = []
     chinese = target_language.lower().startswith("zh")
-    if chinese and not 100 <= len(text) <= 450:
+    if chinese and not 100 <= len(text.strip()) <= 300:
         problems.append("length")
     if re.search(r"(?m)^\s*(?:[-*•]|\d+[.)])\s+", text) or "\n\n" in text:
         problems.append("paragraph")
     bib = bib or {}
-    if bib.get("year") and str(bib["year"]) not in text:
+    opening, *remaining = re.split(r"[。！？]", text) if chinese else [text]
+    if bib.get("year") and not re.search(rf"(?<!\d){re.escape(str(bib['year']))}(?!\d)", opening):
         problems.append("publication_year")
-    authors = [author for author in bib.get("authors", []) if isinstance(author, dict)]
-    required = [author for index, author in enumerate(authors) if index == 0 or author.get("co_first") or author.get("corresponding")]
-    for author in required:
-        name = author.get("family") or (author.get("name") or "").split(" ")[-1]
-        if name and name.casefold() not in text.casefold():
-            problems.append("author_attribution")
-            break
-    if any(author.get("affiliation") or author.get("affiliation_ids") for author in required) and not re.search(
-            r"大学|学院|研究[院所]|实验室|University|Institut|College|Laborator|School|Academy|\b(?:MIT|ETH|Caltech)\b", text, re.I):
-        problems.append("institution_attribution")
+    venues = [" ".join(str(bib[key]).casefold().split()) for key in ("venue", "venue_short") if bib.get(key)]
+    if chinese and venues and not any(venue in " ".join(opening.casefold().split()) for venue in venues):
+        problems.append("publication_venue")
+    if any(re.search(r"(?:第一|首位|通讯|通信)作者", sentence) for sentence in remaining):
+        problems.append("separate_author_roles")
     return problems
 
 

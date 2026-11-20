@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { libraryGuideText } from './libraryGuide';
+import { libraryGuideRetry, libraryGuideText } from './libraryGuide';
 
 describe('Library reading guide display', () => {
 	it('formats saved circled list numbers and keeps parenthesized equations as text', () => {
@@ -14,5 +14,55 @@ describe('Library reading guide display', () => {
 	it('leaves invalid and out-of-bounds page references as text', () => {
 		expect(libraryGuideText('Text (p. 0), (p. 12), (pp. 4-2).', 8))
 			.toEqual([{ text: 'Text (p. 0), (p. 12), (pp. 4-2).' }]);
+	});
+});
+
+describe('Library reading guide retry', () => {
+	it('offers only the action that matches the timed-out stage', () => {
+		const failed = { status: 'failed', result: null };
+		expect(libraryGuideRetry({ ...failed, error: 'guide_summary_timeout' })).toEqual({
+			label: 'Retry summary',
+			message: 'The paper summary timed out. Completed pages are saved.'
+		});
+		expect(libraryGuideRetry({ ...failed, error: 'guide_page_timeout' })).toEqual({
+			label: 'Retry unfinished pages',
+			message: 'Page reading timed out. Completed pages are saved.'
+		});
+	});
+
+	it('recovers a legacy paper failure when the saved pages cover the whole PDF', () => {
+		for (const error of ['library_task_failed', 'task_failed']) {
+			expect(libraryGuideRetry({ status: 'failed', error, result: { stage: 'paper', done: [1, 0], total: 2 } })).toEqual({
+				label: 'Retry summary',
+				message: 'The summary could not finish. Completed pages are saved.'
+			});
+		}
+	});
+
+	it('offers recorded page timeout recovery until that stage has been retried', () => {
+		const result = { errors: { 1: 'guide_page_timeout' } };
+		const job = { status: 'failed', error: 'recognition_incomplete', result };
+		expect(libraryGuideRetry(job)?.label).toBe('Retry unfinished pages');
+		expect(libraryGuideRetry({ ...job, result: { ...result, timeout_retry_stages: ['pages'] } })).toBeNull();
+		expect(libraryGuideRetry({ ...job, error: 'guide_summary_timeout', result: { timeout_retry_stages: ['paper'] } })).toBeNull();
+	});
+
+	it.each(['model_output_truncated', 'invalid_model_result'])('offers a segmented retry after %s', (error) => {
+		const job = { status: 'failed', error, result: { stage: 'paper', done: [0, 1], total: 2 } };
+		expect(libraryGuideRetry(job)?.label).toBe('Retry summary');
+		expect(libraryGuideRetry({ ...job, result: { ...job.result, paper_output_policy: 'compact-30000-v1' } })?.label).toBe('Retry summary');
+		expect(libraryGuideRetry({ ...job, result: { ...job.result, paper_output_policy: 'segmented-30000-v1' } })).toBeNull();
+		expect(libraryGuideRetry({ ...job, result: { ...job.result, stage: 'pages' } })).toBeNull();
+		expect(libraryGuideRetry({ ...job, result: { ...job.result, done: [0] } })).toBeNull();
+		expect(libraryGuideRetry({ ...job, result: { ...job.result, failed: [0] } })).toBeNull();
+	});
+
+	it('requires all actual PDF pages for a legacy failure and skips running or unrelated jobs', () => {
+		const failed = { status: 'failed', error: 'library_task_failed', result: { stage: 'paper', done: [0, 0], total: 2 } };
+		expect(libraryGuideRetry(failed)).toBeNull();
+		expect(libraryGuideRetry({ ...failed, result: { stage: 'paper', done: [0, 2], total: 2 } })).toBeNull();
+		expect(libraryGuideRetry({ ...failed, result: { stage: 'paper', done: [0, 1], total: 2 } }, 3)).toBeNull();
+		expect(libraryGuideRetry({ ...failed, error: 'guide_summary_timeout', status: 'queued' })).toBeNull();
+		expect(libraryGuideRetry({ ...failed, error: 'insufficient_credit' })).toBeNull();
 	});
 });

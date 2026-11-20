@@ -234,6 +234,7 @@ async def search_users(
     order_by: Optional[str] = None,
     direction: Optional[str] = None,
     page: Optional[int] = 1,
+    exclude_pending: bool = False,
     user=Depends(get_verified_user),
     db: Session = Depends(get_session),
 ):
@@ -249,6 +250,8 @@ async def search_users(
         filter["order_by"] = order_by
     if direction:
         filter["direction"] = direction
+    if exclude_pending:
+        filter["roles"] = ["!pending"]
 
     return Users.get_users(filter=filter, skip=skip, limit=limit, db=db)
 

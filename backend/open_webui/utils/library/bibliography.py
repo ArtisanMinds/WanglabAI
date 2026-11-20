@@ -26,7 +26,7 @@ ITEM_TYPES = ("journalArticle", "conferencePaper", "preprint", "bookSection", "b
 METADATA_FIELDS = {
     "item_type": "item_type", "title": 1000, "title_translation": 1000, "authors": "authors",
     "venue": 500, "venue_short": 200, "publisher": 300, "issn": "issn", "isbn": "isbn",
-    "year": (1000, 2100), "month": (1, 12), "day": (1, 31), "volume": 40, "issue": 40, "pages": 60,
+    "year": (1000, 2100), "month": "month", "day": (1, 31), "volume": 40, "issue": 40, "pages": 60,
     "doi": "doi", "arxiv_id": "arxiv_id", "url": "url", "abstract": 20000, "language": 20,
     "keywords": "keywords", "keywords_zh": "keywords", "keywords_en": "keywords",
     "affiliations": "affiliations", "funding": "funding", "references": "references",
@@ -47,6 +47,12 @@ _ARXIV_ID = re.compile(rf"(?:{_ARXIV_NEW}|{_ARXIV_OLD})", re.I)
 _ORCID = re.compile(r"\d{4}-\d{4}-\d{4}-\d{3}[\dX]")
 _HYPHENS = str.maketrans({"\u2010": "-", "\u2011": "-", "\u00ad": ""})
 _CLOSERS = {")": "(", "]": "[", "}": "{"}
+_FULL_MONTHS = ("january", "february", "march", "april", "may", "june",
+                "july", "august", "september", "october", "november", "december")
+_MONTHS = tuple(name[:3] for name in _FULL_MONTHS)
+MONTH_NAMES = {name: number for number, names in enumerate(zip(_FULL_MONTHS, _MONTHS), 1) for name in names}
+MONTH_NAMES["sept"] = 9
+_ITEM_TYPES_BY_NAME = {item_type.lower(): item_type for item_type in ITEM_TYPES}
 
 
 # ---------------------------------------------------------------- normalization
@@ -63,6 +69,34 @@ def _int(value, low, high):
     if isinstance(value, str) and value.strip().isdigit():
         value = int(value)
     return value if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high else None
+
+
+def normalize_item_type(value):
+    key = re.sub(r"[\s_-]+", "", value).lower() if isinstance(value, str) else ""
+    return _ITEM_TYPES_BY_NAME.get(key, "other")
+
+
+def normalize_month(value):
+    if isinstance(value, str):
+        value = value.strip()
+        if value.isdecimal():
+            digits = value.lstrip("0")
+            return _int(digits, 1, 12) if len(digits) <= 2 else None
+        return MONTH_NAMES.get(value.lower().rstrip("."))
+    return _int(value, 1, 12)
+
+
+def normalize_type_and_month(bib: dict) -> dict:
+    """Canonicalize these fields on legacy records without filtering other data."""
+    result = dict(bib)
+    if result.get("item_type"):
+        result["item_type"] = normalize_item_type(result["item_type"])
+    if "month" in result:
+        if month := normalize_month(result["month"]):
+            result["month"] = month
+        else:
+            result.pop("month")
+    return result
 
 
 def _list(value):
@@ -229,7 +263,7 @@ def _references(value):
 
 
 _NORMALIZERS = {
-    "item_type": lambda value: value if value in ITEM_TYPES else "other",
+    "item_type": normalize_item_type, "month": normalize_month,
     "authors": lambda value: [a for a in map(_author, _list(value)[:MAX_AUTHORS]) if a],
     "issn": lambda value: list(dict.fromkeys(filter(None, map(
         _issn, value if isinstance(value, list) else re.split(r"[,;\s]+", str(value))))))[:4],
@@ -273,6 +307,60 @@ def find_identifiers(text: str, metadata: dict | None = None) -> dict:
     arxiv = [match.group(1) for match in _ARXIV.finditer(page)]
     doi = _best([d for d in dois if d and not d.startswith("10.48550/arxiv.")])
     return {"doi": doi, "arxiv_id": _best(arxiv)}
+
+
+_PUBLICATION_DOI = re.compile(
+    r"^\s*(?:(?:doi\s*:\s*|digital object identifier\s+)(?:https?://(?:dx\.)?doi\.org/)?"
+    r"|https?://(?:dx\.)?doi\.org/|published in final edited form as:.*?\bdoi\s*:\s*)",
+    re.I,
+)
+_ARTICLE_HEADER = re.compile(r"^\s*(?:(?:original|research|review) )?(?:articles?|perspective|review)\s*$", re.I | re.M)
+_ARTICLE_BODY = re.compile(r"^\s*(?:abstract|summary|references|introduction)\b", re.I | re.M)
+
+
+def publication_doi(text: str, title: str) -> str | None:
+    """Find an explicit DOI in the matched article's first-page masthead."""
+    from unicodedata import normalize
+
+    def key(value):
+        return "".join(char for char in normalize("NFKC", value).casefold() if char.isalnum())
+
+    text = normalize("NFKC", text).split("\f", 1)[0].translate(_HYPHENS)
+    title = key(title)
+    if len(title) < 12:
+        return None
+    # Any competing identifier makes attribution unsafe, including an adjacent article.
+    values = {clean_doi(match.group(0)) for match in _DOI.finditer(text)}
+    if len(values) != 1:
+        return None
+    doi = values.pop()
+    if not doi or doi.startswith("10.48550/arxiv."):
+        return None
+
+    start = 0
+    masthead = _ARTICLE_BODY.split(text, maxsplit=1)[0]
+    lines = masthead.splitlines(keepends=True)
+    title_start = None
+    for index, line in enumerate(lines):
+        if start > 1200:
+            break
+        if any(key("".join(lines[index:end])) == title for end in range(index + 1, min(index + 6, len(lines) + 1))):
+            title_start = start
+            break
+        start += len(line)
+    if title_start is None:
+        return None
+    start = 0
+    for line in lines:
+        if _PUBLICATION_DOI.match(line) and clean_doi(line) == doi:
+            if title_start <= start <= title_start + 1000:
+                return doi
+            if 0 < title_start - start <= 400 and (
+                _ARTICLE_HEADER.search(masthead[:start]) or line.lower().lstrip().startswith("published in final edited form as:")
+            ):
+                return doi
+        start += len(line)
+    return None
 
 
 # ---------------------------------------------------------------- remote lookup
@@ -523,7 +611,6 @@ def journal_metrics(issn_list, venue=None, venue_short=None) -> dict | None:
 
 # ---------------------------------------------------------------- citation export
 
-_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 _STOPWORDS = {"a", "an", "the", "on", "of", "in", "for", "and", "to", "toward", "towards", "with", "from", "via"}
 _BIB_ESCAPES = {"\\": r"\textbackslash{}", "{": r"\{", "}": r"\}", "&": r"\&", "%": r"\%", "$": r"\$",
                 "#": r"\#", "_": r"\_", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}"}

@@ -11,10 +11,6 @@
       "driver": "bridge",
       "internal": true,
       "ipam": {}
-    },
-    "library-preview": {
-      "name": "wanglabai-library-preview",
-      "driver": "bridge"
     }
   },
   "services": {
@@ -37,7 +33,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.10.0",
+      "image": "wanglabai-dsh-worker:0.10.1-rc.1",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -76,7 +72,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.10.0",
+      "image": "wanglabai-dsh-worker:0.10.1-rc.1",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -115,7 +111,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.10.0",
+      "image": "wanglabai-dsh-worker:0.10.1-rc.1",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -154,7 +150,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.10.0",
+      "image": "wanglabai-dsh-worker:0.10.1-rc.1",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -303,7 +299,7 @@
         "AGENT_RUNTIME_WORKER": "false",
         "AGENT_SHARED_CPU_CORES": "32",
         "AGENT_SHARED_MEMORY_BYTES": "137438953472",
-        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:0.10.0",
+        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:0.10.1-rc.1",
         "AGENT_TERMINAL_POLICY_AUTOCONFIGURE": "true",
         "AGENT_TERMINAL_POLICY_ID": "wanglabai",
         "AGENT_USER_CPU_CORES": "16",
@@ -342,7 +338,7 @@
         "TERMINALS_DOCKER_NETWORK": "wanglabai",
         "TERMINALS_ENABLE_UI": "false",
         "TERMINALS_HOST": "127.0.0.1",
-        "TERMINALS_IMAGE": "wanglabai-executor:0.10.0",
+        "TERMINALS_IMAGE": "wanglabai-executor:0.10.1-rc.1",
         "TERMINALS_INSTANCE_NAMESPACE": "wanglabai",
         "TERMINALS_MAX_CPU": "16",
         "TERMINALS_MAX_MEMORY": "32Gi",
@@ -357,11 +353,11 @@
         "WANGLAB_ROLE": "control-plane",
         "WEBSOCKET_REDIS_URL": "redis://redis:6379/0",
         "WEBUI_SECRET_KEY": "${WANGLAB_WEBUI_SECRET_KEY:?required in production .env}",
-        "BUILD_HASH": "0.10.0",
-        "WEBUI_BUILD_HASH": "0.10.0",
-        "DEPLOYMENT_ID": "0.10.0",
+        "DEPLOYMENT_ID": "0.10.1-rc.1",
         "ENABLE_LIBRARY": "true",
-        "LIBRARY_SEMANTIC_URL": "http://host.docker.internal:5176",
+        "LIBRARY_SEMANTIC_URL": "http://host.docker.internal:5178",
+        "LIBRARY_EMBED_PROFILE": "qwen3-4b",
+        "LIBRARY_GRAPH_URL": "http://host.docker.internal:5179",
         "LIBRARY_STRUCTURE_URL": "http://host.docker.internal:5177",
         "LIBRARY_OCR_TESSDATA": "/app/backend/data/library/models/tessdata",
         "LIBRARY_SEMANTIC_TOKEN": "${LIBRARY_SEMANTIC_TOKEN:?required for library services}",
@@ -370,7 +366,7 @@
       "extra_hosts": [
         "host.docker.internal=host-gateway"
       ],
-      "image": "wanglabai:0.10.0",
+      "image": "wanglabai:0.10.1-rc.1",
       "networks": {
         "wanglabai": null,
         "wanglabai-data": null
@@ -415,213 +411,6 @@
           }
         }
       ]
-    },
-    "library-postgres": {
-      "profiles": [
-        "library-preview"
-      ],
-      "networks": {
-        "library-preview": null
-      },
-      "restart": "unless-stopped",
-      "container_name": "wanglabai-library-postgres",
-      "image": "postgres:17",
-      "environment": {
-        "POSTGRES_DB": "library_preview",
-        "POSTGRES_USER": "library",
-        "POSTGRES_PASSWORD": "${LIBRARY_POSTGRES_PASSWORD:-disabled}"
-      },
-      "volumes": [
-        "/home/SATA/WanglabAI/library-development/postgres:/var/lib/postgresql/data"
-      ],
-      "healthcheck": {
-        "test": [
-          "CMD-SHELL",
-          "pg_isready -U library -d library_preview"
-        ],
-        "interval": "5s",
-        "timeout": "3s",
-        "retries": 10
-      }
-    },
-    "library-redis": {
-      "profiles": [
-        "library-preview"
-      ],
-      "networks": {
-        "library-preview": null
-      },
-      "restart": "unless-stopped",
-      "container_name": "wanglabai-library-redis",
-      "image": "redis:7-alpine",
-      "command": [
-        "redis-server",
-        "--appendonly",
-        "yes"
-      ],
-      "volumes": [
-        "/home/SATA/WanglabAI/library-development/redis:/data"
-      ],
-      "healthcheck": {
-        "test": [
-          "CMD",
-          "redis-cli",
-          "ping"
-        ],
-        "interval": "5s",
-        "timeout": "3s",
-        "retries": 10
-      }
-    },
-    "library-dsh": {
-      "profiles": [
-        "library-preview"
-      ],
-      "networks": {
-        "library-preview": null
-      },
-      "restart": "unless-stopped",
-      "container_name": "wanglabai-library-dsh",
-      "image": "wanglabai-dsh-worker:0.9.1-library-preview-20261118-timeline",
-      "environment": {
-        "AGENT_HARNESS_DSH_KEY": "${LIBRARY_DSH_KEY:-disabled}",
-        "AGENT_HARNESS_GATEWAY_URL": "http://library-webui:8080",
-        "AGENT_RUNTIME_SECRET": "${LIBRARY_RUNTIME_SECRET:-disabled}",
-        "DSH_TELEMETRY_DISABLED": "1",
-        "AGENT_IDLE_TIMEOUT_MINUTES": "15",
-        "NODE_OPTIONS": "--max-old-space-size=4096"
-      },
-      "volumes": [
-        "/home/SATA/WanglabAI/library-development/dsh-state:/home/user/.wangh"
-      ],
-      "mem_limit": "6g",
-      "cpus": 4
-    },
-    "library-webui": {
-      "cap_add": [
-        "SYS_ADMIN"
-      ],
-      "extra_hosts": [
-        "host.docker.internal=host-gateway"
-      ],
-      "user": "0:0",
-      "profiles": [
-        "library-preview"
-      ],
-      "networks": {
-        "library-preview": null
-      },
-      "restart": "unless-stopped",
-      "container_name": "wanglabai-library-webui",
-      "image": "wanglabai:0.9.1-library-preview-20261119-research-groups",
-      "environment": {
-        "AGENT_DEFAULT_TERMINAL_ID": "library-terminal",
-        "AGENT_HARNESS_DSH_KEY": "${LIBRARY_DSH_KEY:-disabled}",
-        "AGENT_HARNESS_DSH_URLS": "http://library-dsh:8000",
-        "AGENT_HARNESS_GATEWAY_URL": "http://library-webui:8080",
-        "AGENT_HARNESS_PUBLIC_GATEWAY_URL": "http://library-webui:8080",
-        "AGENT_IDLE_TIMEOUT_MINUTES": "${WANGLAB_AGENT_IDLE_TIMEOUT_MINUTES:-15}",
-        "AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES": "${WANGLAB_TERMINALS_IDLE_TIMEOUT_MINUTES:-30}",
-        "AGENT_MAX_CONCURRENT_JOBS_PER_USER": "${WANGLAB_AGENT_MAX_CONCURRENT_JOBS_PER_USER:-4}",
-        "AGENT_MAX_CONCURRENT_RUNS_PER_USER": "${WANGLAB_AGENT_MAX_CONCURRENT_RUNS_PER_USER:-4}",
-        "AGENT_QUEUE_PREFIX": "wanglabai:library-preview",
-        "AGENT_REDIS_URL": "redis://library-redis:6379/0",
-        "AGENT_RUNTIME_INTERNAL_URL": "http://127.0.0.1:8080/internal/v1",
-        "AGENT_RUNTIME_LOCAL_CONCURRENCY": "64",
-        "AGENT_RUNTIME_LOCAL_DISPATCH": "true",
-        "AGENT_RUNTIME_SECRET": "${LIBRARY_RUNTIME_SECRET:-disabled}",
-        "AGENT_RUNTIME_WORKER": "false",
-        "AGENT_SHARED_CPU_CORES": "32",
-        "AGENT_SHARED_MEMORY_BYTES": "137438953472",
-        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:0.9.1-library-preview-20261119-pi-funding",
-        "AGENT_TERMINAL_POLICY_AUTOCONFIGURE": "true",
-        "AGENT_TERMINAL_POLICY_ID": "library-preview",
-        "AGENT_USER_CPU_CORES": "16",
-        "AGENT_USER_MEMORY_BYTES": "34359738368",
-        "AGENT_WORKSPACE_QUOTA_BYTES": "4294967296",
-        "CORS_ALLOW_ORIGIN": "http://10.201.2.89:5173;http://10.250.0.10:5173;http://127.0.0.1:5173;http://localhost:5173",
-        "WEBUI_URL": "http://10.201.2.89:5173",
-        "DATABASE_URL": "postgresql://library:${LIBRARY_POSTGRES_PASSWORD:-disabled}@library-postgres:5432/library_preview",
-        "ENABLE_AGENT_RUNTIME": "true",
-        "ENABLE_ADMIN_CHAT_ACCESS": "false",
-        "ENABLE_ADMIN_EXPORT": "false",
-        "ENABLE_OPENAI_API": "true",
-        "ENABLE_PERSISTENT_CONFIG": "true",
-        "ENABLE_SIGNUP": "false",
-        "OPENAI_API_BASE_URL": "http://host.docker.internal:4433/v1",
-        "OPENAI_API_KEY": "${WANGLAB_OPENAI_API_KEY:?required in production .env}",
-        "PORT": "8080",
-        "REDIS_KEY_PREFIX": "library-preview",
-        "REDIS_URL": "redis://library-redis:6379/0",
-        "TERMINALS_AGENT_CGROUP_PARENT": "/wanglabai-library-preview",
-        "TERMINALS_AGENT_CONTAINER_GID": "1000",
-        "TERMINALS_AGENT_CONTAINER_UID": "1000",
-        "TERMINALS_AGENT_DATA_DIR": "/home/SATA/WanglabAI/library-development/harness",
-        "TERMINALS_AGENT_PIDS_LIMIT": "4096",
-        "TERMINALS_AGENT_QUOTA_SCOPE": "projects",
-        "TERMINALS_AGENT_SHM_SIZE": "512Mi",
-        "TERMINALS_AGENT_REQUIRE_SATA": "true",
-        "TERMINALS_AGENT_WORKSPACE_DIR": "/home/SATA/WanglabAI/library-development/harness/workspaces",
-        "TERMINALS_AGENT_WORKSPACE_QUOTA_MODE": "off",
-        "TERMINALS_API_KEY": "${LIBRARY_TERMINALS_KEY:-disabled}",
-        "TERMINALS_BACKEND": "docker",
-        "TERMINALS_DATABASE_URL": "sqlite+aiosqlite:////app/data/terminals.db",
-        "TERMINALS_DOCKER_DATA_DIR": "/home/SATA/WanglabAI/library-development/harness",
-        "TERMINALS_DOCKER_HOST": "127.0.0.1",
-        "TERMINALS_DOCKER_NETWORK": "wanglabai-library-preview",
-        "TERMINALS_ENABLE_UI": "false",
-        "TERMINALS_HOST": "127.0.0.1",
-        "TERMINALS_IMAGE": "wanglabai-executor:0.9.1-library-preview-20261119-pi-funding",
-        "TERMINALS_INSTANCE_NAMESPACE": "library-preview",
-        "TERMINALS_MAX_CPU": "16",
-        "TERMINALS_MAX_MEMORY": "32Gi",
-        "TERMINALS_MAX_STORAGE": "4Gi",
-        "TERMINALS_OPEN_WEBUI_URL": "http://127.0.0.1:8080",
-        "TERMINALS_PORT": "3000",
-        "TERMINAL_SERVER_CONNECTIONS": "${LIBRARY_TERMINAL_CONNECTIONS:-[]}",
-        "UVICORN_WORKERS": "1",
-        "WANGLAB_MODEL_REASONING_OVERRIDES": "{\"google/gemini-3.8-flash\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"xai/grok-4.7\":{\"low\":\"low\",\"medium\":\"medium\",\"high\":\"high\",\"xhigh\":\"xhigh\"},\"google/gemini-4-argon\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"moonshotai/kimi-k3\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"moonshotai/kimi-k3.1-pro\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"None/kimi-k3.1-pro\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"zai/glm-5.3\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"zai/glm-5.3-flash\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"google/gemini-4-carbon\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"google/gemini-4-hydrogen\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"anthropic/claude-fable-5-2\":{\"low\":\"low\",\"medium\":\"medium\",\"high\":\"high\",\"xhigh\":\"xhigh\",\"max\":\"max\"}}",
-        "WANGLAB_ROLE": "control-plane",
-        "WEBSOCKET_REDIS_URL": "redis://library-redis:6379/0",
-        "WEBUI_SECRET_KEY": "${LIBRARY_WEBUI_SECRET:-disabled}",
-        "BUILD_HASH": "0.9.1-library-preview-20261119-research-groups",
-        "WEBUI_BUILD_HASH": "0.9.1-library-preview-20261119-research-groups",
-        "DEPLOYMENT_ID": "0.9.1-library-preview-20261119-research-groups",
-        "ENABLE_LIBRARY": "true",
-        "WEBUI_ADMIN_EMAIL": "${LIBRARY_ADMIN_EMAIL:-library-preview@wanglab.local}",
-        "WEBUI_ADMIN_PASSWORD": "${LIBRARY_ADMIN_PASSWORD:-disabled}",
-        "WEBUI_ADMIN_NAME": "Library Preview",
-        "LIBRARY_SEMANTIC_URL": "http://host.docker.internal:5176",
-        "LIBRARY_SEMANTIC_TOKEN": "${LIBRARY_SEMANTIC_TOKEN:-disabled}",
-        "LIBRARY_STRUCTURE_URL": "http://host.docker.internal:5177",
-        "LIBRARY_STRUCTURE_TOKEN": "${LIBRARY_SEMANTIC_TOKEN:-disabled}",
-        "LIBRARY_OCR_TESSDATA": "/app/backend/data/library/models/tessdata"
-      },
-      "ports": [
-        {
-          "target": 8080,
-          "published": "5173",
-          "host_ip": "0.0.0.0",
-          "protocol": "tcp"
-        }
-      ],
-      "volumes": [
-        "/home/SATA/WanglabAI/library-development/webui-data:/app/backend/data",
-        "/home/SATA/WanglabAI/library-development/terminals-data:/app/data",
-        "/home/SATA/WanglabAI/library-development/harness:/home/SATA/WanglabAI/library-development/harness",
-        "/var/run/docker.sock:/var/run/docker.sock"
-      ],
-      "depends_on": {
-        "library-postgres": {
-          "condition": "service_healthy"
-        },
-        "library-redis": {
-          "condition": "service_healthy"
-        },
-        "library-dsh": {
-          "condition": "service_healthy"
-        }
-      }
     }
   },
   "volumes": {

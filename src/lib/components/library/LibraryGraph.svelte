@@ -610,6 +610,5 @@
 		</ol>{/if}
 		</div>
 	{/if}
-	{#if data?.summary.truncated}<p class="text-xs text-gray-500">{$i18n.t('Showing a bounded part of this graph. Narrow the bookshelf or tags to see more detail.')}</p>{/if}
 	{#if data && !groupId && mode === 'knowledge' && data.summary.graph_papers < data.summary.shown_papers}<div class="space-y-1 border-t border-gray-100 pt-3 text-xs dark:border-gray-800"><span class="text-gray-500">{$i18n.t('Awaiting AI guide')}</span>{#each data.papers.filter(paper => !paper.graph_ready).slice(0, 8) as paper}<a href={link(`${paper.url}?panel=guide`)} class="block truncate py-1 hover:underline">{paper.title}</a>{/each}</div>{/if}
 </section>

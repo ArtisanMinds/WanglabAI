@@ -203,6 +203,18 @@ def test_exports_english_journal_article():
         f"Nature Machine Intelligence, 8(4), 412–425. https://doi.org/{DOI}")
 
 
+def test_legacy_item_types_and_months_are_canonical_in_citations():
+    record = {**ARTICLE, "item_type": "journal_article", "month": "September"}
+    assert bib.to_csl_json("ignored", record)["type"] == "article-journal"
+    assert bib.to_csl_json("ignored", record)["issued"] == {"date-parts": [[2026, 9, 18]]}
+    assert "  month = sep,\n" in bib.to_bibtex("ignored", record)
+    assert bib.normalize({"item_type": "CONFERENCE-PAPER", "month": " Sept. "}) == {
+        "item_type": "conferencePaper", "month": 9}
+    assert bib.normalize({"item_type": " Book Section ", "month": "09"}) == {
+        "item_type": "bookSection", "month": 9}
+    assert bib.normalize({"month": "fall"}) == bib.normalize({"month": True}) == {}
+
+
 def test_exports_chinese_author_paper():
     bibtex = bib.to_bibtex("", CHINESE)
     assert "  author = {{张三} and {李四} and {王五} and {赵六}}," in bibtex

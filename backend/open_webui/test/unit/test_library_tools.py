@@ -32,9 +32,11 @@ def test_definition_keeps_credentials_out_of_model_schema():
 
 def test_search_preserves_saved_paper_scope_and_adds_citable_reader_links(monkeypatch):
     from open_webui.internal import db
-    from open_webui.utils.library import service
+    from open_webui.utils.library import groups, service
 
-    monkeypatch.setattr(db, "get_db", lambda: nullcontext("db"))
+    session_db = Mock()
+    monkeypatch.setattr(db, "get_db", lambda: nullcontext(session_db))
+    monkeypatch.setattr(groups, "processed_supplements_for_search", lambda *_: {"supplement": ("paper", "attachment", None)})
     owned = Mock()
     search = Mock(return_value={"status": "ready", "results": [
         {"source_id": "library:paper-a:block-a", "paper_id": "paper-a", "page": 4, "text": "Evidence"},
@@ -43,8 +45,9 @@ def test_search_preserves_saved_paper_scope_and_adds_citable_reader_links(monkey
     monkeypatch.setattr(service, "search", search)
     result = asyncio.run(tools.execute_library_search("user-a", SimpleNamespace(
         context_state={"library": {"paper_ids": ["paper-a"]}}), {"query": "Evidence"}))
-    owned.assert_called_once_with("db", "user-a", "paper-a")
-    search.assert_called_once_with("db", "user-a", "Evidence", paper_ids=["paper-a"], limit=8)
+    owned.assert_called_once_with(session_db, "user-a", "paper-a")
+    search.assert_called_once_with(session_db, "user-a", "Evidence", paper_ids=["paper-a", "supplement"], limit=8,
+                                   supplement_ids={"supplement": ("paper", "attachment", None)})
     assert result["results"] == [{"citation_id": "library:paper-a:block-a", "paper_id": "paper-a", "title": "",
                                   "page": 4, "viewer_url": "/library/papers/paper-a?page=4", "text": "Evidence",
                                   "score": 0, "score_kind": "fused", "routes": []}]
@@ -191,11 +194,12 @@ def library_db(tmp_path, monkeypatch):
             db.add(models.LibraryPaper(id=paper_id, user_id=owner, document_id=f"doc-{paper_id}", title="Shape estimation",
                 tags=["robots"], favorite=False, read_progress={}, created_at=1, updated_at=1, metadata_json={
                     "bib": {"title": "Shape estimation", "venue": "IEEE Transactions on Robotics", "year": 2026,
+                            "item_type": "journal_article", "month": "September",
                             "authors": [{"name": "Guoqing Zhang"}, {"name": "Long Wang", "corresponding": True}],
                             "summary": "Stevens 理工学院……", "edited": ["venue"]},
                     "guide": {"sections": [{"title": "研究问题", "content": "如何估计形状。"}]}}))
         db.add(models.LibraryArtifact(id="materials", user_id="user-a", paper_id="paper-a", document_id="doc-paper-a",
-            kind="materials", cache_key="guide-materials", model_id="m", source_version="s", created_at=1,
+            kind="materials", cache_key="guide-materials", model_id="m", source_version="hash:v1", created_at=1,
             data={"items": [{"kind": "figure", "label": "Fig. 1", "page_index": 2, "caption": "Prototype"}]}))
         db.commit()
     yield SimpleNamespace(db=get_db, models=models)
@@ -209,6 +213,7 @@ def reading(paper_ids):
 def test_paper_tool_reads_the_record_summary_guide_and_materials_of_the_paper_being_read(library_db):
     result = asyncio.run(tools.execute_library_paper("user-a", reading(["paper-a"]), {}))
     assert result["record"]["venue"] == "IEEE Transactions on Robotics"
+    assert result["record"]["item_type"] == "journalArticle" and result["record"]["month"] == 9
     assert result["record"]["authors"][1] == {"name": "Long Wang", "corresponding": True}
     assert result["summary"].startswith("Stevens")
     assert result["guide"] == [{"title": "研究问题", "content": "如何估计形状。"}]
@@ -243,6 +248,21 @@ def test_unconfirmed_material_keeps_source_link_without_claiming_a_precise_crop(
     assert material["viewer_url"] == "/library/papers/paper-a?page=3"
 
 
+def test_paper_tool_shares_current_printed_references_and_materials_with_reader(library_db):
+    with library_db.db() as db:
+        for kind, version, title in (("materials", "hash:old", "Obsolete figure"),
+                                      ("references", "hash:old", "Obsolete citation"),
+                                      ("printed_references", "hash:v1", "Current citation")):
+            key = f"{kind}-{version}"
+            db.add(library_db.models.LibraryArtifact(id=key, paper_id="paper-a", document_id="doc-paper-a",
+                user_id="user-a", kind=kind, cache_key=key, source_version=version,
+                data={"items": [{"label": title, "title": title}]}, created_at=9))
+        db.commit()
+    result = asyncio.run(tools.execute_library_paper("user-a", reading(["paper-a"]), {"sections": ["materials", "references"]}))
+    assert [item["label"] for item in result["materials"]] == ["Fig. 1"]
+    assert [item["title"] for item in result["references"]] == ["Current citation"]
+
+
 def test_paper_tool_reports_only_current_graph_and_pipeline(library_db, monkeypatch):
     from open_webui.utils.library import semantic
     monkeypatch.setattr(semantic, "readiness", lambda *args, **kwargs: {
@@ -273,17 +293,25 @@ def test_paper_tool_reports_only_current_graph_and_pipeline(library_db, monkeypa
 
 
 def test_update_tool_changes_requested_fields_keeps_hand_edits_and_saves_a_note(library_db):
+    with library_db.db() as db:
+        paper = db.get(library_db.models.LibraryPaper, "paper-a")
+        paper.metadata_json = {**paper.metadata_json, "bib": {**paper.metadata_json["bib"],
+            "categories": ["模型生成标签", "保留标签"]}}
+        db.commit()
+    before = asyncio.run(tools.execute_library_paper("user-a", reading(["paper-a"]), {"sections": ["record"]}))
+    assert before["tags"] == ["robots", "模型生成标签", "保留标签"]
     result = asyncio.run(tools.execute_library_update_paper("user-a", reading(["paper-a"]), {
         "fields": {"venue": "TRO", "volume": "42", "authors": [{"name": "Guoqing Zhang", "co_first": True},
                                                                {"name": "Long Wang", "corresponding": True}]},
-        "add_tags": ["continuum"], "remove_tags": ["robots"], "note": {"title": "要点", "content": "**多模型融合**"}}))
+        "add_tags": ["continuum"], "remove_tags": ["robots", "模型生成标签"], "note": {"title": "要点", "content": "**多模型融合**"}}))
     assert result["kept_user_edits"] == ["venue"]
-    assert set(result["changed"]) == {"volume", "authors", "tags"} and result["tags"] == ["continuum"]
+    assert set(result["changed"]) == {"volume", "authors", "tags"} and result["tags"] == ["保留标签", "continuum"]
     with library_db.db() as db:
         paper = db.get(library_db.models.LibraryPaper, "paper-a")
         bib = paper.metadata_json["bib"]
         assert bib["venue"] == "IEEE Transactions on Robotics" and bib["volume"] == "42"
-        assert bib["authors"][0]["co_first"] is True and "volume" in bib["edited"]
+        assert bib["authors"][0]["co_first"] is True and {"volume", "categories"} <= set(bib["edited"])
+        assert bib["categories"] == []
         note = db.query(library_db.models.LibraryNote).one()
         assert (note.user_id, note.paper_id, note.content) == ("user-a", "paper-a", "**多模型融合**")
     replaced = asyncio.run(tools.execute_library_update_paper("user-a", reading(["paper-a"]), {

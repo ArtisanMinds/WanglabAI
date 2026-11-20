@@ -1,4 +1,4 @@
-import type { LibraryBlock } from '$lib/apis/library';
+import type { LibraryBlock, LibraryPageNote } from '$lib/apis/library';
 
 export type TranslationFragment = { block: LibraryBlock; page: number; runIn?: boolean };
 
@@ -11,13 +11,63 @@ export function bibliographyText(block: LibraryBlock): string {
 	return number && number === (printed?.[1] ?? printed?.[2]) ? text : `${label} ${text}`;
 }
 
-const body = (block: LibraryBlock) => block.kind === 'paragraph' || !block.kind;
+export function pageNoteText(block: LibraryBlock): string {
+	const marker = block.meta?.label?.trim();
+	const text = block.text.trim();
+	return !marker || text.startsWith(marker) ? text : `${marker} ${text}`;
+}
+
+const authorMetadata = new Set(['authors', 'affiliations', 'correspondence', 'contribution', 'funding']);
+
+function noteKind(block: LibraryBlock): 'footnote' | 'metadata' | 'hidden' | undefined {
+	const type = block.meta?.metadata_type;
+	if (['header', 'footer'].includes(block.kind ?? '')) return 'hidden';
+	if (block.kind === 'metadata' || block.meta?.role === 'metadata' || typeof type === 'string') {
+		return typeof type === 'string' && authorMetadata.has(type) ? 'metadata' : 'hidden';
+	}
+	if (block.kind === 'footnote') return 'footnote';
+}
+
+export function pageTranslationContent(page: number, blocks: LibraryBlock[], notes: LibraryPageNote[] = []) {
+	const onPage = notes.filter(note => note.page_index === page - 1);
+	const byId = new Map(blocks.map(block => [block.id, block]));
+	const noteBlocks = new Map<string, LibraryBlock>();
+	for (const note of onPage) {
+		const source = byId.get(note.id);
+		noteBlocks.set(note.id, {
+			id: note.id, source_id: source?.source_id ?? note.id, paper_id: source?.paper_id ?? '',
+			page, page_index: note.page_index, kind: note.kind, text: note.text,
+			bbox: note.bbox ?? source?.bbox,
+			meta: { ...source?.meta, label: note.marker ?? source?.meta?.label, metadata_type: note.metadata_type }
+		});
+	}
+	for (const block of blocks) {
+		if (noteKind(block) && !noteBlocks.has(block.id)) noteBlocks.set(block.id, block);
+	}
+	const pageNotes = [...noteBlocks.values()];
+	return {
+		body: blocks.filter(block => !noteBlocks.has(block.id)),
+		footnotes: pageNotes.filter(block => noteKind(block) === 'footnote'),
+		metadata: pageNotes.filter(block => noteKind(block) === 'metadata')
+	};
+}
+
+export function translationParagraph(block: LibraryBlock) {
+	return ['', 'text', 'paragraph', 'body'].includes(block.kind ?? '') && !noteKind(block);
+}
+
 const validBox = (block: LibraryBlock) => block.bbox?.length === 4 && block.bbox[2] - block.bbox[0] < .9;
 const prose = (text: string) => text.replace(/\$\^?\{?[\d,–—-]+\}?\$|\^\{[\d,–—-]+\}|\[[\d,–— -]+\]|[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?:[–—,，][⁰¹²³⁴⁵⁶⁷⁸⁹]+)*/g, '').trim();
-const unfinished = (text: string) => !/[.!?。！？:：;；]["'”’）)\]]*$/.test(prose(text));
+const unfinished = (text: string) => !/[.!?。！？]["'”’）)\]]*$/.test(prose(text));
 const continuation = (text: string) => /^[a-zα-ω]/u.test(prose(text));
 const list = (text: string) => /^\s*(?:[-*•]|\d+[.)]|[a-z][.)])\s+/m.test(text);
-const bridge = (block: LibraryBlock) => ['caption', 'figure', 'header', 'metadata', 'footnote'].includes(block.kind ?? '');
+const bridge = (block: LibraryBlock) => Boolean(noteKind(block)) || block.kind === 'caption' || block.kind === 'figure';
+
+function continuesParagraph(previous: LibraryBlock, next: LibraryBlock) {
+	if (!translationParagraph(previous) || !translationParagraph(next) || list(previous.text) || list(next.text)) return false;
+	const startsParagraph = next.meta?.paragraph_start;
+	return typeof startsParagraph === 'boolean' ? !startsParagraph : unfinished(previous.text) && continuation(next.text);
+}
 
 /** Rejoin source fragments for reading without rewriting cached translations or evidence IDs. */
 export function libraryTranslationFlow(pages: Record<number, { blocks: LibraryBlock[] }>) {
@@ -33,7 +83,7 @@ export function libraryTranslationFlow(pages: Record<number, { blocks: LibraryBl
 		const blocks = pages[page].blocks;
 		for (const heading of blocks.filter(block => block.kind === 'heading' && validBox(block) && block.text.length < 220)) {
 			const a = heading.bbox!;
-			const next = blocks.find(block => body(block) && validBox(block) && block.id !== heading.id && Math.abs(block.bbox![0] - a[0]) < .025
+			const next = blocks.find(block => translationParagraph(block) && validBox(block) && block.id !== heading.id && Math.abs(block.bbox![0] - a[0]) < .025
 				&& Math.abs(block.bbox![1] - a[1]) < Math.min(.008, (a[3] - a[1]) * .65)
 				&& block.bbox![2] > a[2] && block.bbox![3] >= a[3]);
 			if (!next) continue;
@@ -44,20 +94,23 @@ export function libraryTranslationFlow(pages: Record<number, { blocks: LibraryBl
 		const text = blocks.filter(block => !bridge(block));
 		for (let index = 1; index < text.length; index++) {
 			const previous = text[index - 1], next = text[index];
-			if (!body(previous) || !body(next) || !validBox(previous) || !validBox(next) || hidden.has(next.id)
-				|| list(previous.text) || list(next.text)) continue;
+			if (hidden.has(next.id) || !continuesParagraph(previous, next)) continue;
+			if (next.meta?.paragraph_start === false) {
+				append({ block: previous, page }, { block: next, page });
+				continue;
+			}
+			if (!validBox(previous) || !validBox(next)) continue;
 			const a = previous.bbox!, b = next.bbox!;
-			const columnBreak = a[0] < .45 && b[0] > .45 && b[1] < a[1];
+			const columnBreak = a[0] < .45 && b[0] > .45 && a[2] <= b[0] + .025 && b[1] <= a[1] + .008;
 			const sameColumn = Math.abs(a[0] - b[0]) < .025 && b[1] >= a[3] - .003 && b[1] - a[3] < .026;
-			if ((columnBreak || sameColumn) && unfinished(previous.text) && continuation(next.text)) append({ block: previous, page }, { block: next, page });
+			if (columnBreak || sameColumn) append({ block: previous, page }, { block: next, page });
 		}
 		const nextPage = pages[page + 1];
 		if (!nextPage) continue;
 		const previous = [...blocks].reverse().find(block => !bridge(block));
 		const next = nextPage.blocks.find(block => !bridge(block));
-		if (previous && next && body(previous) && body(next) && validBox(previous) && validBox(next)
-			&& !list(previous.text) && !list(next.text) && previous.bbox![3] > .8
-			&& unfinished(previous.text) && continuation(next.text) && !hidden.has(next.id)) {
+		if (previous && next && !hidden.has(next.id) && continuesParagraph(previous, next)
+			&& (next.meta?.paragraph_start === false || (validBox(previous) && validBox(next) && previous.bbox![3] > .8))) {
 			append({ block: previous, page }, { block: next, page: page + 1 });
 		}
 	}
@@ -67,18 +120,21 @@ export function libraryTranslationFlow(pages: Record<number, { blocks: LibraryBl
 /** Render a cross-page continuation on its own page so page sync and source actions remain stable. */
 export function pageTranslationFlow(pages: Record<number, { blocks: LibraryBlock[] }>) {
 	const flow = libraryTranslationFlow(pages), groups = new Map<string, TranslationFragment[]>(), hidden = new Set(flow.hidden);
+	const continued = new Set(Object.values(pages).flatMap(({ blocks }) => blocks
+		.filter(block => translationParagraph(block) && block.meta?.paragraph_start === false).map(block => block.id)));
 	for (const fragments of flow.groups.values()) {
 		let segment: TranslationFragment[] = [];
 		for (const fragment of fragments) {
 			if (segment.length && segment[0].page !== fragment.page) {
 				groups.set(segment[0].block.id, segment); segment = [];
+				continued.add(fragment.block.id);
 			}
 			if (!segment.length) hidden.delete(fragment.block.id);
 			segment.push(fragment);
 		}
 		if (segment.length) groups.set(segment[0].block.id, segment);
 	}
-	return { groups, hidden };
+	return { groups, hidden, continued };
 }
 
 export function translationFragmentText(text: string, runIn = false, paragraph = false): string {

@@ -6,7 +6,7 @@ import pytest
 from open_webui.models import library as models
 from open_webui.routers import library_metadata
 from open_webui.test.unit.test_library_api import setup, upload  # noqa: F401  (fixture reuse)
-from open_webui.utils.library import metadata, wechat
+from open_webui.utils.library import metadata
 
 DOI = "10.1038/s42256-026-01252-6"
 RECORD = {"item_type": "journalArticle", "title": "Adaptive interfaces for human-machine teaming",
@@ -50,15 +50,48 @@ def apply_to(lib, apply):
         return job.result
 
 
+def test_native_doi_uses_current_printed_article_and_preserves_protected_fields(tmp_path):
+    import pymupdf
+
+    title = "Adaptive interfaces for human-machine teaming"
+    masthead = f"Original article\nExample Journal\nDOI: {DOI}\nAdaptive interfaces for\nhuman-machine teaming\nAbstract\nWe tested interfaces."
+    path = tmp_path / "publication.pdf"
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((50, 50), masthead)
+        pdf.save(path)
+    assert metadata.native_publication_doi(path, title) == DOI
+    assert metadata.native_publication_doi(path, "A different article on interfaces") is None
+    old = {"doi": "10.1038/s42256-026-01253-6", "source": "ai"}
+    assert metadata.apply_native_doi(old, DOI) == {**old, "doi": DOI, "provenance": {"doi": "pdf"}}
+    assert metadata.apply_native_doi({**old, "edited": ["doi"]}, DOI)["doi"] == old["doi"]
+    assert metadata.apply_native_doi({**old, "provenance": {"doi": "crossref"}}, DOI)["doi"] == old["doi"]
+
+
+def test_publication_doi_ignores_co_located_articles_and_conflicting_identifiers():
+    from open_webui.utils.library.bibliography import publication_doi
+
+    title = "Adaptive interfaces for human-machine teaming"
+    article = f"{title}\nhttps://doi.org/{DOI}\nAbstract\nWe tested interfaces."
+    assert publication_doi(article, title) == DOI
+    assert publication_doi(f"Nature Machine Intelligence\nPerspective\nhttps://doi.org/{DOI}\n{title}", title) == DOI
+    assert publication_doi(f"Other article\nDOI: 10.1000/other\n{article}", title) is None
+    assert publication_doi(f"Previous study text.\nDOI: 10.1000/other\n{title}\nAbstract\nOur work.", title) is None
+    assert publication_doi(f"{title}\nAbstract\nCompare DOI: 10.1000/other.", title) is None
+
+
 def test_funding_survives_metadata_normalization_and_reader_edits_are_protected():
     grant = {"funder": "Example Foundation", "award_numbers": ["GRANT-12345678901234567890"],
              "recipient": "Ada Lovelace", "text": "Supported by Example Foundation."}
-    cleaned = metadata.clean({"funding": [grant]})
-    assert cleaned["funding"] == [grant]
-    saved = metadata.user_edit(cleaned, {"funding": [{**grant, "award_numbers": ["reader-correction"]}]})
+    other = {"funder": "Another Foundation", "award_numbers": ["GRANT-2"]}
+    cleaned = metadata.clean({"funding": [grant, other]})
+    assert cleaned["funding"] == [grant, other]
+    corrected = {**grant, "award_numbers": ["reader-correction"]}
+    saved = metadata.user_edit(cleaned, {"funding": [other, corrected]})
     assert "funding" in saved["edited"]
-    merged = metadata.merge(saved, {"funding": [grant]}, source="ai")
-    assert merged["funding"][0]["award_numbers"] == ["reader-correction"]
+    reordered = metadata.user_edit(cleaned, {"funding": [other, grant]})
+    assert metadata.merge(reordered, {"funding": [grant, other]}, source="ai")["funding"] == [other, grant]
+    merged = metadata.merge(saved, {"funding": [grant, other]}, source="ai")
+    assert merged["funding"] == [other, corrected]
     cleared = metadata.user_edit(saved, {"funding": []})
     assert "funding" not in metadata.merge(cleared, {"funding": [grant]}, source="ai")
 
@@ -179,33 +212,20 @@ async def test_related_papers_and_citation_export(lib):
 
 
 @pytest.mark.asyncio
-async def test_wechat_link_is_fetched_once_and_other_links_are_only_saved(lib, monkeypatch):
-    fetched = []
-
-    async def fetch(url, client=None):
-        fetched.append(url)
-        return {"title": "论文解读", "account": "人因实验室", "author": "", "published_at": 1760000000,
-                "summary": "摘要", "cover_url": None, "text": "正文 doi: " + DOI, "dois": [DOI], "links": [],
-                "fetched_at": int(time.time())}
-
-    monkeypatch.setattr(wechat, "fetch_article", fetch)
-    monkeypatch.setattr(library_metadata, "_article_limiter", wechat.RateLimiter(0))
+async def test_related_links_only_save_the_url(lib):
     async with client(lib) as http:
         paper, _ = await parsed(lib, http)
-        await http.put(f"/library/papers/{paper['id']}/bibliography", json={"bib": RECORD})
-        url = "https://mp.weixin.qq.com/s/VWjcSGmLaXtaAK-oC4wJSA"
-        response = await http.post(f"/library/papers/{paper['id']}/links", json={"url": url})
-        assert response.status_code == 200, response.text
-        link = response.json()["link"]
-        assert link["kind"] == "wechat" and link["doi_match"] is True and fetched == [url]
-        article = (await http.get(f"/library/papers/{paper['id']}/links/{link['id']}/article")).json()
-        assert article["text"].startswith("正文")
-        assert (await http.post(f"/library/papers/{paper['id']}/links", json={"url": url})).status_code == 409
-        web = (await http.post(f"/library/papers/{paper['id']}/links", json={"url": "https://example.org/a"})).json()
-        assert web["link"]["kind"] == "web" and fetched == [url]
-        remaining = (await http.delete(f"/library/papers/{paper['id']}/links/{link['id']}")).json()["links"]
-        assert [item["kind"] for item in remaining] == ["web"]
-        assert (await http.get(f"/library/papers/{paper['id']}/links/{link['id']}/article")).status_code == 404
+        path = f"/library/papers/{paper['id']}/links"
+        url = "https://mp.weixin.qq.com/s/example"
+        response = await http.post(path, json={"url": url})
+        assert response.status_code == 200
+        saved = response.json()["link"]
+        assert saved["kind"] == "wechat" and saved["title"] == url
+        assert "fetched_at" not in saved
+        assert (await http.get(f"{path}/{saved['id']}/article")).status_code == 404
+        assert (await http.post(f"{path}/{saved['id']}/cleanup", json={})).status_code == 404
+        assert (await http.post(path, json={"url": url})).status_code == 409
+        assert (await http.delete(f"{path}/{saved['id']}")).json()["links"] == []
 
 
 @pytest.mark.asyncio
@@ -263,6 +283,157 @@ async def test_guide_estimate_materials_and_reference_cards(lib, monkeypatch):
             material.data = {"items": [{**material.data["items"][0], "crop_available": False}]}
             db.commit()
         assert (await http.get(f"/library/papers/{paper['id']}/materials/0/image")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_material_routes_recover_saved_figures_with_clipped_images(lib, monkeypatch):
+    import xml.etree.ElementTree as ET
+
+    import pymupdf
+
+    with pymupdf.open() as pdf, pymupdf.open() as artwork:
+        for color in ((255, 0, 0), (0, 0, 255)):
+            source = artwork.new_page(width=260, height=120)
+            pixels = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 52, 24), False)
+            pixels.set_rect(pixels.irect, color)
+            source.insert_image(source.rect, stream=pixels.tobytes("png"))
+            source.draw_circle((130, 40), 13, color=(0, 0, 0), width=2)
+        pdf.new_page(width=400, height=500)
+        page = pdf.new_page(width=400, height=500)
+        for n, left in enumerate((20, 220), start=1):
+            page.show_pdf_page(pymupdf.Rect(left, 60, left + 140, 160), artwork, n - 1,
+                               keep_proportion=False, clip=pymupdf.Rect(60, 0, 200, 100))
+            page.insert_text((left, 180), f"Fig. {n}. Original image.")
+        content = pdf.tobytes()
+
+    structure = [{"kind": "figure", "bbox": [left, .12, left + .35, .32]} for left in (.05, .55)]
+    saved = [
+        {"index": index, "region_id": f"saved-region-{index}", "label": f"Fig. {index + 1}",
+         "page_index": 1, "kind": "figure", "bbox": [0, 0, 1, 1], "bbox_source": "page",
+         "crop_available": False, "geometry_version": "source-geometry-v2", "geometry_status": "page_only",
+         "caption_page_index": 1, "caption_bbox": [left, .33, left + .35, .37],
+         "caption": f"Fig. {index + 1}. Original image.", "caption_translation": f"Original translation {index + 1}"}
+        for index, left in enumerate((.05, .55))
+    ]
+    async with client(lib) as http:
+        paper, _ = await parsed(lib, http, content=content, filename="clipped-figures.pdf")
+        with lib.db() as db:
+            document = db.get(models.LibraryDocument, paper["document_id"])
+            document.meta = {"pages": [{"page_index": 1, "structure_regions": structure}]}
+            db.add(models.LibraryArtifact(id="old-materials", user_id=lib.user.id, paper_id=paper["id"],
+                document_id=document.id, kind="materials", cache_key="old-geometry", model_id="vision",
+                source_version=f"{document.sha256}:{document.parse_version}", data={"items": saved}, created_at=1))
+            db.commit()
+        path = f"/library/papers/{paper['id']}/materials"
+        response = await http.get(path)
+        assert response.status_code == 200
+        figures = response.json()["items"]
+        for index, (figure, original) in enumerate(zip(figures, saved, strict=True)):
+            assert figure["index"] == index and figure["region_id"] == original["region_id"]
+            assert figure["caption_translation"] == original["caption_translation"]
+            assert figure["bbox"] == structure[index]["bbox"]
+            assert figure["crop_available"] and figure["geometry_status"] == "verified"
+            response = await http.get(f"{path}/{index}/image", params={"original": "true"})
+            assert response.status_code == 200 and response.headers["content-type"] == "image/svg+xml"
+            tags = {element.tag.rsplit("}", 1)[-1] for element in ET.fromstring(response.content).iter()}
+            assert {"image", "path"} <= tags
+        with lib.db() as db:
+            assert db.get(models.LibraryArtifact, "old-materials").data["items"] == saved
+        # The repair is kept beside the saved list, so later reads skip the page analysis.
+        from open_webui.utils.library import geometry
+
+        with monkeypatch.context() as same_list:
+            same_list.setattr(geometry, "_source_candidates", lambda *args, **kwargs: pytest.fail("repair repeated"))
+            again = (await http.get(path)).json()["items"]
+        assert [figure["bbox"] for figure in again] == [figure["bbox"] for figure in figures]
+        with lib.db() as db:
+            db.get(models.LibraryArtifact, "old-materials").data = {"items": list(reversed(saved))}
+            db.commit()
+        reordered = (await http.get(path)).json()["items"]
+        assert [figure["bbox"] for figure in reordered] == [figure["bbox"] for figure in reversed(figures)]
+        lib.user.id = "bob"
+        assert (await http.get(path)).status_code == 404
+        assert (await http.get(f"{path}/0/image")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_material_routes_replace_old_half_width_figure_crop(lib):
+    import xml.etree.ElementTree as ET
+
+    import pymupdf
+
+    from open_webui.utils.library.geometry import FIGURE_CROP_VERSION, GEOMETRY_VERSION
+    from open_webui.utils.library.model_gateway import cache_key
+
+    left, right = [.05, .12, .47, .32], [.53, .12, .95, .32]
+    left_caption, right_caption = [.05, .34, .47, .37], [.53, .34, .95, .37]
+    structure = [*({"kind": "figure", "bbox": bbox} for bbox in (left, right)),
+                 *({"kind": "caption", "label": "figure_caption", "bbox": bbox}
+                   for bbox in (left_caption, right_caption))]
+    caption = "Fig. 2. With the rotors aligned"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        page.draw_rect(pymupdf.Rect(22, 62, 184, 158), fill=(1, 0, 0))
+        page.draw_rect(pymupdf.Rect(214, 62, 378, 158), fill=(0, 0, 1))
+        page.insert_text((20, 182), caption)
+        page.insert_text((212, 182), "across the gap, both sides rotate.")
+        content = pdf.tobytes()
+    figure = {"index": 0, "region_id": "half-figure", "label": "Fig. 2", "page_index": 0,
+              "kind": "figure", "bbox": left, "bbox_source": "structure", "crop_available": True,
+              "geometry_version": "source-geometry-v3", "geometry_status": "verified",
+              "caption_page_index": 0, "caption_bbox": left_caption, "caption": caption}
+    async with client(lib) as http:
+        paper, _ = await parsed(lib, http, content=content, filename="split-figure.pdf")
+        with lib.db() as db:
+            document = db.get(models.LibraryDocument, paper["document_id"])
+            document.meta = {"pages": [{"page_index": 0, "structure_regions": structure}]}
+            version = f"{document.sha256}:{document.parse_version}"
+            common = {"user_id": lib.user.id, "paper_id": paper["id"], "document_id": document.id,
+                      "source_version": version, "created_at": 1}
+            db.add(models.LibraryArtifact(id="saved-figure", kind="materials",
+                cache_key="old-materials", model_id="vision", data={"items": [figure]}, **common))
+            old_key = f"material_crops:{cache_key('saved-figure', 'source-geometry-v3', [figure])}"
+            db.add(models.LibraryArtifact(id="cached-half", kind="material_crops", cache_key=old_key,
+                data={"items": {"0": {"bbox": left, "crop_repair": "source-geometry-v3"}}}, **common))
+            db.commit()
+        path = f"/library/papers/{paper['id']}/materials"
+        image = await http.get(f"{path}/0/image", params={"original": "true"})
+        assert image.status_code == 200
+        assert float(ET.fromstring(image.content).attrib["width"]) == pytest.approx(360)
+        current, = (await http.get(path)).json()["items"]
+        assert current["bbox"] == [.05, .12, .95, .32]
+        assert current["region_id"] == figure["region_id"] and current["index"] == figure["index"]
+        assert current["crop_repair"] == FIGURE_CROP_VERSION
+        assert current["geometry_version"] == GEOMETRY_VERSION
+        with lib.db() as db:
+            assert db.get(models.LibraryArtifact, "saved-figure").data["items"] == [figure]
+            assert db.query(models.LibraryArtifact).filter_by(kind="material_crops").count() == 2
+
+
+@pytest.mark.asyncio
+async def test_reference_cards_use_printed_pdf_entries_without_a_guide(lib):
+    import pymupdf
+
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "The method uses the earlier result [1].")
+        bibliography_page = pdf.new_page()
+        bibliography_page.insert_text((72, 72), "References\n[1] A. Author, Example study.\nhttps://doi.org/10.1234/study\n"
+                                                "[2] B. Author, Follow-up study.")
+        bibliography_page.insert_text((72, 160), "A. Author (Student Member, IEEE) re-\nceived the B.S. degree in engineering.")
+        content = pdf.tobytes()
+
+    async with client(lib) as http:
+        paper, _ = await parsed(lib, http, content=content, filename="printed-references.pdf")
+        path = f"/library/papers/{paper['id']}/references"
+        response = await http.get(path)
+        assert response.status_code == 200
+        assert response.json()["items"] == [
+            {"label": "[1]", "number": 1, "page_index": 1, "text": "A. Author, Example study. https://doi.org/10.1234/study",
+             "doi": "10.1234/study", "index": 0},
+            {"label": "[2]", "number": 2, "page_index": 1, "text": "B. Author, Follow-up study.", "index": 1},
+        ]
+        lib.user.id = "bob"
+        assert (await http.get(path)).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -393,63 +564,6 @@ async def test_refresh_finds_the_published_version_of_a_preprint_by_title(monkey
 
 
 @pytest.mark.asyncio
-async def test_wechat_article_keeps_pictures_locally_cleans_ads_by_paragraph_and_is_searchable(lib, monkeypatch):
-    from open_webui.utils.library import model_gateway
-
-    png = b"\x89PNG\r\n\x1a\n" + b"picture"
-    sha = __import__("hashlib").sha256(png).hexdigest()
-    markdown = ("模型在微机器人集群导航中取得突破。\n\n![图片](wechat-image:0)\n\n图1 集群路径规划结果。\n\n"
-                "扫码关注本公众号，加入读者群！\n\n![图片](wechat-image:1)")
-
-    async def fetch(url, client=None):
-        return {"title": "论文解读", "account": "人因实验室", "author": "", "published_at": 1760000000, "summary": "",
-                "cover_url": None, "text": "正文", "markdown": markdown,
-                "images": ["https://mmbiz.qpic.cn/a.png", "https://mmbiz.qpic.cn/qr.png"],
-                "dois": [], "links": [], "fetched_at": int(time.time())}
-
-    async def images(urls, client=None):
-        assert urls == ["https://mmbiz.qpic.cn/a.png", "https://mmbiz.qpic.cn/qr.png"]
-        return {0: {"sha256": sha, "type": "png", "data": png}, 1: {"sha256": sha, "type": "png", "data": png}}
-
-    prompts = []
-
-    def gateway(request, user, *, job_id, purpose):
-        async def complete(model_id, system, prompt, images=None):
-            prompts.append((model_id, system, prompt))
-            return {"text": '{"remove": [3, 4], "reason": "关注引导"}', "usage": {"total_cost": 0.002}}
-        return complete
-
-    monkeypatch.setattr(wechat, "fetch_article", fetch)
-    monkeypatch.setattr(wechat, "fetch_images", images)
-    monkeypatch.setattr(library_metadata, "_article_limiter", wechat.RateLimiter(0))
-    monkeypatch.setattr(model_gateway, "openwebui_complete", gateway)
-    async with client(lib) as http:
-        paper, _ = await parsed(lib, http)
-        url = "https://mp.weixin.qq.com/s/VWjcSGmLaXtaAK-oC4wJSA"
-        link = (await http.post(f"/library/papers/{paper['id']}/links", json={"url": url})).json()["link"]
-        assert link["images"] == 1 and link["images_missing"] == 0
-        base = f"/library/papers/{paper['id']}/links/{link['id']}"
-        article = (await http.get(base + "/article")).json()
-        assert article["images"] == [f"{sha}.png"] and f"{base}/images/{sha}.png" in article["markdown"].replace("/api/v1", "")
-        picture = await http.get(f"{base}/images/{sha}.png")
-        assert picture.status_code == 200 and picture.content == png and picture.headers["content-type"] == "image/png"
-        assert (await http.get(f"{base}/images/{'0' * 64}.png")).status_code == 404
-
-        assert (await http.post(base + "/cleanup", json={})).status_code == 409  # no model chosen yet
-        cleaned = (await http.post(base + "/cleanup", json={"model_id": "text"})).json()
-        assert "[3] 扫码关注本公众号" in prompts[0][2] and "img:0" in prompts[0][2] and "remove" in prompts[0][1]
-        assert cleaned["removed"] == 2 and cleaned["cost"] == 0.002 and "扫码" not in cleaned["markdown"]
-        assert "图1 集群路径规划结果。" in cleaned["markdown"] and sha in cleaned["markdown"]
-
-        hits = (await http.post("/library/search", json={"query": "集群路径规划", "paper_ids": [paper["id"]]})).json()["items"]
-        article_hits = [item for item in hits if item.get("source") == "article"]
-        assert article_hits and article_hits[0]["link_id"] == link["id"] and article_hits[0]["page"] == 0
-        assert not [item for item in hits if "扫码" in item["text"]]
-        restored = (await http.post(base + "/cleanup", json={"restore": True})).json()
-        assert restored["removed"] == 0 and "扫码" in restored["markdown"] and len(prompts) == 1
-
-
-@pytest.mark.asyncio
 async def test_reference_lookup_waits_out_rate_limits_and_keeps_earlier_abstracts(monkeypatch):
     from open_webui.utils.library import references
 
@@ -468,18 +582,3 @@ async def test_reference_lookup_waits_out_rate_limits_and_keeps_earlier_abstract
     known = [{"label": "[2]", "title": "Old", "abstract": "Kept", "doi": "10.1/b"}]
     merged = references.keep_known([{"label": "[2]", "title": "Old"}, {"label": "[3]", "title": "New"}], known)
     assert merged[0]["abstract"] == "Kept" and merged[0]["doi"] == "10.1/b" and "abstract" not in merged[1]
-
-
-@pytest.mark.asyncio
-async def test_local_wechat_images_keep_original_alt_text(monkeypatch):
-    from open_webui.utils.library import articles
-
-    async def fetched(urls):
-        return {0: {"sha256": "a" * 64, "type": "png", "data": b"png"}}
-    monkeypatch.setattr(wechat, "fetch_images", fetched)
-    monkeypatch.setattr(articles, "save_image", lambda sha, kind, data: f"{sha}.{kind}")
-    markdown, names, missing = await library_metadata._local_article({
-        "images": ["https://mmbiz.qpic.cn/image.png"],
-        "markdown": "![Figure 1](wechat-image:0)\n\nFigure 1. Original caption."}, "paper", "link")
-    assert markdown.startswith("![Figure 1](/api/v1/library/papers/paper/links/link/images/")
-    assert markdown.endswith("Figure 1. Original caption.") and missing == 0

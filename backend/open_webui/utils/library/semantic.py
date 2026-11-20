@@ -13,13 +13,13 @@ import numpy as np
 from sqlalchemy import func
 
 from open_webui.internal.db import get_db
-from open_webui.models.library import LibraryBlock, LibraryDocument, LibraryEmbedding, LibraryJob, LibraryPaper
+from open_webui.models.library import LibraryBlock, LibraryDocument, LibraryEmbedding, LibraryGroupShare, LibraryJob, LibraryPaper
+from open_webui.utils.library.embedding_profiles import EMBEDDING_PROFILES
 
-EMBED_MODEL = "BAAI/bge-m3"
-EMBED_REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
+EMBED_MODEL, EMBED_REVISION, DIMENSION, QUERY_INSTRUCTION = EMBEDDING_PROFILES[
+    os.environ.get("LIBRARY_EMBED_PROFILE", "bge-m3")]
 RERANK_MODEL = "BAAI/bge-reranker-v2-m3"
 RERANK_REVISION = "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e"
-DIMENSION = 1024
 
 
 def configured() -> bool:
@@ -62,11 +62,32 @@ def readiness(db, user_id: str, *, paper_ids=None) -> dict:
             "source_version": source, "model_id": EMBED_MODEL, "revision": EMBED_REVISION, "retrieval": "not_used"}
 
 
-def _request(path: str, body: dict, *, timeout=45):
+def retrieval_scope(db, user_id, paper_ids):
+    """Use a group only for requests scoped to that group's reading entries."""
+    if not QUERY_INSTRUCTION or not paper_ids:
+        return f"user:{user_id}"
+    metadata = [row[0] or {} for row in db.query(LibraryPaper.metadata_json).filter(
+        LibraryPaper.user_id == user_id, LibraryPaper.deleted_at.is_(None), LibraryPaper.id.in_(paper_ids))]
+    share_ids = {item["group_share_id"] for item in metadata if item.get("group_share_id")}
+    shares = dict(db.query(LibraryGroupShare.id, LibraryGroupShare.group_id).filter(
+        LibraryGroupShare.id.in_(share_ids), LibraryGroupShare.revoked_at.is_(None))) if share_ids else {}
+    groups = {shares.get(item.get("group_share_id")) or item.get("group_upload") for item in metadata}
+    if len(groups) == 1:
+        group = groups.pop()
+        if group:
+            return f"group:{group}"
+    return f"user:{user_id}"
+
+
+def _request(path: str, body: dict, *, timeout=45, scope=None):
     url = os.environ["LIBRARY_SEMANTIC_URL"].rstrip("/")
     token = os.environ["LIBRARY_SEMANTIC_TOKEN"]
-    with httpx.Client(timeout=httpx.Timeout(timeout, connect=3), trust_env=False) as client:
-        response = client.post(f"{url}/{path}", headers={"Authorization": f"Bearer {token}"}, json=body)
+    headers = {"Authorization": f"Bearer {token}"}
+    if scope:
+        headers["X-Library-Scope"] = scope
+    with httpx.Client(timeout=httpx.Timeout(max(timeout, 310) if QUERY_INSTRUCTION else timeout, connect=3),
+                      trust_env=False) as client:
+        response = client.post(f"{url}/{path}", headers=headers, json=body)
         response.raise_for_status()
         return response.json()
 
@@ -100,6 +121,7 @@ async def _index_document(user_id: str, paper_id: str, *, job_id=None, lease_tok
         document = service.require_document(db, paper)
         source = f"{document.sha256}:{document.parse_version}"
         document_id, parser = document.id, document.parse_version
+        scope = retrieval_scope(db, user_id, [paper_id])
         block_query = db.query(LibraryBlock).filter_by(user_id=user_id, document_id=document_id, parse_version=parser)
         if block_ids is not None:
             block_query = block_query.filter(LibraryBlock.id.in_(block_ids))
@@ -128,7 +150,8 @@ async def _index_document(user_id: str, paper_id: str, *, job_id=None, lease_tok
             vectors = []
             for offset in range(0, len(segments), 32):
                 texts = segments[offset:offset + 32]
-                value = await asyncio.to_thread(_request, "embed", {"texts": texts}, timeout=180)
+                value = await asyncio.to_thread(_request, "embed", {"texts": texts}, timeout=180,
+                                                **({"scope": scope} if QUERY_INSTRUCTION else {}))
                 vectors.extend(_vectors(value, len(texts)))
             pooled = [[0.0] * DIMENSION for _ in batch]
             for owner, vector in zip(owners, vectors):
@@ -301,7 +324,12 @@ def recall(db, user_id: str, query: str, *, paper_ids=None, limit=40):
         matrices = [(ids, matrix) for _, ids, matrix in _document_matrices(db, user_id, paper_ids) if ids]
         if not matrices:
             return []
-        query_vector = np.asarray(_vectors(_request("embed", {"texts": [query]}), 1)[0], dtype=np.float32)
+        payload = {"texts": [query]}
+        options = {}
+        if QUERY_INSTRUCTION:
+            payload["instruction"] = QUERY_INSTRUCTION
+            options["scope"] = retrieval_scope(db, user_id, paper_ids)
+        query_vector = np.asarray(_vectors(_request("embed", payload, **options), 1)[0], dtype=np.float32)
         ids = [identity for block_ids, _ in matrices for identity in block_ids]
         scores = np.concatenate([matrix @ query_vector for _, matrix in matrices])
         count = min(40, limit, len(ids))
@@ -313,12 +341,13 @@ def recall(db, user_id: str, query: str, *, paper_ids=None, limit=40):
         return []
 
 
-def rerank(query: str, results: list[dict]) -> list[dict]:
+def rerank(query: str, results: list[dict], *, scope=None) -> list[dict]:
     if not configured() or not results:
         return results
     candidates = results[:20]
     try:
-        value = _request("rerank", {"query": query, "texts": [item["text"] for item in candidates]})
+        value = _request("rerank", {"query": query, "texts": [item["text"] for item in candidates]},
+                         **({"scope": scope} if scope else {}))
         scores = value.get("scores")
         if (value.get("model_id") != RERANK_MODEL or value.get("revision") != RERANK_REVISION
                 or not isinstance(scores, list) or len(scores) != len(candidates)

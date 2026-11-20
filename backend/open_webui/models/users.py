@@ -562,9 +562,9 @@ class UsersTable:
 
                 elif order_by == "name":
                     if direction == "asc":
-                        query = query.order_by(User.name.asc())
+                        query = query.order_by(User.name.asc(), User.id.asc())
                     else:
-                        query = query.order_by(User.name.desc())
+                        query = query.order_by(User.name.desc(), User.id.asc())
 
                 elif order_by == "email":
                     if direction == "asc":

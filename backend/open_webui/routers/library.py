@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func
 
@@ -22,7 +23,8 @@ from open_webui.models.library import (
 )
 from open_webui.routers.dsh_attachments import _composer_upload
 from open_webui.utils.auth import get_verified_user
-from open_webui.utils.library import service, storage, supplements, workspace
+from open_webui.utils.library import reader_notes, service, storage, supplements, workspace
+from open_webui.utils.model_reasoning import REASONING_LEVELS
 from open_webui.utils.opened_file_response import OpenedFileResponse
 from open_webui.utils.upload_limits import MAX_UPLOAD_BYTES, UPLOAD_TOO_LARGE
 
@@ -182,15 +184,19 @@ class JobCreate(BaseModel):
     options: dict = Field(default_factory=dict)
     idempotency_key: str | None = Field(None, min_length=1, max_length=200)
 
+    @field_validator("idempotency_key")
+    @classmethod
+    def validate_idempotency_key(cls, value):
+        if value and value.startswith((service.GUIDE_RETRY_KEY, service.LEGACY_GUIDE_RETRY_KEY)):
+            raise ValueError("This task identifier is reserved for guide retries")
+        return value
+
     @field_validator("options")
     @classmethod
     def validate_options(cls, value):
         if len(json.dumps(value)) > 1_048_576:
             raise ValueError("Task options are too large")
-        if "reasoning_effort" in value and (
-            not isinstance(value["reasoning_effort"], str)
-            or value["reasoning_effort"] not in {"off", "low", "high", "max"}
-        ):
+        if value.get("reasoning_effort") is not None and value["reasoning_effort"] not in REASONING_LEVELS:
             raise ValueError("Unsupported reasoning effort")
         # One AI guide run may choose its term tables; the terms themselves stay on the server.
         tables = value.get("glossary_tables_off")
@@ -207,6 +213,7 @@ class SettingsUpdate(BaseModel):
     # A hidden Library folder keeps its files but no longer counts toward the workspace quota.
     folder_visible: bool | None = None
     translation_model_id: str | None = Field(None, max_length=300)
+    guide_reasoning_effort: str | None = Field(None, max_length=16)
     conversation_model_id: str | None = Field(None, max_length=300)
     index_model_id: str | None = Field(None, max_length=300)
     recognition_model_id: str | None = Field(None, max_length=300)
@@ -267,7 +274,8 @@ def _page_count(document) -> int | None:
         return None  # Parsing reports the damage; the estimate then covers the paper call only.
 
 
-def _auto_guide(request, user, db, paper, document, *, uploader=None, group_id: str | None = None, payer=None) -> dict:
+def _auto_guide(request, user, db, paper, document, *, uploader=None, group_id: str | None = None,
+                share_group_id: str | None = None, payer=None) -> dict:
     """Ask for the user's AI guide on a new paper, started once its text is ready (service.start_auto_guides).
 
     Uses the AI guide model from the payer's Library settings, and is skipped, like the reader's guide
@@ -279,7 +287,7 @@ def _auto_guide(request, user, db, paper, document, *, uploader=None, group_id: 
     from open_webui.routers.library_metadata import _estimate
     from open_webui.utils.library.group_analysis import balance, over_budget
     from open_webui.utils.library.model_gateway import (
-        DEFAULT_MODEL_TASKS, default_library_model, library_model_catalog, library_reasoning_effort,
+        DEFAULT_MODEL_TASKS, default_library_model, guide_reasoning_selection, library_model_catalog,
     )
 
     if ((paper.metadata_json or {}).get("guide") or {}).get("sections"):
@@ -290,11 +298,13 @@ def _auto_guide(request, user, db, paper, document, *, uploader=None, group_id: 
     model_id = settings.get(DEFAULT_MODEL_TASKS["guide"]) or default_library_model(catalog, "guide")
     if not model_id:
         return {"guide": "skipped", "guide_reason": "no_model"}
+    effort, cache_effort = guide_reasoning_selection(catalog, settings, model_id)
     from open_webui.utils.library.groups import effective_translation
     reader = str((uploader or user).id)
     language = service.settings_dict(db, reader).get("target_language") or "zh-CN"
     terms = effective_translation(db, reader, None if group_id else paper.id, group_id=group_id)
-    cost = _estimate(db, paper, document, model_id, language, pages=document.page_count or _page_count(document), terms=terms)
+    cost = _estimate(db, paper, document, model_id, language, pages=document.page_count or _page_count(document),
+                     terms=terms, reasoning_effort=cache_effort, group_id=share_group_id)
     credit = balance(str(payer.id) if payer else user_id)
     if over_budget(cost, credit):
         return {"guide": "skipped", "guide_reason": "insufficient_balance", "estimate": cost, "balance": credit}
@@ -302,7 +312,8 @@ def _auto_guide(request, user, db, paper, document, *, uploader=None, group_id: 
         "model_id": model_id, "target_language": language, "mode": "parallel",
         "glossary": terms["glossary"], "instructions": terms["instructions"],
         **({"payer_id": str(payer.id)} if payer else {}),
-        "reasoning_effort": library_reasoning_effort(catalog.get(model_id, {}), model_id, user=user)}}
+        **({"share_group_id": share_group_id or group_id} if share_group_id or group_id else {}),
+        "reasoning_effort": effort, "guide_cache_effort": cache_effort}}
     return {"guide": "started"}
 
 
@@ -516,14 +527,27 @@ def clear_orphaned_corrections(paper_id: str, user=Depends(get_verified_user)):
 
 
 @router.get("/papers/{paper_id}")
-def get_paper(paper_id: str, user=Depends(get_verified_user)):
-    from open_webui.utils.library.groups import own_shared_groups
+def get_paper(paper_id: str, user=Depends(get_verified_user), reader: bool = False):
+    from open_webui.utils.library.groups import _public_guide, linked_guide_state, own_shared_groups
 
     with get_db() as db:
         paper = service.require_paper(db, str(user.id), paper_id)
         document = service.require_document(db, paper)
         shared = {} if (paper.metadata_json or {}).get("group_share_id") else own_shared_groups(db, str(user.id), [document.id])
-        return {**service.paper_dict(paper, document), "shared_group_ids": shared.get(document.id, [])}
+        result = service.paper_dict(paper, document)
+        if (publication_guide := linked_guide_state(db, paper, document)) is not None:
+            result["metadata"]["guide"] = publication_guide
+        if reader:
+            meta = result["metadata"]
+            result["metadata"] = {key: meta[key] for key in (
+                "group_share_id", "supplement_of", "orphaned_corrections", "needs_ocr_pages") if key in meta}
+            result["metadata"]["pages"] = [
+                {key: page[key] for key in ("page_index", "width", "height", "rotation", "extraction") if key in page}
+                for page in meta.get("pages") or [] if isinstance(page, dict)]
+            if meta.get("guide"):
+                result["metadata"]["guide"] = {key: value for key, value in _public_guide(meta["guide"]).items()
+                    if key in {"status", "complete", "source_version", "pipeline"}}
+        return {**result, "shared_group_ids": shared.get(document.id, [])}
 
 
 @router.post("/papers/import-workspace")
@@ -596,23 +620,22 @@ async def update_paper(request: Request, paper_id: str, form: PaperUpdate, user=
                     if item is not None and (isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item)):
                         raise HTTPException(422, "Invalid reading position")
             if name == "tags":
-                # A deliberate edit replaces the unified list; removed legacy categories must stay removed.
-                metadata = paper.metadata_json or {}
-                bib = metadata.get("bib") or {}
-                if bib.get("categories"):
-                    paper.metadata_json = {**metadata, "bib": {**bib, "categories": [],
-                        "edited": list(dict.fromkeys([*(bib.get("edited") or []), "categories"]))}}
+                service.replace_paper_tags(paper, value)
+                continue
             if name == "metadata":
                 reserved = {"library_chat_id", "library_chat_model_id", "workspace", "group_share_id",
-                            "bib", "links", "reading_status", "guide", "supplements", "supplement_of", "supplement_copy",
+                            "bib", "links", "reading_status", "guide", "supplements", "supplement_sequences", "supplement_of", "supplement_copy",
                             "versions", "orphaned_corrections"}
                 if reserved.intersection(value):
                     raise HTTPException(422, "Conversation links are managed by the Library")
                 value = {**value, **{key: item for key, item in (paper.metadata_json or {}).items() if key in reserved}}
             setattr(paper, "metadata_json" if name == "metadata" else name, value)
-        service.refresh_search(paper)
+        if form.model_fields_set.intersection({"title", "tags", "metadata"}):
+            service.refresh_search(paper)
         paper.updated_at = int(time.time())
         db.commit()
+        if form.model_fields_set == {"read_progress"} and request.headers.get("prefer") == "return=minimal":
+            return Response(status_code=204)
         return service.paper_dict(paper, document)
 
 
@@ -628,21 +651,7 @@ class SupplementUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str | None = Field(None, min_length=1, max_length=255)
     note: str | None = Field(None, max_length=2000)
-    processing: Literal["translate", "archive"] | None = None
-
-
-def process_supplement(request, user, item: dict, origin: dict, *, folder_id=None) -> tuple[dict, list[dict]]:
-    """(guide status, jobs to schedule). A PDF to translate gets the user's linked paper, kept off the
-    bookshelves: parsed and indexed for search (free), then translated by the AI guide (billed to this
-    user). Archived files get nothing."""
-    if item["kind"] != "pdf" or supplements.processing_of(item) != "translate":
-        return {}, []
-    with get_db() as db:
-        paper, document, job, _ = supplements.open_as_paper(db, str(user.id), item, origin, folder_id=folder_id)
-        guide = _auto_guide(request, user, db, paper, document)
-        db.commit()
-        job = service.record_dict(job) if job else None
-    return guide, [queued for queued in [job, *service.start_auto_guides(str(user.id), document.id)] if queued]
+    processing: Literal["translate", "archive", "index"] | None = None
 
 
 @router.get("/papers/{paper_id}/supplements")
@@ -656,21 +665,22 @@ def list_supplements(paper_id: str, background_tasks: BackgroundTasks, user=Depe
                 "can_edit": not (paper.metadata_json or {}).get("group_share_id")}
 
 
-def _paper_supplement(request, user, paper_id, item, *, process=True):
-    guide, jobs = {}, []
-    if process:
-        with get_db() as db:
-            paper = service.require_paper(db, str(user.id), paper_id)
-            origin, folder_id = {"paper_id": paper_id, "supplement_id": item["id"], "title": paper.title}, paper.folder_id
-        guide, jobs = process_supplement(request, user, item, origin, folder_id=folder_id)
+def _paper_supplement(user, paper_id, item, *, process=True):
+    jobs = []
     with get_db() as db:
-        return {**supplements.public_items(db, str(user.id), [item])[0], **guide}, jobs
+        if process and supplements.indexed(item):
+            paper = service.require_paper(db, str(user.id), paper_id)
+            origin = {"paper_id": paper.id, "supplement_id": item["id"], "title": paper.title}
+            jobs = supplements.index_paper(db, str(user.id), item, origin, folder_id=paper.folder_id)
+            db.commit()
+        return supplements.public_items(db, str(user.id), [item])[0], jobs
 
 
 @router.post("/papers/{paper_id}/supplements")
 async def upload_supplement(request: Request, paper_id: str, background_tasks: BackgroundTasks,
                             name: str = Query(min_length=1, max_length=255),
-                            processing: Literal["translate", "archive"] | None = None, user=Depends(get_verified_user)):
+                            processing: Literal["translate", "archive", "index"] | None = None,
+                            category: Literal["wechat"] | None = None, user=Depends(get_verified_user)):
     """The raw request body is the file; it streams to disk and is stored once by content."""
     def admit():
         with get_db() as db:
@@ -678,14 +688,14 @@ async def upload_supplement(request: Request, paper_id: str, background_tasks: B
 
     def commit():
         with get_db() as db:
-            item = supplements.add_to_paper(db, str(user.id), paper_id, staged, processing)
+            item = supplements.add_to_paper(db, str(user.id), paper_id, staged, processing, category)
             db.commit()
             return item
 
     await asyncio.to_thread(admit)
     staged = await supplements.stage(request, name)
     item = await asyncio.to_thread(supplements.retain, staged, commit)
-    result, jobs = await asyncio.to_thread(_paper_supplement, request, user, paper_id, item)
+    result, jobs = await asyncio.to_thread(_paper_supplement, user, paper_id, item)
     for job in jobs:
         _schedule(background_tasks, request, user, job)
     if supplements.unmeasured([item]):
@@ -704,8 +714,8 @@ async def update_supplement(request: Request, paper_id: str, supplement_id: str,
             return item
 
     item = await asyncio.to_thread(update)
-    result, jobs = await asyncio.to_thread(_paper_supplement, request, user, paper_id, item,
-                                           process=form.processing == "translate")
+    result, jobs = await asyncio.to_thread(_paper_supplement, user, paper_id, item,
+                                           process=form.processing == "index")
     for job in jobs:
         _schedule(background_tasks, request, user, job)
     return result
@@ -731,13 +741,12 @@ def supplement_content(paper_id: str, supplement_id: str, download: bool = False
 @router.post("/papers/{paper_id}/supplements/{supplement_id}/paper")
 async def open_supplement(request: Request, paper_id: str, supplement_id: str, background_tasks: BackgroundTasks,
                           user=Depends(get_verified_user)):
-    """The reader for a PDF supplementary material: its processed paper, kept beside the paper (created
-    on first opening, parsed only; translation stays opt-in)."""
+    """Open the original PDF through the previous supplementary reader endpoint."""
     def create():
         with get_db() as db:
             paper = service.require_paper(db, str(user.id), paper_id)
             item = supplements.find(supplements.items_of(paper), supplement_id)
-            opened, document, job, created = supplements.open_as_paper(
+            opened, document, job, _ = supplements.open_as_paper(
                 db, str(user.id), item, {"paper_id": paper_id, "supplement_id": supplement_id, "title": paper.title},
                 folder_id=paper.folder_id)
             db.commit()
@@ -816,25 +825,35 @@ def paper_conversation(request: Request, paper_id: str, form: ConversationCreate
         return {"chat_id": chat_id, "model_id": model_id, "folder_id": paper.folder_id or folder.id, **paid_by(db, paper)}
 
 
-def _pdf_response(document, disposition="inline"):
+def _pdf_response(document, disposition="inline", *, request: Request | None = None):
     try:
         source = open(storage.get_document_path(document), "rb")
     except FileNotFoundError as error:
         raise HTTPException(404, "Document file not found") from error
     try:
+        headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+        if request is not None:
+            etag = f'"{document.sha256}"'
+            headers.update({"Cache-Control": "private, no-cache", "ETag": etag,
+                            "Vary": "Cookie, Authorization, X-API-Key"})
+            validators = ",".join(request.headers.getlist("if-none-match"))
+            if validators.strip() == "*" or any(tag.strip().removeprefix("W/") == etag
+                                                for tag in validators.split(",")):
+                source.close()
+                return Response(status_code=304, headers=headers)
         return OpenedFileResponse(source, media_type="application/pdf", filename=document.filename,
             content_disposition_type=disposition,
-            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+            headers=headers)
     except BaseException:
         source.close()
         raise
 
 
 @router.api_route("/papers/{paper_id}/content", methods=["GET", "HEAD"])
-def paper_content(paper_id: str, user=Depends(get_verified_user)):
+def paper_content(paper_id: str, request: Request, user=Depends(get_verified_user)):
     with get_db() as db:
         paper = service.require_paper(db, str(user.id), paper_id)
-        return _pdf_response(service.require_document(db, paper))
+        return _pdf_response(service.require_document(db, paper), request=request)
 
 
 @router.get("/papers/{paper_id}/blocks")
@@ -846,12 +865,24 @@ def list_blocks(paper_id: str, page_index: int | None = Query(None, ge=0),
         document = service.require_document(db, paper)
         rows = db.query(LibraryBlock).filter_by(user_id=str(user.id), document_id=document.id,
                                                parse_version=document.parse_version)
+        rows = rows.order_by(LibraryBlock.page_index, LibraryBlock.block_index)
+        pages = {page["page_index"]: page for page in (document.meta or {}).get("pages") or []
+                 if isinstance(page, dict) and "page_index" in page}
         if page_index is not None:
-            rows = rows.filter_by(page_index=page_index)
-        total = rows.count()
-        items = rows.order_by(LibraryBlock.page_index, LibraryBlock.block_index).offset(offset).limit(limit).all()
+            body, notes = reader_notes.partition_page(document, page_index, rows.filter_by(page_index=page_index),
+                                                      pages.get(page_index, {}))
+            total, items = len(body), body[offset:offset + limit]
+        else:
+            # Preserve the source-block cursor for document-wide consumers.
+            total = rows.count()
+            items = rows.offset(offset).limit(limit).all()
+            notes = []
+            for index in dict.fromkeys(item.page_index for item in items):
+                _, page_notes = reader_notes.partition_page(document, index,
+                    (item for item in items if item.page_index == index), pages.get(index, {}))
+                notes.extend(page_notes)
         return {"items": [service.block_dict(row, paper_id=paper_id) for row in items], "total": total,
-                "offset": offset, "limit": limit, "parse_version": document.parse_version}
+                "offset": offset, "limit": limit, "parse_version": document.parse_version, "page_notes": notes}
 
 
 @router.get("/papers/{paper_id}/notes")
@@ -1064,7 +1095,8 @@ async def create_job(request: Request, paper_id: str, form: JobCreate, backgroun
                       user=Depends(get_verified_user)):
     def enqueue():
         from open_webui.utils.library.model_gateway import (
-            DEFAULT_MODEL_TASKS, default_library_model, library_model_catalog, library_reasoning_effort,
+            DEFAULT_MODEL_TASKS, default_library_model, guide_reasoning_selection, library_model_catalog,
+            library_reasoning_effort,
         )
 
         with get_db() as db:
@@ -1082,10 +1114,16 @@ async def create_job(request: Request, paper_id: str, form: JobCreate, backgroun
                                 or default_library_model(catalog, form.kind))
                     values["model_id"] = model_id
                     # Persist the resolved effort before the background worker can claim the task.
-                    resolved = library_reasoning_effort(catalog.get(model_id, {}), model_id, effort, user=user)
-                    if effort is not None and resolved is None:
-                        raise HTTPException(422, "Unsupported reasoning effort for this model")
-                    values["reasoning_effort"] = resolved
+                    if form.kind == "guide" and model_id:
+                        values["reasoning_effort"], values["guide_cache_effort"] = guide_reasoning_selection(
+                            catalog, settings, model_id, effort,
+                            inherit_saved="reasoning_effort" not in form.options,
+                        )
+                    else:
+                        resolved = library_reasoning_effort(catalog.get(model_id, {}), model_id, effort, user=user)
+                        if effort is not None and resolved is None:
+                            raise HTTPException(422, "Unsupported reasoning effort for this model")
+                        values["reasoning_effort"] = resolved
             if form.kind in {"translate", "guide"}:
                 # Terms and guidance come from server-side settings, never the client payload.
                 from open_webui.utils.library.groups import effective_translation
@@ -1147,12 +1185,39 @@ def cancel_job(job_id: str, user=Depends(get_verified_user)):
         return service.record_dict(job)
 
 
-def _settings_response(db, user_id, paper_id=None, *, catalog=None):
-    from open_webui.utils.library.groups import effective_translation
-    from open_webui.utils.library.model_gateway import TRANSLATION_PROMPT, default_library_model
+@router.post("/jobs/{job_id}/retry")
+async def retry_job(request: Request, job_id: str, background_tasks: BackgroundTasks,
+                    user=Depends(get_verified_user)):
+    def enqueue():
+        with get_db() as db:
+            job, created = service.retry_guide_job(db, str(user.id), job_id)
+            db.commit()
+            return service.record_dict(job), created
 
-    return {**service.settings_dict(db, user_id), "default_translation_prompt": TRANSLATION_PROMPT,
-            "default_guide_model_id": default_library_model(catalog or {}, "guide"),
+    result, created = await asyncio.to_thread(enqueue)
+    if created:
+        _schedule(background_tasks, request, user, result)
+    return result
+
+
+def _settings_response(db, user, paper_id=None, *, catalog):
+    from open_webui.utils.library.groups import effective_translation
+    from open_webui.utils.library.model_gateway import (
+        TRANSLATION_PROMPT, default_library_model, guide_reasoning_levels, guide_reasoning_selection,
+    )
+
+    user_id = str(user.id)
+    settings = service.settings_dict(db, user_id)
+    default_model = default_library_model(catalog, "guide")
+    model_id = settings.get("translation_model_id") or default_model
+    saved = guide_reasoning_selection(catalog, settings, model_id)[1] if model_id else None
+    options = {model_id: {"levels": levels, "default": guide_reasoning_selection(
+                    catalog, settings, model_id, inherit_saved=False)[0]}
+               for model_id, model in catalog.items() if (levels := guide_reasoning_levels(model, model_id))}
+    settings.pop("guide_reasoning_model_id", None)
+    return {**settings, "default_translation_prompt": TRANSLATION_PROMPT,
+            "default_guide_model_id": default_model, "guide_reasoning_effort": saved,
+            "guide_reasoning_options": options,
             "group_translation": effective_translation(db, user_id, paper_id)["groups"]}
 
 
@@ -1162,12 +1227,14 @@ def get_settings(request: Request, paper_id: str | None = None, user=Depends(get
 
     catalog = library_model_catalog(request, user)
     with get_db() as db:
-        return _settings_response(db, str(user.id), paper_id, catalog=catalog)
+        return _settings_response(db, user, paper_id, catalog=catalog)
 
 
 @router.put("/settings")
 async def put_settings(request: Request, form: SettingsUpdate, paper_id: str | None = None, user=Depends(get_verified_user)):
-    from open_webui.utils.library.model_gateway import library_model_catalog
+    from open_webui.utils.library.model_gateway import (
+        default_library_model, guide_reasoning_selection, library_model_catalog,
+    )
 
     catalog = await asyncio.to_thread(library_model_catalog, request, user)
     with get_db() as db:
@@ -1182,12 +1249,24 @@ async def put_settings(request: Request, form: SettingsUpdate, paper_id: str | N
         for name in ("enabled", "folder_visible", "translation_instructions", "glossary_tables_off", "personal_glossary"):
             if name in changes and changes[name] is None:
                 changes.pop(name)
-        record.data = {**(record.data or {}), **changes}
+        previous = record.data or {}
+        default_model = default_library_model(catalog, "guide")
+        model_id = changes.get("translation_model_id", previous.get("translation_model_id")) or default_model
+        if changes.get("guide_reasoning_effort") is not None:
+            if not model_id:
+                raise HTTPException(422, "Choose a model before choosing a reasoning effort")
+            guide_reasoning_selection(catalog, previous, model_id, changes["guide_reasoning_effort"])
+            changes["guide_reasoning_model_id"] = model_id
+        elif model_id != (previous.get("translation_model_id") or default_model):
+            changes["guide_reasoning_effort"] = None
+        if "guide_reasoning_effort" in changes and changes["guide_reasoning_effort"] is None:
+            changes["guide_reasoning_model_id"] = None
+        record.data = {**previous, **changes}
         record.updated_at = int(time.time())
         if form.enabled is True:
             workspace.ensure_library_folder(db, str(user.id))
         db.commit()
-        result = _settings_response(db, str(user.id), paper_id, catalog=catalog)
+        result = _settings_response(db, user, paper_id, catalog=catalog)
     if form.enabled is True:
         await workspace.prepare_folder(request, user, result["folder_id"])
     if result["folder_visible"] != was_visible:
@@ -1215,7 +1294,18 @@ async def _apply_folder_quota(request: Request, user, *, counted: bool, current:
 @router.post("/search")
 def search_papers(form: SearchForm, user=Depends(get_verified_user)):
     with get_db() as db:
-        return service.search(db, str(user.id), **form.model_dump())
+        user_id = str(user.id)
+        options = form.model_dump()
+        if form.paper_ids and not (form.folder_id or form.tag or form.tags or form.favorite is not None):
+            from open_webui.utils.library.groups import processed_supplements_for_search
+
+            papers = db.query(LibraryPaper).filter(LibraryPaper.user_id == user_id,
+                LibraryPaper.id.in_(form.paper_ids), LibraryPaper.deleted_at.is_(None)).all()
+            links = processed_supplements_for_search(db, user_id, papers)
+            options["paper_ids"] = list(dict.fromkeys([*form.paper_ids, *links]))
+            options["supplement_ids"] = links
+            db.commit()
+        return service.search(db, user_id, **options)
 
 
 @router.get("/papers/{paper_id}/evidence/{block_id}")

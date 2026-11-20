@@ -427,12 +427,12 @@ export function FilesBody({
       message: failed[0]?.error instanceof Error ? failed[0].error.message : t('file.failed'),
     }))
   }
-  const download = async (): Promise<void> => {
-    if (!management || batchSelection.length === 0 || batchAbort.current !== undefined) return
+  const download = async (entries: readonly WorkspaceTrashEntry[]): Promise<void> => {
+    if (!management || entries.length === 0 || batchAbort.current !== undefined) return
     const controller = new AbortController()
     batchAbort.current = controller
     setDownloading(true); setBatchError(undefined)
-    try { await management.downloadEntries(batchSelection, controller.signal) }
+    try { await management.downloadEntries(entries, controller.signal) }
     catch (error) {
       if (!controller.signal.aborted) setBatchError(t(error instanceof WorkspaceUpdatingError
         ? 'file.workspaceUpdating' : 'file.downloadFailed'))
@@ -536,6 +536,7 @@ export function FilesBody({
             .map(entry => ({ parent, path: entryPath(state.root, parent, entry), name: entry.name })))}
           onBrowse={(path) => { if (path !== state.root && !state.expanded.includes(path)) toggle(paneId, path.slice(0, path.lastIndexOf('/')), path, state.expanded) }}
           onDropReady={bindDrop} selected={selectedEntry} onDismiss={() => { setSelectedEntry(undefined) }}
+          onDownload={(entry) => { void download([entry]) }}
           onTrash={(entry) => { void trash([{ path: entry.path, name: entry.name ?? entry.path.split('/').at(-1) ?? '', directory: entry.directory }]) }}
           refresh={reload} t={t} />}
         {renderSlot('sidebar.right.tab.files.actions', {
@@ -599,7 +600,7 @@ export function FilesBody({
               <Button variant="ghost" size="sm" className={css.selectionAction}
                 icon={downloading ? <StateDot state="ongoing" /> : <IconDownloadOutlineRegular />}
                 aria-label={t('file.downloadSelected')} aria-busy={downloading} disabled={selectionBusy}
-                onClick={() => { void download() }} />
+                onClick={() => { void download(batchSelection) }} />
             </Tooltip>
             <Tooltip label={t('file.trashSelected')} side="top" portal>
               <Button variant="ghost" size="sm" className={css.selectionAction} icon={<IconTrashOutlineRegular />}

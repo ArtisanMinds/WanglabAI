@@ -1,4 +1,1 @@
-<script lang="ts">
-	import LibraryCatalog from '$lib/components/library/LibraryCatalog.svelte';
-</script>
-<LibraryCatalog />
+<!-- The library layout retains the catalog while a paper is open. -->

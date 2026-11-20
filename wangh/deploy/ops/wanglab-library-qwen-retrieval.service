@@ -1,0 +1,14 @@
+[Unit]
+Description=Wanglab Library Qwen3 embeddings on GPU 0
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/bash /home/wanglab/member/WanglabAI/wangh/deploy/ops/start-library-qwen-retrieval.sh
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+UMask=0077
+
+[Install]
+WantedBy=default.target

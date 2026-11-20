@@ -10,7 +10,7 @@ const DELIMITER_LIST = [
 
 // Defines characters that are allowed to immediately precede or follow a math delimiter.
 const ALLOWED_SURROUNDING_CHARS =
-	'\\s。，、､;；„“‘’“”（）「」『』［］《》【】‹›«»…⋯:：？！～⇒?!-\\/:-@\\[-`{-~\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}';
+	'\\s。，、､;；„“‘’“”（）「」『』［］《》【】‹›«»…⋯–—−:：？！～⇒?!-\\/:-@\\[-`{-~\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}';
 // Modified to fit more formats in different languages. Originally: '\\s?。，、；!-\\/:-@\\[-`{-~\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}';
 
 // Pre-compile the surrounding character regex once at module load time.
@@ -41,7 +41,10 @@ function generateRegexRules(delimiters) {
 		const escapedLeft = escapeRegex(left);
 		const escapedRight = escapeRegex(right);
 
-		if (!display) {
+		if (left === '$') {
+			// The first unescaped dollar ends the formula, even when the following character disallows it.
+			inlinePatterns.push('\\$(?!\\$)((?:\\\\[^\\n]|[^\\\\$\\n])+?)\\$(?!\\$)');
+		} else if (!display) {
 			// For inline delimiters, we match everything
 			inlinePatterns.push(`${escapedLeft}((?:\\\\[^]|[^\\\\])+?)${escapedRight}`);
 		} else {
@@ -115,28 +118,17 @@ export default function (options = {}) {
 	};
 }
 
-function katexStart(src, displayMode: boolean) {
+function inlineKatexStart(src: string) {
 	for (let i = 0; i < src.length; i++) {
 		const ch = src.charCodeAt(i);
 
 		if (ch === 36 /* $ */) {
-			// Display mode requires $$, skip single $ for display
-			if (displayMode && src.charAt(i + 1) !== '$') {
-				continue;
-			}
 			if (i === 0 || ALLOWED_SURROUNDING_CHARS_REGEX.test(src.charAt(i - 1))) {
 				return i;
 			}
 		} else if (ch === 92 /* \ */) {
 			const next = src.charAt(i + 1);
-			// Only consider \ if followed by a valid math delimiter start
-			if (displayMode) {
-				// Display: \[ or \begin{equation}
-				if (next !== '[' && next !== 'b') continue;
-			} else {
-				// Inline: \( or \ce{ or \pu{
-				if (next !== '(' && next !== 'c' && next !== 'p') continue;
-			}
+			if (next !== '(' && next !== '[' && next !== 'c' && next !== 'p' && next !== 'b') continue;
 			if (i === 0 || ALLOWED_SURROUNDING_CHARS_REGEX.test(src.charAt(i - 1))) {
 				return i;
 			}
@@ -181,7 +173,7 @@ function inlineKatex(options) {
 		name: 'inlineKatex',
 		level: 'inline',
 		start(src) {
-			return katexStart(src, false);
+			return inlineKatexStart(src);
 		},
 		tokenizer(src, tokens) {
 			return katexTokenizer(src, tokens, false);
@@ -196,8 +188,12 @@ function blockKatex(options) {
 	return {
 		name: 'blockKatex',
 		level: 'block',
-		start(src) {
-			return katexStart(src, true);
+		start(src: string) {
+			// Marked clips and rejoins paragraphs at a block start. Only clip at a real display.
+			for (const candidate of src.matchAll(/\n(?=\$\$|\\\[\n|\\begin\{equation\}\n)/g)) {
+				const index = candidate.index! + 1;
+				if (katexTokenizer(src.slice(index), [], true)) return index;
+			}
 		},
 		tokenizer(src, tokens) {
 			return katexTokenizer(src, tokens, true);

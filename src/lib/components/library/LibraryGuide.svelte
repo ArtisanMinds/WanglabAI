@@ -10,7 +10,7 @@
 	} from '$lib/apis/library';
 	import { libraryConversationReadiness } from '$lib/utils/libraryConversation';
 	import { libraryTaskError } from '$lib/utils/library';
-	import { libraryGuideText } from '$lib/utils/libraryGuide';
+	import { libraryGuideRetry, libraryGuideText } from '$lib/utils/libraryGuide';
 	import Modal from '$lib/components/common/Modal.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Sparkles from '$lib/components/icons/Sparkles.svelte';
@@ -25,6 +25,8 @@
 	export let jobs: LibraryJob[] = [];
 	export let onStarted: () => Promise<void> | void = () => {};
 	export let onJump: (page: number) => void = () => {};
+	export let retrying = false;
+	export let onRetry: (jobId: string) => void;
 	const i18n = getContext<Writable<I18n>>('i18n');
 
 	let status: LibraryGuideStatus | null = null;
@@ -38,6 +40,9 @@
 	async function started(value: LibrarySettings) { settings = value; await onStarted(); }
 
 	$: running = jobs.find((job) => job.kind === 'guide' && ['queued', 'running'].includes(job.status)) ?? null;
+	$: latest = jobs.find((job) => job.kind === 'guide') ?? status?.job;
+	$: failed = latest?.status === 'failed' ? latest : null;
+	$: retry = libraryGuideRetry(failed, paper?.page_count);
 	$: graphRunning = jobs.find((job) => job.kind === 'index' && ['queued', 'running'].includes(job.status)) ?? null;
 	$: progress = (running?.result ?? {}) as { stage?: string; done?: number[]; failed?: number[]; total?: number; cost?: number };
 	$: revision = jobs.filter((job) => ['guide', 'index'].includes(job.kind)).map((job) => `${job.id}:${job.status}`).join('|');
@@ -89,8 +94,18 @@
 		<p class="flex items-center gap-2 text-xs text-gray-500" aria-live="polite"><Spinner className="size-3" />{$i18n.t('Building the knowledge graph for research')}</p>
 	{/if}
 
+	{#if failed && retry && !running}
+		<div class="flex flex-wrap items-center gap-2 text-xs">
+			<p class="text-red-500" role="alert">{$i18n.t(retry.message)}</p>
+			<button type="button" class="flex items-center gap-1.5 rounded-lg bg-gray-100 px-2.5 py-1 disabled:opacity-50 dark:bg-gray-850"
+				disabled={preparing || retrying} on:click={() => onRetry(failed.id)}>
+				{#if retrying}<Spinner className="size-3" />{/if}{$i18n.t(retry.label)}
+			</button>
+		</div>
+	{/if}
+
 	{#if status?.guide && !running}
-		{#if status.guide.failed_pages?.length}
+		{#if !retry && status.guide.failed_pages?.length}
 			<div class="flex flex-wrap items-center gap-2 text-xs text-gray-600 dark:text-gray-300"><span>{$i18n.t('Pages {{pages}} are not finished', { pages: pageList(status.guide.failed_pages) })}</span>
 				<button class="rounded-lg bg-gray-100 px-2.5 py-1 dark:bg-gray-850" disabled={preparing} on:click={() => openStart(status?.guide?.failed_pages ?? null)}>{$i18n.t('Retry these pages')}</button></div>
 		{/if}
@@ -101,7 +116,7 @@
 		{/each}
 	{/if}
 
-	{#if !running}
+	{#if !running && !retry}
 		<section class="space-y-3">
 			{#if !status?.guide}<p class="text-xs leading-relaxed text-gray-500">{$i18n.t('One run reads every page image, translates it, writes the paper information, a summary and a reading guide, lists figures, tables and references, and builds the knowledge graph.')}</p>{/if}
 			<div class="flex min-w-0 items-center gap-3">
@@ -112,8 +127,8 @@
 			</div>
 		</section>
 	{/if}
-	{#if status?.job?.status === 'failed' && !running}
-		<div class="flex flex-wrap items-center gap-2 text-xs"><p class="text-red-500" role="alert">{$i18n.t(libraryTaskError(status.job.error))}</p>
+	{#if failed && !running && !retry}
+		<div class="flex flex-wrap items-center gap-2 text-xs"><p class="text-red-500" role="alert">{$i18n.t(libraryTaskError(failed.error))}</p>
 			<button class="rounded-lg bg-gray-100 px-2.5 py-1 dark:bg-gray-850" disabled={preparing} on:click={() => openStart()}>{$i18n.t('Retry')}</button></div>
 	{/if}
 	{#if paper?.parse_version}<section class="border-t border-gray-100 pt-3 dark:border-gray-800"><h3 class="mb-2 text-xs font-medium text-gray-500">{$i18n.t('Prepared data')}</h3><dl class="space-y-1.5 text-xs">{#each readiness as item}<div class="flex items-center justify-between gap-3"><dt class="text-gray-500">{$i18n.t(item.label)}</dt><dd class:text-emerald-600={item.state === 'ready'} class="tabular-nums">{$i18n.t(item.statusLabel)}{#if item.total !== undefined} · {item.completed ?? 0}/{item.total}{/if}</dd></div>{/each}</dl></section>{/if}

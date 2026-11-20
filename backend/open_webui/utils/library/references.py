@@ -1,6 +1,6 @@
 """Reference cards: abstracts for a paper's bibliography, fetched once and cached with the paper.
 
-The reference entries themselves come from AI 导读. Abstracts are not printed in the paper, so code
+The reference entries come from AI 导读 or the printed bibliography. Abstracts are not printed in the paper, so code
 asks free, keyless public indexes, most authoritative first, and only for entries still missing one:
 
 1. Crossref by DOI (the publisher's deposited abstract), batched with ORed DOI filters.
@@ -19,8 +19,8 @@ Each abstract keeps its source. An entry that is still missing one gets ``abstra
 soon after a network failure, then a day, a week and a month after every source answered without
 one. Values already on an entry are never replaced. Nothing is sent but the entry's own
 identifiers, title or printed citation, plus the admin's OpenAlex or Semantic Scholar key to that
-index only (``reference_sources``). An entry no index knows can still get an abstract from the paper
-conversation, whose model searches the web and saves it with ``library_update_paper``.
+index only (``reference_sources``). The reader can also verify abstracts from an additional online
+source with its authorized Library model.
 """
 from __future__ import annotations
 
@@ -29,11 +29,95 @@ import contextvars
 import html
 import re
 import time
+
+
+def from_document(document):
+    from open_webui.utils.library import bibliography, storage
+
+    return [{**item, **({"doi": doi} if (doi := bibliography.find_identifiers(item["text"])["doi"]) else {})}
+            for item in printed_references(str(storage.get_document_path(document)), document.sha256)]
+
+
+def bibliography_indices(items: list[dict], native: tuple[dict, ...] = ()) -> range:
+    """Find a numbered tail from a previous article that precedes the paper's own bibliography."""
+    all_items = range(len(items))
+    boundary = next((index for index, item in enumerate(items) if item.get("number") == 1), len(items))
+    if not boundary:
+        return all_items
+    prefix = items[:boundary]
+    numbers = [item.get("number") for item in prefix]
+    pages = [item.get("page_index") for item in prefix]
+    if (not prefix or any(type(number) is not int or number < 2 for number in numbers)
+            or any(type(page) is not int or page < 0 for page in pages)
+            or any(item.get("edited") or item.get("manually_edited") for item in prefix)):
+        return all_items
+    distinct = list(dict.fromkeys(numbers))
+    if (len(distinct) < 2 or numbers != sorted(numbers) or pages != sorted(pages)
+            or distinct != list(range(distinct[0], distinct[-1] + 1))):
+        return all_items
+    if len(native) >= 3 and native[0]["number"] == 1:
+        # The publisher's headed, sequential bibliography identifies its opening page.
+        start_page = native[0]["page_index"]
+        suffix_starts_here = boundary == len(items) or items[boundary].get("page_index") == start_page
+        if pages[-1] < start_page and suffix_starts_here and distinct[-1] <= native[-1]["number"]:
+            return range(boundary, len(items))
+        return all_items
+    suffix = items[boundary:]
+    if (len(suffix) >= distinct[-1] and suffix[0].get("page_index") is not None
+            and type(suffix[0]["page_index"]) is int and pages[-1] < suffix[0]["page_index"]
+            and all(item.get("number") == number for number, item in enumerate(suffix, 1))):
+        return range(boundary, len(items))
+    return all_items
+
+
+def reference_rows(db, paper, document):
+    """Return the artifact, all its rows and the original indices for the paper's citations."""
+    from open_webui.utils.library.service import current_artifact
+    from open_webui.utils.library import storage
+
+    guide = current_artifact(db, paper.id, paper.user_id, document, "references")
+    items = list((guide.data or {}).get("items", [])) if guide else []
+    # A list that already starts at 1 or uses author/year needs no native extraction here.
+    if items:
+        native = ()
+        if type(items[0].get("number")) is int and items[0]["number"] > 1:
+            native = printed_references(str(storage.get_document_path(document)), document.sha256)
+        indices = bibliography_indices(items, native)
+        if indices:
+            return guide, items, indices
+    printed = current_artifact(db, paper.id, paper.user_id, document, "printed_references")
+    items = list((printed.data or {}).get("items", [])) if printed else from_document(document)
+    return printed, items, range(len(items))
+
+
+def visible_items(db, paper, document) -> dict[int, dict]:
+    _, items, indices = reference_rows(db, paper, document)
+    return {index: items[index] for index in indices}
+
+
+class RateLimiter:
+    """Limit reference lookups per user within this worker."""
+
+    def __init__(self, interval: float):
+        self.interval = interval
+        self._last: dict[str, float] = {}
+
+    def acquire(self, key: str) -> float:
+        now = time.monotonic()
+        if key in self._last:
+            wait = self._last[key] + self.interval - now
+            if wait > 0:
+                return wait
+        if len(self._last) > 10_000:
+            self._last = {k: t for k, t in self._last.items() if now - t < self.interval}
+        self._last[key] = now
+        return 0.0
 import unicodedata
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 import httpx
 
@@ -59,6 +143,7 @@ RETRY_SOON = 30 * 60  # a source was unreachable or kept rate limiting
 RETRY_LATER = (24 * 60 * 60, 7 * 24 * 60 * 60, 30 * 24 * 60 * 60)  # every source answered without one
 FOUND = ("abstract", "abstract_source", "abstract_url", "doi", "doi_source", "pmid", "arxiv_id", "year", "openalex_id", "cited_by_count")
 MARKERS = ("abstract_checked_at", "abstract_retry_at", "abstract_attempts")
+AI_MARKERS = ("abstract_ai_retry_at",)
 # Records that carry a work's title but describe something else (e.g. a review of the cited book).
 NOT_THE_WORK = {"book-review", "peer-review", "erratum", "retraction", "paratext", "editorial", "letter"}
 REVIEW_DOIS = ("10.5860/choice.",)  # Choice Reviews, indexed under the reviewed book's title and authors
@@ -67,6 +152,69 @@ _cache: OrderedDict[str, tuple[float, dict]] = OrderedDict()
 _s2_next = 0.0
 _paused: dict[str, float] = {}  # source -> monotonic time its rate limit ends
 _keys: contextvars.ContextVar[dict] = contextvars.ContextVar("library_reference_keys", default={})
+
+_SECTION = re.compile(r"^\s*(?:references(?: and notes)?|bibliography|参考文献)\s*$", re.I)
+_ENTRY = re.compile(r"^\s*(?:\[\s*(\d{1,4})\s*\]|(\d{1,4})\s*\.)\s*(?!\d)(.*)$")
+_END_SECTION = re.compile(
+    r"^\s*(?:acknowledg(?:e)?ments?|author contributions?|competing interests?|"
+    r"additional information|supplementary materials?|publisher[’']?s note|extended data|open access)\b", re.I)
+_BIOGRAPHY = re.compile(
+    r"^[^\n]{2,100}?\s+(?:\([^()\n]*IEEE\)\s+)?re-?\s*ceived (?:his|her|the)\s+"
+    r"(?:[BM]\s*\.\s*[A-Z]|Ph\s*\.\s*D|bachelor|master)", re.I)
+
+
+@lru_cache(maxsize=48)
+def printed_references(path: str, sha256: str) -> tuple[dict, ...]:
+    """Read an explicitly headed and sequential numbered bibliography from the native text layer."""
+    import pymupdf
+
+    entries = []
+    current = None
+    in_section = False
+    try:
+        with pymupdf.open(path) as document:
+            for page in document:
+                # Publisher reading order keeps the bibliographic columns together.
+                for block in page.get_text("blocks"):
+                    if block[6] != 0:
+                        continue
+                    lines = block[4].splitlines()
+                    if entries and _BIOGRAPHY.match(" ".join(lines)):
+                        return tuple(entries)
+                    # Running heads and page numbers cannot extend a reference across pages.
+                    if (block[3] < page.rect.height * .055 or block[1] > page.rect.height * .96) and not any(
+                        _SECTION.fullmatch(line) or _ENTRY.fullmatch(line) for line in lines
+                    ):
+                        continue
+                    for line in lines:
+                        line = line.strip()
+                        if _SECTION.fullmatch(line):
+                            if entries:
+                                return tuple(entries)
+                            in_section = True
+                            continue
+                        if not in_section:
+                            continue
+                        if _END_SECTION.match(line) and entries:
+                            return tuple(entries)
+                        match = _ENTRY.fullmatch(line)
+                        if match:
+                            number = int(match[1] or match[2])
+                            if number == len(entries) + 1:
+                                label = f"[{number}]" if match[1] else f"{number}."
+                                current = {"label": label, "number": number, "page_index": page.number,
+                                           "text": match[3].strip()}
+                                entries.append(current)
+                            else:
+                                current = None
+                            continue
+                        if current is not None and line and not re.match(
+                            r"^(?:Downloaded from|Authorized licensed use|Nature Biomedical Engineering\s*\|)", line, re.I
+                        ) and len(current["text"]) < 2000:
+                            current["text"] = " ".join(filter(None, [current["text"], line]))
+    except (OSError, RuntimeError, ValueError):
+        return ()
+    return tuple(entries)
 
 
 @dataclass(eq=False)
@@ -194,6 +342,11 @@ def due(item: dict, now: float | None = None) -> bool:
     return (retry or 0) <= (time.time() if now is None else now)
 
 
+def ai_due(item: dict, now: float | None = None) -> bool:
+    return (not item.get("abstract") and bool(item.get("doi") or item.get("pmid") or item.get("title") or item.get("text"))
+            and (item.get("abstract_ai_retry_at") or 0) <= (time.time() if now is None else now))
+
+
 def merge_found(target: dict, source: dict) -> dict:
     """target plus source's lookup results: found values only fill gaps; retry markers follow source."""
     merged = {**target, **{key: source[key] for key in FOUND
@@ -203,16 +356,23 @@ def merge_found(target: dict, source: dict) -> dict:
             merged[key] = source[key]
         else:
             merged.pop(key, None)
+    for key in AI_MARKERS:
+        if merged.get("abstract"):
+            merged.pop(key, None)
+        elif key in source:
+            merged[key] = source[key]
     return merged
 
 
 def keep_known(items: list[dict], known: list[dict]) -> list[dict]:
     """Carry abstracts and retry markers from an earlier run over to the same entries, so a rerun
     neither empties filled cards nor asks again for entries that are waiting out a miss."""
-    found = {(entry.get("label"), entry.get("title")): entry for entry in known
-             if entry.get("abstract") or entry.get("abstract_checked_at")}
-    return [merge_found(item, found[(item.get("label"), item.get("title"))])
-            if not item.get("abstract") and (item.get("label"), item.get("title")) in found else item
+    def identity(item):
+        return item.get("label"), item.get("page_index"), item.get("title") or item.get("text")
+
+    found = {identity(entry): entry for entry in known if identity(entry)[-1]
+             and (entry.get("abstract") or entry.get("abstract_checked_at") or entry.get("abstract_ai_retry_at"))}
+    return [merge_found(item, prior) if not item.get("abstract") and (prior := found.get(identity(item))) else item
             for item in items]
 
 

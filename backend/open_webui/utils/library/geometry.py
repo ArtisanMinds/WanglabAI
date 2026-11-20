@@ -11,7 +11,8 @@ from difflib import SequenceMatcher
 import re
 import unicodedata
 
-GEOMETRY_VERSION = "source-geometry-v2"
+GEOMETRY_VERSION = "source-geometry-v4"
+FIGURE_CROP_VERSION = "figure-crops-v2"
 MATERIAL_KINDS = {"figure", "table", "formula", "algorithm"}
 
 
@@ -191,6 +192,203 @@ def _structure_match(region, candidates, caption, peers):
     return None
 
 
+def _joined_figure(page, figure, caption, structural):
+    """Recover the right column of a figure when its caption continues across the gutter."""
+    from open_webui.utils.library.material_sources import page_rect
+
+    def caption_text(item):
+        rect = (page_rect(page, item["bbox"]) + (-2, -1, 2, 1)) & page.rect
+        return page.get_text(clip=rect).strip()
+
+    left_captions = [item for item in structural if item.get("label") == "figure_caption"
+                     and _intersection_fraction(item["bbox"], caption["bbox"]) > .7]
+    if len(left_captions) != 1:
+        return figure
+    left_caption = left_captions[0]
+    left, top, right, bottom = left_caption["bbox"]
+    if not .32 < right < .57 or not 0 <= top - figure["bbox"][3] < .035:
+        return figure
+    start = caption_text(left_caption)
+    if not re.match(r"^Fig(?:ure)?\.?\s*\d", start, re.I) or start.endswith((".", "!", "?", "。", "！", "？")):
+        return figure
+
+    peers = [item for item in structural if item.get("label") == "figure_caption"
+             and 0 < item["bbox"][0] - right <= .065
+             and abs(item["bbox"][1] - top) < .015 and abs(item["bbox"][3] - bottom) < .045
+             and .8 * (right - left) < item["bbox"][2] - item["bbox"][0] < 1.2 * (right - left)]
+    if len(peers) != 1:
+        return figure
+    continuation = caption_text(peers[0])
+    if not continuation or not continuation[0].islower():
+        return figure
+
+    next_left, next_top, next_right, _ = peers[0]["bbox"]
+    halves = [item for item in structural if item["kind"] == "figure" and item.get("confidence", 1) >= .6
+              and abs(item["bbox"][0] - next_left) < .035 and abs(item["bbox"][2] - next_right) < .035
+              and abs(item["bbox"][1] - figure["bbox"][1]) < .025 and 0 <= next_top - item["bbox"][3] < .035]
+    return {**figure, "bbox": _union([figure["bbox"], halves[0]["bbox"]])} if len(halves) == 1 else figure
+
+
+def _figure_caption_distance(figure, caption):
+    """Relate the graphic and caption by their facing edges, including side captions."""
+    left, top, right, bottom = caption
+    x0, y0, x1, y1 = figure
+    x_overlap = min(right, x1) - max(left, x0)
+    y_overlap = min(bottom, y1) - max(top, y0)
+    if x_overlap >= .6 * min(right - left, x1 - x0):
+        if -.005 <= top - y1 < .1:
+            return max(0, top - y1), "below"
+        if -.005 <= y0 - bottom < .1:
+            return max(0, y0 - bottom), "above"
+    gap = max(left - x1, x0 - right)
+    if -.005 <= gap < .065 and y_overlap >= .65 * min(bottom - top, y1 - y0):
+        return max(0, gap), "side"
+    return None
+
+
+def _figure_match(page, region, caption, structural, images, peers, sources=()):
+    if not caption or caption.get("bbox_source") not in {"text_layer", "ocr", "structure"}:
+        distinct_images = [item for item in images if not any(
+            candidate["kind"] == "figure" and _intersection_fraction(item["bbox"], candidate["bbox"]) > .85
+            for candidate in structural)]
+        return _structure_match(region, [*structural, *distinct_images], None, peers)
+    box = caption["bbox"]
+    native_captions = [item for item in sources if re.match(
+        r"^(?:(?:Extended Data|Supplementary)\s+)?Fig(?:ure)?\.?\s*[A-Za-z]?\d+\s*[.:|]", item["text"], re.I)]
+    caption_candidates = [item for item in structural if item.get("label") == "figure_caption"
+                          and item.get("confidence", 1) >= .6] + native_captions
+    other_captions = [item["bbox"] for item in caption_candidates
+                      if _intersection_fraction(item["bbox"], box) < .6
+                      and _intersection_fraction(box, item["bbox"]) < .6]
+
+    def rank(candidates):
+        ranked = []
+        for item in candidates:
+            if item["kind"] != "figure" or item.get("confidence", 1) < .6:
+                continue
+            distance = _figure_caption_distance(item["bbox"], box)
+            if distance is None:
+                continue
+            gap, direction = distance
+            # An intervening caption can be near two stacked figures. A figure
+            # adjacent to its own printed caption must not compete for its neighbour.
+            if any(other and other[0] + .005 < gap and (direction != "below" or other[1] == "below")
+                   for other in (_figure_caption_distance(item["bbox"], neighbour) for neighbour in other_captions)):
+                continue
+            ranked.append((gap, item))
+        ranked.sort(key=lambda pair: pair[0])
+        return ranked
+
+    # A composite figure can have an embedded bitmap larger than its clipped
+    # placement. The layout crop keeps the visible image, vectors and labels.
+    ranked = rank(structural)
+    if ranked and (len(ranked) == 1 or ranked[1][0] - ranked[0][0] > .025):
+        return _joined_figure(page, ranked[0][1], caption, structural)
+
+    prose = [item["bbox"] for item in sources if item["kind"] == "paragraph"
+             and len(item["text"]) > 90 and len(item["parts"]) > 2]
+    native = _native_artwork(page, images, [box, *other_captions], prose)
+    ranked = rank(native)
+    if ranked and (len(ranked) == 1 or ranked[1][0] - ranked[0][0] > .025):
+        return ranked[0][1]
+    return None
+
+
+def _native_figure_regions(page):
+    from open_webui.utils.library.parse import _bbox
+
+    regions = []
+    for image in page.get_image_info():
+        box = _bbox(image["bbox"], page.cropbox.width, page.cropbox.height)
+        if .0001 < _area(box) < .75:
+            regions.append({"kind": "figure", "bbox": box})
+    return regions
+
+
+def _native_artwork(page, images, captions, prose):
+    """Group adjacent artwork panels in the caption's column using native PDF objects."""
+    from open_webui.utils.library.parse import _bbox
+
+    width, height = page.cropbox.width, page.cropbox.height
+    drawings = [path for path in page.get_drawings()
+                if path["rect"].width < .85 * width and path["rect"].height < .85 * height]
+    vectors = (_bbox(box, width, height) for box in page.cluster_drawings(
+        drawings=drawings, x_tolerance=4, y_tolerance=4)) if drawings else ()
+    boxes = [item["bbox"] for item in images] + [box for box in vectors if .0001 < _area(box) < .65]
+    groups = []
+    for box in sorted(boxes, key=lambda box: (box[1], box[0])):
+        neighbours = []
+        for other in groups:
+            x_overlap = min(box[2], other[2]) - max(box[0], other[0])
+            y_overlap = min(box[3], other[3]) - max(box[1], other[1])
+            if x_overlap >= -.055 and y_overlap >= -.035 and (x_overlap > 0 or y_overlap > 0):
+                combined = _union([box, other])
+                if any(_intersection_fraction(item, combined) > .25 for item in captions):
+                    continue
+                neighbours.append(other)
+        for other in neighbours:
+            groups.remove(other)
+        groups.append(_union([box, *neighbours]))
+    return [{"kind": "figure", "bbox": box} for box in groups if _area(box) >= .003
+            and not any(_intersection_fraction(block, box) > .4 for block in prose)]
+
+
+def saved_material_crops(db, row):
+    from open_webui.models.library import LibraryArtifact
+    from open_webui.utils.library.model_gateway import cache_key
+
+    saved = (row.data or {}).get("items", []) if row else []
+    if not row:
+        return [], None
+    # A partial guide can replace or reorder items on the same artifact row.
+    key = f"material_crops:{cache_key(row.id, FIGURE_CROP_VERSION, saved)}"
+    repairs = (db.query(LibraryArtifact.data).filter_by(user_id=row.user_id, paper_id=row.paper_id, cache_key=key)
+               .scalar() or {}).get("items", {})
+    return [{**item, **repairs.get(str(position), {})} for position, item in enumerate(saved)], key
+
+
+def repair_figure_crops(path, pages, items) -> bool:
+    """Recheck previously unavailable or old verified crops against the paired captions.
+
+    Each figure is tried once per crop version (`crop_repair`); returns whether any item changed,
+    so the caller can save the result instead of repeating the page analysis on every read.
+    """
+    from collections import defaultdict
+
+    import pymupdf
+
+    missing = defaultdict(list)
+    for item in items:
+        if (item.get("kind") == "figure" and item.get("caption")
+                and item.get("crop_repair") != FIGURE_CROP_VERSION
+                and type(item.get("page_index")) is int and item["page_index"] >= 0
+                and item.get("caption_page_index") == item["page_index"]
+                and item.get("caption_bbox")):
+            missing[item["page_index"]].append(item)
+    if not missing:
+        return False
+
+    page_info = {page["page_index"]: page for page in pages if "page_index" in page}
+    with pymupdf.open(path) as document:
+        for index, figures in missing.items():
+            for figure in figures:
+                figure["crop_repair"] = FIGURE_CROP_VERSION
+            if index >= len(document):
+                continue
+            page = document[index]
+            page.set_rotation(0)
+            structural = page_info.get(index, {}).get("structure_regions", [])
+            sources = _source_candidates(page, structural)
+            images = _native_figure_regions(page)
+            for figure in figures:
+                caption = _text_match({"kind": "caption", "text": figure["caption"], "bbox": figure["caption_bbox"]}, sources)
+                match = _figure_match(page, figure, caption, structural, images, [], sources) if caption else None
+                if match:
+                    figure.update(bbox=list(match["bbox"]), bbox_source="structure", crop_available=True,
+                                  geometry_status="verified", geometry_version=GEOMETRY_VERSION)
+    return True
+
+
 def calibrate_regions(path, page_index, regions, *, page_info=None):
     """Return source-aligned copies without changing AI text/translation, IDs or labels."""
     if regions and all(region.get("geometry_version") == GEOMETRY_VERSION for region in regions):
@@ -199,8 +397,6 @@ def calibrate_regions(path, page_index, regions, *, page_info=None):
     import pymupdf
     from open_webui.utils.library import structure
     from open_webui.utils.library.guide import _caption_for
-    from open_webui.utils.library.layout import overlap_fraction
-    from open_webui.utils.library.parse import _bbox
     from open_webui.utils.library.source_text import ocr_textpage
 
     aligned = [{**region, "model_bbox": region.get("model_bbox") or list(region["bbox"])} for region in regions]
@@ -227,15 +423,7 @@ def calibrate_regions(path, page_index, regions, *, page_info=None):
                 region["source_text_extraction"] = "ocr" if textpage is not None else "text_layer"
                 if textpage is not None:
                     region["bbox_source"] = "ocr"
-        visual = list(structural)
-        # Native embedded image bounds are another existing source anchor. A scan's full-page
-        # background is deliberately excluded, just as in the native parser and PDF exporter.
-        for image in page.get_image_info():
-            box = _bbox(image["bbox"], width, height)
-            if .0001 < _area(box) < .75 and not any(item["kind"] == "figure" and
-                    overlap_fraction(box, item["bbox"]) > .85
-                    for item in visual):
-                visual.append({"kind": "figure", "bbox": box, "confidence": 1.0})
+        images = _native_figure_regions(page)
         for region in aligned:
             if region["kind"] not in MATERIAL_KINDS:
                 continue
@@ -244,7 +432,8 @@ def calibrate_regions(path, page_index, regions, *, page_info=None):
             if region["kind"] == "formula" and region.get("label"):
                 region["number_boxes"] = _equation_numbers(page, region["label"], width, height, textpage=textpage)
             peers = [item for item in aligned if item["kind"] == region["kind"]]
-            visual_match = _structure_match(region, visual, caption, peers)
+            visual_match = (_figure_match(page, region, caption, structural, images, peers, sources) if region["kind"] == "figure"
+                            else _structure_match(region, structural, caption, peers))
             if visual_match and (region["kind"] in {"figure", "formula"} or region.get("bbox_source") not in {"text_layer", "ocr"}):
                 region.update(bbox=list(visual_match["bbox"]), bbox_source="structure",
                               geometry_score=visual_match.get("confidence", 1))

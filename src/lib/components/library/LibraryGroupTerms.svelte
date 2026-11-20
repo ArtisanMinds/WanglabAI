@@ -14,7 +14,7 @@
 	import Trash from '$lib/components/icons/GarbageBin.svelte';
 	import ChevronUp from '$lib/components/icons/ChevronUp.svelte';
 	import {
-		decideTermProposal, listTermProposals, proposeTerm, saveGroupSettings,
+		decideTermProposal, getVocabularySuggestions, listTermProposals, proposeTerm, saveGroupSettings,
 		type LibraryGlossaryTable, type LibraryGroupSettings, type LibraryRequestDecision, type LibraryTermProposal
 	} from '$lib/apis/library';
 
@@ -23,6 +23,7 @@
 	export let groupId: string;
 	export let manager = false;
 	export let tables: LibraryGlossaryTable[] = [];
+	export let vocabulary: string[] = [];
 	export let onSaved: (settings: LibraryGroupSettings) => void = () => {};
 
 	const LIMIT = 300;
@@ -45,8 +46,11 @@
 	let deciding = '';
 	let replyFor = '';
 	let reply = '';
+	let tagDraft = '';
+	let savingTags = false;
 
 	$: void load(groupId);
+	$: tagDraft = vocabulary.join('\n');
 	$: if (!tables.some((table) => table.id === selectedId)) selectedId = tables[0]?.id ?? '';
 	$: table = tables.find((item) => item.id === selectedId) ?? null;
 	$: requirements = table?.instructions ?? '';
@@ -63,13 +67,31 @@
 	const title = (item: { name: string } | null) => item?.name || $i18n.t('Group glossary');
 
 	async function load(id: string) {
-		proposals = [];
+		proposals = []; suggestions = [];
 		try {
-			const result = await listTermProposals(localStorage.token, id);
-			if (id === groupId) proposals = result.items;
+			const [result, suggested] = await Promise.all([listTermProposals(localStorage.token, id),
+				manager ? getVocabularySuggestions(localStorage.token, id).catch(() => null) : null]);
+			if (id !== groupId) return;
+			proposals = result.items;
+			if (suggested) suggestions = suggested.items;
 		} catch (reason) { toast.error(message(reason)); }
 	}
+	let suggestions: { name: string; count: number }[] = [];
+	$: drafted = new Set(tagDraft.split(/\r?\n/).map((tag) => tag.trim()));
+	function addSuggestion(name: string) { tagDraft = [...tagDraft.split(/\r?\n/).filter((tag) => tag.trim()), name].join('\n'); }
 	const message = (reason: unknown) => $i18n.t(reason instanceof Error ? reason.message : String(reason));
+
+	async function saveTags() {
+		if (savingTags) return;
+		savingTags = true;
+		try {
+			const next = tagDraft.split(/\r?\n/).map((tag) => tag.trim()).filter(Boolean);
+			const settings = await saveGroupSettings(localStorage.token, groupId, { guide_vocabulary: next });
+			onSaved(settings);
+			toast.success($i18n.t('Saved'));
+		} catch (reason) { toast.error(message(reason)); }
+		finally { savingTags = false; }
+	}
 
 	async function store(next: LibraryGlossaryTable[] | (Omit<LibraryGlossaryTable, 'id'> & { id?: string })[]) {
 		const settings = await saveGroupSettings(localStorage.token, groupId, { glossaries: next });
@@ -191,6 +213,28 @@
 	const field = 'rounded-lg bg-white px-2.5 py-1.5 text-sm outline-none ring-1 ring-gray-200 focus:ring-gray-400 dark:bg-gray-900 dark:ring-gray-700';
 	const primary = 'flex items-center gap-1 rounded-lg bg-gray-900 text-xs font-medium text-white disabled:opacity-40 dark:bg-white dark:text-gray-900';
 </script>
+
+<section class="mb-5 space-y-2 border-b border-gray-100 pb-5 dark:border-gray-850">
+	<h3 class="text-sm font-medium">{$i18n.t('Reading guide vocabulary')}</h3>
+	{#if manager}
+		<textarea aria-label={$i18n.t('Reading guide vocabulary')} bind:value={tagDraft} rows="5" maxlength="1800"
+			class="w-full resize-y rounded-lg bg-gray-50 p-2.5 text-sm outline-none dark:bg-gray-850"></textarea>
+		<button type="button" disabled={savingTags || tagDraft === vocabulary.join('\n')}
+			class="rounded-lg px-3 py-1.5 text-sm font-medium hover:bg-gray-100 disabled:opacity-40 dark:hover:bg-gray-850"
+			on:click={saveTags}>{$i18n.t('Save')}</button>
+		{#if suggestions.some((item) => !drafted.has(item.name))}
+			<div class="flex flex-wrap items-center gap-1.5 text-xs">
+				<span class="text-gray-500">{$i18n.t('From shared papers')}</span>
+				{#each suggestions.filter((item) => !drafted.has(item.name)) as item (item.name)}
+					<button type="button" class="flex items-center gap-0.5 rounded-full bg-gray-50 px-2 py-0.5 hover:bg-gray-100 dark:bg-gray-850 dark:hover:bg-gray-800"
+						on:click={() => addSuggestion(item.name)}><Plus className="size-3" />{item.name}<span class="text-gray-400 tabular-nums">{item.count}</span></button>
+				{/each}
+			</div>
+		{/if}
+	{:else}
+		<p class="text-sm text-gray-600 dark:text-gray-300">{vocabulary.join(' · ') || '–'}</p>
+	{/if}
+</section>
 
 {#snippet editor(original: string | null)}
 	<tr class="bg-gray-50/70 dark:bg-gray-850/50">

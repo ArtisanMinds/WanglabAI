@@ -11,8 +11,8 @@
 	import { PdfCMapReader, PdfFontReader, PdfWasmReader } from '$lib/utils/pdfReader/assets';
 	import { TextRange } from '$lib/utils/pdfReader/hypothesis/text-range';
 	import { pdfHighlightLines, pdfPageNumber, pdfSelectionRect, pdfSelectionAnchor, pdfHighlightAtPoint, pdfMaterialAtPoint, pdfDisplayRect, pdfTextReadingOrder, type PdfSelectionRect, type PdfTextSelection, type PdfReadingProgress, type PdfViewState, type PdfHighlight, type PdfReadingPosition, type PdfSourceRegion, type PdfSourceTextLine, type PdfMaterialRegion } from '$lib/utils/pdfReader';
-	import { pdfCitationAtPoint, pdfCitationTextLayer, pdfStructuralLink } from '$lib/utils/libraryReferences';
-	import type { LibraryReference } from '$lib/apis/library';
+	import { pdfCitationAtPoint, pdfCitationLinkDestination, pdfCitationTextLayer, pdfNearbyCitationLinks, pdfStructuralLink } from '$lib/utils/libraryReferences';
+	import type { LibraryCitationStyle, LibraryReference } from '$lib/apis/library';
 	import Spinner from './Spinner.svelte';
 	import Tooltip from './Tooltip.svelte';
 	import ChevronLeft from '$lib/components/icons/ChevronLeft.svelte';
@@ -44,16 +44,72 @@
 	export let onPositionChange: ((position: PdfReadingPosition) => void) | undefined = undefined;
 	export let citationNumbers: number[] = [];
 	export let citationReferences: LibraryReference[] = [];
+	export let citationStyles: LibraryCitationStyle[] = [];
+	export let nonCitationRegions: PdfSelectionRect[] = [];
 	export let onCitationHover: ((citation: { numbers: number[]; items?: LibraryReference[]; anchor: HTMLElement; rect: DOMRect } | null) => void) | undefined = undefined;
 	$: knownCitations = new Set(citationNumbers);
 	let lastCitationCheck = 0;
-	function citationHovered(event: PointerEvent) {
+	let citationCheck = 0;
+	const destinationPages = new WeakMap<PDFDocumentProxy, Map<string, Promise<number | null>>>();
+	function citationDestinationPage(target: Element | null) {
+		const source = pdf;
+		const destination = pdfCitationLinkDestination(target);
+		if (typeof destination === 'number') return destination;
+		if (!source || !destination) return null;
+		const cached = typeof destination === 'string' ? null : source.cachedPageNumber(destination);
+		if (cached != null) return cached - 1;
+		let pages = destinationPages.get(source);
+		if (!pages) {
+			pages = new Map();
+			destinationPages.set(source, pages);
+		}
+		const key = typeof destination === 'string' ? destination : `${destination.num}:${destination.gen}`;
+		let pending = pages.get(key);
+		if (!pending) {
+			pending = (async () => {
+				const page = typeof destination === 'string' ? (await source.getDestination(destination))?.[0] : destination;
+				if (typeof page === 'number') return page;
+				return page ? await source.getPageIndex(page) : null;
+			})().catch(() => null);
+			pages.set(key, pending);
+		}
+		return pending;
+	}
+	function excludedCitationArea(pageNode: HTMLElement | null, point: { x: number; y: number }) {
+		if (!pageNode || !nonCitationRegions.length) return false;
+		const number = Number(pageNode.dataset.pageNumber);
+		const bounds = pageNode.getBoundingClientRect();
+		const rotation = viewer?.getPageView(number - 1)?.viewport.rotation ?? 0;
+		const x = (point.x - bounds.left) / bounds.width, y = (point.y - bounds.top) / bounds.height;
+		return nonCitationRegions.some(region => {
+			if (region.page !== number) return false;
+			const rect = pdfDisplayRect(region, rotation);
+			return x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
+		});
+	}
+	async function citationHovered(event: PointerEvent) {
 		if (!onCitationHover || pointerStart || window.getSelection()?.toString() || performance.now() - lastCitationCheck < 70) return;
+		const check = ++citationCheck;
 		lastCitationCheck = performance.now();
-		const layer = pdfCitationTextLayer(event.target instanceof Element ? event.target : null);
-		if (!layer) { if (pdfStructuralLink(event.target as Element)) onCitationHover(null); return; }
-		const found = pdfCitationAtPoint(layer, { x: event.clientX, y: event.clientY }, knownCitations, citationReferences, event.target as Element);
-		if (found) onCitationHover({ ...found, anchor: event.target as HTMLElement });
+		const target = event.target instanceof HTMLElement ? event.target : null;
+		const layer = pdfCitationTextLayer(target);
+		if (!layer) { if (pdfStructuralLink(target)) onCitationHover(null); return; }
+		if (!target || (!knownCitations.size && !citationReferences.length)) return;
+		const point = { x: event.clientX, y: event.clientY };
+		if (excludedCitationArea(target.closest<HTMLElement>('.page'), point)) { onCitationHover(null); return; }
+		const immediate = pdfCitationAtPoint(layer, point, knownCitations, citationStyles, citationReferences, target);
+		if (immediate) { onCitationHover({ ...immediate, anchor: target }); return; }
+		const source = pdf;
+		const ownLink = target.closest<HTMLAnchorElement>('[data-internal-link] a[href]');
+		const links = ownLink ? [ownLink] : pdfNearbyCitationLinks(layer, point);
+		for (const link of links) {
+			const destination = citationDestinationPage(link);
+			if (destination === null) continue;
+			const destinationPage = destination instanceof Promise ? await destination : destination;
+			if (check !== citationCheck || pdf !== source || !target.isConnected) return;
+			const found = pdfCitationAtPoint(layer, point, knownCitations, citationStyles, citationReferences, target, destinationPage, link);
+			if (found) { onCitationHover({ ...found, anchor: target }); return; }
+		}
 	}
 	/** Move existing nodes only: PDF.js search and accessibility retain their span mappings. */
 	function orderTextLayer(pageNumber: number) {
@@ -484,7 +540,8 @@
 			const number = Number(pageNode.dataset.pageNumber);
 			const layer = pageNode.querySelector<HTMLElement>('[data-library-ocr]') ?? pageNode.querySelector<HTMLElement>('.textLayer');
 			if (pdfStructuralLink(event.target instanceof Element ? event.target : null)) { onCitationHover?.(null); return; }
-			const citation = layer && pdfCitationAtPoint(layer, point, knownCitations, citationReferences, event.target as Element);
+			const citation = layer && !excludedCitationArea(pageNode, point)
+				&& pdfCitationAtPoint(layer, point, knownCitations, citationStyles, citationReferences, event.target as Element);
 			if (citation && onCitationHover) { onCitationHover({ ...citation, anchor: event.target as HTMLElement }); return; }
 			// PDF.js retains its native link click/navigation; only our source actions stop here.
 			if (event.target instanceof Element && event.target.closest('a')) return;
@@ -766,7 +823,7 @@
 		<div class="pdf-pages-wrapper">
 			<!-- Selection stays native at every zoom level. -->
 			<!-- svelte-ignore a11y-no-static-element-interactions -->
-			<div class="pdf-scrollport" bind:this={container} on:pointermove={citationHovered} on:scroll={() => { onCitationHover?.(null); activeSource = null; sourceAnchor = null; clearMaterial(); }} on:pointerdown={(event) => { pointerStart = { x: event.clientX, y: event.clientY }; closeActions(); }} on:pointerup={onPointerUp} on:pointercancel={() => { pointerStart = null; }} on:keyup={(event) => { if (event.key !== 'Escape') readSelection(); }}>
+			<div class="pdf-scrollport" bind:this={container} on:pointermove={citationHovered} on:pointerleave={() => { citationCheck++; }} on:scroll={() => { citationCheck++; onCitationHover?.(null); activeSource = null; sourceAnchor = null; clearMaterial(); }} on:pointerdown={(event) => { citationCheck++; pointerStart = { x: event.clientX, y: event.clientY }; closeActions(); }} on:pointerup={onPointerUp} on:pointercancel={() => { pointerStart = null; }} on:keyup={(event) => { if (event.key !== 'Escape') readSelection(); }}>
 				<div class="pdfViewer" bind:this={canvasHost}></div>
 			</div>
 			{#if textSelection && $$slots.selectionActions}

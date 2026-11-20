@@ -1,13 +1,15 @@
 <script lang="ts">
 	import { getContext, onDestroy, onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { getUsers } from '$lib/apis/users';
+	import { searchUsers } from '$lib/apis/users';
 	import ProfileImage from '$lib/components/chat/Messages/ProfileImage.svelte';
+	import Pagination from '$lib/components/common/Pagination.svelte';
 	import Search from '$lib/components/icons/Search.svelte';
 	import Check from '$lib/components/icons/Check.svelte';
 
 	type Person = { id: string; name: string; email: string };
 	const i18n = getContext<any>('i18n');
+	const PAGE_SIZE = 30;
 
 	/** Chosen people, kept at the top of the list whatever the search shows. */
 	export let selected: Person[] = [];
@@ -20,25 +22,51 @@
 	export let pi = '';
 
 	let query = '';
+	let page = 1;
+	let total = 0;
 	let results: Person[] = [];
 	let loading = false;
+	let mounted = false;
+	let debouncing = false;
+	let list: HTMLDivElement;
 	let timer: ReturnType<typeof setTimeout>;
 	let request = 0;
 
-	async function search() {
+	async function search(query: string, page: number) {
 		const current = ++request;
 		loading = true;
+		results = [];
+		if (list) list.scrollTop = 0;
 		try {
-			const result = await getUsers(localStorage.token, query.trim(), 'name', 'asc', 1);
-			if (current === request) results = (result?.users ?? []).filter((user) => user.role !== 'pending')
-				.map((user) => ({ id: user.id, name: user.name ?? '', email: user.email ?? '' }));
+			const result = await searchUsers(localStorage.token, query, 'name', 'asc', page, {
+				exclude_pending: true
+			});
+			if (current === request) {
+				results = (result?.users ?? []).map(({ id, name, email }: Person) => ({ id, name, email }));
+				total = result?.total ?? 0;
+			}
 		} catch (error) {
 			if (current === request) toast.error(`${error}`);
 		} finally {
 			if (current === request) loading = false;
 		}
 	}
-	const searchSoon = () => { clearTimeout(timer); timer = setTimeout(search, 250); };
+	function searchSoon(event: Event & { currentTarget: HTMLInputElement }) {
+		const nextQuery = event.currentTarget.value.trim();
+		clearTimeout(timer);
+		request += 1;
+		debouncing = true;
+		loading = true;
+		page = 1;
+		total = 0;
+		results = [];
+		timer = setTimeout(() => {
+			query = nextQuery;
+			debouncing = false;
+		}, 250);
+	}
+
+	$: if (mounted && !debouncing) void search(query, page);
 
 	$: chosen = new Set(selected.map((person) => person.id));
 	$: rest = results.filter((person) => !chosen.has(person.id));
@@ -55,17 +83,20 @@
 		pi = pi === person.id ? '' : person.id;
 	}
 
-	onMount(search);
-	onDestroy(() => clearTimeout(timer));
+	onMount(() => { mounted = true; });
+	onDestroy(() => {
+		clearTimeout(timer);
+		request += 1;
+	});
 </script>
 
 <div class="flex h-full min-h-0 flex-col">
 	<div class="flex shrink-0 items-center gap-2 rounded-lg bg-gray-50 px-3 dark:bg-gray-850">
 		<Search className="size-3.5 shrink-0 text-gray-400" />
-		<input class="min-w-0 flex-1 bg-transparent py-1.5 text-sm outline-none" bind:value={query} on:input={searchSoon}
+		<input class="min-w-0 flex-1 bg-transparent py-1.5 text-sm outline-none" on:input={searchSoon}
 			placeholder={$i18n.t('Search by nickname, note or user group')} aria-label={$i18n.t('Search by nickname, note or user group')} />
 	</div>
-	<div class="mt-1 min-h-0 flex-1 overflow-y-auto" aria-busy={loading}>
+	<div class="mt-1 min-h-0 flex-1 overflow-y-auto" aria-busy={loading} bind:this={list}>
 		{#each listed as person (person.id)}
 			{@const member = members.includes(person.id)}
 			{@const on = chosen.has(person.id)}
@@ -93,4 +124,9 @@
 			{#if !loading}<p class="px-2 py-6 text-center text-xs text-gray-500">{$i18n.t('No users were found.')}</p>{/if}
 		{/each}
 	</div>
+	{#if total > PAGE_SIZE}
+		<div class="shrink-0">
+			<Pagination bind:page count={total} perPage={PAGE_SIZE} compact />
+		</div>
+	{/if}
 </div>

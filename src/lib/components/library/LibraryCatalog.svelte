@@ -29,7 +29,7 @@
 	import ColumnSettingsButton from '$lib/components/common/ColumnSettingsButton.svelte';
 	import LibraryListToolbar from './LibraryListToolbar.svelte';
 	import LibraryTimeline from './LibraryTimeline.svelte';
-	import LibraryPaperInfo from './LibraryPaperInfo.svelte';
+	import LibraryPaperInfoDialog from './LibraryPaperInfoDialog.svelte';
 	import QueueList from '$lib/components/icons/QueueList.svelte';
 	import LibraryIcon from '$lib/components/icons/ArchiveBox.svelte';
 	import Folder from '$lib/components/icons/Folder.svelte';
@@ -42,6 +42,15 @@
 	import { libraryPaperTags } from '$lib/utils/library';
 	import { listPapers, uploadPaper, isLibraryDuplicate, libraryDuplicate, type LibraryGroupCopy, updatePaper, deletePaper, searchLibrary, listLibraryFolders, listLibraryTags, createLibraryFolder, updateLibraryFolder, deleteLibraryFolder, type LibraryPaper, type LibrarySearchHit, type LibraryFolder } from '$lib/apis/library';
 	const i18n = getContext<Writable<I18n>>('i18n');
+	export let active = true;
+	let changedInReader = false;
+	export function markChanged() { changedInReader = true; }
+	$: if (active && changedInReader) {
+		changedInReader = false;
+		if (groupId) void groupView?.refreshPapers();
+		else void load();
+		void loadTags();
+	}
 	let papers: LibraryPaper[] = [];
 	let results: LibrarySearchHit[] = [];
 	let query = '';
@@ -121,7 +130,7 @@
 	let tagRequest = 0;
 	let researchGroups: ResearchGroup[] = [];
 	let groupId: string | null = null;
-	let groupView: { filter: (next: { tags?: string[]; sharers?: string[] }) => void } | undefined;
+	let groupView: LibraryGroup | undefined;
 	let groupTab: 'papers' | 'overview' | 'members' | 'terms' | 'requests' = 'papers';
 	let groupTags: string[] = [];
 	let groupSharers: string[] = [];
@@ -150,7 +159,7 @@
 	let tagging: LibraryPaper | null = null;
 	let showTags = false;
 	let savingTags = false;
-	$: groupId = $routePage.url.searchParams.get('group');
+	$: if (active) groupId = $routePage.url.searchParams.get('group');
 	$: graphScope = { folder_id: graphFolder === '@all' ? null : graphFolder, tags: graphTags, ...(graphFavorite ? { favorite: true } : {}), ...(graphQuery ? { query: graphQuery } : {}) };
 	$: graphBookshelves = [{ value: '@all', label: $i18n.t('All papers') }, ...rows.map((row) => ({ value: row.folder.id, label: row.path.join(' / ') }))];
 	function openGraph() {
@@ -191,7 +200,7 @@
 	async function loadGroups() {
 		try { researchGroups = (await listResearchGroups(localStorage.token)).items; }
 		catch { researchGroups = []; }
-		if (groupId && !researchGroups.some((group) => group.id === groupId)) selectGroup(null);
+		if (active && groupId && !researchGroups.some((group) => group.id === groupId)) selectGroup(null);
 	}
 	$: canShare = researchGroups.some((group) => group.can_share === true);
 	$: rows = folderTree(folders.map((folder) => folder.is_default ? { ...folder, name: $i18n.t('Default bookshelf') } : folder), $i18n.language);
@@ -369,6 +378,7 @@
 		catch (reason) { toast.error(reason instanceof Error ? reason.message : String(reason)); }
 		finally { deleting = null; }
 	}
+	$: if (!active) { showGraph = false; showInfo = false; showTasks = false; showShare = false; }
 	onMount(() => { view = localStorage.getItem(`libraryView:${$user?.id ?? ''}`) === 'timeline' ? 'timeline' : 'list'; const savedSort = localStorage.getItem(`librarySort:${$user?.id ?? ''}`); if (savedSort && /^(added|title|year|journal|impact)(:(asc|desc))?$/.test(savedSort)) sort = savedSort; void loadGroups(); void loadTasks(); void Promise.all([loadFolders(), load(), loadTags()]).catch((reason) => { error = message(reason); }); });
 	const message = (reason: unknown) => $i18n.t(reason instanceof Error ? reason.message : String(reason));
 	onDestroy(() => { disposed = true; controller?.abort(); if (taskTimer) clearTimeout(taskTimer); finishDuplicateUpload(false); });
@@ -399,7 +409,7 @@
 <Modal bind:show={showTasks} size="md"><div class="flex h-[min(70dvh,560px)] flex-col"><div class="flex shrink-0 items-center justify-between border-b border-gray-100 px-4 py-3 dark:border-gray-850"><h2 class="text-sm font-medium">{$i18n.t('Tasks')}</h2><button class="rounded-lg p-1" aria-label={$i18n.t('Close')} on:click={() => showTasks = false}><X className="size-4" /></button></div><div class="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">{#if showTasks}<LibraryTasks />{/if}</div></div></Modal>
 <ConfirmDialog bind:show={confirmDeleteFolder} title={$i18n.t('Delete folder?')} message={$i18n.t('Delete "{{name}}"? Its papers and conversations move to the parent folder.', { name: deletingFolder?.name ?? '' })} confirmLabel={$i18n.t('Delete')} onConfirm={removeFolder} />
 <FolderModal bind:show={showFolderForm} edit={Boolean(editingFolder)} folderId={editingFolder?.id ?? null} parentId={newFolderParent ?? folderId ?? rootId} availableFolders={folders} {rootId} onSubmit={saveFolder} createLabel="New bookshelf" editLabel="Rename bookshelf" />
-<Modal bind:show={showInfo} size="md"><div class="flex max-h-[85dvh] flex-col"><div class="flex shrink-0 items-center justify-between gap-3 border-b border-gray-100 px-4 py-3 dark:border-gray-850"><h2 class="truncate text-sm font-medium">{$i18n.t('Paper information')}</h2><button class="rounded-lg p-1 hover:bg-gray-100 dark:hover:bg-gray-850" aria-label={$i18n.t('Close')} on:click={() => showInfo = false}><X className="size-4" /></button></div><div class="min-h-0 overflow-y-auto">{#if showInfo && infoPaper}{#key infoPaper.id}<LibraryPaperInfo paperId={infoPaper.id} compact={true} onSaved={paperSaved} />{/key}{/if}</div></div></Modal>
+<LibraryPaperInfoDialog bind:show={showInfo} paperId={infoPaper?.id ?? ''} onSaved={paperSaved} />
 <Modal bind:show={showTags} size="sm">
 	<div class="space-y-4 p-5 text-sm">
 		<div class="flex items-center justify-between gap-3"><h2 class="text-base font-medium">{$i18n.t('Tags')}</h2><button type="button" class="rounded-lg p-1" aria-label={$i18n.t('Close')} on:click={() => showTags = false}><X className="size-4" /></button></div>
@@ -423,7 +433,7 @@
 		{researchGroups} selectedGroup={groupId} onGroup={selectGroup} onGroups={openGroups} onLibrary={openLibrary} {groupTab} onGroupTab={(tab) => groupTab = tab}
 		groupTags={groupTagOptions} groupSelectedTags={groupTags} {groupPeople} {groupSharers} onGroupFilter={(next) => groupView?.filter(next)} selected={folderId} busy={mutating || uploading} bind:dropTarget dragging={Boolean(dragged)} onSelect={selectFolder} onCreate={() => createFolder(rootId)} onAction={folderAction} onDragStart={(event, folder) => dragStart(event, { kind: 'folder', id: folder.id })} onDragEnd={() => { dragged = null; dropTarget = null; }} onDrop={drop} />
 	{#if groupId}
-	<div class="flex min-h-0 min-w-0 flex-1 flex-col">{#key groupId}<LibraryGroup bind:this={groupView} {groupId} groups={researchGroups} currentUserId={$user?.id ?? ''} onChanged={groupChanged} sidebar
+	<div class="flex min-h-0 min-w-0 flex-1 flex-col">{#key groupId}<LibraryGroup bind:this={groupView} {groupId} {active} groups={researchGroups} currentUserId={$user?.id ?? ''} onChanged={groupChanged} sidebar
 			bind:tab={groupTab} bind:selectedTags={groupTags} bind:sharers={groupSharers} bind:tagOptions={groupTagOptions} bind:sharerOptions={groupPeople} />{/key}</div>
 	{:else}
 	<div class="catalog-main flex min-h-0 min-w-0 flex-1 flex-col">

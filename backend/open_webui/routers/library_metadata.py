@@ -14,23 +14,15 @@ from pydantic import BaseModel, Field
 from open_webui.internal.db import get_db
 from open_webui.models.library import LibraryArtifact, LibraryPaper
 from open_webui.utils.auth import get_verified_user
-from open_webui.utils.library import bibliography, metadata, service, wechat
+from open_webui.utils.library import bibliography, metadata, references, service
+from open_webui.utils.library.references import RateLimiter
 
 router = APIRouter()
 log = logging.getLogger(__name__)
-# One explicit article per request and per user; never an account crawl.
-_article_limiter = wechat.RateLimiter(20.0)
-_reference_limiter = wechat.RateLimiter(3.0)
-_reference_fills: dict[str, asyncio.Task] = {}
+_reference_limiter = RateLimiter(3.0)
+_reference_fills: dict[tuple[str, str, str, int], asyncio.Task] = {}
 REFERENCE_WAIT = 8
-ARTICLE_ERRORS = {
-    "unsupported_article_url": (400, "Use the article link copied from WeChat"),
-    "article_unavailable": (404, "This WeChat article was deleted or is no longer available"),
-    "article_too_large": (413, "This WeChat article is too large to save"),
-    "article_verification_required": (502, "WeChat asked for verification. Open the link in WeChat, then try again later."),
-    "article_redirect_rejected": (502, "WeChat redirected this link elsewhere; it was not followed"),
-    "article_fetch_failed": (502, "Could not reach WeChat. Try again later."),
-}
+REFERENCE_LOOKUP_TIMEOUT = 60
 MAX_LINKS = 20
 
 
@@ -48,82 +40,21 @@ def _save_links(paper, links):
     paper.updated_at = int(time.time())
 
 
-def _image_base(paper_id: str, link_id: str) -> str:
-    return f"/api/v1/library/papers/{paper_id}/links/{link_id}/images/"
-
-
-async def _local_article(article: dict, paper_id: str, link_id: str) -> tuple[str, list[str], int]:
-    """Download the article's pictures once and point its Markdown at the stored copies."""
-    from open_webui.utils.library import articles
-
-    downloaded = await wechat.fetch_images(article.get("images") or [])
-    names = {index: await asyncio.to_thread(articles.save_image, item["sha256"], item["type"], item["data"])
-             for index, item in downloaded.items()}
-    base = _image_base(paper_id, link_id)
-
-    def local(match):
-        name = names.get(int(match.group(2)))
-        return f"![{match.group(1)}]({base}{name})" if name else ""
-    markdown = re.sub(r"!\[([^\]\n]*)\]\(" + re.escape(wechat.IMAGE_REF) + r"(\d+)\)", local, article.get("markdown") or "")
-    return markdown, list(dict.fromkeys(names.values())), len(article.get("images") or []) - len(names)
-
-
 @router.post("/papers/{paper_id}/links")
-async def add_link(paper_id: str, form: LinkCreate, user=Depends(get_verified_user)):
-    from open_webui.utils.library import articles
-
+def add_link(paper_id: str, form: LinkCreate, user=Depends(get_verified_user)):
     url = form.url.strip()
-    if urlsplit(url).scheme not in {"http", "https"} or not urlsplit(url).netloc:
+    parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"} or not parts.netloc:
         raise HTTPException(400, "Enter an http(s) link")
-    with get_db() as db:
-        paper = service.require_paper(db, str(user.id), paper_id)
-        if len(_links(paper)) >= MAX_LINKS:
-            raise HTTPException(409, "A paper can keep up to 20 links")
-        if any(item["url"] in {url, url.split("#", 1)[0]} for item in _links(paper)):
-            raise HTTPException(409, "This link is already attached")
-        doi = ((paper.metadata_json or {}).get("bib") or {}).get("doi")
-    link = {"id": str(uuid.uuid4()), "url": url, "kind": "web", "title": form.title.strip() or url,
-            "added_at": int(time.time())}
-    article = None
-    if urlsplit(url).netloc.endswith("mp.weixin.qq.com"):
-        try:
-            link["url"] = wechat.validate_url(url)
-        except ValueError as error:
-            raise HTTPException(400, "Use the article link copied from WeChat") from error
-        with get_db() as db:
-            if any(item["url"] == link["url"] for item in _links(service.require_paper(db, str(user.id), paper_id))):
-                raise HTTPException(409, "This link is already attached")
-        wait = _article_limiter.acquire(str(user.id))
-        if wait > 0:
-            raise HTTPException(429, "Wait a moment before fetching another article")
-        try:
-            article = await wechat.fetch_article(link["url"])
-        except ValueError as error:
-            status, detail = ARTICLE_ERRORS.get(str(error), ARTICLE_ERRORS["article_fetch_failed"])
-            raise HTTPException(status, detail) from error
-        markdown, images, missing = await _local_article(article, paper_id, link["id"])
-        dois = [item.lower() for item in article.get("dois") or []]
-        link.update(kind="wechat", title=article["title"] or link["title"], account=article.get("account"),
-                    author=article.get("author"), published_at=article.get("published_at"),
-                    summary=(article.get("summary") or "")[:500], cover_url=article.get("cover_url"),
-                    dois=dois[:10], doi_match=(doi.lower() in dois) if doi else None,
-                    fetched_at=article.get("fetched_at"), images=len(images), images_missing=missing,
-                    cleaned=False)
+    link = {"id": str(uuid.uuid4()), "url": url, "title": form.title.strip() or url,
+            "kind": "wechat" if parts.hostname == "mp.weixin.qq.com" else "web", "added_at": int(time.time())}
     with get_db() as db:
         paper = service.require_paper(db, str(user.id), paper_id, lock=True)
         links = _links(paper)
-        if any(item["url"] == link["url"] for item in links):
+        if any(item["url"] == url for item in links):
             raise HTTPException(409, "This link is already attached")
-        if article is not None:
-            # Kept with the paper: read locally, cleaned on request and searched with the paper.
-            db.add(LibraryArtifact(id=str(uuid.uuid4()), paper_id=paper.id, document_id=paper.document_id,
-                user_id=str(user.id), kind="link_article", cache_key=f"link:{link['id']}", model_id=None,
-                source_version="link", data={"link_id": link["id"], "url": link["url"], "title": link["title"],
-                                             "text": article.get("text", ""), "markdown": markdown,
-                                             "original_markdown": markdown, "images": images,
-                                             "passages": articles.passages(markdown),
-                                             "links": article.get("links", [])},
-                created_at=int(time.time())))
+        if len(links) >= MAX_LINKS:
+            raise HTTPException(409, "A paper can keep up to 20 links")
         _save_links(paper, [*links, link])
         db.commit()
         return {"link": link, "links": _links(paper)}
@@ -142,89 +73,6 @@ def delete_link(paper_id: str, link_id: str, user=Depends(get_verified_user)):
         _save_links(paper, [item for item in links if item["id"] != link_id])
         db.commit()
         return {"links": _links(paper)}
-
-
-def _article_row(db, user_id: str, paper_id: str, link_id: str):
-    service.require_paper(db, user_id, paper_id)
-    row = db.query(LibraryArtifact).filter_by(user_id=user_id, paper_id=paper_id, kind="link_article",
-                                              cache_key=f"link:{link_id}").first()
-    if row is None:
-        raise HTTPException(404, "Article text not found")
-    return row
-
-
-@router.get("/papers/{paper_id}/links/{link_id}/article")
-def link_article(paper_id: str, link_id: str, user=Depends(get_verified_user)):
-    with get_db() as db:
-        data = dict(_article_row(db, str(user.id), paper_id, link_id).data or {})
-        data.pop("passages", None)
-        return data
-
-
-@router.get("/papers/{paper_id}/links/{link_id}/images/{name}")
-def link_image(paper_id: str, link_id: str, name: str, user=Depends(get_verified_user)):
-    from open_webui.utils.library import articles
-
-    with get_db() as db:
-        if name not in (_article_row(db, str(user.id), paper_id, link_id).data or {}).get("images", []):
-            raise HTTPException(404, "Picture not found")
-    try:
-        path = articles.image_path(name)
-        data = path.read_bytes()
-    except (ValueError, FileNotFoundError) as error:
-        raise HTTPException(404, "Picture not found") from error
-    return Response(data, media_type=articles.IMAGE_TYPES[name.rsplit(".", 1)[1]],
-                    headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
-
-
-class CleanupForm(BaseModel):
-    model_id: str | None = Field(None, max_length=200)
-    restore: bool = False
-
-
-@router.post("/papers/{paper_id}/links/{link_id}/cleanup")
-async def cleanup_link_article(request: Request, paper_id: str, link_id: str, form: CleanupForm,
-                               user=Depends(get_verified_user)):
-    """Drop ads and boilerplate paragraphs with the user's model (paid), or restore the original."""
-    from open_webui.utils.library import articles
-    from open_webui.utils.library.guide import cost_of
-    from open_webui.utils.library.model_gateway import json_response, openwebui_complete
-
-    with get_db() as db:
-        data = dict(_article_row(db, str(user.id), paper_id, link_id).data or {})
-        settings = service.settings_dict(db, str(user.id))
-    original = data.get("original_markdown") or data.get("markdown") or ""
-    if not original:
-        raise HTTPException(409, "Fetch this article again before cleaning it")
-    cost, removed, reason = 0.0, 0, ""
-    if form.restore:
-        markdown = original
-    else:
-        model_id = form.model_id or settings.get("translation_model_id") or settings.get("index_model_id")
-        if not model_id:
-            raise HTTPException(409, "Choose a model in Library settings first")
-        complete = openwebui_complete(request, user, job_id=f"link-cleanup:{link_id}:{uuid.uuid4().hex[:8]}",
-                                      purpose="metadata")
-        try:
-            receipt = await complete(model_id, articles.cleanup_prompt(), articles.numbered(original))
-            value = json_response(receipt["text"])
-        except ValueError as error:
-            raise HTTPException(502, "The model could not clean this article. Try again.") from error
-        cost = cost_of(receipt)
-        markdown, removed = articles.remove_paragraphs(original, value.get("remove"))
-        reason = str(value.get("reason") or "")[:200]
-    with get_db() as db:
-        paper = service.require_paper(db, str(user.id), paper_id, lock=True)
-        row = _article_row(db, str(user.id), paper_id, link_id)
-        row.data = {**(row.data or {}), "markdown": markdown, "original_markdown": original,
-                    "passages": articles.passages(markdown), "cleaned": not form.restore,
-                    "removed": removed, "cleanup_cost": round(cost, 6)}
-        links = [{**item, "cleaned": not form.restore, "removed": removed} if item["id"] == link_id else item
-                 for item in _links(paper)]
-        _save_links(paper, links)
-        db.commit()
-    return {"markdown": markdown, "removed": removed, "reason": reason, "cost": round(cost, 6),
-            "cleaned": not form.restore, "links": links}
 
 
 class BibliographyForm(BaseModel):
@@ -299,7 +147,7 @@ def export_citations(form: ExportForm, user=Depends(get_verified_user)):
 # ---------------------------------------------------------------- AI 导读
 
 def _estimate(db, paper, document, model_id: str | None, target_language: str, pages: int | None = None,
-              *, terms=None, page_indices=None) -> dict:
+              *, terms=None, page_indices=None, reasoning_effort=None, group_id: str | None = None) -> dict:
     """Price from what this model actually cost per page before (all libraries, anonymous)."""
     from open_webui.models.library import LibraryJob
     from open_webui.utils.library import guide
@@ -324,12 +172,13 @@ def _estimate(db, paper, document, model_id: str | None, target_language: str, p
         if result.get("graph_mode") == "guide" and (result.get("paper_cost") or 0) > 0:
             papers.append(result["paper_cost"])
     page_cost = sum(cost for _, cost in page_samples) / sum(n for n, _ in page_samples) if page_samples else None
-    from open_webui.utils.library.groups import effective_translation
+    from open_webui.utils.library.groups import effective_translation, guide_vocabulary
 
     # The same terms the job will use, so the reuse count matches what the run reuses.
     if terms is None:
         terms = effective_translation(db, paper.user_id, paper.id)
-    keys = [guide.page_key(document.sha256, model_id, target_language, terms["glossary"], i, terms["instructions"])
+    keys = [guide.page_key(document.sha256, model_id, target_language, terms["glossary"], i, terms["instructions"],
+                           reasoning_effort=reasoning_effort)
             for i in range(pages)]
     cached = dict(db.query(LibraryArtifact.cache_key, LibraryArtifact.data["recognition_key"].as_string())
                   .filter(LibraryArtifact.kind == "guide_page", LibraryArtifact.cache_key.in_(keys)).all())
@@ -337,7 +186,9 @@ def _estimate(db, paper, document, model_id: str | None, target_language: str, p
     needs_record = len(cached) + new_pages == pages
     if needs_record and not new_pages:
         fingerprints = [cached[key] or guide.cache_key(guide.find_shared(key)["regions"]) for key in keys]
-        record_key = guide.paper_key(document.sha256, model_id, target_language, fingerprints)
+        vocabulary = guide_vocabulary(db, paper, group_id=group_id) if group_id else guide_vocabulary(db, paper)
+        record_key = guide.paper_key(document.sha256, model_id, target_language, fingerprints,
+                                     reasoning_effort=reasoning_effort, vocabulary=vocabulary)
         needs_record = db.query(LibraryArtifact.id).filter_by(kind="guide_paper", cache_key=record_key).first() is None
     base.update(reusable=len(selected) - new_pages)
     paper_cost = sum(papers) / len(papers) if papers else None
@@ -375,20 +226,25 @@ class GuideEstimateOptions(BaseModel):
     glossary_tables_off: list[str] = Field(default_factory=list, max_length=400)
     personal_glossary: bool = True
     page_indices: list[int] | None = Field(None, min_length=1)
+    reasoning_effort: str | None = Field(None, max_length=16)
 
 
 @router.post("/papers/{paper_id}/guide/estimate")
-def estimate_guide(paper_id: str, form: GuideEstimateOptions, user=Depends(get_verified_user)):
+def estimate_guide(request: Request, paper_id: str, form: GuideEstimateOptions, user=Depends(get_verified_user)):
     from open_webui.utils.library.group_analysis import balance
     from open_webui.utils.library.groups import effective_translation
+    from open_webui.utils.library.model_gateway import guide_reasoning_selection, library_model_catalog
 
+    catalog = library_model_catalog(request, user)
     with get_db() as db:
         reader = str(user.id)
         paper = service.require_paper(db, reader, paper_id)
         terms = effective_translation(db, reader, paper_id, tables_off=form.glossary_tables_off,
                                       personal_glossary=form.personal_glossary)
+        _, cache_effort = guide_reasoning_selection(catalog, service.settings_dict(db, reader), form.model_id,
+            form.reasoning_effort, inherit_saved="reasoning_effort" not in form.model_fields_set)
         estimate = _estimate(db, paper, service.require_document(db, paper), form.model_id, form.target_language,
-                             terms=terms, page_indices=form.page_indices)
+                             terms=terms, page_indices=form.page_indices, reasoning_effort=cache_effort)
         return {"estimate": estimate, "balance": balance(reader)}
 
 
@@ -396,16 +252,16 @@ def estimate_guide(paper_id: str, form: GuideEstimateOptions, user=Depends(get_v
 def guide_status(paper_id: str, model_id: str | None = None, user=Depends(get_verified_user),
                  request: Request = None):
     from open_webui.models.library import LibraryJob
-    from open_webui.utils.library.model_gateway import default_library_model, library_model_catalog
+    from open_webui.utils.library.model_gateway import default_library_model, guide_reasoning_selection, library_model_catalog
 
+    catalog = library_model_catalog(request, user) if request is not None else {}
     with get_db() as db:
         paper = service.require_paper(db, str(user.id), paper_id)
         document = service.require_document(db, paper)
         settings = service.settings_dict(db, str(user.id))
         language = settings.get("target_language") or "zh-CN"
-        model_id = model_id or settings.get("translation_model_id")
-        if not model_id and request is not None:
-            model_id = default_library_model(library_model_catalog(request, user), "guide")
+        model_id = model_id or settings.get("translation_model_id") or default_library_model(catalog, "guide")
+        _, cache_effort = guide_reasoning_selection(catalog, settings, model_id) if model_id else (None, None)
         latest = {}
         for kind in ("guide", "index"):
             row = db.query(LibraryJob).filter_by(user_id=str(user.id), paper_id=paper_id, kind=kind).order_by(
@@ -422,37 +278,77 @@ def guide_status(paper_id: str, model_id: str | None = None, user=Depends(get_ve
             balance = None
         return {"guide": (paper.metadata_json or {}).get("guide"), "job": latest["guide"], "graph": latest["index"],
                 "summary": ((paper.metadata_json or {}).get("bib") or {}).get("summary"),
-                "estimate": _estimate(db, paper, document, model_id, language), "model_id": model_id,
+                "estimate": _estimate(db, paper, document, model_id, language,
+                                      **({"reasoning_effort": cache_effort} if cache_effort else {})),
+                "model_id": model_id,
                 "target_language": language, "balance": balance}
+
+
+def _artifact_items(db, paper_id: str, user_id: str, document, kind: str) -> list[dict]:
+    row = service.current_artifact(db, paper_id, user_id, document, kind)
+    return [dict(item) for item in (row.data or {}).get("items", [])] if row else []
 
 
 def _items(paper_id: str, user_id: str, kind: str) -> list[dict]:
     with get_db() as db:
         paper = service.require_paper(db, user_id, paper_id)
         document = service.require_document(db, paper)
-        row = db.query(LibraryArtifact).filter_by(user_id=user_id, paper_id=paper_id,
-            document_id=document.id, kind=kind, source_version=f"{document.sha256}:{document.parse_version}").order_by(
-                LibraryArtifact.created_at.desc()).first()
-        return list((row.data or {}).get("items", [])) if row else []
+        return _artifact_items(db, paper_id, user_id, document, kind)
+
+
+def _material_items(paper_id: str, user_id: str, index: int | None = None):
+    from sqlalchemy.exc import IntegrityError
+
+    from open_webui.utils.library.geometry import repair_figure_crops, saved_material_crops
+    from open_webui.utils.library.storage import get_document_path
+
+    with get_db() as db:
+        document = service.require_document(db, service.require_paper(db, user_id, paper_id))
+        row = service.current_artifact(db, paper_id, user_id, document, "materials")
+        saved = (row.data or {}).get("items", []) if row else []
+        if index is not None and not 0 <= index < len(saved):
+            raise HTTPException(404, "Item not found")
+        # Crop repair takes seconds of page analysis, so its outcome is kept beside the saved
+        # list, which stays as generated: publications and their review signatures read it.
+        items, key = saved_material_crops(db, row)
+        path = get_document_path(document)
+        pages = (document.meta or {}).get("pages", [])
+    try:
+        repaired = repair_figure_crops(path, pages, items if index is None else [items[index]])
+    except (OSError, RuntimeError, ValueError):
+        repaired = False
+    if repaired:
+        changes = {str(position): {name: value for name, value in item.items() if saved[position].get(name) != value}
+                   for position, item in enumerate(items) if item != saved[position]}
+        with get_db() as db:
+            record = db.query(LibraryArtifact).filter_by(user_id=user_id, paper_id=paper_id, cache_key=key).first()
+            if record is None:
+                db.add(LibraryArtifact(id=str(uuid.uuid4()), paper_id=paper_id, document_id=row.document_id,
+                    user_id=user_id, kind="material_crops", cache_key=key, source_version=row.source_version,
+                    data={"items": changes}, created_at=int(time.time())))
+            else:
+                record.data = {**(record.data or {}), "items": {**(record.data or {}).get("items", {}), **changes}}
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()  # Another worker saved the same repair first.
+    return (items if index is None else [items[index]]), path
 
 
 @router.get("/papers/{paper_id}/materials")
 def list_materials(paper_id: str, user=Depends(get_verified_user)):
     from open_webui.utils.library.material_sources import native_table
-    from open_webui.utils.library.storage import get_document_path
-    items = _items(paper_id, str(user.id), "materials")
-    tables = [item for item in items if item.get("kind") == "table" and item.get("crop_available")
-              and item.get("bbox_source") in {"text_layer", "structure", "ocr"}]
-    if tables:
-        with get_db() as db:
-            path = get_document_path(service.require_document(db, service.require_paper(db, str(user.id), paper_id)))
-        for table in tables:
-            try:
-                source = native_table(str(path), table["page_index"], tuple(table["bbox"]))
-            except (OSError, RuntimeError, ValueError):
-                continue
-            if source:
-                table.update(text=source, text_source="pdf_cells")
+    items, path = _material_items(paper_id, str(user.id))
+    for table in items:
+        if (table.get("kind") != "table" or not table.get("crop_available")
+                or table.get("bbox_source") not in {"text_layer", "structure", "ocr"}):
+            continue
+        try:
+            source = native_table(str(path), table["page_index"], tuple(table["bbox"]))
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if source:
+            table.update(text=source, text_source="pdf_cells")
     return {"items": items}
 
 
@@ -461,16 +357,11 @@ async def material_image(paper_id: str, index: int, original: bool = False, user
     import base64
 
     from open_webui.utils.library.layout import crop_page
-    from open_webui.utils.library.storage import get_document_path
 
-    items = _items(paper_id, str(user.id), "materials")
-    if not 0 <= index < len(items):
-        raise HTTPException(404, "Item not found")
-    item = items[index]
+    items, path = await asyncio.to_thread(_material_items, paper_id, str(user.id), index)
+    item = items[0]
     if item.get("crop_available") is False or item.get("bbox_source") == "page":
         raise HTTPException(404, "Material region is not available; view the original page")
-    with get_db() as db:
-        path = get_document_path(service.require_document(db, service.require_paper(db, str(user.id), paper_id)))
     box = item["bbox"]
     if original and item.get("kind") == "figure":
         from open_webui.utils.library.material_sources import original_figure
@@ -487,77 +378,229 @@ async def material_image(paper_id: str, index: int, original: bool = False, user
 
 @router.get("/papers/{paper_id}/references")
 def list_references(paper_id: str, user=Depends(get_verified_user)):
-    return {"items": [{**item, "index": index} for index, item in enumerate(_items(paper_id, str(user.id), "references"))]}
+    from open_webui.utils.library import storage
+    from open_webui.utils.library.citation_style import citation_styles
+
+    with get_db() as db:
+        paper = service.require_paper(db, str(user.id), paper_id)
+        document = service.require_document(db, paper)
+        items = references.visible_items(db, paper, document)
+        styles = citation_styles(str(storage.get_document_path(document)), document.sha256)
+    return {"items": [{**item, "index": index} for index, item in items.items()], "citation_styles": styles}
+
+
+def _reference_items(paper_id, user_id):
+    with get_db() as db:
+        paper = service.require_paper(db, user_id, paper_id)
+        document = service.require_document(db, paper)
+        version = f"{document.sha256}:{document.parse_version}"
+        return references.visible_items(db, paper, document), version
 
 
 @router.get("/papers/{paper_id}/references/abstracts")
-async def reference_abstracts(paper_id: str, indices: str = "", user=Depends(get_verified_user)):
-    """Fill only the currently viewed cards from free public indexes; found abstracts and retry markers
-    are saved with the references, so reopening a card never fetches again until its marker expires.
-
-    The lookup is a task that saves its own results: the card waits a few seconds, then polls, and a
-    closed card or slow source loses nothing.
-    """
+async def reference_abstracts(paper_id: str, request: Request, indices: str = "", user=Depends(get_verified_user)):
+    """Fill and persist abstracts for the currently viewed citation cards."""
     from open_webui.utils.library import references
 
     if len(indices) > 100 or not re.fullmatch(r"\d+(?:,\d+){0,7}", indices):
         raise HTTPException(422, "Choose up to eight reference cards")
     selected = list(dict.fromkeys(int(value) for value in indices.split(",")))
     user_id = str(user.id)
-    items = _items(paper_id, user_id, "references")
-    if any(index >= len(items) for index in selected):
+    items, version = await asyncio.to_thread(_reference_items, paper_id, user_id)
+    if any(index not in items for index in selected):
         raise HTTPException(404, "Reference not found")
-    reply = lambda: [{**items[index], "index": index} for index in selected]
-    missing = [index for index in selected if references.due(items[index])]
-    if not missing:
-        return {"items": reply()}
-    key = f"{user_id}:{paper_id}"
-    task = _reference_fills.get(key)
-    if task is None:
+    def pending(item):
+        return references.due(item) or references.ai_due(item)
+
+    def reply(items, waiting=(), retry_after=2):
+        return {"items": [{**items[index], "index": index, **({"abstract_pending": True} if index in waiting else {})}
+                          for index in selected if index in items],
+                **({"retry_after": retry_after} if waiting else {})}
+
+    keys = {index: (user_id, paper_id, version, index) for index in selected if pending(items[index])}
+    if not keys:
+        return reply(items)
+    tasks = {index: _reference_fills[key] for index, key in keys.items() if key in _reference_fills}
+    missing = [index for index in keys if index not in tasks]
+    retry_after = 2
+    if missing:
         wait = _reference_limiter.acquire(user_id)
         if wait > 0:
-            return {"items": reply(), "retry_after": max(1, int(wait) + 1)}
-        task = asyncio.create_task(_fill_references(user_id, paper_id, {index: items[index] for index in missing}))
-        _reference_fills[key] = task
-        task.add_done_callback(lambda done: _reference_fills.pop(key, None) if _reference_fills.get(key) is done else None)
+            retry_after = max(1, int(wait) + 1)
+        else:
+            task = asyncio.create_task(_fill_references(
+                request, user, paper_id, version, {index: items[index] for index in missing}))
+            for index in missing:
+                key = keys[index]
+                tasks[index] = _reference_fills[key] = task
+                task.add_done_callback(lambda done, key=key: _reference_fills.pop(key, None)
+                                       if _reference_fills.get(key) is done else None)
+    if tasks:
+        await asyncio.wait(set(tasks.values()), timeout=REFERENCE_WAIT, return_when=asyncio.FIRST_COMPLETED)
+    current, current_version = await asyncio.to_thread(_reference_items, paper_id, user_id)
+    if version != current_version:
+        return {"items": []}
+    waiting = {index for index in keys if index in current and pending(current[index])
+               and (index not in tasks or not tasks[index].done())}
+    return reply(current, waiting, retry_after)
+
+
+def _reference_payer(db, paper, user):
+    from open_webui.utils.library import groups
+    from open_webui.utils.library.funding import share_payer
+
+    share_id = (paper.metadata_json or {}).get("group_share_id")
+    if not share_id:
+        return user
+    groups.require_share(db, str(user.id), share_id)
+    payer_id = share_payer(db, share_id, str(user.id))
+    if payer_id:
+        from open_webui.models.users import Users
+
+        payer = Users.get_user_by_id(payer_id, db=db)
+        if payer is None:
+            raise HTTPException(404, "Group payer not found")
+        return payer
+    return user
+
+
+def _reference_completion(request, user, paper_id):
+    from open_webui.routers.dsh_web import _initial_authorized_model_id
+    from open_webui.utils.library import model_gateway
+
+    with get_db() as db:
+        payer = _reference_payer(db, service.require_paper(db, str(user.id), paper_id), user)
+        settings = service.settings_dict(db, str(user.id))
+    catalog = model_gateway.library_model_catalog(request, user)
+    if payer.id != user.id:
+        allowed = model_gateway.library_model_catalog(request, payer)
+        catalog = {model_id: model for model_id, model in catalog.items() if model_id in allowed}
+    if not catalog:
+        return None
+    model_id = settings.get("translation_model_id")
+    if model_id not in catalog:
+        model_id = (model_gateway.default_library_model(catalog, "translate")
+                    or _initial_authorized_model_id(request, catalog))
+    if not model_id:
+        return None
+    async def verify(system, prompt):
+        def current_payer():
+            with get_db() as db:
+                return _reference_payer(db, service.require_paper(db, str(user.id), paper_id), user)
+
+        current = await asyncio.to_thread(current_payer)
+        if current.id != payer.id:
+            raise HTTPException(409, "Group payer changed")
+        complete = model_gateway.openwebui_complete(request, current, job_id=f"reference-{uuid.uuid4()}",
+                                                    purpose="reference_abstract", reasoning_effort="off", timeout_seconds=20)
+        return await complete(model_id, system, prompt)
+
+    return verify
+
+
+def _reference_search(user, paper_id):
+    """Professional search for abstracts the free sources lack, charged to the reference payer per answered query."""
+    from open_webui.utils.professional_search import load_professional_search
+
+    config = load_professional_search()
+    if not config.enabled or not config.key.get_secret_value():
+        return None
+
+    async def search(query):
+        import aiohttp
+
+        from open_webui.models.credits import AddCreditForm, Credits, SetCreditFormDetail
+        from open_webui.utils.credit.utils import ensure_sufficient_credit
+        from open_webui.utils.professional_search import query_professional_search
+
+        def current_payer():
+            with get_db() as db:
+                payer = _reference_payer(db, service.require_paper(db, str(user.id), paper_id), user)
+            ensure_sufficient_credit(str(payer.id))
+            return payer
+
+        try:
+            payer = await asyncio.to_thread(current_payer)
+            result = await query_professional_search(config, query)
+        except (HTTPException, aiohttp.ClientError, TimeoutError):
+            return None
+        if result["total"] and config.price:
+            receipt = f"library-reference-search:{uuid.uuid4()}"
+            usage = {"configured_tool_request_id": receipt, "configured_tool_billing_source": "configured_tool",
+                     "wanglab_credit_model_id": "web_research", "wanglab_web_tool": {"tool": "web_research", "quantity": 1},
+                     "total_cost": str(config.price), "total_price": str(config.price), "price_source": "configured_tool"}
+            await asyncio.to_thread(Credits.add_credit_by_user_id_once, AddCreditForm(
+                user_id=payer.id, amount=-config.price, idempotency_key=receipt, occurred_at=int(time.time()),
+                detail=SetCreditFormDetail(api_path=f"/api/v1/library/papers/{paper_id}/references/abstracts",
+                    api_params={"model": {"id": "web_research", "name": "web_research"}},
+                    usage=usage, desc="Professional search")))
+        return result["items"]
+
+    return search
+
+
+async def _fill_references(request, user, paper_id: str, version: str, wanted: dict[int, dict]):
+    from open_webui.utils.library import reference_web, references
+
+    async def save(results):
+        await asyncio.to_thread(_save_references, str(user.id), paper_id, version, results)
+
+    async def save_found(items):
+        found = [(index, asked, result) for (index, asked), result in zip(wanted.items(), items) if result.get("abstract")]
+        if found:
+            await save(found)
+
     try:
-        await asyncio.wait_for(asyncio.shield(task), REFERENCE_WAIT)
-    except asyncio.TimeoutError:
-        return {"items": reply(), "retry_after": 2}
-    items = _items(paper_id, user_id, "references")
-    # Cards that another card's lookup did not cover are asked for on the next poll.
-    pending = any(index < len(items) and references.due(items[index]) for index in selected)
-    return {"items": [{**items[index], "index": index} for index in selected if index < len(items)],
-            **({"retry_after": 1} if pending else {})}
-
-
-async def _fill_references(user_id: str, paper_id: str, wanted: dict[int, dict]):
-    from open_webui.utils.library import references
-
-    try:
-        filled = await references.with_abstracts(list(wanted.values()))
-        await asyncio.to_thread(_save_references, user_id, paper_id, list(zip(wanted, wanted.values(), filled)))
+        async with asyncio.timeout(REFERENCE_LOOKUP_TIMEOUT):
+            filled = await reference_web.aps_abstracts(list(wanted.values()))
+            await save_found(filled)
+            filled = await references.with_abstracts(filled)
+            await save_found(filled)
+            if any(references.ai_due(item) for item in filled):
+                try:
+                    complete = await asyncio.to_thread(_reference_completion, request, user, paper_id)
+                except HTTPException:
+                    complete = None
+                if complete:
+                    search = await asyncio.to_thread(_reference_search, user, paper_id)
+                    filled = await reference_web.fill(filled, complete, search=search)
+                else:
+                    retry = int(time.time()) + reference_web.RETRY_SOON
+                    filled = [{**item, "abstract_ai_retry_at": retry} if references.ai_due(item) else item for item in filled]
+            await save(list(zip(wanted, wanted.values(), filled)))
     except Exception:
         log.exception("Reference abstracts for paper %s failed", paper_id)
+        retry = int(time.time()) + reference_web.RETRY_SOON
+        try:
+            await save([(index, asked, {**asked, "abstract_retry_at": retry, "abstract_ai_retry_at": retry})
+                        for index, asked in wanted.items()])
+        except Exception:
+            log.exception("Could not defer reference abstracts for paper %s", paper_id)
 
 
-def _save_references(user_id: str, paper_id: str, results: list[tuple[int, dict, dict]]):
+def _save_references(user_id: str, paper_id: str, version: str, results: list[tuple[int, dict, dict]]):
     """Re-read after the network call so concurrent guide runs, source updates or edits keep ownership."""
     from open_webui.utils.library import references
 
     with get_db() as db:
         paper = service.require_paper(db, user_id, paper_id, lock=True)
         document = service.require_document(db, paper)
-        row = db.query(LibraryArtifact).filter_by(user_id=user_id, paper_id=paper_id,
-            document_id=document.id, kind="references", source_version=f"{document.sha256}:{document.parse_version}").order_by(
-                LibraryArtifact.created_at.desc()).first()
-        current = list((row.data or {}).get("items", [])) if row else []
+        if version != f"{document.sha256}:{document.parse_version}":
+            return
+        row, current, visible = references.reference_rows(db, paper, document)
         changed = False
         for index, asked, result in results:
-            if index < len(current) and all(current[index].get(key) == asked.get(key) for key in ("label", "title", "doi")):
+            if (index in visible and not current[index].get("abstract")
+                    and all(current[index].get(key) == asked.get(key)
+                            for key in ("label", "number", "page_index", "title", "doi", "text", "authors", "year"))):
                 current[index] = references.merge_found(current[index], result)
                 changed = True
         if changed:
+            if row is None:
+                row = LibraryArtifact(id=str(uuid.uuid4()), user_id=user_id, paper_id=paper_id,
+                    document_id=document.id, kind="printed_references", source_version=version,
+                    cache_key=f"printed-references:{version}", data={}, created_at=int(time.time()))
+                db.add(row)
             row.data = {**row.data, "items": current}
             db.commit()
 

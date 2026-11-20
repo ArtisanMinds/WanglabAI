@@ -435,6 +435,31 @@ def test_pending_new_api_does_not_create_zero_credit_log(monkeypatch):
     assert credit_deduct.__exit__(None, None, None) is None
 
 
+@pytest.mark.asyncio
+async def test_late_receipt_lookup_reuses_the_exact_request_id(monkeypatch):
+    from open_webui.utils import new_api_billing
+
+    calls = []
+    record = NewAPIBillingRecord.from_log('req-late', {
+        'request_id': 'req-late', 'quota': 125000, 'model_name': 'deepseek-flash',
+    })
+
+    async def lookup(**kwargs):
+        calls.append(kwargs['request_id'])
+        return record if len(calls) == 2 else None
+
+    async def no_wait(_delay):
+        return
+
+    monkeypatch.setattr(new_api_billing, 'lookup_new_api_billing', lookup)
+    monkeypatch.setattr(new_api_billing.asyncio, 'sleep', no_wait)
+    usage, settled = await resolve_new_api_usage({}, base_url='https://gateway.example', api_key='fixture',
+                                                request_id='req-late', wait_for_receipt=True)
+
+    assert calls == ['req-late', 'req-late']
+    assert settled is record and new_api_billed_cost(usage) == Decimal('0.2625')
+
+
 def test_authoritative_new_api_without_cost_never_falls_back_to_local_price():
     credit_deduct = object.__new__(CreditDeduct)
     credit_deduct.is_error = False

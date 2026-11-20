@@ -1,5 +1,7 @@
 """Normal application calls against isolated, synthetic research-group publications."""
 
+import time
+
 import pytest
 
 from open_webui.models import library as models
@@ -53,6 +55,75 @@ async def test_personal_bibliography_edits_do_not_change_group_list_discussion_o
         discussion = (await http.get(f"/library/papers/{entry['id']}/discussion")).json()["items"][0]
         assert discussion["bib"]["summary"] == "Published summary"
         assert "Private corrected" not in str(discussion)
+
+
+@pytest.mark.asyncio
+async def test_legacy_publication_metadata_and_reader_edits_survive_opening_a_share(lab):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http)
+        share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"]})).json()
+        with lab.db() as db:
+            snapshot = db.get(models.LibraryGroupShare, share["id"])
+            snapshot.data = {**snapshot.data, "bib": {"item_type": "journal_article", "month": "September"}}
+            db.commit()
+
+        act(lab, "bob")
+        listed = (await http.get("/library/groups/lab/shares")).json()["items"][0]
+        assert listed["bib"] == {"item_type": "journalArticle", "month": 9}
+        path = f"/library/groups/shares/{share['id']}/library"
+        entry = (await http.post(path)).json()
+        assert entry["metadata"]["bib"] == listed["bib"]
+        saved = await http.put(f"/library/papers/{entry['id']}/bibliography", json={"bib": {"item_type": "report"}})
+        assert saved.status_code == 200, saved.text
+        reopened = (await http.post(path)).json()["metadata"]["bib"]
+        assert reopened["item_type"] == "report" and "month" not in reopened
+        assert reopened["edited"] == ["item_type", "month"]
+        assert (await http.get("/library/groups/lab/shares")).json()["items"][0]["bib"] == listed["bib"]
+
+
+@pytest.mark.asyncio
+async def test_reference_model_checks_membership_at_call_and_uses_the_current_group_payer(lab, monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+    from open_webui.internal import db as internal_db
+    from open_webui.models.groups import Group, GroupMember
+    from open_webui.routers import library_metadata
+    from open_webui.utils.library import model_gateway
+
+    member = SimpleNamespace(id="bob")
+    request = SimpleNamespace()
+    model_calls = []
+
+    def gateway(request, user, **options):
+        async def verify(model, system, prompt):
+            model_calls.append((user.id, model, options["purpose"]))
+            return {"text": '{"matches":{}}'}
+        return verify
+
+    monkeypatch.setattr(model_gateway, "library_model_catalog", lambda *args: {"text-model": {}})
+    monkeypatch.setattr(model_gateway, "openwebui_complete", gateway)
+    monkeypatch.setattr(internal_db, "get_db", lab.db)
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http)
+        share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"]})).json()
+        act(lab, "bob")
+        entry = (await http.post(f"/library/groups/shares/{share['id']}/library")).json()
+        with lab.db() as db:
+            group = db.get(Group, "lab")
+            group.data = {"library": {"enabled": True, "main_manager_id": "root"}}
+            db.commit()
+        verify = library_metadata._reference_completion(request, member, entry["id"])
+        await verify("system", "prompt")
+        assert model_calls == [("root", "text-model", "reference_abstract")]
+        with lab.db() as db:
+            db.query(GroupMember).filter_by(group_id="lab", user_id="bob").delete()
+            db.commit()
+        with pytest.raises(HTTPException, match="Research group not found"):
+            await verify("system", "prompt")
+        assert len(model_calls) == 1
 
 
 @pytest.mark.asyncio
@@ -160,6 +231,55 @@ async def test_pending_source_uses_completed_generated_cache_without_private_met
 
 
 @pytest.mark.asyncio
+async def test_finished_group_guide_publishes_a_frozen_snapshot_without_a_reader(lab):
+    from open_webui.utils.library import service
+
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http, translated=False)
+        share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"], "tags": ["Our tag"]})).json()
+        with lab.db() as db:
+            publication = db.get(models.LibraryGroupShare, share["id"])
+            assert publication.data["published_complete"]
+            doc = db.get(models.LibraryDocument, publication.document_id)
+            version = f"{doc.sha256}:{doc.parse_version}"
+            now = int(time.time())
+            db.add(models.LibraryJob(id="recovery", user_id="alice", paper_id=paper["id"], kind="guide",
+                status="running", options={"_guide_group_id": "lab", "_source_revision": doc.sha256},
+                lease_token="active", lease_until=now + 300, created_at=now, updated_at=now))
+            for kind, data in (("guide_paper", {"bib": {"summary": "From the PDF"},
+                                                "guide": [{"title": "Results", "content": "Shared result"}]}),
+                               ("graph", {"status": "ready", "entities": []})):
+                db.add(models.LibraryArtifact(id=kind, user_id="alice", paper_id=paper["id"], document_id=doc.id,
+                    kind=kind, cache_key=kind, source_version=version, data=data, created_at=now))
+            db.commit()
+        result = {"source_version": version, "paper_key": "guide_paper"}
+        assert service.finish_job("recovery", "alice", "active", "completed", result)
+        assert not service.finish_job("recovery", "alice", "active", "completed", result)
+        with lab.db() as db:
+            published = db.get(models.LibraryGroupShare, share["id"]).data
+            assert published["published_complete"] and published["tags"] == ["Our tag"]
+            assert published["bib"]["summary"] == "From the PDF"
+            assert published["guide"]["sections"][0]["content"] == "Shared result"
+            row = db.get(models.LibraryGroupShare, share["id"])
+            assert "published_artifacts" not in published
+            assert sorted(item["kind"] for item in row.published["published_artifacts"]) == ["graph", "guide_paper"]
+            # An existing installation may have finished the guide before the publication hook existed.
+            row.data = {**row.data, "settled_guide_job": None, "guide": {}}
+            row.published = {**row.published, "published_artifacts": []}
+            owner = db.get(models.LibraryPaper, paper["id"])
+            owner.metadata_json = {**owner.metadata_json, "guide": {"job_id": "recovery"}}
+            db.commit()
+        act(lab, "bob")
+        for _ in range(2):
+            assert (await http.get("/library/groups/lab/shares")).status_code == 200
+        with lab.db() as db:
+            row = db.get(models.LibraryGroupShare, share["id"])
+            assert row.data["settled_guide_job"] == "recovery"
+            assert sorted(item["kind"] for item in row.published["published_artifacts"]) == ["graph", "guide_paper"]
+
+
+@pytest.mark.asyncio
 async def test_legacy_record_never_falls_back_to_current_private_bibliography(lab):
     async with client(lab) as http:
         act(lab, "alice")
@@ -168,6 +288,7 @@ async def test_legacy_record_never_falls_back_to_current_private_bibliography(la
         with lab.db() as db:
             row = db.get(models.LibraryGroupShare, share["id"])
             row.data = {"include_translations": True, "bib": {"summary": "Existing published snapshot"}}
+            row.published = None
             owner = db.get(models.LibraryPaper, paper["id"])
             owner.metadata_json = {"bib": {"summary": "Unpublished current summary"},
                                    "guide": {"sections": [{"content": "Unpublished current guide"}]}}

@@ -9,7 +9,7 @@
 	/** The server's summary of a list, kept current after changes (running if any runs, done when all are). */
 	export function summarize(items: LibrarySupplement[]): LibrarySupplementSummary | null {
 		if (!items.length) return null;
-		const tracked = items.filter((item) => item.kind === 'pdf' && item.processing === 'translate').map((item) => item.state);
+		const tracked = items.filter((item) => item.kind === 'pdf' && item.processing === 'index').map((item) => item.state);
 		return {
 			count: items.length, size: items.reduce((total, item) => total + item.size, 0),
 			kinds: Object.fromEntries(Object.keys(kindLabels).map((kind) => [kind, items.filter((item) => item.kind === kind).length]).filter(([, count]) => count)),
@@ -28,14 +28,18 @@
 	import { getContext } from 'svelte';
 	import { Paperclip } from 'lucide-svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import { processingStyles } from './LibraryStatusDot.svelte';
+	const indexStyles: Record<string, readonly [string, string]> = {
+		done: ['bg-emerald-500', 'Local index ready'],
+		running: ['bg-amber-400', 'Indexing'],
+		none: ['bg-gray-300 dark:bg-gray-600', 'Not indexed']
+	};
 	const i18n = getContext<Writable<I18n>>('i18n');
 
 	/** Paperclip, count and one processing dot (space kept without one); nothing without supplementary materials. */
 	export let summary: LibrarySupplementSummary | null | undefined;
 	export let href: string | undefined = undefined;
 	export let onClick: (() => void) | undefined = undefined;
-	$: style = summary?.state ? processingStyles[summary.state] : null;
+	$: style = summary?.state ? indexStyles[summary.state] : null;
 	$: label = summary ? [composition(summary, $i18n.t), style ? $i18n.t(style[1]) : ''].filter(Boolean).join(' · ') : '';
 </script>
 

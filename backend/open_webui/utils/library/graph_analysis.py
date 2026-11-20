@@ -9,18 +9,22 @@ from urllib.parse import quote
 
 import networkx as nx
 from fastapi import HTTPException
-from sqlalchemy import JSON, column, func, select, true, tuple_
+from sqlalchemy import JSON, case, column, func, literal_column, select, true, tuple_, type_coerce
+from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
 from open_webui.models.library import (LibraryArtifact, LibraryBlock, LibraryDocument, LibraryEmbedding,
                                        LibraryGroupShare, LibraryPaper)
 from open_webui.utils.library import service, semantic
 from open_webui.utils.library.bibliography import clean_doi
-from open_webui.utils.library.graph_index import MAX_ALIASES
+from open_webui.utils.library.graph_index import MAX_ALIASES, is_locator
 from open_webui.utils.user_memory.text import normalize_term
 
-MAX_PAPERS, MAX_NODES, MAX_EDGES = 100, 800, 1500
+MAX_PAPERS, MAX_NODES, MAX_EDGES = 100, 800, 1500  # nodes and edges per view
+NODE_VIEWS = (("knowledge",), ("paper", "author", "institution"))
+EDGE_VIEWS = (("knowledge",), ("authorship", "affiliation"), ("citation",), ("co_citation",))
 # A merged relation keeps a few quotes; the reader opens the rest from the papers.
 MAX_EDGE_EVIDENCE, MAX_NODE_EVIDENCE, MAX_QUOTE = 6, 3, 300
 MAX_COMMUNITIES, MAX_COMMUNITY_ENTITIES = 40, 12
+REFERENCE_FIELDS = ("doi", "title", "page_index")  # what the map and group analysis read
 PROOF_KEYS = ("source_id", "paper_id", "share_id", "title", "page", "viewer_url")
 
 
@@ -33,6 +37,16 @@ def citation(block, label=None):
             **({"label": label} if label else {})}
 
 
+# A citation shows these columns; the block's layout metadata stays in the database.
+BLOCK_COLUMNS = (LibraryBlock.id, LibraryBlock.document_id, LibraryBlock.user_id, LibraryBlock.parse_version,
+                 LibraryBlock.page_index, LibraryBlock.bbox, LibraryBlock.text)
+
+
+def _block_citation(block, paper_id, title):
+    return citation({"id": block.id, "paper_id": paper_id, "page_index": block.page_index, "bbox": block.bbox,
+                     "text": block.text, "title": title})
+
+
 def _proof(source, text):
     """The map shows a passage link and a bounded quote, never the block's full text or box."""
     return {**{key: source[key] for key in PROOF_KEYS if key in source}, "quote": str(text or "")[:MAX_QUOTE]}
@@ -40,6 +54,13 @@ def _proof(source, text):
 
 def _public_graph(graph, paper_id, sources):
     nodes, edges = [], []
+    normalized = {}
+
+    def quoted(block_id, quote):
+        if block_id not in normalized:
+            normalized[block_id] = normalize_term(sources[block_id]["text"])
+        return normalize_term(quote) in normalized[block_id]
+
     for entity in graph.get("entities", []):
         proofs = [sources[bid] for bid in entity.get("block_ids", []) if bid in sources]
         if proofs:
@@ -49,7 +70,7 @@ def _public_graph(graph, paper_id, sources):
     for relation in graph.get("relations", []):
         proofs = [{**sources[item["block_id"]], "quote": item["quote"]}
                   for item in relation.get("evidence", []) if item.get("block_id") in sources and str(item.get("quote", "")).strip()
-                  and normalize_term(item.get("quote", "")) in normalize_term(sources[item["block_id"]]["text"])]
+                  and quoted(item["block_id"], item.get("quote", ""))]
         if proofs and relation.get("source") in allowed and relation.get("target") in allowed:
             edges.append({**relation, "evidence": proofs})
     return {"entities": nodes, "relations": edges}
@@ -79,7 +100,7 @@ def graph_evidence(db, user_id, paper_ids, *, selected=None, include_sources=Fal
     if selected is not None:
         ids.intersection_update(selected)
     blocks = defaultdict(list)
-    for block in db.query(LibraryBlock).join(LibraryDocument, LibraryDocument.id == LibraryBlock.document_id).filter(
+    for block in db.query(*BLOCK_COLUMNS).join(LibraryDocument, LibraryDocument.id == LibraryBlock.document_id).filter(
             LibraryBlock.id.in_(ids), LibraryBlock.user_id == user_id, LibraryDocument.user_id == user_id,
             LibraryBlock.parse_version == LibraryDocument.parse_version) if ids else ():
         blocks[block.document_id].append(block)
@@ -87,8 +108,7 @@ def graph_evidence(db, user_id, paper_ids, *, selected=None, include_sources=Fal
         paper, document = versions[artifact.paper_id]
         if artifact.document_id != document.id:
             continue
-        sources = {block.id: citation({**service.block_dict(block, paper_id=paper.id), "title": paper.title})
-                   for block in blocks[document.id]}
+        sources = {block.id: _block_citation(block, paper.id, paper.title) for block in blocks[document.id]}
         public = _public_graph(artifact.data or {}, paper.id, sources)
         graphs["entities"].extend(public["entities"])
         graphs["relations"].extend(public["relations"])
@@ -142,15 +162,37 @@ def _personal_scope(db, user_id, *, paper_ids, query, folder_id, tags, favorite)
     return total, works, saved, references, semantic.readiness(db, user_id, paper_ids=ids)
 
 
-def _published_items(db, share_ids):
+def _slim_references(db, value):
+    """A published references entry with only the fields the map reads from each reference.
+
+    The database builds it, so the abstracts and printed text beside them, most of the
+    snapshot, never reach the application.
+    """
+    if db.get_bind().dialect.name == "sqlite":
+        entry = func.json_each(value, "$.data.items").table_valued("value", "type", "key").alias("entry")
+        fields = [part for key in REFERENCE_FIELDS for part in (key, func.json_extract(entry.c.value, f"$.{key}"))]
+        listed = select(func.json_group_array(func.json_object(*fields))).where(entry.c.type == "object")
+        return func.json_object("kind", "references", "source_version", func.json_extract(value, "$.source_version"),
+                                "data", func.json_object("items", func.json(listed.scalar_subquery())))
+    entry = func.jsonb_array_elements(value["data"]["items"]).table_valued(
+        column("value", JSONB), with_ordinality="position").render_derived(name="entry")
+    fields = [part for key in REFERENCE_FIELDS for part in (key, entry.c.value[key])]
+    listed = select(func.coalesce(func.jsonb_agg(aggregate_order_by(func.jsonb_build_object(*fields), entry.c.position)),
+                                  literal_column("'[]'::jsonb"))).where(func.jsonb_typeof(entry.c.value) == "object")
+    return func.jsonb_build_object("kind", "references", "source_version", value["source_version"],
+                                   "data", func.jsonb_build_object("items", listed.scalar_subquery()))
+
+
+def _published_items(db, share_ids, kinds=("graph", "references")):
     """Graph and reference entries of each publication; its translations stay in the database."""
-    value = column("value", JSON)
-    items = (func.json_each(LibraryGroupShare.data, "$.published_artifacts").table_valued(value)
-             if db.get_bind().dialect.name == "sqlite" else
-             func.json_array_elements(LibraryGroupShare.data["published_artifacts"]).table_valued(value).render_derived())
+    from open_webui.utils.library.groups import published_artifact_values
+
+    items = published_artifact_values(db)
+    kind = items.c.value["kind"].as_string()
+    entry = type_coerce(case((kind == "references", _slim_references(db, items.c.value)), else_=items.c.value), JSON)
     found = defaultdict(list)
-    for share_id, item in db.query(LibraryGroupShare.id, items.c.value).join(items, true()).filter(
-            LibraryGroupShare.id.in_(share_ids), items.c.value["kind"].as_string().in_(("graph", "references"))):
+    for share_id, item in db.query(LibraryGroupShare.id, entry).join(items, true()).filter(
+            LibraryGroupShare.id.in_(share_ids), kind.in_(kinds)):
         found[share_id].append(item)
     return found
 
@@ -164,8 +206,10 @@ def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, share
     from open_webui.utils.library import groups
 
     groups.require_member(db, user_id, group_id)
+    if tags:
+        groups.settle_finished(db, group_id)
     rows = groups.filter_shares(db, db.query(LibraryGroupShare).filter_by(group_id=group_id, revoked_at=None),
-                                group_id, author=author, sharer=sharer, days=days, collection=collection, role=role)
+                                group_id, author=author, sharer=sharer, days=days, collection=collection, role=role, tags=tags)
     if share_ids:
         rows = rows.filter(LibraryGroupShare.id.in_(share_ids))
     if query and query.strip():
@@ -174,32 +218,28 @@ def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, share
                            LibraryGroupShare.note.ilike(f"%{escaped}%", escape="\\"))
     rows = rows.order_by(LibraryGroupShare.created_at.desc(), LibraryGroupShare.id)
     data = LibraryGroupShare.data
-    if tags:
-        chosen = [identity for identity, names, category in rows.with_entities(
-                  LibraryGroupShare.id, data["tags"], data["category"])
-                  if set(tags) <= set(groups._share_tag_names(names, category))]
-        total, chosen = len(chosen), chosen[:MAX_PAPERS]
-    else:
-        total = rows.count()
-        chosen = [identity for identity, in rows.with_entities(LibraryGroupShare.id).limit(MAX_PAPERS)]
-    groups.settle_publications(db, group_id, chosen)
-    # Only the publication keys the map reads; share data may also hold whole translations.
-    fields = ("bib", "parse_version", "published_complete", "published_parse", "role")
+    total = rows.count()
+    chosen = [identity for identity, in rows.with_entities(LibraryGroupShare.id).limit(MAX_PAPERS)]
+    if chosen:
+        groups._settle_legacy_guides(db, group_id, chosen)
+        groups.settle_publications(db, group_id, chosen)
+    # Only the publication keys the map reads.
+    fields = ("bib", "parse_version", "published_complete", "role")
     loaded = {row[0]: row for row in db.query(LibraryGroupShare.id, LibraryGroupShare.title,
               LibraryGroupShare.document_id, *(data[key] for key in fields)).filter(
               LibraryGroupShare.id.in_(chosen))} if chosen else {}
     shares = [SimpleNamespace(id=row[0], title=row[1], document_id=row[2],
                               data={key: value for key, value in zip(fields, row[3:]) if value is not None})
               for row in (loaded[identity] for identity in chosen)]
-    # Loaded together; _published_source's db.get then reads each one from the session.
-    documents = {document.id: document for document in db.query(LibraryDocument).filter(
-        LibraryDocument.id.in_({share.document_id for share in shares}))}
+    # The revision columns only: a document's parse metadata is large and the map never reads it.
+    documents = {row.id: row for row in db.query(LibraryDocument.id, LibraryDocument.user_id, LibraryDocument.sha256,
+        LibraryDocument.parse_version).filter(LibraryDocument.id.in_({share.document_id for share in shares}))}
     items = _published_items(db, chosen) if chosen else {}
     works, published, references, revisions = [], [], {}, []
     for share in shares:
         works.append({"id": share.id, "share_id": share.id, "title": share.title, "url": "",
                       "bib": groups.share_bibliography(share), **({"role": share.data["role"]} if "role" in share.data else {})})
-        source = groups._published_source(db, share) if share.document_id in documents else None
+        source = _published_revision(share, documents.get(share.document_id))
         if source is None or not source.parse_version:
             continue
         revisions.append(source)
@@ -216,19 +256,28 @@ def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, share
             published.append((share, source, graph))
     ids = _evidence_block_ids(graph for _, _, graph in published)
     blocks = defaultdict(list)
-    for block in db.query(LibraryBlock).filter(LibraryBlock.id.in_(ids)) if ids else ():
+    for block in db.query(*BLOCK_COLUMNS).filter(LibraryBlock.id.in_(ids)) if ids else ():
         blocks[(block.document_id, block.user_id, block.parse_version)].append(block)
     saved = {"entities": [], "relations": [], "sources": {}}
     for share, source, graph in published:
         sources = {}
         for block in blocks[(source.id, source.user_id, source.parse_version)]:
-            proof = citation({**service.block_dict(block, paper_id=share.id), "title": share.title})
-            sources[block.id] = {**proof, "share_id": share.id, "viewer_url": ""}
+            sources[block.id] = {**_block_citation(block, share.id, share.title), "share_id": share.id, "viewer_url": ""}
         public = _public_graph(graph, share.id, sources)
         saved["entities"].extend(public["entities"])
         saved["relations"].extend(public["relations"])
         saved["sources"].update((proof["source_id"], proof) for proof in sources.values())
     return total, works, saved, references, _published_readiness(db, revisions)
+
+
+def _published_revision(share, document):
+    """The revision `groups._published_source` reads: a complete publication keeps the parse
+    version it froze, which its `published_parse` snapshot repeats."""
+    if document is None:
+        return None
+    frozen = share.data.get("parse_version") if share.data.get("published_complete") else None
+    return SimpleNamespace(id=document.id, user_id=document.user_id, sha256=document.sha256,
+                           parse_version=frozen or document.parse_version)
 
 
 def _published_readiness(db, sources):
@@ -313,7 +362,8 @@ def analyze(db, user_id, *, paper_ids=None, query=None, folder_id=None, tags=Non
             merged[entity["id"]] = identity
             node(identity, name, "knowledge", entity["paper_id"])
             for alias in (label, *(entity.get("aliases") or [])):
-                spellings.setdefault(normalize_term(alias), " ".join(alias.split()))
+                if not is_locator(alias):
+                    spellings.setdefault(normalize_term(alias), " ".join(alias.split()))
             proofs = nodes[identity].setdefault("evidence", [])
             for source_id in entity.get("source_ids", []):
                 passages[source_id].add(identity)
@@ -426,12 +476,14 @@ def analyze(db, user_id, *, paper_ids=None, query=None, folder_id=None, tags=Non
             position += 1
         return kept
 
-    kept = balanced(all_nodes, MAX_NODES, ("paper", "knowledge", "author", "institution"),
-                    lambda item: -degree[item["id"]] if item["kind"] == "knowledge" else 0)
+    # Each view draws only its own kinds, so each view has its own budget: authors and
+    # institutions never take the knowledge map's places, and the knowledge map never theirs.
+    kept = [item for kinds in NODE_VIEWS for item in balanced(
+        all_nodes, MAX_NODES, kinds, lambda item: -degree[item["id"]] if item["kind"] == "knowledge" else 0)]
     allowed = {n["id"] for n in kept}
-    visible_edges = balanced([e for e in all_edges if e["source"] in allowed and e["target"] in allowed],
-                             MAX_EDGES, ("citation", "co_citation", "authorship", "affiliation", "knowledge"),
-                             lambda item: -(item.get("weight") or 1))
+    linked = [e for e in all_edges if e["source"] in allowed and e["target"] in allowed]
+    visible_edges = [item for kinds in EDGE_VIEWS for item in balanced(
+        linked, MAX_EDGES, kinds, lambda item: -(item.get("weight") or 1))]
     graph_papers = {n["paper_id"] for n in saved["entities"]}
     communities = _communities(nodes, all_edges, passages, degree, allowed, ids)
     return {"nodes": kept, "edges": visible_edges, "communities": communities,
@@ -450,7 +502,7 @@ def _concepts(entities):
     """
     entities = sorted(((" ".join(str(entity.get("label") or "").split()), entity) for entity in entities),
                       key=lambda item: (item[1].get("paper_id", ""), item[1]["id"]))
-    entities = [(label, entity) for label, entity in entities if label]
+    entities = [(label, entity) for label, entity in entities if label and not is_locator(label)]
     parent = list(range(len(entities)))
 
     def find(index):
@@ -462,7 +514,8 @@ def _concepts(entities):
     owners = {}
     for index, (label, entity) in enumerate(entities):
         kind, name = entity.get("type") or "concept", normalize_term(label)
-        for key in (("name", name), (kind, name), *((kind, normalize_term(alias)) for alias in entity.get("aliases") or [])):
+        aliases = (normalize_term(alias) for alias in entity.get("aliases") or [] if not is_locator(alias))
+        for key in (("name", name), (kind, name), *((kind, alias) for alias in aliases)):
             if key in owners:
                 parent[find(index)] = find(owners[key])
             else:

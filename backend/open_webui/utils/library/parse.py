@@ -75,7 +75,7 @@ def page_tables(page, regions, width, height):
 
 
 def parse_pdf(path: str | Path, *, document_id: str, user_id: str,
-              expected_sha256: str | None = None) -> dict:
+              expected_sha256: str | None = None, ocr_language: str | None = None) -> dict:
     import pymupdf  # Native engine loads only when a parse job starts.
     from open_webui.utils.library.layout import reading_order
     from open_webui.utils.library.paragraphs import join_lines, reconstruct_paragraphs
@@ -103,8 +103,13 @@ def parse_pdf(path: str | Path, *, document_id: str, user_id: str,
             page_block_index = 0
             # get_text coordinates are in the unrotated page coordinate system.
             width, height = page.cropbox.width, page.cropbox.height
+            try:
+                label = page.get_label()
+            except IndexError:
+                # PyMuPDF 1.26 may have no label rule for pages before the first entry.
+                label = ""
             page_info = {"page_index": page_index, "width": width, "height": height,
-                         "rotation": page.rotation, "label": page.get_label() or str(page_index + 1)}
+                         "rotation": page.rotation, "label": label or str(page_index + 1)}
             pages.append(page_info)
             # All native glyphs, table cells and CUDA crops use the same
             # unrotated CropBox coordinates even for landscape scan wrappers.
@@ -129,7 +134,7 @@ def parse_pdf(path: str | Path, *, document_id: str, user_id: str,
             tables, table_unavailable = page_tables(page, regions, width, height)
             if table_unavailable:
                 page_info["table_detection"] = "unavailable"
-            textpage = ocr_textpage(page)
+            textpage = ocr_textpage(page, language=ocr_language)
             text_extraction = "ocr" if textpage is not None else "text_layer"
             raw_blocks = raw_source_blocks(page, textpage=textpage)
             prepared = reconstruct_paragraphs(raw_blocks, tables, width, height, MAX_BLOCK_CHARS, regions)
@@ -229,14 +234,14 @@ def parse_pdf(path: str | Path, *, document_id: str, user_id: str,
                 "status": "ready" if blocks else "no_text"}
 
 
-async def parse_pdf_isolated(path, *, document_id, user_id, expected_sha256=None):
+async def parse_pdf_isolated(path, *, document_id, user_id, expected_sha256=None, ocr_language=None):
     """Release native PDF memory when the on-demand process exits."""
     import asyncio
     import json
     import sys
 
     process = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", __name__, str(path), document_id, user_id, expected_sha256 or "",
+        sys.executable, "-m", __name__, str(path), document_id, user_id, expected_sha256 or "", ocr_language or "",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     try:
@@ -259,5 +264,6 @@ if __name__ == "__main__":
     # Keep the process result channel JSON-only, retaining diagnostics on stderr.
     with redirect_stdout(sys.stderr):
         result = parse_pdf(sys.argv[1], document_id=sys.argv[2], user_id=sys.argv[3],
-                           expected_sha256=sys.argv[4] or None)
+                           expected_sha256=sys.argv[4] or None,
+                           ocr_language=(sys.argv[5] or None) if len(sys.argv) > 5 else None)
     print(json.dumps(result, ensure_ascii=False))

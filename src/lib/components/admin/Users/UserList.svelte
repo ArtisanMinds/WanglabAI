@@ -14,7 +14,7 @@
 	import { toast } from 'svelte-sonner';
 
 	import { getUsers, deleteUserById } from '$lib/apis/users';
-	import { getGroups } from '$lib/apis/groups';
+	import { getGroups, isResearchGroup } from '$lib/apis/groups';
 
 	import Pagination from '$lib/components/common/Pagination.svelte';
 	import ChatBubbles from '$lib/components/icons/ChatBubbles.svelte';
@@ -61,6 +61,11 @@
 
 	let selectedUser = null;
 	let groupMap = {};
+	function groupNames(ids, groups, research) {
+		return (ids ?? []).map((id) => groups[id])
+			.filter((group) => group && isResearchGroup(group) === research)
+			.map((group) => group.name).join(', ');
+	}
 
 	let showDeleteConfirmDialog = false;
 	let showAddUserModal = false;
@@ -75,6 +80,7 @@
 		{ id: 'name', title: 'Name', sortable: 'name' },
 		{ id: 'permission_group', title: 'Groups', sortable: null },
 		{ id: 'user_tags', title: 'User Tags', sortable: null },
+		{ id: 'research_groups', title: 'Research group', sortable: null },
 		{ id: 'aliases', title: 'Aliases', sortable: null },
 		{ id: 'email', title: 'Email', sortable: 'email' },
 		{ id: 'subscription_status', title: 'Subscription Status', sortable: 'subscription_status' },
@@ -156,11 +162,11 @@
 					push(item.id, visible);
 				}
 
-				const existing = new Set(out.map((c) => c.id));
 				for (const col of ALL_COLUMNS) {
-					if (!existing.has(col.id)) {
-						out.push({ id: col.id, visible: DEFAULT_VISIBLE_COLUMNS.includes(col.id) });
-					}
+					if (seen.has(col.id)) continue;
+					const entry = { id: col.id, visible: DEFAULT_VISIBLE_COLUMNS.includes(col.id) };
+					if (col.id === 'research_groups') out.splice(out.findIndex((item) => item.id === 'user_tags') + 1, 0, entry);
+					else out.push(entry);
 				}
 				return out;
 			}
@@ -354,7 +360,7 @@
 			if (groups) {
 				groupMap = {};
 				for (const g of groups) {
-					groupMap[g.id] = g.name;
+					groupMap[g.id] = g;
 				}
 			}
 		} catch (e) {
@@ -552,11 +558,12 @@
 									</td>
 								{:else if col.id === 'email'}
 									<td class=" px-3 py-1"> {user.email} </td>
-								{:else if col.id === 'permission_group'}
-								<td class="px-3 py-1 max-w-48">
-									<span class="truncate text-gray-600 dark:text-gray-400">{(user.group_ids || []).map(id => groupMap[id] || id).join(', ') || '-'}</span>
-								</td>
-							{:else if col.id === 'user_tags'}
+								{:else if col.id === 'permission_group' || col.id === 'research_groups'}
+									{@const names = groupNames(user.group_ids, groupMap, col.id === 'research_groups')}
+									<td class="px-3 py-1 max-w-48">
+										<span class="block truncate text-gray-600 dark:text-gray-400" title={names}>{names || '-'}</span>
+									</td>
+								{:else if col.id === 'user_tags'}
 									<td class="px-3 py-1 max-w-48">
 										<span class="truncate text-gray-600 dark:text-gray-400">{user.user_tags || '-'}</span>
 									</td>

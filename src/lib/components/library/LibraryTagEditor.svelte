@@ -10,6 +10,7 @@
 	export let values: string[] = [];
 	export let options: { name: string; count?: number }[] = [];
 	export let disabled = false;
+	export let placeholder = '';
 	export let onChange: (values: string[]) => void;
 
 	function change(next: string[]) {
@@ -27,7 +28,7 @@
 
 <fieldset {disabled} class="min-w-0 space-y-2">
 	<div class="max-h-28 overflow-y-auto rounded-xl bg-gray-50 px-3 py-2 dark:bg-gray-850">
-		<Tags tags={values.map(name => ({ name }))} {disabled} allowSpaces={true}
+		<Tags tags={values.map(name => ({ name }))} {disabled} {placeholder} allowSpaces={true}
 			on:add={event => add(event.detail)} on:delete={event => change(values.filter(name => name !== event.detail))} />
 	</div>
 	{#if options.length}

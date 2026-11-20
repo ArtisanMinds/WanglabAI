@@ -6659,6 +6659,13 @@ async def _executor_workspace_read_with_route_retry(
         _forget_passive_workspace_route(target, user)
         raise _WorkspaceExecutorIdle()
 
+    refreshed_target = await _refresh_workspace_read_route(request, user, context, target)
+    status_code, body = await operation(refreshed_target)
+    return refreshed_target, status_code, body
+
+
+async def _refresh_workspace_read_route(request, user, context, target):
+    """Forget the old executor address and credentials before replaying a read."""
     invalidate_agent_runtime_route(
         target.connection,
         user_id=user.id,
@@ -6680,17 +6687,15 @@ async def _executor_workspace_read_with_route_retry(
             clear_dns_cache = getattr(connector, "clear_dns_cache", None)
             if callable(clear_dns_cache) and not getattr(connector, "closed", False):
                 clear_dns_cache(host=route_host, port=route_port)
-    refreshed_target = await _resolve_terminal_target(
+    return await _resolve_terminal_target(
         request,
         user,
         context_id=context.terminal_context_id,
         force_refresh=True,
     )
-    status_code, body = await operation(refreshed_target)
-    return refreshed_target, status_code, body
 
 
-async def _open_scoped_workspace_download(request, user, context, path, *, method="GET", byte_range=None, max_bytes=None, preview=False, workspace_root=None, polling=False):
+async def _open_scoped_workspace_download(request, user, context, path, *, method="GET", byte_range=None, if_range=None, max_bytes=None, preview=False, workspace_root=None, polling=False):
     """Open the Executor's existing no-follow, workspace-confined byte stream."""
     target = await _resolve_terminal_target(request, user, context_id=context.terminal_context_id,
         **({"polling": True} if polling else {}))
@@ -6704,7 +6709,8 @@ async def _open_scoped_workspace_download(request, user, context, path, *, metho
             **({"max_bytes": max_bytes} if max_bytes is not None else {}),
             **({"preview": "true"} if preview else {}),
         })), headers={**root.headers, "X-Session-Id": terminal_id,
-            **({"Range": byte_range} if byte_range is not None else {})},
+            **({"Range": byte_range} if byte_range is not None else {}),
+            **({"If-Range": if_range} if if_range is not None else {})},
             # Conversion can queue for 10 seconds before its 60-second process deadline.
             timeout=aiohttp.ClientTimeout(total=None, connect=15, sock_read=90 if preview else 60), allow_redirects=False)
 
@@ -6714,18 +6720,17 @@ async def _open_scoped_workspace_download(request, user, context, path, *, metho
         if polling:
             _forget_passive_workspace_route(target, user)
             raise _WorkspaceExecutorIdle() from None
-        raise
-    if target.direct and upstream.status in {401, 403}:
+        if not target.direct or preview:
+            raise
+    else:
+        if not target.direct or upstream.status not in {401, 403}:
+            return upstream
         upstream.release()
         if polling:
             _forget_passive_workspace_route(target, user)
             raise _WorkspaceExecutorIdle()
-        invalidate_agent_runtime_route(target.connection, user_id=user.id,
-            policy_id=target.policy_id, context_id=target.context_id)
-        target = await _resolve_terminal_target(request, user,
-            context_id=context.terminal_context_id, force_refresh=True)
-        upstream = await open_file(target)
-    return upstream
+    target = await _refresh_workspace_read_route(request, user, context, target)
+    return await open_file(target)
 
 
 async def _scoped_workspace_media(request, user, context):
@@ -9738,32 +9743,10 @@ async def download_dsh_chat_workspace_file(
         raise HTTPException(status_code=415, detail="Only PDF files support inline preview")
     if office and os.path.splitext(path)[1].lower() not in {".doc", ".docx", ".ppt", ".pptx"}:
         raise HTTPException(status_code=415, detail="Unsupported Office document")
-    target = _terminal_target(
-        await _resolve_terminal_target(
-            request, user, context_id=context.terminal_context_id
-        )
-    )
-    terminal_id = _terminal_session_id(
-        str(user.id), context.chat_id, context.workspace_root
-    )
-    session = await _get_proxy_session()
-    upstream = await session.request(
-        request.method,
-        _upstream_url(
-            target, "files/download", urlencode({
-                "path": path, "root": root,
-                **({"max_bytes": _WORKSPACE_FILE_MAX_BYTES} if preview else {}),
-                **({"preview": "true"} if office else {}),
-            })
-        ),
-        headers={
-            **target.headers, "X-Session-Id": terminal_id,
-            **{
-                key: value for key, value in request.headers.items()
-                if key.lower() in {"range", "if-range"}
-            },
-        },
-        timeout=aiohttp.ClientTimeout(total=None, connect=15, sock_read=90 if office else 60),
+    upstream = await _open_scoped_workspace_download(
+        request, user, context, path, method=request.method, workspace_root=root,
+        byte_range=request.headers.get("range"), if_range=request.headers.get("if-range"),
+        max_bytes=_WORKSPACE_FILE_MAX_BYTES if preview else None, preview=office,
     )
     if upstream.status not in {200, 206, 400, 416}:
         upstream.release()

@@ -1,14 +1,15 @@
 /**
  * Normalizes LaTeX written by models for the Library's Markdown/KaTeX renderer.
  *
- * The renderer reliably handles `$…$` inline and `$$` on their own lines for display math, and
- * allows only one `\tag` per display. Models also write `\( \)`, `\[ \]`, bare formula lines and
+ * The renderer handles `$…$` inline and `$$` on their own lines for display math.
+ * Models also write `\( \)`, `\[ \]`, bare formula lines and
  * printed equation numbers such as `\qquad (17)`.
  */
 
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const LATEX = /\\[a-zA-Z]+|[_^]\{|[_^][a-zA-Z0-9]/;
 const DISPLAY = /\$\$([\s\S]*?)\$\$/g;
+const DASH_IN_MATH = /(?<![\\\w$])([a-zA-Z])\$([-–—−])\$([a-zA-Z])(?![\w$])/g;
 
 /** A printed equation number at the end of a display formula becomes `\tag{…}`. */
 export function tagEquationNumber(formula: string): string {
@@ -19,9 +20,13 @@ export function tagEquationNumber(formula: string): string {
 }
 
 const display = (formula: string) => {
-	const body = tagEquationNumber(formula.trim());
-	// KaTeX accepts one \tag per display: split a list of tagged equations into separate displays.
+	let body = tagEquationNumber(formula.trim());
 	const tags = body.match(/\\tag\*?\{[^}]*\}/g) ?? [];
+	if (tags.length > 1 && /^\\begin\{aligned\}[\s\S]*\\end\{aligned\}$/.test(body)) {
+		// A top-level alignment supports a separate tag on each row.
+		body = body.replace(/^\\begin\{aligned\}/, '\\begin{align*}').replace(/\\end\{aligned\}$/, '\\end{align*}');
+	}
+	// Standalone tagged equations each need their own display.
 	if (tags.length > 1 && !/\\begin\{/.test(body)) {
 		const parts = body.split(/(?<=\\tag\*?\{[^}]*\})\s*(?:\\\\)?\s*/).map((part) => part.trim()).filter(Boolean);
 		return parts.map((part) => `$$\n${part}\n$$`).join('\n\n');
@@ -71,6 +76,8 @@ export function normalizeMath(text: string, kind = ''): string {
 		// \[ … \] → display; \( … \) → inline.
 		.replace(/\\\[([\s\S]+?)\\\]/g, (_, body) => `\n\n${display(body)}\n\n`)
 		.replace(/\\\(([\s\S]+?)\\\)/g, (_, body) => `$${body.trim()}$`)
+		// x$–$y → $x$–$y$: the alphabetic endpoints are the variables.
+		.replace(DASH_IN_MATH, (_, left, dash, right) => `$${left}$${dash}$${right}$`)
 		// A numbered equation written inline is a display.
 		.replace(/(?<!\$)\$(?!\$)([^$]*?\\tag\*?\{[^}]*\}[^$]*?)\$(?!\$)/g, (_, body) => `\n\n${display(body)}\n\n`)
 		// Th$_i$ → $\mathrm{Th}_i$: the renderer needs a boundary before an opening $.
@@ -78,7 +85,7 @@ export function normalizeMath(text: string, kind = ''): string {
 		// Stray duplicates: $$$$ and empty displays.
 		.replace(/\${3,}/g, '$$$$')
 		.replace(/\$\$[ \t]*\$\$/g, '');
-	// Every remaining $$…$$ stands on its own lines with one \tag each.
+	// Every remaining $$…$$ stands on its own lines.
 	value = value.replace(DISPLAY, (_, body) => `\n\n${display(body)}\n\n`);
 	return value.replace(/\n{3,}/g, '\n\n').trim();
 }

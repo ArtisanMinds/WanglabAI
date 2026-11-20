@@ -35,8 +35,9 @@
 	import WorkspaceFileMenu from '$lib/components/projects/WorkspaceFileMenu.svelte';
 	import LibraryTranslationPane from './LibraryTranslationPane.svelte';
 	import LibraryDiscussion from './LibraryDiscussion.svelte';
-	import LibraryPaperInfo from './LibraryPaperInfo.svelte';
+	import LibraryPaperInfoDialog from './LibraryPaperInfoDialog.svelte';
 	import LibrarySupplements from './LibrarySupplements.svelte';
+	import LibrarySupplementPreview from './LibrarySupplementPreview.svelte';
 	import LibraryReplacePdf from './LibraryReplacePdf.svelte';
 	import DocumentArrowUp from '$lib/components/icons/DocumentArrowUp.svelte';
 	import Clipboard from '$lib/components/icons/Clipboard.svelte';
@@ -52,56 +53,74 @@
 	import UsersSolid from '$lib/components/icons/UsersSolid.svelte';
 	import { user } from '$lib/stores';
 	import { libraryTaskError } from '$lib/utils/library';
+	import { libraryGuideRetry } from '$lib/utils/libraryGuide';
 	import { confirmedMaterialRegion, imageDataUrl, materialPassage, materialRegionId } from '$lib/utils/libraryMaterials';
 	import type { PdfHighlight, PdfReadingProgress, PdfViewState, PdfReadingPosition, PdfSourceRegion, PdfMaterialRegion } from '$lib/utils/pdfReader';
 	import { pdfDisplayRect, pdfSourceTextLines, pdfSourceTextRect, pdfTextColumns } from '$lib/utils/pdfReader';
 	import {
-		getPaper, updatePaper, paperContentUrl, getLibrarySettings, listNotes,
-		listAnnotations, addAnnotation, listArtifacts, listJobs, createLibraryJob, cancelLibraryJob,
+		getPaper, updatePaper, saveReadingProgress, paperContentUrl, getLibrarySettings, listNotes,
+		listAnnotations, addAnnotation, listArtifacts, listJobs, createLibraryJob, cancelLibraryJob, retryLibraryGuideJob,
 		listBlocks, listReferences, listMaterials, materialImage, searchLibrary, deleteAnnotation, updateAnnotation, getPaperDiscussion, listResearchGroups,
 		clearOrphanedCorrections, type LibraryOrphanedCorrection, type LibraryDiscussion as Discussion, type LibraryGroup,
 		type LibraryPaper, type LibrarySettings, type LibraryNote, type LibraryAnnotation,
-		type LibraryArtifact, type LibraryJob, type LibraryBlock, type LibrarySearchHit, type LibraryReference, type LibraryMaterial
+		type LibraryArtifact, type LibraryJob, type LibraryBlock, type LibraryPageNote, type LibrarySearchHit, type LibraryCitationStyle, type LibraryReference, type LibraryMaterial, type LibrarySupplement
 	} from '$lib/apis/library';
 	export let paperId: string;
+	const catalogChanged = getContext<() => void>('libraryCatalogChanged') ?? (() => {});
 	export let initialPage: number | undefined = undefined;
 	export let initialPanel: string | null = null;
 	export let originGroup = '';
 	export let originShare = '';
-	/** Where a supplementary material's translation was opened from (its paper or group), to lead back there. */
+	export let initialSupplement: { id: string; page?: number } | null = null;
+	/** Return to the parent paper or group after opening a supplementary PDF. */
 	export let returnTo = '';
 	$: groupName = myGroups.find(group => group.id === originGroup)?.name;
-	$: backUrl = originGroup ? `/library?group=${encodeURIComponent(originGroup)}` : '/library';
+	$: backUrl = supplementBack || (originGroup ? `/library?group=${encodeURIComponent(originGroup)}` : '/library');
 	const i18n = getContext<Writable<I18n>>('i18n');
 	let paper: LibraryPaper | null = null;
 	let settings: LibrarySettings | null = null;
 	let notes: LibraryNote[] = [];
 	let notesLoading = true;
+	let notesRequested = false;
+	async function loadNotes() {
+		notesRequested = true;
+		try { const result = await listNotes(localStorage.token, paperId); if (!disposed) notes = result.items; }
+		catch (reason) { if (!disposed) error = message(reason); }
+		finally { notesLoading = false; }
+	}
 	let annotations: LibraryAnnotation[] = [];
 	let translations: LibraryArtifact[] = [];
 	let references: LibraryReference[] = [];
+	let citationStyles: LibraryCitationStyle[] = [];
 	let referencesRevision: string | null = null;
 	let materials: LibraryMaterial[] = [];
 	let loadedMaterialsRevision: string | null = null;
 	let materialsController: AbortController | null = null;
+	let materialsLoading = true;
+	let materialsError = '';
 	const materialDraftController = new AbortController();
 	let askingMaterial = '';
 	async function loadMaterialRegions(revision: string) {
 		loadedMaterialsRevision = revision;
+		materialsLoading = true;
+		materialsError = '';
 		materialsController?.abort();
 		const request = new AbortController(); materialsController = request;
 		try {
 			const result = await listMaterials(localStorage.token, paperId, request.signal);
 			if (!disposed && !request.signal.aborted) materials = result.items;
-		} catch { if (!disposed && !request.signal.aborted) materials = []; }
+		} catch (reason) { if (!disposed && !request.signal.aborted) { materials = []; materialsError = message(reason); } }
+		finally { if (!disposed && !request.signal.aborted) materialsLoading = false; }
 	}
 	let pdfCitation: { anchor: HTMLElement; rect: DOMRect; numbers: number[]; items?: LibraryReference[]; key: string } | null = null;
 	let sourceHighlight: PdfHighlight | null = null;
 	let sourceHighlightTimer: ReturnType<typeof setTimeout>;
 	async function loadReferences(revision: string) {
 		referencesRevision = revision;
-		try { const result = await listReferences(localStorage.token, paperId); if (!disposed && referencesRevision === revision) references = result.items; }
-		catch { if (!disposed && referencesRevision === revision) references = []; }
+		const result = await listReferences(localStorage.token, paperId).catch(() => null);
+		if (disposed || referencesRevision !== revision) return;
+		references = result?.items ?? [];
+		citationStyles = result?.citation_styles ?? [];
 	}
 	function citationHovered(citation: { anchor: HTMLElement; rect: DOMRect; numbers: number[]; items?: LibraryReference[] } | null) {
 		if (!citation) { pdfCitation = null; return; }
@@ -113,7 +132,7 @@
 	let blocksLoading = false;
 	let readingMode: 'continuous' | 'page' = 'continuous';
 	let sourcePosition: PdfReadingPosition | null = null;
-	let pageCache: Record<number, { blocks: LibraryBlock[]; translations: LibraryArtifact[] }> = {};
+	let pageCache: Record<number, { blocks: LibraryBlock[]; pageNotes?: LibraryPageNote[]; translations: LibraryArtifact[] }> = {};
 	let cacheRevision = '';
 	const pageRequests = new Map<number, AbortController>();
 	let readerPages: HTMLDivElement;
@@ -154,15 +173,52 @@
 	let view: 'original' | 'translation' | 'bilingual' = 'original';
 	let translationOpened = false;
 	$: if (view !== 'original') translationOpened = true;
-	let panel: 'notes' | 'settings' | 'search' | 'exports' | 'conversation' | 'guide' | 'materials' | 'discussion' | 'info' | 'graph' | 'supplements' | null = null;
+	let panel: 'notes' | 'settings' | 'search' | 'exports' | 'conversation' | 'guide' | 'discussion' | 'graph' | 'supplements' | null = null;
+	let supplementsOpened = Boolean(initialSupplement);
+	let manageSupplements = false;
+	let supplementSection: 'files' | 'figures' = 'files';
+	let activeSupplement: { item: LibrarySupplement; page: number } | null = null;
+	let previewTrigger: HTMLElement | null = null;
+	let supplementsButton: HTMLButtonElement;
+	$: if (panel === 'supplements') supplementsOpened = true;
+	function toggleSupplements(manage: boolean) {
+		if (panel === 'supplements' && manageSupplements === manage) { panel = null; return; }
+		manageSupplements = manage;
+		supplementSection = 'files';
+		panel = 'supplements';
+	}
+	function previewSupplement(item: LibrarySupplement, page: number) {
+		if (!activeSupplement && document.activeElement instanceof HTMLElement) previewTrigger = document.activeElement;
+		pdfCitation = null;
+		pdfViewer?.clearTextSelection();
+		activeSupplement = { item, page };
+	}
+	async function closeSupplement() {
+		if (!activeSupplement) return;
+		activeSupplement = null;
+		if (panel === 'supplements' && !window.matchMedia('(min-width: 1024px)').matches) panel = null;
+		await tick();
+		const trigger = previewTrigger?.getClientRects().length ? previewTrigger : supplementsButton;
+		previewTrigger = null;
+		trigger?.focus({ preventScroll: true });
+	}
+	function supplementChanges(items: LibrarySupplement[]) {
+		catalogChanged();
+		if (!activeSupplement) return;
+		const item = items.find((entry) => entry.id === activeSupplement?.item.id);
+		if (item) activeSupplement = { ...activeSupplement, item };
+		else void closeSupplement();
+	}
 	// A group reading shows the share's published files; my own paper shows mine.
 	$: supplementShare = originShare || String(paper?.metadata?.group_share_id ?? '');
+	$: supplementOwner = supplementShare ? { shareId: supplementShare } : { paperId };
 	$: supplementOf = paper?.metadata?.supplement_of as { paper_id?: string; title?: string } | undefined;
 	$: supplementBack = returnTo.startsWith('/library') ? returnTo : supplementOf?.paper_id ? `/library/papers/${encodeURIComponent(supplementOf.paper_id)}` : '';
 	let discussions: Discussion[] = [];
 	let myGroups: LibraryGroup[] = [];
 	let discussionQuote = '';
 	let showShare = false;
+	let showInfo = false;
 	let showSave = false;
 	let replacer: LibraryReplacePdf;
 	let replacing = false;
@@ -175,6 +231,7 @@
 	let savedShare = false;
 	let shareRevision = 0;
 	function paperShared(groupId: string) {
+		catalogChanged();
 		shareRevision++;
 		if (disposed) return;
 		paper = { ...paper, shared_group_ids: [...new Set([...(paper.shared_group_ids ?? []), groupId])] };
@@ -204,6 +261,8 @@
 	let mounted = false;
 	let disposed = false;
 	let poll: ReturnType<typeof setTimeout> | null = null;
+	let retryingGuide = false;
+	let guideRetryEpoch = 0;
 	let progressTimer: ReturnType<typeof setTimeout> | null = null;
 	let pendingProgress: LibraryPaper['read_progress'] | null = null;
 	let progressWrite: Promise<void> = Promise.resolve();
@@ -213,10 +272,12 @@
 	$: guideJob = activeJobs.find((job) => job.kind === 'guide') ?? activeJobs.find((job) => job.kind === 'index') ?? null;
 	$: guideProgress = (guideJob?.result ?? {}) as { stage?: string; done?: number[]; total?: number; cost?: number; completed?: number };
 	$: lastGuide = jobs.find((job) => job.kind === 'guide') ?? null;
+	$: guideError = libraryGuideRetry(lastGuide, paper?.page_count)?.message ?? libraryTaskError(lastGuide?.error);
 	$: materialsRevision = JSON.stringify([paper?.source_version ?? paper?.parse_version,
 		jobs.filter((job) => job.kind === 'guide' && job.status === 'completed').map((job) => job.id)]);
 	$: if (mounted && materialsRevision !== referencesRevision) void loadReferences(materialsRevision);
 	$: if (mounted && materialsRevision !== loadedMaterialsRevision) void loadMaterialRegions(materialsRevision);
+	$: if (mounted && panel === 'notes' && !notesRequested) void loadNotes();
 	$: materialColumns = new Map(Object.entries(pageCache).map(([number, data]) => [Number(number), pdfTextColumns(data.blocks
 		.filter(block => !block.kind || ['text', 'paragraph', 'body'].includes(block.kind))
 		.flatMap(block => pdfSourceTextLines(block.meta?.source_lines, Number(number)).map(line => pdfSourceTextRect(line.page, line.bbox))))]));
@@ -225,7 +286,7 @@
 	$: canShare = myGroups.some((group) => group.can_share);
 	$: sharedByMe = Boolean(paper?.shared_group_ids?.length);
 	$: shareLabel = $i18n.t(sharedByMe ? 'Already shared' : 'Share to research group');
-	$: moreActions = [
+	$: moreActions = supplementOf ? [] : [
 		{ id: 'exports', label: 'Export PDF', icon: Download },
 		{ id: 'settings', label: 'Translation settings', icon: Settings2 },
 		...(paper?.metadata?.group_share_id ? [] : [{ id: 'replace', label: 'Replace PDF', icon: DocumentArrowUp }])
@@ -243,6 +304,10 @@
 		pdfSourceTextLines(block.meta?.source_lines, block.page_index + 1).map((line, index): PdfSourceRegion => ({
 			id: `${block.id}:${index}`, page: line.page, text: line.text, rect: pdfSourceTextRect(line.page, line.bbox)
 		}))));
+	$: nonCitationRegions = Object.values(pageCache).flatMap(page => [
+		...(page.pageNotes ?? []),
+		...page.blocks.filter(block => ['formula', 'reference', 'table'].includes(block.kind ?? ''))
+	].flatMap(item => item.bbox ? [pdfSourceTextRect(item.page_index + 1, item.bbox)] : []));
 	$: sourceTextLines = Object.values(pageCache).flatMap(page => page.blocks
 		.filter(block => block.meta?.source_text_extraction === 'ocr')
 		.flatMap(block => pdfSourceTextLines(block.meta?.source_lines, block.page_index + 1)));
@@ -259,14 +324,21 @@
 			for (const request of pageRequests.values()) request.abort();
 			pageRequests.clear(); pageCache = {};
 		}
-		const numbers = readingMode === 'continuous' && view !== 'original' ? [page, page - 1, page + 1] : [page];
+		const numbers = [page];
+		if (view !== 'original') {
+			numbers.push(page - 1);
+			if (readingMode === 'continuous') numbers.push(page + 1);
+		}
 		await Promise.all(numbers.filter(number => number >= 1 && number <= (paper?.page_count ?? 1)).map(async number => {
 			if (pageCache[number] || pageRequests.has(number)) return;
 			const request = new AbortController(); pageRequests.set(number, request);
 			try {
 				const [response, artifacts] = await Promise.all([listBlocks(localStorage.token, paperId, number - 1, request.signal), view === 'original' ? Promise.resolve({ items: [] }) : listArtifacts(localStorage.token, paperId, 'translation', number - 1, request.signal, 0, true)]);
 				if (!request.signal.aborted && revision === cacheRevision) {
-					pageCache = { ...pageCache, [number]: { blocks: response.items, translations: artifacts.items.filter(item => item.data.target_language === settings?.target_language) } };
+					pageCache = { ...pageCache, [number]: {
+						blocks: response.items, pageNotes: response.page_notes,
+						translations: artifacts.items.filter(item => item.data.target_language === settings?.target_language)
+					} };
 					if (number === currentPage) error = '';
 				}
 			} catch (reason) { if (!request.signal.aborted && number === currentPage) error = message(reason); }
@@ -282,29 +354,53 @@
 	}
 	async function refresh() {
 		const revision = shareRevision;
+		const retryEpoch = guideRetryEpoch;
 		const [updatedPaper, taskList] = await Promise.all([
-			getPaper(localStorage.token, paperId), listJobs(localStorage.token, paperId)
+			getPaper(localStorage.token, paperId, undefined, true), listJobs(localStorage.token, paperId)
 		]);
-		if (disposed) return;
+		if (disposed || retryEpoch !== guideRetryEpoch) return;
 		// Annotations follow a newly extracted PDF text when their quote is still in place.
 		if (updatedPaper.source_version !== paper?.source_version) void listAnnotations(localStorage.token, paperId)
 			.then((value) => { if (!disposed) annotations = value.items; }).catch(() => {});
 		paper = revision === shareRevision ? updatedPaper : { ...updatedPaper, shared_group_ids: paper.shared_group_ids };
-		jobs = taskList.items;
+		updateJobs(taskList.items);
+	}
+	function updateJobs(items: LibraryJob[]) {
+		if (jobs.some((job) => ['queued', 'running'].includes(job.status) &&
+			items.some((current) => current.id === job.id && current.status !== job.status))) catalogChanged();
+		jobs = items;
 		if (poll) clearTimeout(poll); poll = null;
 		if (jobs.some((job) => ['running', 'queued'].includes(job.status))) poll = setTimeout(checkJobs, 2500);
+	}
+	async function retryGuide(jobId: string) {
+		if (retryingGuide) return;
+		retryingGuide = true;
+		try {
+			const job = await retryLibraryGuideJob(localStorage.token, jobId);
+			if (disposed) return;
+			guideRetryEpoch++;
+			updateJobs([job, ...jobs.filter((item) => item.id !== job.id)]);
+		} catch (reason) {
+			if (!disposed) toast.error(message(reason));
+		} finally {
+			retryingGuide = false;
+		}
 	}
 	async function checkJobs() {
 		poll = null;
 		try { await refresh(); }
-		catch (reason) { if (!disposed) { error = message(reason); poll = setTimeout(checkJobs, 5000); } }
+		catch (reason) { if (!disposed && !poll) { error = message(reason); poll = setTimeout(checkJobs, 5000); } }
 	}
 	function persistProgress() {
 		if (!pendingProgress) return;
 		const progress = pendingProgress; pendingProgress = null;
 		progressWrite = progressWrite.catch(() => {}).then(async () => {
-			await updatePaper(localStorage.token, paperId, { read_progress: progress }, { keepalive: true });
+			await saveReadingProgress(localStorage.token, paperId, progress);
 		}).catch((reason) => { if (!disposed) error = message(reason); });
+	}
+	function flushProgress() {
+		persistProgress();
+		return progressWrite;
 	}
 	function pageChanged(event: PdfReadingProgress) {
 		currentPage = event.page;
@@ -351,18 +447,6 @@
 			if (!accepted) toast.error($i18n.t('Could not add the passage to the draft. Try again.'));
 		} finally { openingConversation = false; }
 	}
-	async function askReference(item: LibraryReference) {
-		if (openingConversation) return;
-		openingConversation = true;
-		try {
-			conversationOpened = true; panel = 'conversation';
-			await tick();
-			const number = String(item.number ?? (item.label || '')).replace(/^\[|\]$/g, '');
-			const citation = item.text?.trim() || [item.title, item.authors, item.year, item.doi && `doi:${item.doi}`].filter(Boolean).join(' · ');
-			const accepted = await conversation.open($i18n.t('Search the web for the abstract of reference [{{number}}] and save it to its reference card: {{citation}}', { number, citation }));
-			if (!accepted) toast.error($i18n.t('Could not add the passage to the draft. Try again.'));
-		} finally { openingConversation = false; }
-	}
 	async function askMaterial(item: LibraryMaterial | undefined) {
 		if (askingMaterial || openingConversation) return;
 		if (!paper || !item || !confirmedMaterialRegion(item, $i18n.t)) return;
@@ -383,6 +467,8 @@
 		finally { if (crop) URL.revokeObjectURL(crop); askingMaterial = ''; }
 	}
 	async function locateSource(page: number, bbox?: number[], blockId?: string) {
+		void closeSupplement();
+		if (panel === 'supplements' && !window.matchMedia('(min-width: 1024px)').matches) panel = null;
 		if (view === 'translation') view = 'bilingual';
 		mobilePane = 'original';
 		jump(page);
@@ -391,8 +477,8 @@
 		const [left, top, right, bottom] = bbox;
 		if (right <= left || bottom <= top || (right - left) * (bottom - top) >= .95) return;
 		const block = blockId ? pageCache[page]?.blocks.find(block => block.id === blockId) : null;
-		const rects = blockId ? pdfSourceTextLines(block?.meta?.source_lines, page).map(line => pdfSourceTextRect(page, line.bbox))
-			: [pdfSourceTextRect(page, bbox)];
+		const lines = pdfSourceTextLines(block?.meta?.source_lines, page);
+		const rects = lines.length ? lines.map(line => pdfSourceTextRect(page, line.bbox)) : [pdfSourceTextRect(page, bbox)];
 		if (rects.length) sourceHighlight = { id: 'library-source-region', interactive: false, color: 'blue', rects };
 		clearTimeout(sourceHighlightTimer); sourceHighlightTimer = setTimeout(() => sourceHighlight = null, 4500);
 		await tick();
@@ -414,6 +500,7 @@
 		else replacer.open();
 	}
 	async function pdfReplaced() {
+		catalogChanged();
 		startingPage = currentPage; startingView = null;
 		replacedHint = true; correctionsHidden = false;
 		if (poll) clearTimeout(poll);
@@ -488,20 +575,20 @@
 			try {
 				// The PDF only needs the paper record; side panels load independently.
 				void getLibrarySettings(localStorage.token, paperId).then(value => { if (!disposed) settings = value; }).catch(reason => { if (!disposed) error = message(reason); });
-				void listNotes(localStorage.token, paperId).then(value => { if (!disposed) notes = value.items; }).catch(reason => { if (!disposed) error = message(reason); }).finally(() => notesLoading = false);
 				void listAnnotations(localStorage.token, paperId).then(value => { if (!disposed) annotations = value.items; }).catch(reason => { if (!disposed) error = message(reason); });
+				const retryEpoch = guideRetryEpoch;
 				void listJobs(localStorage.token, paperId).then(value => {
-					if (disposed) return;
-					jobs = value.items;
-					if (jobs.some(job => ['running', 'queued'].includes(job.status))) poll = setTimeout(checkJobs, 2500);
-				}).catch(reason => { if (!disposed) error = message(reason); });
-				const value = await getPaper(localStorage.token, paperId);
+					if (!disposed && retryEpoch === guideRetryEpoch) updateJobs(value.items);
+				}).catch(reason => { if (!disposed && retryEpoch === guideRetryEpoch) error = message(reason); });
+				const value = await getPaper(localStorage.token, paperId, undefined, true);
 				if (disposed) return;
 				paper = value;
 				startingPage = initialPage ?? (value.read_progress.page || 1); currentPage = startingPage;
 				startingView = initialPage !== undefined ? { scale: value.read_progress.scale } : { ...value.read_progress };
 				mounted = true;
-				if (['guide', 'info', 'notes', 'graph', 'supplements'].includes(initialPanel ?? '')) panel = initialPanel as typeof panel;
+				if (initialPanel === 'info') showInfo = true;
+				else if (['notes', 'graph', 'supplements'].includes(initialPanel ?? '')
+					|| (initialPanel === 'guide' && !value.metadata?.supplement_of)) panel = initialPanel as typeof panel;
 				void loadDiscussion().then(() => { if (initialPanel === 'discussion' && discussions.length) panel = 'discussion'; });
 			} catch (reason) { error = message(reason); }
 			finally { loading = false; }
@@ -520,10 +607,15 @@
 	});
 </script>
 
-{#if pdfCitation}{#key pdfCitation.anchor}{#key pdfCitation.key}<LibraryReferenceHover {paperId} anchor={pdfCitation.anchor} rect={pdfCitation.rect} items={pdfCitation.items ?? pdfCitation.numbers.flatMap(number => referenceByNumber.get(number) ?? [])} missing={pdfCitation.numbers.filter(number => !referenceByNumber.has(number))} onSearch={askReference} onClose={() => pdfCitation = null} />{/key}{/key}{/if}
+<svelte:window on:keydown={(event) => {
+	if (event.key === 'Escape' && activeSupplement && !event.defaultPrevented && !document.querySelector('.modal')) void closeSupplement();
+}} />
+
+{#if pdfCitation}{#key pdfCitation.anchor}{#key pdfCitation.key}<LibraryReferenceHover {paperId} anchor={pdfCitation.anchor} rect={pdfCitation.rect} items={pdfCitation.items ?? pdfCitation.numbers.flatMap(number => referenceByNumber.get(number) ?? [])} missing={pdfCitation.numbers.filter(number => !referenceByNumber.has(number))} onClose={() => pdfCitation = null} />{/key}{/key}{/if}
 
 {#if showShare && paper && canShare}<LibraryShareDialog bind:show={showShare} groups={myGroups.filter(group => group.can_share)} paper={paper} onClose={() => showShare = false} onShared={paperShared} />{/if}
 <LibraryReplacePdf bind:this={replacer} bind:busy={replacing} {paperId} onReplaced={pdfReplaced} />
+<LibraryPaperInfoDialog bind:show={showInfo} {paperId} onSaved={(saved) => { paper = { ...paper, ...saved }; catalogChanged(); }} />
 <Modal bind:show={showCorrections} size="md">
 	<div class="flex max-h-[80dvh] flex-col">
 		<div class="flex shrink-0 items-center justify-between gap-3 border-b border-gray-100 px-4 py-3 dark:border-gray-850"><h2 class="text-sm font-medium">{$i18n.t('Edited translations to reapply')}</h2><button class="reader-action" aria-label={$i18n.t('Close')} on:click={() => showCorrections = false}><X className="size-4" /></button></div>
@@ -543,14 +635,14 @@
 		<div class="flex shrink-0 justify-end border-t border-gray-100 px-4 py-3 dark:border-gray-850"><button class="reader-primary text-xs text-gray-500" on:click={clearCorrections}>{$i18n.t('Clear this list')}</button></div>
 	</div>
 </Modal>
-<Modal bind:show={showSave} size="sm">{#if showSave && paper}<LibrarySaveShareDialog shareId={originShare} title={paper.title} onClose={() => showSave = false} onSaved={() => savedShare = true} />{/if}</Modal>
+<Modal bind:show={showSave} size="sm">{#if showSave && paper}<LibrarySaveShareDialog shareId={originShare} title={paper.title} onClose={() => showSave = false} onSaved={() => { savedShare = true; catalogChanged(); }} />{/if}</Modal>
 
 {#if loading}<div class="flex h-full items-center justify-center"><Spinner /></div>
 {:else if paper}
 	<div class="reader-shell flex h-full min-h-0 flex-col overflow-hidden">
 		<div class="reader-titlebar flex h-12 shrink-0 items-center gap-2 border-b border-gray-100 px-3 dark:border-gray-850">
 			<a href={backUrl} aria-label={$i18n.t('Back')} class="rounded-lg p-1.5 hover:bg-gray-100 dark:hover:bg-gray-850"><ArrowLeft className="w-[16px] h-[16px]" /></a>
-			<a href={backUrl} class="max-w-40 truncate text-xs text-gray-500 hover:text-gray-900 dark:hover:text-white">{originGroup ? groupName || $i18n.t('Research group') : $i18n.t('My Library')}</a>
+			<a href={backUrl} class="max-w-40 truncate text-xs text-gray-500 hover:text-gray-900 dark:hover:text-white">{supplementBack ? $i18n.t('Back to paper') : originGroup ? groupName || $i18n.t('Research group') : $i18n.t('My Library')}</a>
 			<span class="min-w-20 flex-1 truncate text-sm font-medium" title={paper.title}>{paper.title}</span>
 			{#if supplementOf?.title}<svelte:element this={supplementBack ? 'a' : 'span'} href={supplementBack || undefined} style="flex-shrink:1" class="hidden min-w-0 max-w-56 truncate text-xs text-gray-500 hover:text-gray-900 md:block dark:hover:text-white" title={supplementOf.title}>{$i18n.t('Supplementary material of {{title}}', { title: supplementOf.title })}</svelte:element>{/if}
 
@@ -558,40 +650,40 @@
 			<Tooltip content={$i18n.t('Evidence')}><button class="reader-action" aria-label={$i18n.t('Evidence')} aria-pressed={panel === 'search'} on:click={() => panel = panel === 'search' ? null : 'search'}><Search className="w-[17px] h-[17px]" /></button></Tooltip>
 			{#if !originGroup && !paper.metadata?.group_share_id && (myGroups.length || sharedByMe)}<Tooltip content={shareLabel}><button class="reader-action {sharedByMe ? 'text-blue-600 dark:text-blue-400' : ''}" disabled={!canShare} aria-label={shareLabel} on:click={() => showShare = true}>{#if sharedByMe}<UsersSolid className="size-[17px]" />{:else}<Users className="size-[17px]" />{/if}</button></Tooltip>{/if}
 			{#if originShare && !savedShare && paper.metadata?.group_share_id === originShare}<Tooltip content={$i18n.t('Add to my bookshelf')}><button class="reader-action" aria-label={$i18n.t('Add to my bookshelf')} on:click={() => showSave = true}><LibraryIcon className="size-[17px]" /></button></Tooltip>{/if}
-			<Tooltip content={$i18n.t(paper.favorite ? 'Remove from favorites' : 'Add to favorites')}><button class="reader-action" class:text-amber-500={paper.favorite} aria-label={$i18n.t(paper.favorite ? 'Remove from favorites' : 'Add to favorites')} aria-pressed={paper.favorite} on:click={async () => { try { const updated = await updatePaper(localStorage.token, paperId, { favorite: !paper.favorite }); paper = { ...paper, ...updated }; } catch (reason) { toast.error(message(reason)); } }}><Star className="w-[17px] h-[17px]" /></button></Tooltip>
+			<Tooltip content={$i18n.t(paper.favorite ? 'Remove from favorites' : 'Add to favorites')}><button class="reader-action" class:text-amber-500={paper.favorite} aria-label={$i18n.t(paper.favorite ? 'Remove from favorites' : 'Add to favorites')} aria-pressed={paper.favorite} on:click={async () => { try { const updated = await updatePaper(localStorage.token, paperId, { favorite: !paper.favorite }); paper = { ...paper, ...updated }; catalogChanged(); } catch (reason) { toast.error(message(reason)); } }}><Star className="w-[17px] h-[17px]" /></button></Tooltip>
 			<Tooltip content={$i18n.t('Graph')}><button class="reader-action" aria-label={$i18n.t('Graph')} aria-pressed={panel === 'graph'} on:click={() => panel = panel === 'graph' ? null : 'graph'}><GraphIcon className="w-[17px] h-[17px]" /></button></Tooltip>
-			<Tooltip content={$i18n.t('Supplementary materials')}><button class="reader-action" aria-label={$i18n.t('Supplementary materials')} aria-pressed={panel === 'supplements'} on:click={() => panel = panel === 'supplements' ? null : 'supplements'}><Paperclip class="w-[17px] h-[17px]" /></button></Tooltip>
-			<Tooltip content={$i18n.t('Paper information')}><button class="reader-action" aria-label={$i18n.t('Paper information')} aria-pressed={panel === 'info'} on:click={() => panel = panel === 'info' ? null : 'info'}><InfoCircle className="w-[17px] h-[17px]" /></button></Tooltip>
-			<WorkspaceFileMenu name={paper.title} baseActions={false} extraActions={moreActions} on:action={(event) => moreAction(event.detail)} />
+			<Tooltip content={$i18n.t('Manage supplementary materials')}><button class="reader-action" aria-label={$i18n.t('Manage supplementary materials')} aria-pressed={panel === 'supplements' && manageSupplements} on:click={() => toggleSupplements(true)}><Paperclip class="w-[17px] h-[17px]" /></button></Tooltip>
+			<Tooltip content={$i18n.t('Paper information')}><button class="reader-action" aria-label={$i18n.t('Paper information')} aria-haspopup="dialog" on:click={() => showInfo = true}><InfoCircle className="w-[17px] h-[17px]" /></button></Tooltip>
+			{#if moreActions.length}<WorkspaceFileMenu name={paper.title} baseActions={false} extraActions={moreActions} on:action={(event) => moreAction(event.detail)} />{/if}
 		</div>
 		<div class="reader-modebar flex h-11 shrink-0 items-center gap-2 overflow-x-auto px-3 text-xs">
-			<SegmentedControl>{#each ['original','translation','bilingual'] as mode}<button aria-pressed={view === mode} on:click={() => view = mode as typeof view}>{$i18n.t({ original: 'Original', translation: 'Translation', bilingual: 'Bilingual' }[mode])}</button>{/each}</SegmentedControl>
+			{#if !supplementOf}<SegmentedControl>{#each ['original','translation','bilingual'] as mode}<button aria-pressed={view === mode} on:click={() => view = mode as typeof view}>{$i18n.t({ original: 'Original', translation: 'Translation', bilingual: 'Bilingual' }[mode])}</button>{/each}</SegmentedControl>{/if}
 			<SegmentedControl>{#each ['continuous', 'page'] as mode}<button aria-pressed={readingMode === mode} on:click={() => readingMode = mode as typeof readingMode}>{$i18n.t(mode === 'continuous' ? 'Continuous scroll' : 'Paginated')}</button>{/each}</SegmentedControl>
 			{#if translationDirty}<button class="reader-primary text-xs text-gray-500" on:click={() => { view = 'translation'; mobilePane = 'translation'; }}>{$i18n.t('Editing translation')}</button>{/if}
 			<div class="ml-auto flex items-center gap-1">
-					<button class="reader-primary" aria-pressed={panel === 'guide'} on:click={() => panel = panel === 'guide' ? null : 'guide'}><Sparkles className="w-[15px] h-[15px]" />{$i18n.t('AI guide')}</button>
+					{#if !supplementOf}<button class="reader-primary" aria-pressed={panel === 'guide'} on:click={() => panel = panel === 'guide' ? null : 'guide'}><Sparkles className="w-[15px] h-[15px]" />{$i18n.t('AI guide')}</button>{/if}
 					<button class="reader-primary" disabled={openingConversation} aria-pressed={panel === 'conversation'} on:pointerenter={prepareConversation} on:focus={prepareConversation} on:click={() => panel === 'conversation' ? panel = null : ask()}><MessageSquare className="w-[15px] h-[15px]" />{$i18n.t('Q&A')}</button>
 					<button class="reader-primary" aria-pressed={panel === 'notes'} on:click={() => panel = panel === 'notes' ? null : 'notes'}><NotebookPen className="w-[15px] h-[15px]" />{$i18n.t('Notes')}</button>
-					<button class="reader-primary" aria-pressed={panel === 'materials'} on:click={() => panel = panel === 'materials' ? null : 'materials'}><Photo className="w-[15px] h-[15px]" />{$i18n.t('Materials')}</button>
+					<button bind:this={supplementsButton} class="reader-primary" aria-pressed={panel === 'supplements' && !manageSupplements} on:click={() => toggleSupplements(false)}><Photo className="w-[15px] h-[15px]" />{$i18n.t('Supplementary materials')}</button>
 			</div>
 		</div>
-		{#if error || guideJob || lastGuide?.status === 'failed' || (orphanedCorrections.length && !correctionsHidden) || (needsRecognition && !paper.metadata?.guide)}
+		{#if error || (!supplementOf && (guideJob || lastGuide?.status === 'failed' || (orphanedCorrections.length && !correctionsHidden) || (needsRecognition && !paper.metadata?.guide)))}
 		<div class="flex h-8 shrink-0 items-center gap-2 overflow-hidden px-3 text-xs text-gray-500" aria-live="polite">
 				{#if error}<span class="truncate text-red-500" title={error}>{error}</span>
 				{:else if guideJob}<Spinner className="size-3" /><button class="truncate" on:click={() => panel = 'guide'}>{$i18n.t('AI guide')} · {$i18n.t(guideJob.status === 'queued' ? 'Queued' : guideJob.kind === 'index' ? 'Building the knowledge graph for research' : guideProgress.stage === 'paper' ? 'Writing the record, summary and guide' : guideProgress.stage === 'references' ? 'Collecting reference abstracts' : 'Reading and translating pages')}</button>{#if guideJob.kind === 'guide' && guideProgress.total}<span class="tabular-nums">{guideProgress.done?.length ?? 0} / {guideProgress.total}</span>{/if}<button class="ml-auto" on:click={async () => { try { if (guideJob) await cancelLibraryJob(localStorage.token, guideJob.id); if (poll) clearTimeout(poll); await refresh(); } catch (reason) { error = message(reason); } }}>{$i18n.t('Cancel')}</button>
-				{:else if lastGuide?.status === 'failed'}<span class="truncate" title={$i18n.t(libraryTaskError(lastGuide.error))}>{$i18n.t('AI guide')} · {$i18n.t(libraryTaskError(lastGuide.error))}</span><button class="ml-auto shrink-0" on:click={() => panel = 'guide'}>{$i18n.t('Retry')}</button>
+				{:else if lastGuide?.status === 'failed'}<span class="truncate" title={$i18n.t(guideError)}>{$i18n.t('AI guide')} · {$i18n.t(guideError)}</span>{#if panel !== 'guide'}<button class="ml-auto shrink-0" on:click={() => panel = 'guide'}>{$i18n.t('Open AI guide')}</button>{/if}
 				{:else if orphanedCorrections.length && !correctionsHidden}<span class="truncate">{$i18n.t('{{count}} of your edited translations are in paragraphs that changed', { count: orphanedCorrections.length })}</span><button class="ml-auto shrink-0" on:click={() => showCorrections = true}>{$i18n.t('View')}</button><button class="shrink-0 rounded p-0.5" aria-label={$i18n.t('Dismiss')} on:click={() => correctionsHidden = true}><X className="size-3.5" /></button>
 				{:else if needsRecognition && !paper.metadata?.guide}<span class="truncate">{$i18n.t('Some pages have no text layer. AI guide reads them from the page images.')}</span><button class="ml-auto flex shrink-0 items-center gap-1" on:click={() => panel = 'guide'}><Sparkles className="w-[14px] h-[14px]" />{$i18n.t('AI guide')}</button>
 				{/if}
 		</div>
 		{/if}
 		<div bind:this={readerWorkspace} bind:clientWidth={workspaceWidth} class="reader-workspace relative flex min-h-0 flex-1 overflow-hidden" style:--reader-panel-width={`${panelWidth}px`}>
-			<div bind:this={readerPages} bind:clientWidth={pagesWidth} style:--reader-source-share={`${sourceShare}%`} class:reader-bilingual={view === 'bilingual'} class="reader-pages relative grid min-h-0 min-w-0 flex-1 grid-cols-1">
+			<div bind:this={readerPages} bind:clientWidth={pagesWidth} style:--reader-source-share={`${sourceShare}%`} class:reader-bilingual={view === 'bilingual'} class="reader-pages relative isolate grid min-h-0 min-w-0 flex-1 grid-cols-1">
 				{#if view === 'bilingual'}
-					<div class="col-span-full flex shrink-0 items-center justify-center border-b border-gray-100 py-1.5 dark:border-gray-850 lg:hidden"><SegmentedControl><button aria-pressed={mobilePane === 'original'} on:click={() => mobilePane = 'original'}>{$i18n.t('Original')}</button><button aria-pressed={mobilePane === 'translation'} on:click={() => mobilePane = 'translation'}>{$i18n.t('Translation')}</button></SegmentedControl></div>
+					<div inert={Boolean(activeSupplement)} class="col-span-full flex shrink-0 items-center justify-center border-b border-gray-100 py-1.5 dark:border-gray-850 lg:hidden"><SegmentedControl><button aria-pressed={mobilePane === 'original'} on:click={() => mobilePane = 'original'}>{$i18n.t('Original')}</button><button aria-pressed={mobilePane === 'translation'} on:click={() => mobilePane = 'translation'}>{$i18n.t('Translation')}</button></SegmentedControl></div>
 				{/if}
-				<div class="min-h-0 min-w-0 {view === 'translation' ? 'hidden' : view === 'bilingual' && mobilePane !== 'original' ? 'hidden lg:block' : ''}">
-					<PDFViewer bind:this={pdfViewer} url={paperContentUrl(paperId)} documentId={paper.document_id} initialPage={startingPage} initialView={startingView} {readingMode} onPositionChange={sourceMoved} citationNumbers={[...referenceByNumber.keys()]} citationReferences={references} onCitationHover={citationHovered} page={targetPage} {materialRegions} {sourceRegions} {sourceTextLines} {highlights} {selectedHighlightId} className="h-full w-full" onPageChange={pageChanged} onTextSelection={(event) => { selection = event.text.trim() ? event : null; }} onSelectionClear={() => selection = null} onHighlightClick={(highlight) => selectedHighlightId = annotations.some((item) => item.id === highlight.id) ? highlight.id : ''}>
+				<div inert={Boolean(activeSupplement)} class="min-h-0 min-w-0 {view === 'translation' ? 'hidden' : view === 'bilingual' && mobilePane !== 'original' ? 'hidden lg:block' : ''}">
+					<PDFViewer bind:this={pdfViewer} url={paperContentUrl(paperId)} documentId={paper.document_id} initialPage={startingPage} initialView={startingView} {readingMode} onPositionChange={sourceMoved} citationNumbers={[...referenceByNumber.keys()]} citationReferences={references} {citationStyles} {nonCitationRegions} onCitationHover={citationHovered} page={targetPage} {materialRegions} {sourceRegions} {sourceTextLines} {highlights} {selectedHighlightId} className="h-full w-full" onPageChange={pageChanged} onTextSelection={(event) => { selection = event.text.trim() ? event : null; }} onSelectionClear={() => selection = null} onHighlightClick={(highlight) => selectedHighlightId = annotations.some((item) => item.id === highlight.id) ? highlight.id : ''}>
 						<div slot="selectionActions" let:selection={selectedText} class="flex flex-wrap items-center gap-1">
 							<button class="reader-context-action" disabled={openingConversation || !!askingMaterial} on:click={() => { void ask({ text: selectedText.text, page: selectedText.page, endPage: selectedText.endPage, translated: false }); pdfViewer?.clearTextSelection(); }}><MessageSquare className="w-[14px] h-[14px]" />{$i18n.t('Q&A')}</button>
 							<button class="reader-context-action" disabled={savingAnnotation} on:click={() => { selection = selectedText; void bookmark(); }}><BookmarkPlus className="w-[14px] h-[14px]" />{$i18n.t('Highlight')}</button>
@@ -618,29 +710,62 @@
 						</div>
 					</PDFViewer>
 				</div>
-				<div class="min-h-0 min-w-0 border-gray-100 dark:border-gray-850 {view === 'bilingual' ? 'lg:border-l' : ''} {view === 'original' ? 'hidden' : view === 'bilingual' && mobilePane !== 'translation' ? 'hidden lg:block' : ''}">
-					{#if translationOpened}<LibraryTranslationPane {references} onLocate={locateSource} {readingMode} pages={pageCache} {sourcePosition} {materialsRevision} {pageAspects} onAskMaterial={askMaterial} {askingMaterial} materialAskDisabled={openingConversation} onAskText={askTranslation} onSearchReference={askReference} onNoteText={addToNotes} onPositionChange={translationMoved} {paperId} page={currentPage} pageCount={paper.page_count ?? 1} {blocks} translations={pageTranslations} loading={blocksLoading} busy={starting || !!guideJob} bind:dirty={translationDirty} onPageChange={jump} onTranslate={() => panel = 'guide'} onSaved={translationSaved} />{/if}
+				<div inert={Boolean(activeSupplement)} class="min-h-0 min-w-0 {view === 'original' ? 'hidden' : view === 'bilingual' && mobilePane !== 'translation' ? 'hidden lg:block' : ''}">
+					{#if translationOpened}<LibraryTranslationPane {references} {citationStyles} onLocate={locateSource} {readingMode} pages={pageCache} {sourcePosition} figures={materials} {pageAspects} onAskMaterial={askMaterial} {askingMaterial} materialAskDisabled={openingConversation} onAskText={askTranslation} onNoteText={addToNotes} onPositionChange={translationMoved} {paperId} page={currentPage} pageCount={paper.page_count ?? 1} {blocks} translations={pageTranslations} loading={blocksLoading} busy={starting || !!guideJob} bind:dirty={translationDirty} onPageChange={jump} onTranslate={() => panel = 'guide'} onSaved={translationSaved} />{/if}
 				</div>
-				{#if view === 'bilingual'}<PanelResizeHandle className="hidden lg:block" label={$i18n.t('Resize reading panes')} position="calc(var(--reader-source-share) - 6px)" value={pagesWidth * sourceShare / 100} min={pagesWidth * .25} max={pagesWidth * .75} defaultValue={pagesWidth / 2} onResize={width => sourceShare = width / pagesWidth * 100} onCommit={rememberWidths} />{/if}
+				{#if view === 'bilingual' && !activeSupplement}<PanelResizeHandle className="hidden lg:block" label={$i18n.t('Resize reading panes')} position="var(--reader-divider-start)" value={pagesWidth * sourceShare / 100} min={pagesWidth * .25} max={pagesWidth * .75} defaultValue={pagesWidth / 2} deferResize onResize={width => sourceShare = width / pagesWidth * 100} onCommit={rememberWidths} />{/if}
+				{#if activeSupplement}
+					{@const selected = activeSupplement}
+					<div class="absolute inset-0 z-30 bg-white dark:bg-gray-900">
+						{#key `${selected.item.id}:${selected.page}`}
+							<LibrarySupplementPreview owner={supplementOwner} item={selected.item} page={selected.page} inline onClose={closeSupplement} />
+						{/key}
+					</div>
+				{/if}
 			</div>
 			{#if conversationOpened}
 				<aside style:display={panel === 'conversation' ? 'flex' : 'none'} class="reader-side-panel reader-conversation-panel min-h-0 overflow-hidden absolute inset-y-0 right-0 z-20 w-full flex-col border-l border-gray-100 bg-white dark:border-gray-850 dark:bg-gray-900 xl:relative xl:shrink-0">
-					<PanelResizeHandle className="hidden lg:block" label={$i18n.t('Resize side panel')} value={Math.min(panelWidth, workspaceWidth * .65)} min={280} max={workspaceWidth * .65} defaultValue={400} direction={-1} onResize={width => panelWidth = width} onCommit={rememberWidths} />
+					<PanelResizeHandle className="hidden xl:block" label={$i18n.t('Resize side panel')} value={Math.min(panelWidth, workspaceWidth * .65)} min={280} max={workspaceWidth * .65} defaultValue={400} direction={-1} deferResize onResize={width => panelWidth = width} onCommit={rememberWidths} />
 					<div class="flex h-10 shrink-0 items-center justify-between px-4"><span class="text-sm font-medium">{$i18n.t('Q&A')}</span><button class="reader-action" aria-label={$i18n.t('Close')} on:click={() => panel = null}><X className="w-[16px] h-[16px]" /></button></div>
 					<LibraryConversation bind:this={conversation} {paperId} title={paper.title} />
 				</aside>
 			{/if}
-			{#if panel && panel !== 'conversation'}
+			{#if supplementsOpened}
+				<aside class="reader-side-panel absolute inset-y-0 right-0 z-10 min-h-0 w-full flex-col overflow-hidden border-l border-gray-100 bg-white dark:border-gray-850 dark:bg-gray-900 lg:relative lg:shrink-0 {panel !== 'supplements' ? 'hidden' : activeSupplement ? 'hidden lg:flex' : 'flex'}">
+					<PanelResizeHandle className="hidden lg:block" label={$i18n.t('Resize side panel')} value={Math.min(panelWidth, workspaceWidth * .65)} min={280} max={workspaceWidth * .65} defaultValue={400} direction={-1} deferResize onResize={width => panelWidth = width} onCommit={rememberWidths} />
+					<div class="flex h-10 shrink-0 items-center justify-between px-4">
+						<h2 class="text-sm font-medium">{$i18n.t(manageSupplements ? 'Manage supplementary materials' : 'Supplementary materials')}</h2>
+						<button class="reader-action" aria-label={$i18n.t('Close')} on:click={() => panel = null}><X className="size-4" /></button>
+					</div>
+					{#if !manageSupplements}
+						<div class="shrink-0 px-4 pb-2">
+							<SegmentedControl>
+								<button aria-pressed={supplementSection === 'files'} on:click={() => supplementSection = 'files'}>{$i18n.t('Supplementary files')}</button>
+								<button aria-pressed={supplementSection === 'figures'} on:click={() => supplementSection = 'figures'}>{$i18n.t('Figures, tables and equations')}</button>
+							</SegmentedControl>
+						</div>
+					{/if}
+					<div class="reader-panel-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pb-12">
+						<div class="p-4" class:hidden={!manageSupplements && supplementSection !== 'files'}>
+							{#key supplementShare}
+								<LibrarySupplements owner={supplementOwner} initial={initialSupplement}
+									manage={manageSupplements} onPreview={previewSupplement} onChange={supplementChanges} />
+							{/key}
+						</div>
+						{#if !manageSupplements && supplementSection === 'figures'}
+							<LibraryMaterials {paperId} items={materials} loading={materialsLoading} failed={materialsError} onJump={locateSource} onStartGuide={supplementOf ? undefined : () => panel = 'guide'} />
+						{/if}
+					</div>
+				</aside>
+			{/if}
+			{#if panel && panel !== 'conversation' && panel !== 'supplements'}
 				<aside class="reader-side-panel min-h-0 overflow-hidden absolute inset-y-0 right-0 z-10 flex w-full flex-col border-l border-gray-100 bg-white dark:border-gray-850 dark:bg-gray-900 lg:relative lg:shrink-0">
-					<PanelResizeHandle className="hidden lg:block" label={$i18n.t('Resize side panel')} value={Math.min(panelWidth, workspaceWidth * .65)} min={280} max={workspaceWidth * .65} defaultValue={400} direction={-1} onResize={width => panelWidth = width} onCommit={rememberWidths} />
-					<div class="flex h-10 shrink-0 items-center justify-between px-4"><span class="text-sm font-medium">{$i18n.t(panel === 'graph' ? 'Graph' : panel === 'supplements' ? 'Supplementary materials' : panel === 'info' ? 'Paper information' : panel === 'discussion' ? 'Group discussion' : panel === 'notes' ? 'Notes' : panel === 'search' ? 'Evidence' : panel === 'exports' ? 'Export PDF' : panel === 'guide' ? 'AI guide' : panel === 'materials' ? 'Materials' : 'Translation settings')}</span><button class="reader-action" aria-label={$i18n.t('Close')} on:click={() => panel = null}><X className="w-[16px] h-[16px]" /></button></div>
+					<PanelResizeHandle className="hidden lg:block" label={$i18n.t('Resize side panel')} value={Math.min(panelWidth, workspaceWidth * .65)} min={280} max={workspaceWidth * .65} defaultValue={400} direction={-1} deferResize onResize={width => panelWidth = width} onCommit={rememberWidths} />
+					<div class="flex h-10 shrink-0 items-center justify-between px-4"><span class="text-sm font-medium">{$i18n.t(panel === 'graph' ? 'Graph' : panel === 'discussion' ? 'Group discussion' : panel === 'notes' ? 'Notes' : panel === 'search' ? 'Evidence' : panel === 'exports' ? 'Export PDF' : panel === 'guide' ? 'AI guide' : 'Translation settings')}</span><button class="reader-action" aria-label={$i18n.t('Close')} on:click={() => panel = null}><X className="w-[16px] h-[16px]" /></button></div>
 					<div class="reader-panel-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain" class:pb-12={panel !== 'guide'}>
 						{#if panel === 'graph'}<LibraryGraph paperIds={[paperId]} {originGroup} onAsk={askText} />
-						{:else if panel === 'supplements'}<div class="p-4">{#key supplementShare}<LibrarySupplements owner={supplementShare ? { shareId: supplementShare } : { paperId }} />{/key}</div>
-						{:else if panel === 'info'}<LibraryPaperInfo {paperId} compact={true} onSaved={(saved) => paper = { ...paper, ...saved }} onReplaced={pdfReplaced} />
 						{:else if panel === 'discussion'}<LibraryDiscussion bind:items={discussions} bind:quote={discussionQuote} initialShareId={supplementShare} managerGroupIds={myGroups.filter(group => group.role === 'manager').map(group => group.id)} {currentPage} currentUserId={$user?.id ?? ''} onJump={jump} />
-						{:else if panel === 'guide'}{#if replacedHint}<p class="mx-4 mt-4 rounded-xl bg-gray-50 p-3 text-xs leading-relaxed text-gray-600 dark:bg-gray-850 dark:text-gray-300">{$i18n.t('This is a new version of the PDF. Saved AI guide pages belong to the exact PDF file, so every page of the new version is read and billed again. Check the estimate before you start.')}</p>{/if}<LibraryGuide {paperId} {paper} bind:settings {jobs} onStarted={guideStarted} onJump={jump} />
-						{:else if panel === 'materials'}<LibraryMaterials {paperId} revision={materialsRevision} onJump={locateSource} onStartGuide={() => panel = 'guide'} />
+						{:else if panel === 'guide'}{#if replacedHint}<p class="mx-4 mt-4 rounded-xl bg-gray-50 p-3 text-xs leading-relaxed text-gray-600 dark:bg-gray-850 dark:text-gray-300">{$i18n.t('This is a new version of the PDF. Saved AI guide pages belong to the exact PDF file, so every page of the new version is read and billed again. Check the estimate before you start.')}</p>{/if}<LibraryGuide {paperId} {paper} bind:settings {jobs} onStarted={guideStarted} onJump={jump} retrying={retryingGuide} onRetry={retryGuide} />
 						{:else if panel === 'settings'}
 							<LibraryModelSettings {paperId} bind:value={settings} />
 								{#if paper.parse_version && Array.isArray(paper.metadata?.pages) && paper.metadata.pages.some((page) => page.extraction === 'text_layer')}
@@ -685,10 +810,48 @@
 	.reader-modebar { scrollbar-width: none; }
 	.reader-modebar > :global(*) { flex-shrink: 0; white-space: nowrap; }
 	.reader-panel-scroll { scroll-padding-block: 16px; }
-	.reader-pages { grid-template-rows: minmax(0, 1fr); }
+	.reader-pages {
+		grid-template-rows: minmax(0, 1fr);
+		--reader-scroll-thumb: #858585;
+		--reader-scroll-track: #ededed;
+	}
+	:global(.dark) .reader-pages {
+		--reader-scroll-thumb: #787878;
+		--reader-scroll-track: #252525;
+	}
+	.reader-pages :global(:is(.pdf-scrollport, .translation-scrollport)) {
+		scrollbar-color: var(--reader-scroll-thumb) var(--reader-scroll-track);
+		scrollbar-width: thin;
+	}
+	@supports selector(::-webkit-scrollbar) {
+		/* Chromium uses native scrollbar parts when either standard property is non-auto. */
+		.reader-pages :global(:is(.pdf-scrollport, .translation-scrollport)) {
+			scrollbar-color: auto;
+			scrollbar-width: auto;
+		}
+		.reader-pages :global(:is(.pdf-scrollport, .translation-scrollport)::-webkit-scrollbar-thumb) {
+			background: var(--reader-scroll-thumb);
+			border: 0;
+		}
+		.reader-pages :global(:is(.pdf-scrollport, .translation-scrollport)::-webkit-scrollbar-track),
+		.reader-pages :global(:is(.pdf-scrollport, .translation-scrollport)::-webkit-scrollbar-corner) {
+			background: var(--reader-scroll-track);
+		}
+		.reader-pages :global(:is(.pdf-scrollport, .translation-scrollport)::-webkit-scrollbar-button) {
+			display: none;
+			width: 0;
+			height: 0;
+		}
+	}
 	.reader-bilingual { grid-template-rows: auto minmax(0, 1fr); }
 	@media (min-width: 1024px) {
-		.reader-bilingual { grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, var(--reader-source-share)) minmax(0, 1fr); }
+		.reader-bilingual {
+			--reader-pane-gap: 12px;
+			--reader-divider-start: calc(var(--reader-source-share) - var(--reader-pane-gap) / 2);
+			grid-template-rows: minmax(0, 1fr);
+			grid-template-columns: minmax(0, var(--reader-divider-start)) minmax(0, 1fr);
+			column-gap: var(--reader-pane-gap);
+		}
 		.reader-side-panel:not(.reader-conversation-panel) { width: min(65%, var(--reader-panel-width)); }
 	}
 	@media (min-width: 1280px) { .reader-conversation-panel { width: min(65%, var(--reader-panel-width)); } }
