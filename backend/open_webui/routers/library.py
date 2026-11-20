@@ -537,16 +537,21 @@ def get_paper(paper_id: str, user=Depends(get_verified_user), reader: bool = Fal
         result = service.paper_dict(paper, document)
         if (publication_guide := linked_guide_state(db, paper, document)) is not None:
             result["metadata"]["guide"] = publication_guide
+        # Older publications store the parse version only inside the complete
+        # source identity. Recover it only for this exact PDF and parse revision.
+        guide = result["metadata"].get("guide")
+        if isinstance(guide, dict) and "parse_version" not in guide and guide.get("source_version") == result["source_version"]:
+            result["metadata"]["guide"] = {**guide, "parse_version": document.parse_version}
         if reader:
             meta = result["metadata"]
             result["metadata"] = {key: meta[key] for key in (
-                "group_share_id", "supplement_of", "orphaned_corrections", "needs_ocr_pages") if key in meta}
+                "group_share_id", "supplement_of", "orphaned_corrections", "needs_ocr_pages", "complete") if key in meta}
             result["metadata"]["pages"] = [
                 {key: page[key] for key in ("page_index", "width", "height", "rotation", "extraction") if key in page}
                 for page in meta.get("pages") or [] if isinstance(page, dict)]
             if meta.get("guide"):
                 result["metadata"]["guide"] = {key: value for key, value in _public_guide(meta["guide"]).items()
-                    if key in {"status", "complete", "source_version", "pipeline"}}
+                    if key in {"status", "complete", "source_version", "parse_version", "pipeline"}}
         return {**result, "shared_group_ids": shared.get(document.id, [])}
 
 

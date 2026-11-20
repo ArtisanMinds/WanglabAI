@@ -16,6 +16,42 @@ def isolate_metadata_db(lab, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_reader_retains_revision_identity_for_owner_and_legacy_share(lab):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http)
+        path = f"/library/papers/{paper['id']}"
+        with lab.db() as db:
+            row = db.get(models.LibraryPaper, paper["id"])
+            doc = db.get(models.LibraryDocument, row.document_id)
+            source = f"{doc.sha256}:{doc.parse_version}"
+            doc.meta = {**(doc.meta or {}), "complete": True}
+            row.metadata_json = {**row.metadata_json, "guide": {
+                "source_version": source, "pages": [0, 1], "sections": [{"title": "Guide", "content": "Evidence"}],
+                "pipeline": {"recognition": {"source_version": source, "status": "ready", "done_pages": [0, 1]}}}}
+            db.commit()
+        owner = (await http.get(path, params={"reader": True})).json()
+        assert owner["metadata"]["complete"] is True
+        assert owner["metadata"]["guide"]["parse_version"] == owner["parse_version"]
+        assert owner["metadata"]["guide"]["pipeline"]["recognition"]["status"] == "ready"
+        share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"]})).json()
+        act(lab, "bob")
+        entry = (await http.post(f"/library/groups/shares/{share['id']}/library")).json()
+        reader = (await http.get(f"/library/papers/{entry['id']}", params={"reader": True})).json()
+        guide = reader["metadata"]["guide"]
+        assert guide["parse_version"] == reader["parse_version"] and guide["source_version"] == source
+        assert guide["pipeline"]["recognition"]["status"] == "ready"
+        assert guide["pipeline"]["graph"]["status"] != "ready"
+        act(lab, "alice")
+        with lab.db() as db:
+            row = db.get(models.LibraryPaper, paper["id"])
+            row.metadata_json = {**row.metadata_json, "guide": {"source_version": "older:parse", "status": "ready"}}
+            db.commit()
+        stale = (await http.get(path, params={"reader": True})).json()["metadata"]["guide"]
+        assert "parse_version" not in stale and stale["source_version"] == "older:parse"
+
+
+@pytest.mark.asyncio
 async def test_personal_bibliography_edits_do_not_change_group_list_discussion_or_reader(lab):
     async with client(lab) as http:
         act(lab, "alice")
