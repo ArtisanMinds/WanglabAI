@@ -260,12 +260,17 @@ def test_export_formats_and_unique_keys():
 def test_journal_metrics_lookup():
     nmi = bib.journal_metrics(["25225839"], "Nature Machine Intelligence")
     assert nmi == {"journal": "Nature Machine Intelligence", "impact_factor": 29.8, "jcr_quartile": "Q1",
-                   "cas_quartile": "1区", "year": 2026}
+                   "cas_quartile": "1区", "cas_year": 2025, "year": 2026}
     assert bib.journal_metrics("1474-1776", None)["cas_quartile"] == "1区"
     by_name = bib.journal_metrics([], "IEEE Transactions on Pattern Analysis & Machine Intelligence")
     assert by_name["impact_factor"] == 20.4
     assert bib.journal_metrics([], None, "Nat Mach Intell")["journal"] == "Nature Machine Intelligence"
     assert bib.journal_metrics(["0000-0000"], "Journal of Imaginary Results") is None
+    ral = bib.journal_metrics("23773766")
+    assert ral == bib.journal_metrics([], "IEEE Robotics and Automation Letters")
+    assert (ral["impact_factor"], ral["jcr_quartile"], ral["cas_quartile"]) == (5.3, "Q2", "2区")
+    no_cas = bib.journal_metrics([], "IEEE Access")
+    assert no_cas["jcr_quartile"] == "Q2" and no_cas["cas_quartile"] is no_cas["cas_year"] is None
 
 
 def test_title_search_prefers_the_published_record_and_openalex_gives_citation_counts():

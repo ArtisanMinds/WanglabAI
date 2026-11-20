@@ -6,8 +6,17 @@ Copyright (c) suqingdong <suqingdong1114@gmail.com>
 License: MIT License (declared in the project's setup.py; the repository ships no separate LICENSE file)
 sha256: 1f20d89f758c36b17721385c90a4ad8797280a6696fe1475a48fb8bce6eaacb8
 
-Table `factor`: journal (primary key), journal_abbr, issn, eissn, nlm_id, factor (impact factor),
-jcr (JCR quartile Q1-Q4), zky (CAS / 中科院 partition "1 区"-"4 区"); "." marks a missing value.
-Journal Impact Factor and JCR quartiles are compiled from Clarivate Journal Citation Reports and the
-CAS partitions from the National Science Library, Chinese Academy of Sciences; they are shown as
-reference information only.
+The 2026 snapshot supplies journal identity, impact factor and JCR quartile. Its zky column
+contains Q1-Q4 entries. These do not establish a Chinese Academy of Sciences (CAS) partition.
+
+cas_partitions.2025.csv is a separate offline ISSN index. Rows without a letpub_id come from
+the same upstream commit's impact_factor.2025.sqlite3. Only explicit "1 区" through "4 区"
+values were included, keyed by print and electronic ISSN and excluding conflicting assignments.
+For entries with a letpub_id, the dated March 2025 major-category partition was checked at
+https://www.letpub.com.cn/index.php?page=journalapp&view=detail&journalid=<letpub_id>.
+The independent March 2026 XJCR ranking is excluded. Years identify source editions.
+
+IEEE Robotics and Automation Letters (2377-3766), LetPub 10953:
+2025 CAS, Computer Science: 2区. The June 2026 JCR in Robotics is Q2 (15/48);
+the Q1 (8/48) on the same profile is the JCI ranking.
+https://www.ablesci.com/journal/detail?id=DbV4kD

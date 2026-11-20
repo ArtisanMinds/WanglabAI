@@ -806,7 +806,7 @@ def shared_bib_fields(bib: dict) -> dict:
         metrics = fields.pop("metrics")
         if isinstance(metrics, dict):
             fields["metrics"] = {key: metrics[key] for key in (
-                "journal", "impact_factor", "jcr_quartile", "cas_quartile", "year",
+                "journal", "impact_factor", "jcr_quartile", "cas_quartile", "cas_year", "year",
             ) if metrics.get(key) is not None}
     return fields
 
@@ -815,10 +815,7 @@ def share_bibliography(share) -> dict:
     # The publication is independent of subsequent edits in the sharer's private library.
     # Legacy shares already contain a bibliography snapshot; never recover it from a live paper.
     bib = shared_bib_fields((share.data or {}).get("bib") or {})
-    if not (bib.get("issn") or bib.get("venue") or bib.get("venue_short")):
-        return bib
-    resolved = metadata.with_metrics(bib).get("metrics")
-    return {**bib, "metrics": {**(bib.get("metrics") or {}), **resolved}} if resolved else bib
+    return metadata.with_metrics(bib)
 
 
 PRIVATE_PROCESSING = frozenset({"job_id", "embedding_job_id", "cost", "tokens", "receipt", "shared_from",

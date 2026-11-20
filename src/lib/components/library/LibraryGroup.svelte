@@ -735,8 +735,8 @@
 							{#if bibliography.year}<span class="tabular-nums">{publicationDate(bibliography)}</span>{/if}
 							{#if issue || bibliography.pages}<span class="tabular-nums">{[issue, bibliography.pages].filter(Boolean).join(', ')}</span>{/if}
 							{#if metrics?.impact_factor != null}<span class="tabular-nums" title={$i18n.t('Impact factor')}>IF {metrics.impact_factor}</span>{/if}
-							{#if metrics?.jcr_quartile}<span>JCR {metrics.jcr_quartile}</span>{/if}
-							{#if metrics?.cas_quartile}<span>{$i18n.t('CAS quartile')} {metrics.cas_quartile}</span>{/if}
+							{#if metrics?.jcr_quartile}<span title={metrics.year ? `JCR (${metrics.year})` : undefined}>JCR {metrics.jcr_quartile}</span>{/if}
+							{#if metrics?.cas_quartile}<span title={metrics.cas_year ? `${$i18n.t('CAS quartile')} (${metrics.cas_year})` : undefined}>{$i18n.t('CAS quartile')} {metrics.cas_quartile}</span>{/if}
 						</div>
 						{#if share.note || bibliography.summary}<p class="mt-1.5 line-clamp-2 whitespace-pre-wrap text-xs leading-relaxed text-gray-600 dark:text-gray-300" title={share.note || bibliography.summary}>{share.note || bibliography.summary}</p>{/if}
 						{#if share.supplement_hit}{@const hit = share.supplement_hit}<button type="button" class="mt-1.5 flex w-full min-w-0 items-baseline gap-1.5 text-left text-xs text-gray-500 hover:text-gray-900 dark:hover:text-white" title={hit.text || hit.name} on:click={() => open(share, '', { id: hit.supplement_id, page: hit.page })}><Paperclip class="size-3 shrink-0 self-center" /><span class="max-w-[40%] shrink-0 truncate font-medium">{hit.name}</span>{#if hit.page}<span class="shrink-0 tabular-nums text-gray-400">p.{hit.page}</span>{/if}{#if hit.text}<span class="truncate">{hit.text}</span>{/if}</button>{/if}

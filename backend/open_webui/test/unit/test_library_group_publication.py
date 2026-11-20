@@ -16,6 +16,30 @@ def isolate_metadata_db(lab, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_old_partition_is_resolved_in_library_and_group_views(lab):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http)
+        path = f"/library/papers/{paper['id']}"
+        with lab.db() as db:
+            row = db.get(models.LibraryPaper, paper["id"])
+            row.metadata_json = {**row.metadata_json, "bib": {"venue": "IEEE Robotics and Automation Letters",
+                                 "metrics": {"cas_quartile": "1区", "year": 2026}}}
+            db.commit()
+        personal = (await http.get(path)).json()["metadata"]["bib"]["metrics"]
+        assert (personal["jcr_quartile"], personal["year"]) == ("Q2", 2026)
+        assert (personal["cas_quartile"], personal["cas_year"]) == ("2区", 2025)
+        listed = (await http.get("/library/papers")).json()["items"][0]
+        assert listed["metadata"]["bib"]["metrics"] == personal
+        share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"]})).json()
+        act(lab, "bob")
+        shared = (await http.get("/library/groups/lab/shares")).json()["items"][0]
+        assert shared["bib"]["metrics"] == personal
+        entry = (await http.post(f"/library/groups/shares/{share['id']}/library")).json()
+        assert entry["metadata"]["bib"]["metrics"] == personal
+
+
+@pytest.mark.asyncio
 async def test_reader_retains_revision_identity_for_owner_and_legacy_share(lab):
     async with client(lab) as http:
         act(lab, "alice")

@@ -165,7 +165,11 @@
 					{:else if column.key === 'journal'}<div class="truncate" title={bib.venue}>{bib.venue_short || bib.venue || '–'}</div>
 					{:else if column.key === 'impact'}<span class="tabular-nums">{bib.metrics?.impact_factor ?? '–'}</span>
 					{:else if column.key === 'quartile'}
-						<div class="space-y-0.5 text-xs">{#if bib.metrics?.jcr_quartile}<div>JCR {bib.metrics.jcr_quartile}</div>{/if}{#if bib.metrics?.cas_quartile}<div>{$i18n.t('CAS quartile')} {bib.metrics.cas_quartile}</div>{/if}{#if !bib.metrics?.jcr_quartile && !bib.metrics?.cas_quartile}–{/if}</div>
+						<div class="space-y-0.5 text-xs">
+							{#if bib.metrics?.jcr_quartile}<div title={bib.metrics.year ? `JCR (${bib.metrics.year})` : undefined}>JCR {bib.metrics.jcr_quartile}</div>{/if}
+							{#if bib.metrics?.cas_quartile}<div title={bib.metrics.cas_year ? `${$i18n.t('CAS quartile')} (${bib.metrics.cas_year})` : undefined}>{$i18n.t('CAS quartile')} {bib.metrics.cas_quartile}</div>{/if}
+							{#if !bib.metrics?.jcr_quartile && !bib.metrics?.cas_quartile}–{/if}
+						</div>
 					{:else if column.key === 'translation'}
 						{#if paper.translation?.active_job}<Tooltip content={$i18n.t('Processing PDF')}><Spinner className="size-3.5" /></Tooltip>
 						{:else if isTranslated(paper)}<Tooltip content={$i18n.t('Translated')}><Language className="size-4 text-gray-600 dark:text-gray-300" /></Tooltip>

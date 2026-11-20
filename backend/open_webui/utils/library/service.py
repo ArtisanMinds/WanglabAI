@@ -20,6 +20,7 @@ from open_webui.models.library import (
 )
 from open_webui.models.users import User
 from open_webui.utils.library.bibliography import MONTH_NAMES, normalize_type_and_month
+from open_webui.utils.library.metadata import with_metrics
 from open_webui.utils.library.search import canonical, entity_keys, mentions, search_term, stem
 from open_webui.utils.library.storage import StoredPDF, discard_staged_pdf, get_document_path, link_pdf
 
@@ -116,7 +117,7 @@ def replace_paper_tags(paper, tags: list[str]) -> None:
 def paper_dict(paper, document) -> dict:
     metadata = {**(document.meta or {}), **(paper.metadata_json or {})}
     if isinstance(metadata.get("bib"), dict):
-        metadata["bib"] = normalize_type_and_month(metadata["bib"])
+        metadata["bib"] = with_metrics(normalize_type_and_month(metadata["bib"]))
     return {
         "id": paper.id, "user_id": paper.user_id, "document_id": paper.document_id,
         "folder_id": paper.folder_id,

@@ -6,6 +6,7 @@ chrome/content/zotero/xpcom/recognizeDocument.js (_getDOIsFromDocument). Journal
 the impact_factor project's SQLite table, copied to data/ (see data/IMPACT_FACTOR_NOTICE.txt).
 """
 
+import csv
 import functools
 import hashlib
 import html
@@ -36,6 +37,7 @@ TIMEOUT = httpx.Timeout(10, connect=5)
 USER_AGENT = "WanglabAI-Library/1.0"
 IMPACT_FACTOR_DB = Path(__file__).with_name("data") / "impact_factor.2026.sqlite3"
 IMPACT_FACTOR_YEAR = 2026
+CAS_YEAR = 2025
 
 _SPACE = re.compile(r"\s+")
 _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]")
@@ -577,14 +579,18 @@ def _journal_key(value):
 
 @functools.lru_cache(maxsize=1)
 def _journal_index():
+    with IMPACT_FACTOR_DB.with_name(f"cas_partitions.{CAS_YEAR}.csv").open(encoding="utf-8", newline="") as file:
+        cas_by_issn = {row["issn"]: row["partition"] for row in csv.DictReader(file)}
     with closing(sqlite3.connect(f"{IMPACT_FACTOR_DB.as_uri()}?mode=ro&immutable=1", uri=True)) as db:
-        rows = db.execute("SELECT journal, journal_abbr, issn, eissn, factor, jcr, zky FROM factor").fetchall()
+        rows = db.execute("SELECT journal, journal_abbr, issn, eissn, factor, jcr FROM factor").fetchall()
     by_issn, by_name, entries = {}, {}, []
-    for journal, abbr, issn, eissn, factor, jcr, zky in rows:
-        cas = re.search(r"[1-4]", zky or "")
+    for journal, abbr, issn, eissn, factor, jcr in rows:
+        partitions = {cas_by_issn[code] for code in (issn, eissn) if code in cas_by_issn}
+        cas = partitions.pop() if len(partitions) == 1 else None
         entry = {"journal": journal, "impact_factor": factor or None,
                  "jcr_quartile": jcr if jcr in ("Q1", "Q2", "Q3", "Q4") else None,
-                 "cas_quartile": f"{cas.group(0)}区" if cas else None, "year": IMPACT_FACTOR_YEAR}
+                 "cas_quartile": f"{cas}区" if cas else None, "cas_year": CAS_YEAR if cas else None,
+                 "year": IMPACT_FACTOR_YEAR}
         entries.append((abbr, entry))
         for value in (issn, eissn):
             if value := _issn(value):
@@ -597,7 +603,7 @@ def _journal_index():
 
 
 def journal_metrics(issn_list, venue=None, venue_short=None) -> dict | None:
-    """{journal, impact_factor, jcr_quartile, cas_quartile, year} by ISSN/eISSN, then journal name."""
+    """Match by ISSN/eISSN, then title. JCR and CAS have independent editions."""
     by_issn, by_name = _journal_index()
     issns = [issn_list] if isinstance(issn_list, str) else issn_list or []
     for issn in filter(None, map(_issn, issns)):

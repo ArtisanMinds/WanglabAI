@@ -33,7 +33,7 @@ export type LibraryBib = {
 	affiliations?: Array<{ id?: string; name: string; markers?: string[]; evidence?: LibraryAuthor['evidence'] }>;
 	funding?: LibraryFunding[];
 	references?: Array<{ doi?: string; title?: string; year?: number }>;
-	metrics?: { journal?: string; impact_factor?: number | null; jcr_quartile?: string | null; cas_quartile?: string | null; year?: number | null } | null;
+	metrics?: { journal?: string; impact_factor?: number | null; jcr_quartile?: string | null; cas_quartile?: string | null; cas_year?: number | null; year?: number | null } | null;
 	source?: string; updated_at?: number;
 };
 export type LibraryLink = {
