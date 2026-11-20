@@ -16,7 +16,7 @@ spec.loader.exec_module(release)
 
 class IdleReleaseTests(unittest.TestCase):
     def snapshot(self):
-        return {'recent_users': 0, 'active_runs': 0, 'unfinished_jobs': 0, 'workers': [0, 0, 0, 0]}
+        return {'recent_users': 0, 'active_runs': 0, 'unfinished_jobs': 0, 'library_jobs': 0, 'workers': [0, 0, 0, 0]}
 
     def test_all_checks_are_required(self):
         self.assertTrue(release.idle(self.snapshot()))
@@ -26,7 +26,7 @@ class IdleReleaseTests(unittest.TestCase):
             self.assertFalse(release.idle(value))
 
     def test_any_activity_blocks_deployment(self):
-        for key in ('recent_users', 'active_runs', 'unfinished_jobs'):
+        for key in ('recent_users', 'active_runs', 'unfinished_jobs', 'library_jobs'):
             value = self.snapshot()
             value[key] = 1
             self.assertFalse(release.idle(value))
@@ -46,7 +46,7 @@ class IdleReleaseTests(unittest.TestCase):
 
     def test_conversation_idle_still_requires_complete_runtime_checks(self):
         snapshot = {**self.snapshot(), 'recent_users': 10}
-        for key in ('active_runs', 'unfinished_jobs'):
+        for key in ('active_runs', 'unfinished_jobs', 'library_jobs'):
             for value in (1, None, False):
                 self.assertFalse(release.idle({**snapshot, key: value}, conversations_only=True))
             missing = dict(snapshot)
@@ -120,7 +120,7 @@ class MigrationCutoverTests(unittest.TestCase):
         self.stack.enter_context(patch.object(release.time, 'sleep'))
         self.stack.enter_context(patch('builtins.print'))
         self.observe = self.stack.enter_context(patch.object(release, 'observe', return_value={
-            'recent_users': 0, 'active_runs': 0, 'unfinished_jobs': 0, 'workers': [0, 0, 0, 0],
+            'recent_users': 0, 'active_runs': 0, 'unfinished_jobs': 0, 'library_jobs': 0, 'workers': [0, 0, 0, 0],
         }))
         self.verify_images = self.stack.enter_context(patch.object(release, 'verify_images'))
         self.verify_deployment = self.stack.enter_context(patch.object(release, 'verify_deployment', return_value={'version': 'candidate'}))

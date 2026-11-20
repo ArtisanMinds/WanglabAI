@@ -19,7 +19,10 @@ with engine.connect() as connection:
     users = connection.execute(text('SELECT count(*) FROM "user" WHERE last_active_at >= :cutoff'), {'cutoff': now - 180}).scalar_one()
     runs = connection.execute(text("SELECT count(*) FROM agent_run WHERE status IN ('queued','leased','running','cancelling')")).scalar_one()
     jobs = connection.execute(text('SELECT count(*) FROM agent_job WHERE finished_at IS NULL')).scalar_one()
-print(json.dumps({'recent_users': users, 'active_runs': runs, 'unfinished_jobs': jobs}))
+    library_jobs = 0
+    if connection.execute(text("SELECT to_regclass('library_job')")).scalar_one() is not None:
+        library_jobs = connection.execute(text("SELECT count(*) FROM library_job WHERE status IN ('queued','running')")).scalar_one()
+print(json.dumps({'recent_users': users, 'active_runs': runs, 'unfinished_jobs': jobs, 'library_jobs': library_jobs}))
 engine.dispose()
 '''
 
@@ -58,7 +61,7 @@ def command_json(command, program=None):
 
 def idle(snapshot, *, conversations_only=False):
     """Require idle runs, jobs and all four workers; optionally allow browsing users."""
-    counters = ('active_runs', 'unfinished_jobs') if conversations_only else ('recent_users', 'active_runs', 'unfinished_jobs')
+    counters = ('active_runs', 'unfinished_jobs', 'library_jobs') + (() if conversations_only else ('recent_users',))
     return (
         all(type(snapshot.get(key)) is int and snapshot[key] == 0
             for key in counters)
@@ -72,7 +75,7 @@ def observe(*, conversations_only=False):
     snapshot = command_json(['docker', 'exec', '-i', 'wanglabai-webui', 'python3', '-'], DATABASE_ACTIVITY)
     snapshot['workers'] = []
     # Browsing users only block releases that explicitly require inactive users.
-    counters = ('active_runs', 'unfinished_jobs') if conversations_only else ('recent_users', 'active_runs', 'unfinished_jobs')
+    counters = ('active_runs', 'unfinished_jobs', 'library_jobs') + (() if conversations_only else ('recent_users',))
     if any(snapshot[key] != 0 for key in counters):
         return snapshot
     for index in range(1, 5):
