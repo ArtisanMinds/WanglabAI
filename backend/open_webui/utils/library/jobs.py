@@ -1246,6 +1246,8 @@ async def run_job(request, user, job_id: str) -> None:
                 language = str(job["options"].get("target_language") or "zh-CN")
                 glossary = job["options"].get("glossary") or {}
                 instructions = str(job["options"].get("instructions") or "")[:8000]
+                from open_webui.utils.library.citation_style import anchored_citation_source, citation_styles
+                styles = await asyncio.to_thread(citation_styles, str(path), document["sha256"])
                 if not isinstance(glossary, dict) or len(glossary) > 600 or any(
                         not isinstance(k, str) or not isinstance(v, str) or max(len(k), len(v)) > 500
                         for k, v in glossary.items()):
@@ -1253,14 +1255,16 @@ async def run_job(request, user, job_id: str) -> None:
                 completed, failures = 0, []
                 for block in blocks:
                     await ensure_active()
-                    key = translation_key(block, user_id=str(user.id), revision=document["sha256"],
+                    source = anchored_citation_source(block, styles)
+                    translation_block = {**block, "text": source} if source != block.get("text") else block
+                    key = translation_key(translation_block, user_id=str(user.id), revision=document["sha256"],
                                           model_id=job["model_id"], target_language=language, glossary=glossary,
                                           instructions=instructions)
-                    cached = await asyncio.to_thread(_cached_translation, job, document, key, block,
+                    cached = await asyncio.to_thread(_cached_translation, job, document, key, translation_block,
                         language=language, glossary=glossary, instructions=instructions)
                     try:
                         value = cached["data"] if cached else await translate_block(
-                            block, model_id=job["model_id"], target_language=language, glossary=glossary,
+                            translation_block, model_id=job["model_id"], target_language=language, glossary=glossary,
                             complete=complete, instructions=instructions)
                     except ValueError as error:
                         if str(error) not in {"invalid_translation", "invalid_translation_table",
