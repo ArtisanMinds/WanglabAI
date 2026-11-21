@@ -17,6 +17,16 @@ describe('library reference markers', () => {
 		expect(libraryCitationNumbers('[1]–[3]')).toEqual([1, 2, 3]);
 		expect(libraryCitationNumbers('0, 2-999')).toEqual([2]);
 	});
+	it('links Chinese enumeration commas when the source citation agrees', () => {
+		const known = new Set([4, 5, 9, 10, 16, 17]);
+		const source = 'Arthropods (4, 5) exhibit cooperation (9, 10). Other results (16, 17).';
+		const translated = '节肢动物（4、5）协作（9、10）。其他结果（16、17）。';
+		expect(linkLibraryCitations(translated, known, [], source, ['parenthesized'])).toBe(
+			'节肢动物[（4、5）](#ref-4,5)协作[（9、10）](#ref-9,10)。其他结果[（16、17）](#ref-16,17)。'
+		);
+		expect(linkLibraryCitations('局部公式（4、5）。', known, [], 'Local equation (4, 5).', ['parenthesized']))
+			.toBe('局部公式（4、5）。');
+	});
 	it('keeps the range from the paper introduction in one translated citation', () => {
 		const source = 'Enabling breakthroughs from precision drug delivery to sophisticated endoscopic procedures [1]–[3].';
 		const known = new Set([1, 2, 3]);

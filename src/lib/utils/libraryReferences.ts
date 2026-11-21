@@ -25,7 +25,7 @@ export function referenceHeading(item: LibraryReference) {
 /** Numbered scholarly citations; avoid matching Markdown link labels. */
 export const libraryCitationPattern = () => /[\[［]\s*\d{1,4}(?:(?:\s*[-−–—,，;；]\s*|[ \t\u00a0]+)\d{1,4})*\s*[\]］](?:\s*[-−–—]\s*[\[［]\s*\d{1,4}\s*[\]］])?(?!\()/g;
 const parentheticalNumber = '[*_]{0,2}\\d{1,3}[*_]{0,2}';
-const parenthesizedCitationPattern = () => new RegExp(`[(（]\\s*(${parentheticalNumber}(?:\\s*[-−–—,，;；]\\s*${parentheticalNumber})*)\\s*[)）]`, 'g');
+const parenthesizedCitationPattern = () => new RegExp(`[(（]\\s*(${parentheticalNumber}(?:\\s*[-−–—,，、;；]\\s*${parentheticalNumber})*)\\s*[)）]`, 'g');
 const bareRangePattern = () => /(?<![\d.[［(（])\d{1,4}[ \t]*[-−–—][ \t]*\d{1,4}(?![\d\]］)）]|\.\d)/g;
 const explicitReference = /(?:\brefs?\.?|\breferences?|\bcitations?|文献|参考文献)\s*$/i;
 const structuralCitationPrefix = /(?:\b(?:eqs?|equations?|figs?|figures?|tabs?|tables?|secs?|sections?|algorithms?|footnotes?|notes?|items?|steps?)\.?|图|表|式|方程|章节|算法|编号|步骤|坐标|向量|脚注|注释|第)\s*$/iu;
@@ -79,7 +79,7 @@ export function libraryAuthorYearCitations(text: string, references: LibraryRefe
 
 /** Whitespace between complete citation numbers means separate citations, never concatenation. */
 const citationList = (value: string) => plainSuperscript(value)
-	.replace(/[\[\]［］]/g, '').replace(/[−]/g, '-').replace(/[;；]/g, ',')
+	.replace(/[\[\]［］]/g, '').replace(/[−]/g, '-').replace(/[;；、]/g, ',')
 	.replace(/(\d)[ \t\u00a0]+(?=\d)/g, '$1,').replace(/\s*([,，–—-])\s*/g, '$1').trim();
 const scriptNumber = '[0-9⁰¹²³⁴⁵⁶⁷⁸⁹,，;；⁻−–— \\t-]+';
 const scriptAtom = `(?:<sup>${scriptNumber}<\\/sup>|&lt;sup&gt;${scriptNumber}&lt;\\/sup&gt;)`;
