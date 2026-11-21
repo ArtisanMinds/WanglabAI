@@ -20,7 +20,7 @@ from open_webui.models.library import (
 )
 from open_webui.models.users import User
 from open_webui.utils.library.bibliography import MONTH_NAMES, normalize_type_and_month
-from open_webui.utils.library.metadata import with_metrics
+from open_webui.utils.library.metadata import keyword_condition, with_metrics
 from open_webui.utils.library.search import canonical, entity_keys, mentions, search_term, stem
 from open_webui.utils.library.storage import StoredPDF, discard_staged_pdf, get_document_path, link_pdf
 
@@ -1028,7 +1028,7 @@ def _relevant(keys, query_form: str, stems: set) -> int:
 
 
 def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=None, tag=None, tags=None, favorite=None,
-           supplement_ids=()):
+           supplement_ids=(), keyword_filter=None):
     """Select bounded, owned current-revision candidates before graph ranking."""
     from open_webui.utils.library.search import search_library
     from open_webui.utils.library import semantic
@@ -1036,11 +1036,14 @@ def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=N
 
     # The catalog sends [] for its unrestricted scope; keep readiness and recall aligned.
     paper_ids = paper_ids or None
+    keyword_match = keyword_condition(db, LibraryPaper.metadata_json["bib"], keyword_filter) if keyword_filter else None
     if not paper_ids or folder_id or tag or tags or favorite is not None:
         selected = db.query(LibraryPaper).filter(*paper_filters(
             db, user_id, folder_id=folder_id, tag=tag, tags=tags, favorite=favorite))
         if paper_ids:
             selected = selected.filter(LibraryPaper.id.in_(paper_ids))
+        if keyword_match is not None:
+            selected = selected.filter(keyword_match)
         papers = selected.all()
         paper_ids = [paper.id for paper in papers]
         if not paper_ids:
@@ -1049,6 +1052,12 @@ def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=N
 
         supplement_ids = processed_supplements_for_search(db, user_id, papers)
         paper_ids.extend(supplement_ids)
+    elif keyword_match is not None:
+        parents = set(identity for identity, in db.query(LibraryPaper.id).filter(
+            LibraryPaper.user_id == user_id, LibraryPaper.deleted_at.is_(None),
+            LibraryPaper.id.in_(paper_ids), keyword_match))
+        paper_ids = [identity for identity in paper_ids if identity in parents or
+                     (identity in supplement_ids and supplement_ids[identity][0] in parents)]
     visible = func.coalesce(LibraryPaper.metadata_json["supplement_of"].as_string(), "") == ""
     paper_ids = [identity for identity, in db.query(LibraryPaper.id).filter(
         LibraryPaper.user_id == user_id, LibraryPaper.deleted_at.is_(None), LibraryPaper.id.in_(paper_ids),

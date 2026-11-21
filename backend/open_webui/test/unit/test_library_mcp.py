@@ -83,8 +83,8 @@ def test_sdk_search_invokes_shared_hybrid_executor(library_db, monkeypatch):
     from open_webui.utils.library import service
     called = []
 
-    def search(db, user_id, query, *, paper_ids, limit):
-        called.append((user_id, query, paper_ids, limit))
+    def search(db, user_id, query, *, paper_ids, limit, keyword_filter=None):
+        called.append((user_id, query, paper_ids, limit, keyword_filter))
         return {"status": "ready", "results": [{"paper_id": "paper-a", "page": 2,
             "source_id": "library:paper-a:block-1", "routes": ["vector", "graph", "lexical"]}]}
 
@@ -92,10 +92,17 @@ def test_sdk_search_invokes_shared_hybrid_executor(library_db, monkeypatch):
     with client() as http:
         result = rpc(http, "tools/call", {"name": "library_search", "arguments": {"query": "shape"}},
                      path="/mcp?paper_id=paper-a").json()["result"]
-        assert called == [("user-a", "shape", ["paper-a"], 8)]
+        assert called == [("user-a", "shape", ["paper-a"], 8, None)]
         evidence = result["structuredContent"]["results"][0]
         assert evidence["viewer_url"] == "http://testserver/library/papers/paper-a?page=2"
         assert evidence["routes"] == ["vector", "graph", "lexical"]
+        typed = {"type": "task", "term": "Shape estimation"}
+        args = {"name": "library_search", "arguments": {"query": "shape", "keyword_filter": typed}}
+        assert not rpc(http, "tools/call", args, path="/mcp?paper_id=paper-a").json()["result"]["isError"]
+        assert called[-1] == ("user-a", "shape", ["paper-a"], 8, typed)
+        args["arguments"]["paper_ids"] = ["paper-b"]
+        assert rpc(http, "tools/call", args, path="/mcp?paper_id=paper-a").json()["result"]["isError"]
+        assert len(called) == 2
 
 
 def test_cookie_only_request_does_not_open_mcp_and_invalid_arguments_do_not_execute():

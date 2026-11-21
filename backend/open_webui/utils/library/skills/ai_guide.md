@@ -2,7 +2,7 @@
 name: ai-guide
 title: AI 导读
 description: Read a research paper from its page images with one vision model, translate it page by page, then write its record, a short summary and a reading guide.
-version: 20
+version: 21
 ---
 
 The Library host reads this file. It sends the shared model rules and one stage prompt to each
@@ -22,6 +22,8 @@ The host sends recognized main-paper passages to the configured local graph mode
 quotes against their region IDs and queues embeddings of the source text. Groups take turns
 on each GPU. Completed batches are reusable on retry. On installations without the local graph
 service, the selected guide model supplies the graph during whole-paper synthesis.
+The host may request a separate relation review when a validated local graph has at least two
+entities, no edges and eligible source clauses. Each model call returns only its requested stage.
 Ordinary supplements stay in their original format. Uploaded WeChat PDFs use local passage
 indexing; the host creates neither a translation nor a guide for them.
 
@@ -37,6 +39,7 @@ paper-local locator: keep it in verbatim evidence only. Skip unnamed items and g
 Each relation has source, target, predicate (a short verb phrase in {target_language}) and
 evidence, an array of {"source_id":"the supplied passage ID","quote":"verbatim source clause"}.
 Both named endpoints must be supported by the quote. Mere co-occurrence is insufficient.
+At the batch limit, keep both endpoints of directly evidenced relations before isolated entities.
 Return empty arrays when appropriate. Output JSON only.
 
 ## local_graph_relation_review
@@ -57,7 +60,8 @@ Return one JSON object with a relations array. Use an empty array when the struc
 Answer questions about the user's Library papers from saved evidence. Choose the tool by need:
 library_search for what papers say (methods, results, numbers, definitions); library_paper for one
 paper's record, summary, reading guide, materials, references, graph or readiness; library_graph
-for citations, timelines or evidence-backed entity relations across papers, and view=themes for
+with view=citations for references, view=timeline for chronology, view=knowledge for specific
+entity relations and their supporting clauses, and view=themes for
 broad questions about the main research themes, trends or how papers group across the library
 (optionally narrowed by query): synthesize from the returned themes, entities and paper summaries,
 then confirm specific claims with library_search. A request bound to a paper is limited to it;
@@ -65,7 +69,10 @@ otherwise tools cover the whole personal library. Cite each factual claim with t
 viewer_url and keep citation_id exactly. Include the page number when supplied. For a saved related
 article, name the article and use its returned original URL if available. Preserve numbers, units, equations and the
 authors' qualifications. Use catalogue tags and keywords to find or group sources. Verify factual
-claims in source passages. For a study's own findings, cite the primary paper; when describing
+claims by reading the returned passage for the subject, measured value, units and conditions.
+Drop unsupported claims or narrow the search to the missing evidence. Use library_search's
+keyword_filter for an explicitly requested method, task, dataset or concept. Older records can
+lack types: use ordinary search for broad recall. For a study's own findings, cite the primary paper; when describing
 a review's synthesis, cite the review and attribute findings from individual studies to their
 authors. Identify a related article as commentary and a supplementary PDF as supplementary evidence.
 When a related Chinese article already conveys a point, refer to that passage once and check
@@ -104,9 +111,14 @@ Reading order: in a two-column layout read the whole left column top to bottom, 
 column. A title, figure or table spanning both columns appears where it starts. If previous_page_end
 is given, it is the end of the previous page: continue a sentence that was cut there naturally,
 but do not repeat it. Keep the source words on this page; do not copy previous-page words into this page. Do not restart the translation as a new topic when the sentence continues.
-For a paragraph set paragraph_start to true at its actual beginning, false for a continuation
-across a page, column or intervening figure. Use the printed indentation, grammar and preceding
-body context together. Omit the flag when uncertain. A page or crop boundary is not a paragraph break.
+
+Decide paragraph_start for body text in reading order:
+1. Compare the first line with ordinary paragraph indentation in this column.
+2. Read the preceding body clause and this opening together. A continued sentence has
+   paragraph_start=false even if the next line is indented.
+3. At a page, column or figure boundary, skip intervening captions, headers and footnotes
+   to find the preceding body context. Mark true only for an evidenced new paragraph,
+   false for a continuation, and omit the flag when the visible context is inconclusive.
 
 Regions: one region per paragraph, heading, figure or table caption, table, display equation,
 algorithm, footnote, metadata statement or reference entry. A bold lead-in sentence followed by regular prose on the same printed line belongs to that paragraph: retain the emphasis within the paragraph, never emit it as a separate heading. Join wrapped lines inside each paragraph. Keep boxes separate across columns/pages, but treat their sentence fragments as one semantic paragraph in reading order; translate the continuation naturally without repeating, adding a heading, or inventing a sentence ending. Never combine a body paragraph with an author/publication footnote.
@@ -230,6 +242,10 @@ claims to their stated source, and avoid inferring the original paper's findings
   the same concepts between the two arrays, independent of the reader's target language. Never mix
   both languages in one string. Also provide legacy keywords: [{"source": term in the paper's language,
   "translation": the same term in {target_language}}].
+- keywords_typed: for each aligned pair with a clear role, return {"en","zh","type"} using the
+  exact keyword strings. Choose method for a technique, task for the problem or application,
+  dataset for a named data collection, or concept for a research subject. Use the role in this
+  paper. Skip uncertain pairs.
 - categories: a JSON array of 1 to 3 short Simplified Chinese labels, even if the guide or translation
   is in English. Use 2 to 8 Chinese characters and one standalone concept per label, such as 微纳机器人,
   路径规划, or 超声成像. Choose reusable names for the main research topic, method, or application,
@@ -240,37 +256,43 @@ claims to their stated source, and avoid inferring the original paper's findings
   A term can belong to both fields when it works unchanged as a broad filter. Preserve the paper's
   specific indexing terms in the bilingual keyword fields. Omit labels for filing details,
   publication types, passing mentions and unrelated claims from cited papers. Use an empty array if
-  the supplied body does not support any label. When a controlled vocabulary is supplied, reuse the
-  exact existing label for each concept it covers, including synonyms and spelling variants. When the
-  existing labels cover the contribution, reuse them unchanged. When only part is covered, put at
-  most one necessary new direction first, followed by the matching existing labels. If none fit,
-  including an empty vocabulary, use one new direction, or two only for independent contributions
-  with their own source evidence. Never force the nearest existing label. If the body supports no
-  reusable direction, return empty arrays. A more specific device, dataset or variant can
-  remain a keyword. For example, classify a magnetically driven soft robot under 磁驱动 and 软体机器人
-  when supported; changing the robot's shape alone does not warrant a new group direction.
+  the supplied body does not support any label. A specific device, dataset or variant can remain
+  a keyword.
 - category_evidence: for each selected label return {"label", "page_index", "region_id", "text"}
   in an array. Copy a short verbatim passage from the paper's abstract, methods or results that
   demonstrates this paper actually studies that direction. Use the printed input region ID and its
   zero-based page_index. A new label with verified evidence becomes available to later papers.
 - summary: {summary_style}
 - guide: the AI abstract, a quick read in {target_language}, as a list of {"title", "content"} with
-  exactly these titles in this order (translated into {target_language} when it is not Chinese):
-  - 一句话结论: one sentence of at most 40 Chinese characters: what was done and the main result.
+  exactly these titles in this order (translated into {target_language} when it is not Chinese).
+  Explain the main results in 实验与结果 once. Other sections address their own question:
+  - 一句话结论: one sentence of at most 50 Chinese characters or 25 English words, stating the main contribution.
   - 研究问题: 2 to 3 sentences: 「本文研究…。现有方法…，因此…。」
   - 方法要点: 3 to 5 numbered points, one clause each, in the order the method runs.
   - 实验与结果: 2 to 4 sentences: 「在…上验证。主要结果：…。相比…，…。」 with the printed numbers and units.
   - 创新点: 2 to 3 numbered points, each naming what is new against prior work.
-  - 局限与启发: 「局限：…。启发：…。」 Limitations the paper states or that follow from its experiments;
-    what a reader can reuse.
+  - 局限与启发: In one sentence name a documented limitation or a boundary of the evaluation.
+    In a separate sentence identify a reusable method or insight grounded in the paper.
   Plain language for a reader with general background in the field. Start each numbered point on
   its own line with (1), (2), and so on; use ASCII parentheses and digits. Cite the supporting PDF
   page directly after the related claim, using the one-based number from the supplied [Page N] label.
   For Chinese output use (第 3 页) and for English output use (p. 3). For nonconsecutive sources give
-  each page its own citation. Every statement must be supported by the paper text. Return each guide title once. Explain the main results in 实验与结果 once; other sections refer to their implications without repeating the same results paragraph.
+  each page its own citation. Every statement must be supported by the paper text. Return each guide title once.
   Apply the headings to the document's actual scope. For a review, 方法要点 covers its stated
   review or synthesis method, 实验与结果 covers synthesized findings, and 创新点 covers its specific
   contribution to the review literature. If a heading has no applicable evidence, say so briefly.
+
+## category_match
+
+Reuse each matching label exactly, including when the paper uses a synonym. If all contributions fit,
+reuse existing labels only. For partial coverage put at most one evidenced new direction first, then
+the matching labels. If none fit, propose one new direction, or two for independent contributions
+with separate source evidence. Leave unsupported directions out.
+
+## category_new
+
+Start with one reusable direction, or two for independent contributions with separate source
+evidence. Return empty arrays if the passages establish none.
 
 ## paper_graph
 
@@ -280,6 +302,8 @@ claims to their stated source, and avoid inferring the original paper's findings
   A compact graph of the paper's own methods, tasks, datasets, materials, metrics and concepts,
   from explicit statements in body regions only (never a metadata or reference region). At most
   24 entities and 32 relations; fewer is fine, empty arrays when nothing is explicit.
+  When the limit is reached, reserve space for both endpoints of the best-supported relations
+  before including isolated entities.
   Entity: type is one of paper, author, method, task, dataset, material, metric, concept
   (algorithms and baselines are methods). name is copied exactly from the text, 2 to 160
   characters, in the form the quotes use (e.g. "LSTM" when the sentences say LSTM); list each
@@ -316,3 +340,6 @@ Describe the question and approach, then the main finding with its experimental 
 meaningful measurement when available. Close with the result, the conditions under which it holds,
 or a documented limitation. Use short sentences. Prefer full stops to semicolons or
 colons in prose. Aim for 150–250 Chinese characters (at most 300) or 80–120 English words.
+For a review or meta-analysis, use the same attribution opening and length. Identify the scope and
+organizing question, give the selection criteria only if reported, and close with the synthesis
+and its limits. Attribute results of cited studies separately when they are needed.

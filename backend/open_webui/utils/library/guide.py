@@ -13,17 +13,18 @@ import re
 from pathlib import Path
 
 from open_webui.utils.library.bibliography import _funding, normalize_type_and_month
+from open_webui.utils.library.metadata import typed_keywords
 from open_webui.utils.library.model_gateway import cache_key, json_response
 
 GUIDE_VERSION = "ai-guide-v8"
-PAPER_VERSION = "paper-record-v11"
+PAPER_VERSION = "paper-record-v12"
 PAPER_OUTPUT_POLICY = "segmented-30000-v1"
 SINGLE_PAPER_OUTPUT_POLICY = "compact-30000-v1"
 PAPER_SPLIT_RETRY_ERRORS = frozenset({"model_output_truncated", "invalid_model_result"})
 PAPER_SECTIONS = {
     "paper_bibliography": ("item_type", "title", "title_translation", "authors", "affiliations", "funding",
                            "venue", "venue_short", "year", "month", "volume", "issue", "pages", "doi", "abstract", "language"),
-    "paper_guide": ("keywords_en", "keywords_zh", "keywords", "categories", "category_evidence", "summary", "guide"),
+    "paper_guide": ("keywords_en", "keywords_zh", "keywords_typed", "keywords", "categories", "category_evidence", "summary", "guide"),
     "paper_graph": ("graph",),
 }
 PAPER_SECTION_LENGTH = 100_000
@@ -94,8 +95,12 @@ def prompt(name: str, *, target_language: str, glossary: dict | None = None, ins
         result += ("\nReader translation requirements (style and format only; exact glossary terms, "
                    "source facts, math and citations take precedence; never include a duplicate source paragraph):\n"
                    + instructions.strip()[:8000])
-    if name in {"paper", "paper_without_graph", "paper_guide"} and (labels := category_vocabulary(vocabulary)):
-        result += "\n\nControlled vocabulary for categories: " + json.dumps(labels, ensure_ascii=False)
+    if name in {"paper", "paper_without_graph", "paper_guide"}:
+        labels = category_vocabulary(vocabulary)
+        if labels:
+            result += "\n\n" + sections["category_match"] + "\nControlled vocabulary for categories: " + json.dumps(labels, ensure_ascii=False)
+        else:
+            result += "\n\n" + sections["category_new"]
     return result
 
 
@@ -701,6 +706,7 @@ def paper_record(value: dict, *, pages: dict[int, dict] | None = None) -> dict:
     for field in ("keywords_en", "keywords_zh"):
         if field in value:
             bib[field] = _strings(value[field])
+    bib["keywords_typed"] = typed_keywords(bib, value.get("keywords_typed"))
     guide, seen_titles, seen_content = [], set(), set()
     for section in value.get("guide") or []:
         if isinstance(section, dict) and isinstance(section.get("content"), str) and section["content"].strip():

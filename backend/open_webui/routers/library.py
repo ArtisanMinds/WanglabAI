@@ -24,6 +24,7 @@ from open_webui.models.library import (
 from open_webui.routers.dsh_attachments import _composer_upload
 from open_webui.utils.auth import get_verified_user
 from open_webui.utils.library import reader_notes, service, storage, supplements, workspace
+from open_webui.utils.library.metadata import KeywordFilter
 from open_webui.utils.model_reasoning import REASONING_LEVELS
 from open_webui.utils.opened_file_response import OpenedFileResponse
 from open_webui.utils.upload_limits import MAX_UPLOAD_BYTES, UPLOAD_TOO_LARGE
@@ -102,6 +103,7 @@ class CatalogFilters(PaperFilters):
 
 
 class SearchForm(CatalogFilters):
+    keyword_filter: KeywordFilter | None = None
     query: str = Field(min_length=1, max_length=2000)
     paper_ids: list[str] | None = Field(None, max_length=100)
     limit: int = Field(8, ge=1, le=20)

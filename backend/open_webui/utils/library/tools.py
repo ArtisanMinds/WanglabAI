@@ -13,12 +13,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from open_webui.utils.library.bibliography import normalize_type_and_month
 from open_webui.utils.library.guide import MATERIAL_KINDS
+from open_webui.utils.library.metadata import KeywordFilter
 
 
 class LibrarySearchArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: str = Field(min_length=1, max_length=2000)
     paper_ids: Optional[list[str]] = Field(default=None, max_length=100)
+    keyword_filter: Optional[KeywordFilter] = None
     limit: int = Field(default=8, ge=1, le=20)
 
 
@@ -70,6 +72,8 @@ def library_tool_definition(capability: dict) -> dict:
             "properties": {
                 "query": {"type": "string", "description": "A focused question or the missing fact, in any language."},
                 "paper_ids": PAPER_IDS,
+                "keyword_filter": {**KeywordFilter.model_json_schema(),
+                                   "description": "Restrict papers by recorded keyword type and optional exact English or Chinese term. Omit for broad recall including older untyped records."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8,
                           "description": "Maximum passages."},
             },
@@ -177,6 +181,7 @@ async def execute_library_search(user_id: str, session, arguments: dict) -> dict
                 search_ids = list(dict.fromkeys([*paper_ids, *links]))
                 db.commit()
             result = service.search(db, user_id, parsed.query, paper_ids=search_ids, limit=parsed.limit,
+                                    **({"keyword_filter": parsed.keyword_filter.model_dump()} if parsed.keyword_filter else {}),
                                     **({"supplement_ids": links} if links else {}))
         index = result.get("semantic_index")
         items = [_search_item(item) for item in result.get("results", [])]
@@ -413,7 +418,7 @@ def paper_record(db, user_id: str, paper_id: str, sections) -> dict:
         result["graph"] = ({**compact_graph(graph), "source_version": source_version} if graph["status"] == "ready"
                            else {"status": "not_indexed", "message": GRAPH_MISSING})
     if "record" in wanted:
-        record = {key: bib[key] for key in (*EDITABLE_BIB, "metrics", "citations", "publisher") if key in bib
+        record = {key: bib[key] for key in (*EDITABLE_BIB, "keywords_typed", "metrics", "citations", "publisher") if key in bib
                   and key != "summary"}
         if isinstance(record.get("abstract"), str):
             record["abstract"] = record["abstract"][:4000]

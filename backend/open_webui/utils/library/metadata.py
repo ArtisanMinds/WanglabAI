@@ -8,6 +8,10 @@ Fields the reader edited are recorded in ``edited`` and are never overwritten au
 import re
 import time
 from pathlib import Path
+from typing import Literal, get_args
+
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import JSON, case, column, func, or_, select
 
 from open_webui.utils.library import bibliography
 
@@ -16,6 +20,58 @@ SOURCES = ("crossref", "arxiv", "openalex", "ai", "manual", "pdf")
 FIRST_PAGES = 2
 _WORD = re.compile(r"[a-z0-9]{3,}")
 _CJK = re.compile(r"[㐀-鿿]")
+KeywordType = Literal["method", "task", "dataset", "concept"]
+KEYWORD_TYPES = get_args(KeywordType)
+
+
+class KeywordFilter(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    type: KeywordType
+    term: str | None = Field(None, min_length=1, max_length=100)
+
+
+def keyword_condition(db, bib, keyword_filter):
+    """Match the type and optional bilingual term on the same catalogue entry."""
+    items = bib["keywords_typed"]
+    value = column("value", JSON)
+    if db.get_bind().dialect.name == "sqlite":
+        rows = func.json_each(items).table_valued(value, "type")
+        entry = case((rows.c.type == "object", rows.c.value), else_="{}")
+    else:
+        array = case((func.json_typeof(items) == "array", items))
+        rows = func.json_array_elements(array).table_valued(value).render_derived()
+        entry = rows.c.value
+    found = select(1).select_from(rows).where(entry["type"].as_string() == keyword_filter["type"])
+    if term := keyword_filter.get("term"):
+        found = found.where(or_(*(func.lower(entry[lang].as_string()) == func.lower(term) for lang in ("en", "zh"))))
+    return found.exists()
+
+
+def typed_keywords(bib, entries):
+    """Keep unambiguous types for explicit, aligned bilingual keyword pairs."""
+    if not isinstance(entries, list):
+        return []
+    pairs = {(en.casefold(), zh.casefold()): (en, zh) for en, zh in
+             zip(bib.get("keywords_en") or [], bib.get("keywords_zh") or [])}
+    types = {}
+    for item in entries[:100]:
+        if not isinstance(item, dict) or item.get("type") not in KEYWORD_TYPES:
+            continue
+        if not all(isinstance(item.get(lang), str) for lang in ("en", "zh")):
+            continue
+        key = tuple(item[lang].strip().casefold() for lang in ("en", "zh"))
+        if key in pairs:
+            types.setdefault(key, set()).add(item["type"])
+    return [{"en": en, "zh": zh, "type": next(iter(types[key]))} for key, (en, zh) in pairs.items()
+            if len(types.get(key, ())) == 1]
+
+
+def reconcile_keyword_types(bib):
+    if "keywords_typed" in bib:
+        entries = bib.pop("keywords_typed")
+        if typed := typed_keywords(keyword_fields(bib), entries):
+            bib["keywords_typed"] = typed
+    return bib
 
 
 def keyword_language(value: str) -> str | None:
@@ -59,6 +115,8 @@ def clean(bib: dict) -> dict:
     bib = bib if isinstance(bib, dict) else {}
     out = bibliography.normalize(bib)
     out.update(keyword_fields(bib))
+    if typed := typed_keywords(out, bib.get("keywords_typed")):
+        out["keywords_typed"] = typed
     for field, limit in EXTRA_LISTS.items():
         values = bibliography._keywords(bib.get(field))[:limit]
         if values:
@@ -126,7 +184,7 @@ def merge(current: dict, incoming: dict, *, source: str, fill_only: bool = False
         # AI only fills gaps, so a publisher or reader source stays the record's provenance.
         keep = source == "ai" and current.get("source") in {"crossref", "arxiv", "manual"}
         merged.update(source=current["source"] if keep else source, updated_at=int(time.time()))
-    return with_metrics(merged)
+    return with_metrics(reconcile_keyword_types(merged))
 
 
 def user_edit(current: dict, submitted: dict) -> dict:
@@ -157,6 +215,7 @@ def user_edit(current: dict, submitted: dict) -> dict:
             submitted[legacy] = [term for term in values if keyword_language(term) not in replaced]
             for language in sorted(replaced):
                 submitted[legacy].extend(bibliography._keywords(submitted.get(f"keywords_{language}")))
+    submitted["keywords_typed"] = current.get("keywords_typed")
     submitted = clean(submitted)
     fields = (set(bibliography.METADATA_FIELDS) | set(EXTRA_LISTS) | {"summary"})
     changed = {field for field in fields if current.get(field) != submitted.get(field)}

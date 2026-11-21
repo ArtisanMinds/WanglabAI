@@ -32,7 +32,7 @@ SHARED_BIB_FIELDS = (
     "title", "title_translation", "authors", "affiliations", "item_type", "venue", "venue_short",
     "publisher", "issn", "isbn", "year", "month", "day", "doi", "arxiv_id", "url", "language",
     "volume", "issue", "pages", "abstract", "summary", "keywords", "keywords_translation",
-    "keywords_zh", "keywords_en", "categories", "funding", "references", "metrics",
+    "keywords_zh", "keywords_en", "keywords_typed", "categories", "funding", "references", "metrics",
 )
 # Fixed English labels shown as-is in every language; newcomers start Unassigned.
 IDENTITIES = ("PI", "Faculty", "Postdoc", "PhD", "Master", "Undergrad", "RA", "Visiting", "Unassigned")
@@ -833,7 +833,7 @@ def shared_bib_fields(bib: dict) -> dict:
             fields["metrics"] = {key: metrics[key] for key in (
                 "journal", "impact_factor", "jcr_quartile", "cas_quartile", "cas_year", "year",
             ) if metrics.get(key) is not None}
-    return fields
+    return metadata.reconcile_keyword_types(fields)
 
 
 def share_bibliography(share) -> dict:
@@ -1052,7 +1052,7 @@ def _published_artifacts(db, share, source):
         # A pending, already authorized guide may finish. Read its generated artifact,
         # never the mutable personal bibliography/guide, and fill only absent content.
         generated = shared_bib_fields(record.get("bib") or {})
-        data["bib"] = {**generated, **(data.get("bib") or {})}
+        data["bib"] = metadata.reconcile_keyword_types({**generated, **(data.get("bib") or {})})
         if "guide_tag_base" in data:
             data["tags"] = list(dict.fromkeys([*data["guide_tag_base"], *data["bib"].get("categories", [])]))[:100]
         # A PDF uploaded straight to the group is named by its file until the guide reads its title.
@@ -1357,11 +1357,13 @@ def share_dict(db, share, *, viewer_id: str, progress=None, context=None) -> dic
 def list_shares(db, group_id: str, viewer_id: str, *, target_language: str, query: str | None = None,
                 category: str | None = None, days: int | None = None, tags=None, sort="newest",
                 author: str | None = None, sharer: str | None = None, collection: str = "all",
-                role: str | None = None, offset: int = 0, limit: int = 200) -> dict:
+                role: str | None = None, offset: int = 0, limit: int = 200, keyword_filter=None) -> dict:
     rows = filter_shares(db, db.query(LibraryGroupShare).filter_by(group_id=group_id, revoked_at=None),
                          group_id, author=author, sharer=sharer, days=days, collection=collection, role=role, tags=tags)
     if category is not None:
         rows = rows.filter(func.coalesce(LibraryGroupShare.data["category"].as_string(), "") == category)
+    if keyword_filter:
+        rows = rows.filter(metadata.keyword_condition(db, LibraryGroupShare.data["bib"], keyword_filter))
     hits = supplement_hits(db, group_id, query) if query and query.strip() else {}
     if query:
         rows = rows.filter(or_(*(condition for pattern in service.like_patterns(query.strip()) for condition in (

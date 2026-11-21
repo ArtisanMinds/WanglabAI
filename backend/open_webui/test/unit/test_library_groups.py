@@ -265,6 +265,33 @@ async def test_shared_tags_metadata_filters_and_date_order(lab):
 
 
 @pytest.mark.asyncio
+async def test_typed_search_uses_matching_pair_and_stays_in_library_or_shared_scope(lab):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http)
+        search = {"query": "Attention", "keyword_filter": {"type": "task", "term": "注意"}}
+        assert (await http.post("/library/search", json=search)).json()["items"] == []
+        with lab.db() as db:
+            row = db.get(models.LibraryPaper, paper["id"])
+            row.metadata_json = {"bib": {"keywords_en": ["Attention", "Feedback"], "keywords_zh": ["注意", "反馈"],
+                "keywords_typed": [{"en": "Attention", "zh": "注意", "type": "task"},
+                                   {"en": "Feedback", "zh": "反馈", "type": "method"}]}}
+            db.commit()
+        assert [item["block_id"] for item in (await http.post("/library/search", json=search)).json()["items"]] == ["b0"]
+        wrong = {**search, "keyword_filter": {"type": "method", "term": "Attention"}, "paper_ids": [paper["id"]]}
+        assert (await http.post("/library/search", json=wrong)).json()["items"] == []
+        share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"]})).json()
+        act(lab, "bob")
+        assert (await http.post("/library/search", json={**search, "paper_ids": [paper["id"]]})).json()["items"] == []
+        endpoint = "/library/groups/lab/shares/search"
+        matches = await http.post(endpoint, json={"keyword_filter": {"type": "task", "term": "ATTENTION"}})
+        assert [item["id"] for item in matches.json()["items"]] == [share["id"]]
+        assert (await http.post(endpoint, json={"keyword_filter": wrong["keyword_filter"]})).json()["items"] == []
+        act(lab, "carol")
+        assert (await http.post(endpoint, json={"keyword_filter": search["keyword_filter"]})).status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_share_copy_discussion_and_revocation(lab):
     async with client(lab) as http:
         act(lab, "alice")

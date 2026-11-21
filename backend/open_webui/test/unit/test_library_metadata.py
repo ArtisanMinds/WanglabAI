@@ -9,6 +9,27 @@ from open_webui.test.unit.test_library_api import setup, upload  # noqa: F401  (
 from open_webui.utils.library import metadata
 
 DOI = "10.1038/s42256-026-01252-6"
+
+
+def test_guide_keyword_types_follow_bilingual_pairs_and_reader_edits():
+    from open_webui.utils.library import groups, guide
+
+    method = {"en": "Transformer", "zh": "变换器", "type": "method"}
+    task = {"en": "Translation", "zh": "机器翻译", "type": "task"}
+    value = {"keywords_en": ["Transformer", "Translation"], "keywords_zh": ["变换器", "机器翻译"],
+             "keywords_typed": [method, task, {**method, "zh": "机器翻译"}, {**task, "type": "unknown"}]}
+    record = guide.paper_record(value)["bib"]
+    assert record["keywords_typed"] == [method, task]
+    assert "keywords_typed" in guide.PAPER_SECTIONS["paper_guide"]
+    bib = metadata.merge({}, record, source="ai")
+    assert groups.shared_bib_fields(bib)["keywords_typed"] == [method, task]
+    edited = metadata.user_edit(bib, {**bib, "keywords_zh": ["变换器", "术语"]})
+    assert edited["keywords_typed"] == [method]
+    assert metadata.merge(edited, record, source="ai")["keywords_typed"] == [method]
+    assert metadata.clean({**value, "keywords_typed": [method, {**method, "type": "concept"}, task]})["keywords_typed"] == [task]
+    assert "keywords_typed" not in metadata.clean({"keywords": ["Transformer"]})
+
+
 RECORD = {"item_type": "journalArticle", "title": "Adaptive interfaces for human-machine teaming",
           "authors": [{"given": "Ada", "family": "Lovelace"}, {"given": "Wei", "family": "Wang"}],
           "venue": "Nature Machine Intelligence", "venue_short": "Nat Mach Intell", "issn": ["2522-5839"],

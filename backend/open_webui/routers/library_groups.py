@@ -18,6 +18,7 @@ from open_webui.models.users import User, UserModel
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.routers.dsh_attachments import _composer_upload
 from open_webui.utils.library import groups, service, storage, supplements
+from open_webui.utils.library.metadata import KeywordFilter
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -95,6 +96,7 @@ class ShareDirectUpdate(ShareUpdate, OutputFields):
 
 class ShareSearch(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    keyword_filter: KeywordFilter | None = None
     query: str | None = Field(None, max_length=500)
     category: str | None = Field(None, max_length=40)
     days: int | None = Field(None, ge=1, le=366)
