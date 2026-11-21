@@ -56,6 +56,23 @@
 	let editingKeywords = false;
 	let keywordDraft: string[] = [];
 	let savingKeywords = false;
+	let outputsVisible = false;
+	let relationVisible = false;
+
+	function whenNear(node: HTMLElement, loadSection: () => void) {
+		if (typeof IntersectionObserver === 'undefined') {
+			loadSection();
+			return;
+		}
+		const observer = new IntersectionObserver(entries => {
+			if (entries.some(entry => entry.isIntersecting)) {
+				observer.disconnect();
+				loadSection();
+			}
+		}, { rootMargin: '150px 0px' });
+		observer.observe(node);
+		return { destroy: () => observer.disconnect() };
+	}
 
 	function weekValue(date: string) {
 		const day = dayjs(date);
@@ -116,8 +133,8 @@
 	}
 
 	$: void load(groupId, period, customStart, customEnd);
-	$: void loadOutputs(groupId, outputYear);
-	$: void loadRelation(groupId);
+	$: if (outputsVisible) void loadOutputs(groupId, outputYear);
+	$: if (relationVisible) void loadRelation(groupId);
 
 	async function saveKeywords() {
 		savingKeywords = true;
@@ -350,7 +367,7 @@
 		{/if}
 	</section>
 
-	<section class="space-y-4 border-t border-gray-100 pt-6 dark:border-gray-850" aria-labelledby="group-outputs">
+	<section use:whenNear={() => (outputsVisible = true)} class="space-y-4 border-t border-gray-100 pt-6 dark:border-gray-850" aria-labelledby="group-outputs">
 		<div class="flex flex-wrap items-center gap-x-3 gap-y-2">
 			<h3 id="group-outputs" class="text-base font-semibold">{$i18n.t('Group papers')}</h3>
 			<div class="w-32"><Selector bind:value={outputYear} items={yearItems} searchEnabled={false} triggerClassName="!rounded-lg !px-2.5 [&>*]:!text-xs" ariaLabel={$i18n.t('Publication year')} placeholder={$i18n.t('All years')} /></div>
@@ -372,9 +389,8 @@
 		{:else if !outputs}
 			<div class="flex min-h-40 items-center justify-center"><Spinner /></div>
 		{:else if !outputs.total}
-			<div class="flex min-h-40 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-gray-200 px-4 text-center text-xs text-gray-500 dark:border-gray-800">
+			<div class="flex min-h-24 items-center justify-center rounded-xl border border-dashed border-gray-200 px-4 text-center text-xs text-gray-500 dark:border-gray-800">
 				<p>{$i18n.t('No group papers yet. Add the group’s own publications from the Papers tab.')}</p>
-				<p class="text-gray-400">{$i18n.t('Led: a member is first, co-first or corresponding author. Otherwise participated.')}</p>
 			</div>
 		{:else}
 			<div class="space-y-4 transition-opacity" class:opacity-60={outputsLoading}>
@@ -466,7 +482,7 @@
 		{/if}
 	</section>
 
-	<section class="space-y-4 border-t border-gray-100 pt-6 dark:border-gray-850" aria-labelledby="group-relation">
+	<section use:whenNear={() => (relationVisible = true)} class="space-y-4 border-t border-gray-100 pt-6 dark:border-gray-850" aria-labelledby="group-relation">
 		<h3 id="group-relation" class="text-base font-semibold">{$i18n.t('Sharing and our papers')}</h3>
 		{#if relationFailed}
 			{@render retrySection(() => loadRelation(groupId))}

@@ -951,7 +951,11 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             incoming = record["bib"]
             if "categories" in incoming:
                 scope = {"group_id": options["_guide_group_id"]} if options.get("_guide_group_id") else {}
-                labels = groups.normalize_guide_categories(db, paper, incoming["categories"], **scope)
+                if scope:
+                    groups.require_member(db, paper.user_id, scope["group_id"])
+                evidence = record.get("category_evidence", {})
+                labels = groups.normalize_guide_categories(db, paper, incoming["categories"], verified_labels=evidence, **scope)
+                state["category_evidence"] = evidence
                 incoming = {**incoming, "categories": labels}
                 if not labels and "categories" not in (saved.get("edited") or []) and "categories" not in (saved.get("provenance") or {}):
                     saved = {key: value for key, value in saved.items() if key != "categories"}

@@ -56,7 +56,6 @@ MAX_PROPOSALS = 100
 OUTPUT_ROLES = ("led", "participated")
 OUTPUT_FIELDS = ("member_authors", "role", "published")
 MAX_AFFILIATION_KEYWORDS = 10
-MAX_GUIDE_VOCABULARY = 100
 PUBLISHED = re.compile(r"\d{4}(-(0[1-9]|1[0-2]))?")
 
 
@@ -744,22 +743,36 @@ def guide_vocabulary(db, paper, *, group_id: str | None = None) -> list[str]:
     return guide_vocabulary_terms(db, group_id) if group_id else []
 
 
-def normalize_guide_categories(db, paper, candidates, *, group_id: str | None = None) -> list[str]:
+def normalize_guide_categories(db, paper, candidates, *, group_id: str | None = None, verified_labels=None) -> list[str]:
     """Resolve unambiguous aliases to the group's configured labels."""
     from open_webui.utils.library.guide import category_candidates
 
     group_id = group_id or _guide_group_id(db, paper)
-    vocabulary = set(guide_vocabulary(db, paper, group_id=group_id)) if group_id else set()
     clean = category_candidates(candidates)
-    if not vocabulary or not clean:
+    if not group_id or not clean:
+        return clean
+    if verified_labels is not None:
+        _lock_group(db, group_id)
+    settings = group_settings(db, group_id)
+    vocabulary = set(settings["guide_vocabulary"])
+    if not vocabulary and verified_labels is None:
         return clean
     aliases = {}
-    for table in group_settings(db, group_id)["glossaries"]:
+    for table in settings["glossaries"]:
         for term, label in table.get("terms", {}).items():
             if label in vocabulary:
                 aliases.setdefault(term.strip(), set()).add(label)
-    labels = [term if term in vocabulary else next(iter(aliases[term]))
-              for term in clean if term in vocabulary or len(aliases.get(term, ())) == 1]
+    labels = []
+    for term in clean:
+        if term in vocabulary:
+            labels.append(term)
+        elif term in aliases:
+            if len(aliases[term]) == 1:
+                labels.append(next(iter(aliases[term])))
+        elif verified_labels is not None and term in verified_labels:
+            labels.append(term)
+    if additions := set(labels) - vocabulary:
+        save_group_settings(db, group_id, paper.user_id, {"guide_vocabulary": sorted(vocabulary | additions)})
     return list(dict.fromkeys(labels))
 
 
@@ -769,15 +782,18 @@ def vocabulary_suggestions(db, group_id: str, *, limit: int = 40) -> list[dict]:
     from open_webui.utils.library.guide import category_vocabulary
 
     known = set(guide_vocabulary_terms(db, group_id))
-    tagged, keywords = Counter(), Counter()
+    tagged: set[str] = set()
+    papers: dict[str, set[str]] = {}
     data = LibraryGroupShare.data
-    for tags, category, terms in db.query(data["tags"], data["category"], data["bib"]["keywords_zh"]).filter(
+    for digest, tags, category, terms in db.query(LibraryGroupShare.sha256, data["tags"], data["category"], data["bib"]["keywords_zh"]).filter(
             LibraryGroupShare.group_id == group_id, LibraryGroupShare.revoked_at.is_(None)):
-        tagged.update(set(category_vocabulary(_share_tag_names(tags, category))) - known)
-        keywords.update(set(category_vocabulary(terms if isinstance(terms, list) else [])) - known)
-    counts = tagged + keywords
+        labels = set(category_vocabulary(_share_tag_names(tags, category))) - known
+        tagged.update(labels)
+        for name in (labels | set(category_vocabulary(terms))) - known:
+            papers.setdefault(name, set()).add(digest)
+    counts = {name: len(matches) for name, matches in papers.items()}
     return [{"name": name, "count": count} for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
-            if tagged[name] or count >= 2][:limit]
+            if name in tagged or count >= 2][:limit]
 
 
 def guide_vocabulary_terms(db, group_id: str) -> list[str]:
@@ -1488,6 +1504,10 @@ def share_paper(db, user_id: str, group_id: str, paper_id: str, *, note: str, in
                                 "content": row.content[:8000]})
     now = int(time.time())
     behalf = {"submitted_by": user_id} if sharer_id != user_id or owner_id != user_id else {}
+    prior_guide = (paper.metadata_json or {}).get("guide") or {}
+    if prior_guide.get("category_evidence") and prior_guide.get("source_version") == f"{document.sha256}:{document.parse_version}":
+        normalize_guide_categories(db, paper, share_bib(paper).get("categories"), group_id=group_id,
+                                   verified_labels=prior_guide["category_evidence"])
     published, frozen = _split_snapshot(
         publication_snapshot(db, paper, document, include_translations=include_translations, group_id=group_id))
     share = LibraryGroupShare(id=str(uuid.uuid4()), group_id=group_id, user_id=sharer_id, paper_id=paper_id,
@@ -2562,14 +2582,20 @@ def save_group_settings(db, group_id: str, user_id: str, changes: dict) -> dict:
         record = LibraryGroupSetting(group_id=group_id, data={})
         db.add(record)
     changes = dict(changes)
+    base_vocabulary = changes.pop("guide_vocabulary_base", None)
     if "guide_vocabulary" in changes:
         from open_webui.utils.library.guide import category_vocabulary
 
         vocabulary = changes["guide_vocabulary"]
         cleaned = category_vocabulary(vocabulary)
-        if not isinstance(vocabulary, list) or len(vocabulary) > MAX_GUIDE_VOCABULARY or any(
+        if not isinstance(vocabulary, list) or any(
                 not isinstance(value, str) or value.strip() not in cleaned for value in vocabulary):
             raise HTTPException(422, "Use short Chinese labels of 2–8 characters")
+        if base_vocabulary is not None:
+            # A guide may have added a direction while the PI was editing the vocabulary.
+            original = set(category_vocabulary(base_vocabulary))
+            current = set((record.data or {}).get("guide_vocabulary", []))
+            cleaned = sorted((current - (original - set(cleaned))) | (set(cleaned) - original))
         changes["guide_vocabulary"] = cleaned
     if "glossaries" not in changes and ("glossary" in changes or "translation_instructions" in changes):
         # The single-glossary form edits the first table.

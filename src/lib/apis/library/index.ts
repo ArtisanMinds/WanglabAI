@@ -448,7 +448,7 @@ export const listJoinRequests = (token: string, groupId: string) =>
 export const decideJoinRequest = (token: string, groupId: string, requestId: string, approve: boolean) =>
 	request<LibraryJoinRequest>(token, `/groups/${id(groupId)}/join-requests/${id(requestId)}`, { method: 'POST', body: JSON.stringify({ approve }) });
 export const saveGroupSettings = (token: string, groupId: string,
-	settings: Partial<Omit<LibraryGroupSettings, 'glossaries'>> & { glossaries?: (Omit<LibraryGlossaryTable, 'id'> & { id?: string })[] }) =>
+	settings: Partial<Omit<LibraryGroupSettings, 'glossaries'>> & { guide_vocabulary_base?: string[]; glossaries?: (Omit<LibraryGlossaryTable, 'id'> & { id?: string })[] }) =>
 	request<LibraryGroupSettings>(token, `/groups/${id(groupId)}/settings`, { method: 'PUT', body: JSON.stringify(settings) });
 export type LibraryGroupShareFilters = { tags?: string[]; days?: number | null; author?: string; sharer?: string[]; collection?: LibraryGroupCollection; role?: LibraryOutputRole; sort?: 'newest' | 'oldest'; offset?: number };
 export const listGroupShares = (token: string, groupId: string, query = '', signal?: AbortSignal, filters: LibraryGroupShareFilters = {}) => {

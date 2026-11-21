@@ -152,7 +152,8 @@ class GroupSettingsUpdate(BaseModel):
     glossary: dict[str, str] | None = None
     translation_instructions: str | None = Field(None, max_length=4000)
     categories: list[str] | None = Field(None, max_length=30)
-    guide_vocabulary: list[str] | None = Field(None, max_length=groups.MAX_GUIDE_VOCABULARY)
+    guide_vocabulary: list[str] | None = None
+    guide_vocabulary_base: list[str] | None = None
     affiliation_keywords: list[str] | None = Field(None, max_length=groups.MAX_AFFILIATION_KEYWORDS)
 
     @field_validator("affiliation_keywords")

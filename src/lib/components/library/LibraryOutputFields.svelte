@@ -58,8 +58,7 @@
 </script>
 
 <div class="space-y-3 text-xs">
-	<!-- One fixed block whether the paper lists its authors, has none yet, or is not chosen. -->
-	<div class={compact ? (authors.length ? 'h-[9.25rem]' : 'h-16') : 'h-52'}>
+	<div class={authors.length ? (compact ? 'h-[9.25rem]' : 'h-52') : ''}>
 		{#if authors.length}
 			<div class="flex h-6 items-center justify-between gap-3">
 				<span id={id}>{$i18n.t('Which authors are group members?')}</span>
@@ -86,8 +85,6 @@
 					{/each}
 				</SegmentedControl>
 			</div>
-			{#if compact}<p class="mt-1.5 h-8 text-gray-400">{$i18n.t('Led: a member is first, co-first or corresponding author. Otherwise participated.')}</p>
-			{:else}<p class="mt-1.5 flex h-40 items-center justify-center rounded-xl bg-gray-50 px-4 text-center text-gray-400 dark:bg-gray-850">{$i18n.t('Led: a member is first, co-first or corresponding author. Otherwise participated.')}</p>{/if}
 		{/if}
 	</div>
 	<div class="flex items-center justify-between gap-3">

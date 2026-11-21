@@ -552,13 +552,14 @@ async def test_managers_get_vocabulary_suggestions_from_the_group_papers(lab):
     now = int(time.time())
     with lab.db() as db:
         db.add(models.LibraryGroupSetting(group_id="lab", data={"guide_vocabulary": ["磁驱动"]}, updated_at=now))
-        for identity, data in (
-            ("one", {"tags": ["磁驱动", "微型机器人"], "bib": {"keywords_zh": ["集群重构", "磁驱动微型无线机器人"]}}),
-            ("two", {"tags": [], "category": "", "bib": {"keywords_zh": ["集群重构", "强化学习"]}}),
-            ("gone", {"tags": ["已撤回"], "bib": {}}),
+        for identity, digest, data in (
+            ("one", "one", {"tags": ["磁驱动", "微型机器人"], "bib": {"keywords_zh": ["集群重构", "微型机器人", "磁驱动微型无线机器人"]}}),
+            ("two", "two", {"tags": [], "category": "", "bib": {"keywords_zh": ["集群重构", "强化学习"]}}),
+            ("copy", "two", {"tags": [], "bib": {"keywords_zh": ["集群重构", "强化学习"]}}),
+            ("gone", "gone", {"tags": ["已撤回"], "bib": {}}),
         ):
             db.add(models.LibraryGroupShare(id=identity, group_id="lab", user_id="alice", paper_id=identity,
-                document_id=identity, sha256=identity, title=identity, note="", data=data, created_at=now,
+                document_id=identity, sha256=digest, title=identity, note="", data=data, created_at=now,
                 updated_at=now, revoked_at=now if identity == "gone" else None))
         db.commit()
     async with client(lab) as http:
@@ -569,6 +570,41 @@ async def test_managers_get_vocabulary_suggestions_from_the_group_papers(lab):
         response = await http.get(url)
     # A tag already on a paper counts once; a keyword needs a second paper; known and compound terms stay out.
     assert response.json()["items"] == [{"name": "集群重构", "count": 2}, {"name": "微型机器人", "count": 1}]
+
+
+@pytest.mark.asyncio
+async def test_guides_grow_group_vocabulary_from_paper_evidence(lab):
+    from open_webui.utils.library import guide
+
+    body = {"kind": "paragraph", "text": "We use acoustic navigation.", "bbox": [.1, .1, .8, .2]}
+    reference = {**body, "kind": "reference", "text": "Recent work on robots."}
+    pages = {0: {"regions": [body, reference]}}
+    anchors = guide._anchor_regions(pages[0]["regions"], 0)
+    candidates = ["声学导航", "软体材料", "磁驱动"]
+    evidence = [{"label": label, "page_index": 0, "region_id": anchors[i]["region_id"], "text": quote}
+                for label, i, quote in [(candidates[0], 0, body["text"]), (candidates[1], 1, reference["text"]),
+                                        (candidates[2], 0, "absent passage")]]
+    record = guide.paper_record({"categories": candidates, "category_evidence": evidence}, pages=pages)
+    assert list(record["category_evidence"]) == ["声学导航"]
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper_id = (await parsed_paper(lab, http))["id"]
+        with lab.db() as db:
+            paper = db.get(models.LibraryPaper, paper_id)
+            args = {"group_id": "lab", "verified_labels": record["category_evidence"]}
+            assert groups.normalize_guide_categories(db, paper, candidates, **args) == ["声学导航"]
+            db.commit()
+        with lab.db() as db:
+            paper = db.get(models.LibraryPaper, paper_id)
+            groups.save_group_settings(db, "lab", "root", {"glossary": {"声波导航": "声学导航"}})
+            assert groups.normalize_guide_categories(db, paper, ["声波导航", "强化学习"], group_id="lab",
+                                                    verified_labels={"声波导航", "强化学习"}) == ["声学导航", "强化学习"]
+            db.commit()
+        with lab.db() as db:
+            assert set(groups.guide_vocabulary_terms(db, "lab")) == {"声学导航", "强化学习"}
+            saved = groups.save_group_settings(db, "lab", "root", {"guide_vocabulary_base": ["声学导航"],
+                                                                   "guide_vocabulary": ["超声成像"]})
+            assert set(saved["guide_vocabulary"]) == {"超声成像", "强化学习"}
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,7 @@
 name: ai-guide
 title: AI 导读
 description: Read a research paper from its page images with one vision model, translate it page by page, then write its record, a short summary and a reading guide.
-version: 18
+version: 19
 ---
 
 The Library host reads this file. It sends the shared model rules and one stage prompt to each
@@ -14,8 +14,8 @@ source evidence and queues local vector indexing. Each region keeps its source c
 and a stable evidence ID.
 
 The full-paper call proposes Chinese topic labels along with the bilingual keywords. An applicable
-controlled vocabulary is included with that call and used when the host saves or publishes the
-paper. The host reuses a full-paper result only for the same vocabulary input, while recognized
+group vocabulary is included with that call. The host adds supported new directions when it saves
+a group guide. The host reuses a full-paper result for the same vocabulary input, while recognized
 page images can be reused independently of the topic vocabulary.
 
 The host sends recognized main-paper passages to the configured local graph model, validates
@@ -241,9 +241,14 @@ claims to their stated source, and avoid inferring the original paper's findings
   specific indexing terms in the bilingual keyword fields. Omit labels for filing details,
   publication types, passing mentions and unrelated claims from cited papers. Use an empty array if
   the supplied body does not support any label. When a controlled vocabulary is supplied, reuse the
-  exact existing label for each concept it covers, including obvious synonyms. Use fewer labels,
-  or an empty array, if there are no more supported terms in the vocabulary. Never pick a vocabulary
-  term whose meaning is merely adjacent to the paper's subject.
+  exact existing label for each concept it covers, including synonyms and spelling variants. When the
+  paper develops a central direction missing from the vocabulary, create a short reusable label
+  in categories immediately. Apply this even to the first paper in a new group. Separate independent
+  concepts (e.g. 磁驱动 and 软体机器人). Do not coin a label for an incidental detail or cited work.
+- category_evidence: for each selected label return {"label", "page_index", "region_id", "text"}
+  in an array. Copy a short verbatim passage from the paper's abstract, methods or results that
+  demonstrates this paper actually studies that direction. Use the printed input region ID and its
+  zero-based page_index. A new label with verified evidence becomes available to later papers.
 - summary: {summary_style}
 - guide: the AI abstract, a quick read in {target_language}, as a list of {"title", "content"} with
   exactly these titles in this order (translated into {target_language} when it is not Chinese):

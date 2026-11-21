@@ -461,7 +461,7 @@ def test_guide_group_vocabulary_changes_only_whole_paper_synthesis(store, monkey
     vocabulary = ["超声成像"]
     page_reads, calls = [], []
 
-    def normal_categories(db, paper, candidates):
+    def normal_categories(db, paper, candidates, *, verified_labels):
         assert candidates == ["超声导航"]
         return list(vocabulary)
 

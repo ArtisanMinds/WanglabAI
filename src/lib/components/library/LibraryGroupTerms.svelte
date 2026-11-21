@@ -48,6 +48,7 @@
 	let reply = '';
 	let tagDraft = '';
 	let savingTags = false;
+	let editingVocabulary = false;
 
 	$: void load(groupId);
 	$: tagDraft = vocabulary.join('\n');
@@ -67,16 +68,23 @@
 	const title = (item: { name: string } | null) => item?.name || $i18n.t('Group glossary');
 
 	async function load(id: string) {
-		proposals = []; suggestions = [];
+		proposals = []; suggestions = []; editingVocabulary = false;
 		try {
-			const [result, suggested] = await Promise.all([listTermProposals(localStorage.token, id),
-				manager ? getVocabularySuggestions(localStorage.token, id).catch(() => null) : null]);
+			const result = await listTermProposals(localStorage.token, id);
 			if (id !== groupId) return;
 			proposals = result.items;
-			if (suggested) suggestions = suggested.items;
 		} catch (reason) { toast.error(message(reason)); }
 	}
 	let suggestions: { name: string; count: number }[] = [];
+	async function editVocabulary() {
+		const id = groupId;
+		tagDraft = vocabulary.join('\n');
+		editingVocabulary = true;
+		try {
+			const result = await getVocabularySuggestions(localStorage.token, id);
+			if (id === groupId && editingVocabulary) suggestions = result.items;
+		} catch (reason) { if (id === groupId && editingVocabulary) toast.error(message(reason)); }
+	}
 	$: drafted = new Set(tagDraft.split(/\r?\n/).map((tag) => tag.trim()));
 	function addSuggestion(name: string) { tagDraft = [...tagDraft.split(/\r?\n/).filter((tag) => tag.trim()), name].join('\n'); }
 	const message = (reason: unknown) => $i18n.t(reason instanceof Error ? reason.message : String(reason));
@@ -86,8 +94,9 @@
 		savingTags = true;
 		try {
 			const next = tagDraft.split(/\r?\n/).map((tag) => tag.trim()).filter(Boolean);
-			const settings = await saveGroupSettings(localStorage.token, groupId, { guide_vocabulary: next });
+			const settings = await saveGroupSettings(localStorage.token, groupId, { guide_vocabulary: next, guide_vocabulary_base: vocabulary });
 			onSaved(settings);
+			editingVocabulary = false;
 			toast.success($i18n.t('Saved'));
 		} catch (reason) { toast.error(message(reason)); }
 		finally { savingTags = false; }
@@ -215,13 +224,19 @@
 </script>
 
 <section class="mb-5 space-y-2 border-b border-gray-100 pb-5 dark:border-gray-850">
-	<h3 class="text-sm font-medium">{$i18n.t('Reading guide vocabulary')}</h3>
-	{#if manager}
-		<textarea aria-label={$i18n.t('Reading guide vocabulary')} bind:value={tagDraft} rows="5" maxlength="1800"
+	<div class="flex items-center gap-2">
+		<h3 class="text-sm font-medium">{$i18n.t('Reading guide vocabulary')}</h3>
+		{#if manager && !editingVocabulary}
+			<button type="button" aria-label={$i18n.t('Edit')} title={$i18n.t('Edit')} class="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-850" on:click={editVocabulary}><Pencil className="size-3.5" /></button>
+		{/if}
+	</div>
+	{#if manager && editingVocabulary}
+		<textarea aria-label={$i18n.t('Reading guide vocabulary')} placeholder={$i18n.t('One label per line, 2–8 Chinese characters')} bind:value={tagDraft} rows="5"
 			class="w-full resize-y rounded-lg bg-gray-50 p-2.5 text-sm outline-none dark:bg-gray-850"></textarea>
 		<button type="button" disabled={savingTags || tagDraft === vocabulary.join('\n')}
 			class="rounded-lg px-3 py-1.5 text-sm font-medium hover:bg-gray-100 disabled:opacity-40 dark:hover:bg-gray-850"
 			on:click={saveTags}>{$i18n.t('Save')}</button>
+		<button type="button" disabled={savingTags} class="rounded-lg px-3 py-1.5 text-sm hover:bg-gray-100 dark:hover:bg-gray-850" on:click={() => (editingVocabulary = false)}>{$i18n.t('Cancel')}</button>
 		{#if suggestions.some((item) => !drafted.has(item.name))}
 			<div class="flex flex-wrap items-center gap-1.5 text-xs">
 				<span class="text-gray-500">{$i18n.t('From shared papers')}</span>

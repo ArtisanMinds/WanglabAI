@@ -16,20 +16,20 @@ from open_webui.utils.library.bibliography import _funding, normalize_type_and_m
 from open_webui.utils.library.model_gateway import cache_key, json_response
 
 GUIDE_VERSION = "ai-guide-v8"
-PAPER_VERSION = "paper-record-v9"
+PAPER_VERSION = "paper-record-v10"
 PAPER_OUTPUT_POLICY = "segmented-30000-v1"
 SINGLE_PAPER_OUTPUT_POLICY = "compact-30000-v1"
 PAPER_SPLIT_RETRY_ERRORS = frozenset({"model_output_truncated", "invalid_model_result"})
 PAPER_SECTIONS = {
     "paper_bibliography": ("item_type", "title", "title_translation", "authors", "affiliations", "funding",
                            "venue", "venue_short", "year", "month", "volume", "issue", "pages", "doi", "abstract", "language"),
-    "paper_guide": ("keywords_en", "keywords_zh", "keywords", "categories", "summary", "guide"),
+    "paper_guide": ("keywords_en", "keywords_zh", "keywords", "categories", "category_evidence", "summary", "guide"),
     "paper_graph": ("graph",),
 }
 PAPER_SECTION_LENGTH = 100_000
 PAPER_SECTION_INSTRUCTIONS = {
     "paper_bibliography": "Return only the bibliographic fields below. Include the title and report unknown fields as null.",
-    "paper_guide": "Return only the keywords, categories, summary and guide below. Ground attribution in the source.",
+    "paper_guide": "Return the keywords, categories with category_evidence, summary and guide below. Ground attribution in the source.",
     "paper_graph": "Return only the graph object under the key graph.",
 }
 PAPER_SECTION_REQUIRED = {
@@ -596,7 +596,7 @@ def category_candidates(value) -> list[str]:
 def category_vocabulary(value) -> list[str]:
     """The exact stable list used in the model input and whole-paper cache identity."""
     return sorted({term.strip() for term in value if isinstance(term, str)
-                   and CHINESE_CATEGORY.fullmatch(term.strip())})[:300] if isinstance(value, list) else []
+                   and CHINESE_CATEGORY.fullmatch(term.strip())}) if isinstance(value, list) else []
 
 
 def _evidence(value) -> list[dict]:
@@ -643,13 +643,13 @@ def evidence_roles(author: dict) -> dict[str, bool]:
 
 def paper_record(value: dict, *, pages: dict[int, dict] | None = None) -> dict:
     """Model output → bib fields, guide sections and keywords in both languages."""
-    sources = {(index, region["region_id"]): region["text"]
+    regions = {(index, region["region_id"]): region
                for index, page in (pages or {}).items() for region in _anchor_regions(page["regions"], index)}
     def checked_evidence(entries):
         entries = _evidence(entries)
         if pages is None:
             return entries
-        return [entry for entry in entries if entry["text"] in sources.get((entry["page_index"], entry["region_id"]), "")]
+        return [entry for entry in entries if entry["text"] in regions.get((entry["page_index"], entry["region_id"]), {}).get("text", "")]
 
     bib = normalize_type_and_month({
         key: value.get(key) for key in ("item_type", "title", "title_translation", "venue", "venue_short",
@@ -714,6 +714,17 @@ def paper_record(value: dict, *, pages: dict[int, dict] | None = None) -> dict:
     result = {"bib": {key: item for key, item in bib.items() if item not in (None, "", [])}, "guide": guide[:8]}
     if isinstance(value.get("categories"), list):
         result["bib"]["categories"] = category_candidates(value["categories"])
+        evidence = {}
+        entries = value.get("category_evidence")
+        for item in entries[:12] if isinstance(entries, list) else []:
+            if not isinstance(item, dict) or item.get("label") not in result["bib"]["categories"]:
+                continue
+            for entry in checked_evidence([item]):
+                region = regions.get((entry["page_index"], entry["region_id"]))
+                if region and region.get("role") != "metadata" and region["kind"] not in {"reference", "heading", "footnote"}:
+                    evidence[item["label"]] = entry
+        if evidence:
+            result["category_evidence"] = evidence
     if isinstance(value.get("graph"), dict):
         result["graph"] = value["graph"]  # The job validates entities/relations against stored evidence.
     return result
