@@ -603,7 +603,7 @@ async def test_draft_materialization_assigns_the_project_folder(monkeypatch):
     )
     inserted = []
 
-    monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda _chat_id: None)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_metadata_by_id_and_user_id", lambda *_: None)
     monkeypatch.setattr(
         dsh_web.Projects,
         "get_project_by_id",
@@ -635,6 +635,18 @@ async def test_draft_materialization_assigns_the_project_folder(monkeypatch):
     assert len(inserted) == 1
     assert inserted[0].folder_id == "folder-wangh"
     assert inserted[0].project_id == 7
+
+
+@pytest.mark.asyncio
+async def test_deleted_materialized_draft_cannot_be_recreated_by_inflight_prompt(monkeypatch):
+    draft_id = "draft-" + "d" * 32
+    context = dsh_web.DshChatContext(chat_id=draft_id, chat={},
+        session=SimpleNamespace(chat_id=draft_id, harness_session_id="native"))
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_metadata_by_id_and_user_id", lambda *_: None)
+    monkeypatch.setattr(dsh_web.Chats, "insert_new_chat", lambda *a, **kw: pytest.fail("deleted chat recreated"))
+    with pytest.raises(dsh_web.HTTPException) as error:
+        await dsh_web._materialize_dsh_draft(context, SimpleNamespace(id="owner"), "model")
+    assert error.value.status_code == 404
 
 
 def test_ephemeral_draft_starts_in_the_selected_project(monkeypatch):

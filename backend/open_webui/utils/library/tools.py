@@ -397,7 +397,7 @@ def compact_graph(graph: dict, *, limit: int = 40) -> dict:
 
 def paper_record(db, user_id: str, paper_id: str, sections) -> dict:
     from open_webui.models.library import LibraryDocument
-    from open_webui.utils.library import geometry, references, service
+    from open_webui.utils.library import references, service
 
     paper = service.require_paper(db, user_id, paper_id)
     document = db.get(LibraryDocument, paper.document_id)
@@ -417,7 +417,7 @@ def paper_record(db, user_id: str, paper_id: str, sections) -> dict:
     if "graph" in wanted:
         from open_webui.utils.library.graph_analysis import graph_evidence
         graph = graph_evidence(db, user_id, [paper.id])
-        result["graph"] = ({**compact_graph(graph), "source_version": source_version} if graph["status"] == "ready"
+        result["graph"] = ({"status": graph["status"], **compact_graph(graph), "source_version": source_version} if graph["status"] != "not_indexed"
                            else {"status": "not_indexed", "message": GRAPH_MISSING})
     if "record" in wanted:
         record = {key: bib[key] for key in (*EDITABLE_BIB, "keywords_typed", "metrics", "citations", "publisher") if key in bib
@@ -435,8 +435,7 @@ def paper_record(db, user_id: str, paper_id: str, sections) -> dict:
         if kind not in wanted:
             continue
         if kind == "materials":
-            row = service.current_artifact(db, paper.id, user_id, document, kind)
-            items, _ = geometry.saved_material_crops(db, row)
+            items, _ = service.read_material_items(paper.id, user_id)
             result[kind] = [{"region_id": item.get("region_id"),
                              "crop_available": item.get("crop_available", item.get("bbox_source") != "page"),
                              **({"crop_url": f"/api/v1/library/papers/{quote(paper.id, safe='')}/materials/{index}/image"}

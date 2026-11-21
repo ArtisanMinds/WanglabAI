@@ -112,6 +112,26 @@ async def test_graph_discards_old_revisions_and_unsupported_relations(setup):
 
 
 @pytest.mark.asyncio
+async def test_empty_current_graph_is_not_a_missing_guide_or_vector_index(setup):
+    from open_webui.utils.library.tools import paper_record
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        indexed = await _paper(client, setup, "No supported entities")
+        missing = await _paper(client, setup, "Never indexed")
+        with setup.db() as db:
+            doc = db.get(LibraryDocument, indexed["document_id"])
+            db.add(LibraryArtifact(id="empty-graph", user_id="alice", paper_id=indexed["id"], document_id=doc.id,
+                   kind="graph", cache_key="empty", source_version=f"{doc.sha256}:{doc.parse_version}",
+                   data={"entities": [], "relations": []}, created_at=1))
+            db.commit()
+            graph = paper_record(db, "alice", indexed["id"], ["graph"])["graph"]
+            assert graph["status"] == "no_results" and not graph["entities"]
+            assert paper_record(db, "alice", missing["id"], ["graph"])["graph"]["status"] == "not_indexed"
+        report = (await client.post("/library/graph", json={})).json()
+        assert {p["id"]: p["graph_ready"] for p in report["papers"]} == {indexed["id"]: True, missing["id"]: False}
+        assert report["summary"]["graph_papers"] == 1
+
+
+@pytest.mark.asyncio
 async def test_graph_resolves_affiliation_ids_and_current_saved_reference_items(setup):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url='http://library') as client:
         first, second, stale_target = [await _paper(client, setup, f'Reference fixture {i}') for i in range(3)]
@@ -186,7 +206,7 @@ async def test_dense_knowledge_graph_preserves_all_three_views_with_accurate_tru
                       'predicate': f'uses {k // len(entities)}', 'evidence': [{'paper_id': papers[0]['id']}]}
                      for k in range(1700)]
         monkeypatch.setattr(graph_analysis, 'graph_evidence', lambda *args, **kwargs:
-                            {'entities': entities, 'relations': relations})
+                            {'entities': entities, 'relations': relations, 'indexed_papers': [p['id'] for p in papers]})
         result = (await client.post('/library/graph', json={})).json()
         kinds = Counter(node['kind'] for node in result['nodes'])
         # Each view keeps its own budget: the dense knowledge map fills its own and nothing else's.
@@ -311,7 +331,7 @@ def _saved(*papers):
         relations.extend({'source': f'{paper_id}:{a}', 'target': f'{paper_id}:{b}', 'predicate': predicate,
                           'evidence': [{**sources[f'library:{paper_id}:{a}'], 'quote': 'q' * 900}]}
                          for a, b, predicate in links)
-    return {'entities': entities, 'relations': relations, 'sources': sources}
+    return {'entities': entities, 'relations': relations, 'sources': sources, 'indexed_papers': [p[0] for p in papers]}
 
 
 @pytest.mark.asyncio

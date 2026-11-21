@@ -78,9 +78,9 @@ def _public_graph(graph, paper_id, sources):
 
 def graph_evidence(db, user_id, paper_ids, *, selected=None, include_sources=False):
     graphs = {"entities": [], "relations": []}
-    sources_by_id = {}
+    sources_by_id, indexed_papers = {}, []
     if not paper_ids:
-        return {**graphs, "status": "not_indexed", **({"sources": {}} if include_sources else {})}
+        return {**graphs, "status": "not_indexed", **({"sources": {}, "indexed_papers": []} if include_sources else {})}
     # Batch current versions and blocks so many papers do not cause N+1 queries.
     papers = db.query(LibraryPaper, LibraryDocument).join(LibraryDocument,
         LibraryDocument.id == LibraryPaper.document_id).filter(
@@ -106,15 +106,21 @@ def graph_evidence(db, user_id, paper_ids, *, selected=None, include_sources=Fal
         blocks[block.document_id].append(block)
     for artifact in artifacts:
         paper, document = versions[artifact.paper_id]
-        if artifact.document_id != document.id:
+        graph = artifact.data or {}
+        if artifact.document_id != document.id or not _saved_graph(graph):
             continue
+        indexed_papers.append(paper.id)
         sources = {block.id: _block_citation(block, paper.id, paper.title) for block in blocks[document.id]}
         public = _public_graph(artifact.data or {}, paper.id, sources)
         graphs["entities"].extend(public["entities"])
         graphs["relations"].extend(public["relations"])
         sources_by_id.update((source["source_id"], source) for source in sources.values())
-    return {**graphs, "status": "ready" if graphs["entities"] else "not_indexed",
-            **({"sources": sources_by_id} if include_sources else {})}
+    return {**graphs, "status": ("ready" if graphs["entities"] else "no_results" if indexed_papers else "not_indexed"),
+            **({"sources": sources_by_id, "indexed_papers": indexed_papers} if include_sources else {})}
+
+
+def _saved_graph(graph):
+    return isinstance(graph.get("entities"), list) and isinstance(graph.get("relations"), list)
 
 
 def _evidence_block_ids(graphs):
@@ -252,13 +258,13 @@ def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, share
         references[share.id] = list((artifacts.get("references") or {}).get("items") or [])
         graph = artifacts.get("graph") or {}
         if (graph.get("user_id") == source.user_id and graph.get("document_id") == source.id
-                and graph.get("parse_version") == source.parse_version):
+                and graph.get("parse_version") == source.parse_version and _saved_graph(graph)):
             published.append((share, source, graph))
     ids = _evidence_block_ids(graph for _, _, graph in published)
     blocks = defaultdict(list)
     for block in db.query(*BLOCK_COLUMNS).filter(LibraryBlock.id.in_(ids)) if ids else ():
         blocks[(block.document_id, block.user_id, block.parse_version)].append(block)
-    saved = {"entities": [], "relations": [], "sources": {}}
+    saved = {"entities": [], "relations": [], "sources": {}, "indexed_papers": [share.id for share, _, _ in published]}
     for share, source, graph in published:
         sources = {}
         for block in blocks[(source.id, source.user_id, source.parse_version)]:
@@ -484,7 +490,7 @@ def analyze(db, user_id, *, paper_ids=None, query=None, folder_id=None, tags=Non
     linked = [e for e in all_edges if e["source"] in allowed and e["target"] in allowed]
     visible_edges = [item for kinds in EDGE_VIEWS for item in balanced(
         linked, MAX_EDGES, kinds, lambda item: -(item.get("weight") or 1))]
-    graph_papers = {n["paper_id"] for n in saved["entities"]}
+    graph_papers = set(saved["indexed_papers"])
     communities = _communities(nodes, all_edges, passages, degree, allowed, ids)
     return {"nodes": kept, "edges": visible_edges, "communities": communities,
             "papers": [{**work, "graph_ready": work["id"] in graph_papers} for work in works.values()],

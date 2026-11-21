@@ -3184,6 +3184,7 @@
 	"Institution": "单位",
 	"No saved relationships in this scope. Run AI guide on a paper to prepare its evidence.": "此范围暂无已保存的关联。运行文献导读后即可查看。",
 	"Select a node or link to open its source papers and evidence.": "点击节点或连线，查看来源文献与证据。",
+	"No saved knowledge graph": "暂无图谱的文献",
 	"Awaiting AI guide": "待导读",
 	"For example: use concise academic language. Add fixed translations to your glossary.": "例如：使用简洁的学术表达。固定译法请加入术语表。",
 	"Personal terms take priority over group terms. Exact terms take priority over general translation guidance.": "个人术语优先于课题组术语；具体译法优先于一般翻译要求。",

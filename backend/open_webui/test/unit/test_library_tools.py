@@ -188,7 +188,7 @@ def library_db(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "refresh_search", lambda paper: None)
     with get_db() as db:
         for owner, paper_id in (("user-a", "paper-a"), ("user-b", "paper-b")):
-            db.add(models.LibraryDocument(id=f"doc-{paper_id}", user_id=owner, sha256="hash", storage_key="objects/x.pdf",
+            db.add(models.LibraryDocument(id=f"doc-{paper_id}", user_id=owner, sha256="hash", storage_key="objects/" + "0" * 32 + ".pdf",
                                          filename="p.pdf", size=1, page_count=1, parse_version="v1", status="ready",
                                          meta={}, created_at=1))
             db.add(models.LibraryPaper(id=paper_id, user_id=owner, document_id=f"doc-{paper_id}", title="Shape estimation",

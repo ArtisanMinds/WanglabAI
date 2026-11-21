@@ -3184,6 +3184,7 @@
 	"Institution": "Institution",
 	"No saved relationships in this scope. Run AI guide on a paper to prepare its evidence.": "No saved relationships in this scope. Run AI guide on a paper to prepare its evidence.",
 	"Select a node or link to open its source papers and evidence.": "Select a node or link to open its source papers and evidence.",
+	"No saved knowledge graph": "No saved knowledge graph",
 	"Awaiting AI guide": "Awaiting AI guide",
 	"For example: use concise academic language. Add fixed translations to your glossary.": "For example: use concise academic language. Add fixed translations to your glossary.",
 	"Personal terms take priority over group terms. Exact terms take priority over general translation guidance.": "Personal terms take priority over group terms. Exact terms take priority over general translation guidance.",

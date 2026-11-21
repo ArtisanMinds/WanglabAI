@@ -51,6 +51,42 @@ def current_artifact(db, paper_id, user_id, document, kind):
     ).order_by(LibraryArtifact.created_at.desc(), LibraryArtifact.id.desc()).first()
 
 
+def read_material_items(paper_id: str, user_id: str, index: int | None = None):
+    from open_webui.utils.library.geometry import repair_material_crops, saved_material_crops
+
+    with get_db() as db:
+        document = require_document(db, require_paper(db, user_id, paper_id))
+        row = current_artifact(db, paper_id, user_id, document, "materials")
+        saved = (row.data or {}).get("items", []) if row else []
+        if index is not None and not 0 <= index < len(saved):
+            raise HTTPException(404, "Item not found")
+        items, key = saved_material_crops(db, row)
+        path = get_document_path(document)
+        pages = (document.meta or {}).get("pages", [])
+    selected = items if index is None else [items[index]]
+    try:
+        repaired = repair_material_crops(path, pages, selected)
+    except (OSError, RuntimeError, ValueError):
+        repaired = False
+    if repaired:
+        # Keep the generated material list stable for existing publication revisions.
+        changes = {str(position): {name: value for name, value in item.items() if saved[position].get(name) != value}
+                   for position, item in enumerate(items) if item != saved[position]}
+        with get_db() as db:
+            record = db.query(LibraryArtifact).filter_by(user_id=user_id, paper_id=paper_id, cache_key=key).first()
+            if record is None:
+                db.add(LibraryArtifact(id=str(uuid.uuid4()), paper_id=paper_id, document_id=row.document_id,
+                    user_id=user_id, kind="material_crops", cache_key=key, source_version=row.source_version,
+                    data={"items": changes}, created_at=int(time.time())))
+            else:
+                record.data = {**(record.data or {}), "items": {**(record.data or {}).get("items", {}), **changes}}
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()  # Another worker saved the same repair first.
+    return selected, path
+
+
 def paper_scope_for_chat(user_id: str, chat_id: str) -> dict:
     """Resolve only the server-created paper/conversation association, never transcript or client context."""
     from open_webui.models.chats import Chat

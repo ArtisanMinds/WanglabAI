@@ -20,6 +20,7 @@
 	import { DshDraftWorkspaceSelection, parseDshWorkspaceBinding, type DshPanel, type DshWorkspaceBinding } from '$lib/utils/dshSurface';
 	import type { SkillDraftRequest } from '$lib/utils/skill-market';
 	import { applyChatUpdatedAt, watchChatState, withLocatedChat } from '$lib/utils/chatState';
+	import { chatListRequest, confirmedChatDeletions, pendingChatActions } from '$lib/utils/chatActions';
 	import { getTimeRange } from '$lib/utils/chatTime';
 	import Navbar from './Navbar.svelte';
 	import DshSurface from './DshSurface.svelte';
@@ -109,16 +110,19 @@
 		sidebarRefresh = (async () => {
 			do {
 				refreshAgain = false;
-				const list = await getChatList(localStorage.token, 1);
+				const request = chatListRequest();
+				const list = await getChatList(request.token, 1);
 				if (destroyed) return;
+				if (!request.isCurrent()) continue;
 				currentChatPage.set(1);
-				chats.set(list);
+				chats.set(request.filter(list));
 			} while (refreshAgain);
 		})().catch(error => console.error('Could not refresh conversations', error)).finally(() => { sidebarRefresh = null; });
 		return sidebarRefresh;
 	}
 
 	function promptAccepted() {
+		if (!target || $confirmedChatDeletions.has(target.id) || $pendingChatActions.has(target.id)) return false;
 		workspaceSelection.reset();
 		if (target) {
 			const id = target.id;
@@ -261,16 +265,11 @@
 		await initNewChat({ fresh: true, replaceRoute: true });
 	}
 
-	function chatRemoved(event: Event) {
-		const detail = (event as CustomEvent<{ chatId?: string; action?: string }>).detail;
-		if (detail?.action !== 'delete' || detail.chatId !== $chatId) return;
-		void leaveDeletedChat();
-	}
-
 	function openChat(event: Event) {
 		const id = (event as CustomEvent<{ id?: unknown }>).detail?.id;
 		if (typeof id !== 'string' || !id.trim()) return;
 		event.preventDefault();
+		if ($confirmedChatDeletions.has(id) || $pendingChatActions.has(id)) return;
 		const navigation = Symbol();
 		pendingChatNavigation = navigation;
 		// Open the resident conversation while SvelteKit loads its route module.
@@ -377,6 +376,10 @@
 	}
 
 	async function loadChat(id: string) {
+		if ($confirmedChatDeletions.has(id) || $pendingChatActions.has(id)) {
+			await leaveDeletedChat();
+			return;
+		}
 		chatLoad?.abort();
 		pendingMovedWorkspace = null;
 		workspaceSelection.reset();
@@ -438,7 +441,6 @@
 	onMount(() => {
 		restoreHomeDraft = !chatIdProp && window.location.pathname === '/';
 		window.addEventListener('wangh:new-chat', newChat);
-		window.addEventListener('wangh:chat-removed', chatRemoved);
 		window.addEventListener('wangh:open-chat', openChat);
 		window.addEventListener('wangh:folder-selected', selectFolder);
 		window.addEventListener('wangh:folder-deleted', folderDeleted);
@@ -454,7 +456,6 @@
 		mounted = true;
 		return () => {
 			window.removeEventListener('wangh:new-chat', newChat);
-			window.removeEventListener('wangh:chat-removed', chatRemoved);
 			window.removeEventListener('wangh:open-chat', openChat);
 			window.removeEventListener('wangh:folder-selected', selectFolder);
 			window.removeEventListener('wangh:folder-deleted', folderDeleted);

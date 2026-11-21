@@ -9,7 +9,7 @@
 	dayjs.extend(localizedFormat);
 	dayjs.extend(calendar);
 
-	import { pendingChatActions, queueChatAction } from '$lib/utils/chatActions';
+	import { confirmedChatDeletions, pendingChatActions, queueChatAction } from '$lib/utils/chatActions';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 
 	import Modal from '$lib/components/common/Modal.svelte';
@@ -48,7 +48,7 @@
 	export let direction = 'desc'; // 'asc' or 'desc'
 
 	export let chatList = null;
-	$: visibleChats = chatList?.filter((chat) => !$pendingChatActions.has(chat.id));
+	$: visibleChats = chatList?.filter((chat) => !$pendingChatActions.has(chat.id) && !$confirmedChatDeletions.has(chat.id));
 	export let allChatsLoaded = false;
 	export let chatListLoading = false;
 

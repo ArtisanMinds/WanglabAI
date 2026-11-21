@@ -59,6 +59,26 @@ describe('source-preserving translation flow', () => {
 		const table = block('table', 'table', '| value |', [.07, .05, .49, .3], 2);
 		expect(libraryTranslationFlow({ 1: { blocks: [first] }, 2: { blocks: [table, next] } }).groups.size).toBe(0);
 	});
+	it.each([
+		['the staggered rotation', '$\\Omega_i \\equiv (-1)^{i+j}$, where the indices identify the rotor.'],
+		['on each edge of the square lattice', '(Fig. 3b). This locking of phase sums is a defining signature.'],
+		['• **Stability without digital feedback:** If the magnetic field is', 'sufficiently large, the system is stable.']
+	])('retains the continuation of %s at the page break', (tail, start) => {
+		const previous = block('tail', 'paragraph', tail, [.51, .90, .94, .95]);
+		const next = block('next', 'paragraph', start, [.07, .60, .49, .74], 2);
+		const flow = pageTranslationFlow({ 1: { blocks: [previous] }, 2: { blocks: [next] } });
+		expect([...flow.continued]).toEqual(['next']);
+		expect(flow.groups.get('next')?.map(({ block, page }) => [block.id, page])).toEqual([['next', 2]]);
+		expect(flow.hidden.has('next')).toBe(false);
+	});
+	it('keeps a new list item and an explicitly new paragraph separate at a page break', () => {
+		const previous = block('tail', 'paragraph', '• The conditions include', [.51, .90, .94, .95]);
+		const listItem = block('list', 'paragraph', '• Another condition.', [.07, .08, .49, .20], 2);
+		const paragraph = { ...listItem, id: 'new', text: '$x$, where the state is known.', meta: { paragraph_start: true } };
+		for (const next of [listItem, paragraph]) {
+			expect(pageTranslationFlow({ 1: { blocks: [previous] }, 2: { blocks: [next] } }).continued.size).toBe(0);
+		}
+	});
 	it('recognizes page and column continuations below Fig. 1 in the saved Nature layout', () => {
 		const left = block('left', 'paragraph', 'Internal auxin in response', [.066667, .605809, .498008, .860923]);
 		const right = block('right', 'paragraph', 'to changes in solar position.', [.514285, .605728, .943052, .656998]);

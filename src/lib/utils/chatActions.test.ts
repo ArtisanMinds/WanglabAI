@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
 	error: vi.fn(),
 	goto: vi.fn(),
 	deleteChat: vi.fn(),
+	deleteAll: vi.fn(),
 	archiveChat: vi.fn(),
 	list: vi.fn(),
 	pinned: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock('$app/navigation', () => ({ goto: mocks.goto }));
 vi.mock('$lib/components/ChatActionToast.svelte', () => ({ default: {} }));
 vi.mock('$lib/apis/chats', () => ({
 	deleteChatById: mocks.deleteChat,
+	deleteAllChats: mocks.deleteAll,
 	archiveChatById: mocks.archiveChat,
 	getChatList: mocks.list,
 	getPinnedChatList: mocks.pinned,
@@ -29,15 +31,29 @@ vi.mock('$lib/stores', async () => {
 	const { writable } = await import('svelte/store');
 	return {
 		user: writable({ id: 'owner-a' }), chatId: writable(''), chats: writable([]), currentChatPage: writable(1),
-		pinnedChats: writable([]), tags: writable([])
+		pinnedChats: writable([]), tags: writable([]), scrollPaginationEnabled: writable(false)
 	};
 });
 
-import { chatId, chats, pinnedChats, currentChatPage } from '$lib/stores';
-import { pendingChatActions, queueChatAction, resumeChatDeletions, showChatActionToast } from './chatActions';
+import { chatId, chats, pinnedChats, currentChatPage, scrollPaginationEnabled, tags, user } from '$lib/stores';
+import { chatListRequest, confirmedChatDeletions, deleteAllChatHistory, listenForChatDeletions, pendingChatActions, queueChatAction, resumeChatDeletions, showChatActionToast } from './chatActions';
 
 const t = (key: string) => key;
 const notice = (index: number) => mocks.custom.mock.calls[index][1];
+const row = (id: string) => ({ id, title: 'Chat', updated_at: 0, created_at: 0 });
+const account = (id: string) => ({ ...get(user)!, id });
+
+class TestChannel {
+	static readonly instances = new Set<TestChannel>();
+	onmessage: ((event: MessageEvent) => void) | null = null;
+	constructor(readonly name: string) { TestChannel.instances.add(this); }
+	postMessage(data: unknown) {
+		for (const channel of TestChannel.instances) {
+			if (channel !== this && channel.name === this.name) channel.onmessage?.(new MessageEvent('message', { data }));
+		}
+	}
+	close() { TestChannel.instances.delete(this); }
+}
 
 beforeEach(() => {
 	vi.clearAllMocks();
@@ -47,9 +63,11 @@ beforeEach(() => {
 		removeItem(key: string) { delete this[key]; }
 	});
 	vi.stubGlobal('window', new EventTarget());
+	vi.stubGlobal('BroadcastChannel', TestChannel);
 	let id = 0;
 	mocks.custom.mockImplementation(() => ++id);
 	mocks.deleteChat.mockResolvedValue(true);
+	mocks.deleteAll.mockResolvedValue([]);
 	mocks.archiveChat.mockResolvedValue({ archived: true });
 	mocks.list.mockResolvedValue([]);
 	mocks.pinned.mockResolvedValue([]);
@@ -58,9 +76,15 @@ beforeEach(() => {
 	currentChatPage.set(1);
 	chats.set([]);
 	pinnedChats.set([]);
+	tags.set([]);
+	user.set(account('owner-a'));
 	pendingChatActions.set(new Set());
+	confirmedChatDeletions.set(new Set());
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+	TestChannel.instances.clear();
+	vi.unstubAllGlobals();
+});
 
 describe('chat action notifications', () => {
 	it('keeps each operation independently undoable and ignores repeated clicks', async () => {
@@ -190,7 +214,7 @@ describe('chat action notifications', () => {
 		expect(mocks.list).not.toHaveBeenCalled();
 		expect(mocks.pinned).not.toHaveBeenCalled();
 		expect(refresh).not.toHaveBeenCalled();
-		expect(removed.mock.calls.map(([event]) => event.detail.chatId)).toEqual(['chat-70', 'chat-80']);
+		expect(removed.mock.calls.flatMap(([event]) => event.detail.chatIds)).toEqual(['chat-70', 'chat-80']);
 	});
 
 	it('shows completed bulk operations without claiming a permanent deletion is undoable', () => {
@@ -200,5 +224,116 @@ describe('chat action notifications', () => {
 		notice(0).componentProps.onClose();
 		expect(mocks.dismiss).toHaveBeenCalledWith(1);
 		expect(mocks.deleteChat).not.toHaveBeenCalled();
+	});
+
+	it('publishes only a committed deletion and applies same-account messages to the current tab', async () => {
+		const stop = listenForChatDeletions(t);
+		const peer = new TestChannel('wangh:chat-deletions');
+		try {
+			const delivered = vi.fn();
+			peer.onmessage = delivered;
+			chatId.set('remote');
+			chats.set([row('remote'), row('other'), row('local')]);
+			pinnedChats.set([row('remote')]);
+			const request = chatListRequest();
+			peer.postMessage({ owner: 'owner-b', chatIds: ['other'] });
+			expect(get(chats)).toHaveLength(3);
+			peer.postMessage({ owner: 'owner-a', chatIds: ['remote'] });
+			expect(get(chats)).toEqual([row('other'), row('local')]);
+			expect(get(pinnedChats)).toEqual([]);
+			expect(mocks.goto).toHaveBeenCalledWith('/');
+			expect(request.filter([row('remote'), row('other')])).toEqual([row('other')]);
+			queueChatAction('local', 'delete', t);
+			expect(delivered).not.toHaveBeenCalled();
+			notice(0).componentProps.onClose();
+			await vi.waitFor(() => expect(delivered).toHaveBeenCalledOnce());
+			expect(delivered.mock.calls[0][0].data).toEqual({ owner: 'owner-a', chatIds: ['local'] });
+		} finally { stop(); }
+	});
+
+	it('clears the current view, pinned rows, tags and pagination only after bulk deletion succeeds', async () => {
+		let finish!: (result: string[]) => void;
+		mocks.deleteAll.mockReturnValueOnce(new Promise<string[]>(resolve => { finish = resolve; }));
+		chatId.set('pinned');
+		chats.set([row('chat')]);
+		pinnedChats.set([row('pinned')]);
+		tags.set([{ name: 'tag' }]);
+		currentChatPage.set(2);
+		const request = chatListRequest();
+		const peer = new TestChannel('wangh:chat-deletions');
+		const delivered = vi.fn();
+		peer.onmessage = delivered;
+		const deletion = deleteAllChatHistory(t);
+		expect(get(pinnedChats)).toHaveLength(1);
+		expect(mocks.goto).not.toHaveBeenCalled();
+		finish(['chat', 'pinned']);
+		await deletion;
+		expect(mocks.goto).toHaveBeenCalledWith('/');
+		expect(get(chats)).toEqual([]);
+		expect(get(pinnedChats)).toEqual([]);
+		await vi.waitFor(() => expect(get(tags)).toEqual([]));
+		expect(get(currentChatPage)).toBe(1);
+		expect(get(scrollPaginationEnabled)).toBe(true);
+		expect(request.filter([row('chat'), row('pinned'), row('new')])).toEqual([row('new')]);
+		expect(delivered.mock.calls[0][0].data).toEqual({ owner: 'owner-a', chatIds: ['chat', 'pinned'], all: true });
+	});
+
+	it('keeps a surviving conversation opened before the bulk response or broadcast arrives', async () => {
+		const stop = listenForChatDeletions(t);
+		try {
+			let finish!: (result: string[]) => void;
+			mocks.deleteAll.mockReturnValueOnce(new Promise<string[]>(resolve => { finish = resolve; }));
+			chatId.set('first-old');
+			chats.set([row('first-old'), row('second-old')]);
+			const deletion = deleteAllChatHistory(t);
+			chatId.set('new');
+			chats.update(list => [...list, row('new')]);
+			finish(['first-old']);
+			await deletion;
+			expect(get(chatId)).toBe('new');
+			expect(get(chats)).toEqual([row('second-old'), row('new')]);
+			const peer = new TestChannel('wangh:chat-deletions');
+			peer.postMessage({ owner: 'owner-a', chatIds: ['second-old'], all: true });
+			expect(get(chats)).toEqual([row('new')]);
+			expect(get(chatId)).toBe('new');
+			expect(mocks.goto).not.toHaveBeenCalled();
+			peer.postMessage({ owner: 'owner-a', chatIds: ['new'], all: true });
+			expect(mocks.goto).toHaveBeenCalledOnce();
+		} finally { stop(); }
+	});
+
+	it('retains the active chat and lists when bulk deletion fails', async () => {
+		mocks.deleteAll.mockResolvedValueOnce(false);
+		chatId.set('current');
+		chats.set([row('current')]);
+		await deleteAllChatHistory(t);
+		expect(mocks.goto).not.toHaveBeenCalled();
+		expect(get(chats)).toEqual([row('current')]);
+		expect(mocks.error).toHaveBeenCalledWith('Failed to delete chat.');
+	});
+
+	it('keeps delayed deletions and tag results within the initiating account', async () => {
+		const stop = listenForChatDeletions(t);
+		try {
+			let finish!: (result: { name: string }[]) => void;
+			mocks.tags.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+			queueChatAction('first', 'delete', t);
+			notice(0).onAutoClose();
+			await vi.waitFor(() => expect(mocks.tags).toHaveBeenCalledOnce());
+			queueChatAction('delayed', 'delete', t);
+			localStorage.token = 'owner-b-token';
+			user.set(account('owner-b'));
+			tags.set([{ name: 'owner b' }]);
+			notice(1).onAutoClose();
+			finish([{ name: 'owner a' }]);
+			await Promise.resolve();
+			expect(mocks.deleteChat.mock.calls).toEqual([['test-token', 'first']]);
+			expect(get(tags)).toEqual([{ name: 'owner b' }]);
+			expect(sessionStorage['wangh:delete:owner-a:delayed']).toBe('1');
+			localStorage.token = 'owner-a-new-token';
+			user.set(account('owner-a'));
+			await vi.waitFor(() => expect(get(pendingChatActions).size).toBe(0));
+			expect(mocks.deleteChat).toHaveBeenLastCalledWith('owner-a-new-token', 'delayed');
+		} finally { stop(); }
 	});
 });

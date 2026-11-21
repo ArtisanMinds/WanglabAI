@@ -25,12 +25,12 @@
 		registerFolderRefreshHandler
 	} from '$lib/stores';
 	import { reconcileChatStates, withChatRecency, withLocatedChat } from '$lib/utils/chatState';
-	import { pendingChatActions, resumeChatDeletions } from '$lib/utils/chatActions';
+	import { chatListRequest, confirmedChatDeletions, listenForChatDeletions, pendingChatActions, type ChatRemoval } from '$lib/utils/chatActions';
+	import type { FolderNode } from '$lib/utils/folderTree';
 	import { preloadSkillMarket } from '$lib/utils/load-skill-market';
 	import { onMount, getContext, tick } from 'svelte';
 
 	const i18n = getContext('i18n');
-	$: if (typeof window !== 'undefined' && $user?.id) resumeChatDeletions($user.id, $i18n.t.bind($i18n));
 
 	import {
 		getChatList,
@@ -83,9 +83,10 @@
 	let showPinned = true;
 	let pausePagination = false;
 	$: selectedChatId = $chatId || null;
-	$: if (locatedChat && (locatedChat.id !== $chatId || $pendingChatActions.has(locatedChat.id))) locatedChat = null;
-	$: visibleChats = withChatRecency(withLocatedChat($chats ?? [], locatedChat && !locatedChat.archived && !locatedChat.pinned && !locatedChat.folder_id ? locatedChat : null).filter(chat => !$pendingChatActions.has(chat.id)), $chatUpdatedAtUpdates, activityNow);
-	$: visiblePinnedChats = withChatRecency(withLocatedChat($pinnedChats, locatedChat?.pinned && !locatedChat.archived ? locatedChat : null).filter(chat => !$pendingChatActions.has(chat.id)), $chatUpdatedAtUpdates, activityNow);
+	$: if (locatedChat && (locatedChat.id !== $chatId || $pendingChatActions.has(locatedChat.id) || $confirmedChatDeletions.has(locatedChat.id))) locatedChat = null;
+	$: hiddenChatIds = new Set([...$pendingChatActions, ...$confirmedChatDeletions]);
+	$: visibleChats = withChatRecency(withLocatedChat($chats ?? [], locatedChat && !locatedChat.archived && !locatedChat.pinned && !locatedChat.folder_id ? locatedChat : null).filter(chat => !hiddenChatIds.has(chat.id)), $chatUpdatedAtUpdates, activityNow);
+	$: visiblePinnedChats = withChatRecency(withLocatedChat($pinnedChats, locatedChat?.pinned && !locatedChat.archived ? locatedChat : null).filter(chat => !hiddenChatIds.has(chat.id)), $chatUpdatedAtUpdates, activityNow);
 
 	// Pagination variables
 	let chatListLoading = false;
@@ -102,13 +103,14 @@
 
 	let showFolders = false;
 
-	let folders = {};
+	let folders: Record<string, FolderNode & { chat_count?: number; new?: boolean }> = {};
 	let folderRegistry: Record<
 		string,
 		{
 			setFolderItems?: () => unknown;
 			upsertChat?: (chat: unknown) => unknown;
 			removeChat?: (id: string) => void;
+			removeChats?: (ids: ReadonlySet<string>) => number;
 			hasChat?: (id: string) => boolean;
 			reveal?: () => unknown;
 		}
@@ -136,9 +138,10 @@
 			return;
 		}
 
-		const request = ++folderLoadGeneration;
-		const folderList = await getFolders(localStorage.token).catch(() => null);
-		if (!folderList || request !== folderLoadGeneration) return;
+		const generation = ++folderLoadGeneration;
+		const request = chatListRequest();
+		const folderList = await getFolders(request.token).catch(() => null);
+		if (!folderList || generation !== folderLoadGeneration || !request.isCurrent()) return;
 		_folders.set(folderList.sort((a, b) => b.updated_at - a.updated_at));
 
 		folders = {};
@@ -212,39 +215,42 @@
 		allChatsLoaded = false;
 		scrollPaginationEnabled.set(false);
 
+		const request = chatListRequest();
 		initFolders();
 		await Promise.all([
 			(async () => {
 				console.log('Init tags');
-				const _tags = await getAllTags(localStorage.token);
-				tags.set(_tags);
+				const _tags = await getAllTags(request.token);
+				if (request.areTagsCurrent()) tags.set(_tags);
 			})(),
 			(async () => {
 				console.log('Init pinned chats');
 				const revision = folderMoveRevision;
-				const _pinnedChats = await getPinnedChatList(localStorage.token);
-				pinnedChats.set(withConfirmedFolderMoves(_pinnedChats.filter(chat => !removedChatIds.has(chat.id)), revision, inPinnedList));
+				const _pinnedChats = await getPinnedChatList(request.token);
+				if (request.isCurrent()) pinnedChats.set(request.filter(withConfirmedFolderMoves(_pinnedChats.filter(chat => !removedChatIds.has(chat.id)), revision, inPinnedList)));
 			})(),
 			(async () => {
 				console.log('Init chat list');
 				const revision = folderMoveRevision;
-				const _chats = await getChatList(localStorage.token, $currentChatPage);
-				chats.set(withConfirmedFolderMoves(_chats.filter(chat => !removedChatIds.has(chat.id)), revision, inChatList));
+				const _chats = await getChatList(request.token, $currentChatPage);
+				if (request.isCurrent()) chats.set(request.filter(withConfirmedFolderMoves(_chats.filter(chat => !removedChatIds.has(chat.id)), revision, inChatList)));
 			})()
 		]);
 
 		// Enable pagination
-		scrollPaginationEnabled.set(true);
+		if (request.isCurrent()) scrollPaginationEnabled.set(true);
 	};
 
 	const loadMoreChats = async () => {
 		chatListLoading = true;
+		const request = chatListRequest();
 		// Deletions shift page offsets; overlap the last partial page before appending.
 		const nextPage = Math.floor(($chats?.length ?? 0) / 60) + 1;
 		try {
-			const newChatList = await getChatList(localStorage.token, nextPage);
+			const newChatList = await getChatList(request.token, nextPage);
+			if (!request.isCurrent()) return;
 			const existingIds = new Set(($chats ?? []).map(chat => chat.id));
-			chats.update(list => [...(list ?? []), ...newChatList.filter(chat =>
+			chats.update(list => [...(list ?? []), ...request.filter(newChatList).filter(chat =>
 				!existingIds.has(chat.id) && !removedChatIds.has(chat.id))]);
 			currentChatPage.set(nextPage);
 			allChatsLoaded = newChatList.length < 60;
@@ -258,7 +264,7 @@
 	const locateCurrentChat = async () => {
 		const id = $chatId;
 		const owner = $user?.id;
-		if (!id || locatingChat || $pendingChatActions.has(id)) return;
+		if (!id || locatingChat || hiddenChatIds.has(id)) return;
 		const controller = new AbortController();
 		locationRequest = controller;
 		locatingChat = true;
@@ -314,16 +320,34 @@
 	};
 
 	const chatRemovedHandler = (event: Event) => {
-		const id = (event as CustomEvent<{ chatId: string }>).detail.chatId;
-		confirmedFolderMoves.delete(id);
-		removedChatIds.add(id);
-		for (const folder of Object.values(folderRegistry)) folder.removeChat?.(id);
-		if (selectedChatId === id) selectedChatId = null;
+		const { chatIds, all } = (event as CustomEvent<ChatRemoval>).detail;
+		const ids = new Set(chatIds);
+		for (const id of ids) {
+			confirmedFolderMoves.delete(id);
+			removedChatIds.add(id);
+		}
+		if (locatedChat && ids.has(locatedChat.id)) {
+			locatedChat = null;
+			locationRequest?.abort();
+			pausePagination = false;
+		}
+		if (all) {
+			allChatsLoaded = false;
+			void initFolders();
+		}
+		for (const [folderId, folder] of Object.entries(folderRegistry)) {
+			const removed = folder.removeChats?.(ids) ?? 0;
+			if (removed && folders[folderId]?.chat_count > 0) {
+				folders[folderId].chat_count = Math.max(0, folders[folderId].chat_count - removed);
+			}
+		}
+		folders = { ...folders };
+		if (ids.has(selectedChatId)) selectedChatId = null;
 	};
 
 	const chatFolderMovedHandler = async (event: Event) => {
 		const moved = (event as CustomEvent<{ chat?: ChatFolderMoveResponse }>).detail?.chat;
-		if (!moved?.id) return;
+		if (!moved?.id || $confirmedChatDeletions.has(moved.id)) return;
 		const chat: ChatLocation = {
 			id: moved.id, title: moved.title, created_at: moved.created_at, updated_at: moved.updated_at,
 			folder_id: moved.folder_id, pinned: moved.pinned, archived: moved.archived
@@ -601,6 +625,7 @@
 		window.addEventListener('wangh:folders-changed', initFolders);
 		window.addEventListener('wangh:create-folder', openCreateFolderModal);
 		window.addEventListener('wangh:chat-removed', chatRemovedHandler);
+		const stopChatDeletionSync = listenForChatDeletions($i18n.t.bind($i18n));
 		window.addEventListener(CHAT_FOLDER_MOVED_EVENT, chatFolderMovedHandler);
 
 		const dropZone = document.getElementById('sidebar');
@@ -639,6 +664,7 @@
 			window.removeEventListener('wangh:folders-changed', initFolders);
 			window.removeEventListener('wangh:create-folder', openCreateFolderModal);
 			window.removeEventListener('wangh:chat-removed', chatRemovedHandler);
+			stopChatDeletionSync();
 			window.removeEventListener(CHAT_FOLDER_MOVED_EVENT, chatFolderMovedHandler);
 
 			if (dropZone) {

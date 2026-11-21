@@ -1675,8 +1675,12 @@ async def _materialize_dsh_draft(
     key = (str(user.id), context.chat_id)
     lock = _draft_materialization_locks.setdefault(key, asyncio.Lock())
     async with lock:
-        existing = Chats.get_chat_by_id(context.chat_id)
+        existing = Chats.get_chat_metadata_by_id_and_user_id(context.chat_id, str(user.id))
         if existing is None:
+            if _session_value(context.session, "chat_id") is not None:
+                # A saved conversation can also have a draft-shaped URL. A late
+                # prompt for it cannot recreate the row after a concurrent DELETE.
+                raise HTTPException(404, "WanglabAI chat not found")
             project_id = _session_value(context.session, "project_id")
             project = (
                 Projects.get_project_by_id(project_id, str(user.id))

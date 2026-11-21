@@ -52,6 +52,23 @@ class LibraryPaper(Base):
     )
 
 
+def detach_paper_chats(db, rows):
+    """Drop only the paper-to-chat link in the same transaction as chat deletion."""
+    from sqlalchemy import inspect, tuple_
+    from open_webui.internal.db import DATABASE_SCHEMA
+
+    keys = sorted({(row.user_id, row.id) for row in rows if not row.user_id.startswith("shared-")})
+    if not keys or not inspect(db.connection()).has_table(LibraryPaper.__tablename__, schema=DATABASE_SCHEMA or None):
+        return
+    binding = tuple_(LibraryPaper.user_id, LibraryPaper.metadata_json["library_chat_id"].as_string())
+    for offset in range(0, len(keys), 400):
+        for paper in db.query(LibraryPaper).filter(binding.in_(keys[offset:offset + 400])).order_by(
+            LibraryPaper.id
+        ).with_for_update():
+            paper.metadata_json = {k: v for k, v in paper.metadata_json.items()
+                                   if k not in {"library_chat_id", "library_chat_model_id"}}
+
+
 class LibraryBlock(Base):
     __tablename__ = "library_block"
 

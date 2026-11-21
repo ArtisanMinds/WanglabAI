@@ -1,10 +1,12 @@
 """Paper metadata, related links and citation export under /api/v1/library; included by routers.library."""
 
 import asyncio
+import hashlib
 import logging
 import re
 import time
 import uuid
+from decimal import Decimal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -23,6 +25,7 @@ _reference_limiter = RateLimiter(3.0)
 _reference_fills: dict[tuple[str, str, str, int], asyncio.Task] = {}
 REFERENCE_WAIT = 0.35
 REFERENCE_LOOKUP_TIMEOUT = 60
+REFERENCE_RECEIPT_LEASE = 120
 MAX_LINKS = 20
 
 
@@ -296,49 +299,10 @@ def _items(paper_id: str, user_id: str, kind: str) -> list[dict]:
         return _artifact_items(db, paper_id, user_id, document, kind)
 
 
-def _material_items(paper_id: str, user_id: str, index: int | None = None):
-    from sqlalchemy.exc import IntegrityError
-
-    from open_webui.utils.library.geometry import repair_figure_crops, saved_material_crops
-    from open_webui.utils.library.storage import get_document_path
-
-    with get_db() as db:
-        document = service.require_document(db, service.require_paper(db, user_id, paper_id))
-        row = service.current_artifact(db, paper_id, user_id, document, "materials")
-        saved = (row.data or {}).get("items", []) if row else []
-        if index is not None and not 0 <= index < len(saved):
-            raise HTTPException(404, "Item not found")
-        # Crop repair takes seconds of page analysis, so its outcome is kept beside the saved
-        # list, which stays as generated: publications and their review signatures read it.
-        items, key = saved_material_crops(db, row)
-        path = get_document_path(document)
-        pages = (document.meta or {}).get("pages", [])
-    try:
-        repaired = repair_figure_crops(path, pages, items if index is None else [items[index]])
-    except (OSError, RuntimeError, ValueError):
-        repaired = False
-    if repaired:
-        changes = {str(position): {name: value for name, value in item.items() if saved[position].get(name) != value}
-                   for position, item in enumerate(items) if item != saved[position]}
-        with get_db() as db:
-            record = db.query(LibraryArtifact).filter_by(user_id=user_id, paper_id=paper_id, cache_key=key).first()
-            if record is None:
-                db.add(LibraryArtifact(id=str(uuid.uuid4()), paper_id=paper_id, document_id=row.document_id,
-                    user_id=user_id, kind="material_crops", cache_key=key, source_version=row.source_version,
-                    data={"items": changes}, created_at=int(time.time())))
-            else:
-                record.data = {**(record.data or {}), "items": {**(record.data or {}).get("items", {}), **changes}}
-            try:
-                db.commit()
-            except IntegrityError:
-                db.rollback()  # Another worker saved the same repair first.
-    return (items if index is None else [items[index]]), path
-
-
 @router.get("/papers/{paper_id}/materials")
 def list_materials(paper_id: str, user=Depends(get_verified_user)):
     from open_webui.utils.library.material_sources import native_table
-    items, path = _material_items(paper_id, str(user.id))
+    items, path = service.read_material_items(paper_id, str(user.id))
     for table in items:
         if (table.get("kind") != "table" or not table.get("crop_available")
                 or table.get("bbox_source") not in {"text_layer", "structure", "ocr"}):
@@ -358,7 +322,7 @@ async def material_image(paper_id: str, index: int, original: bool = False, user
 
     from open_webui.utils.library.layout import crop_page
 
-    items, path = await asyncio.to_thread(_material_items, paper_id, str(user.id), index)
+    items, path = await asyncio.to_thread(service.read_material_items, paper_id, str(user.id), index)
     item = items[0]
     if item.get("crop_available") is False or item.get("bbox_source") == "page":
         raise HTTPException(404, "Material region is not available; view the original page")
@@ -445,6 +409,45 @@ async def reference_abstracts(paper_id: str, request: Request, indices: str = ""
     return reply(current, waiting, retry_after)
 
 
+def _claim_reference_receipt(user, paper_id, kind, identity, *, payer_id=None, version=None, check_credit=None):
+    with get_db() as db:
+        paper = service.require_paper(db, str(user.id), paper_id, lock=True)
+        document = service.require_document(db, paper)
+        current_version = f"{document.sha256}:{document.parse_version}"
+        if version is not None and version != current_version:
+            raise HTTPException(409, "Document version changed")
+        payer = _reference_payer(db, paper, user)
+        if payer_id is not None and payer.id != payer_id:
+            raise HTTPException(409, "Group payer changed")
+        key = hashlib.sha256(f"{current_version}\n{payer.id}\n{identity}".encode()).hexdigest()
+        cache_key = f"reference-{kind}:{key}"
+        row = db.query(LibraryArtifact).filter_by(user_id=paper.user_id, paper_id=paper.id, cache_key=cache_key).first()
+        now = int(time.time())
+        if row is not None and ("answer" in row.data or row.data["claimed_at"] + REFERENCE_RECEIPT_LEASE > now):
+            return payer, row.id, row.data, False
+        if check_credit is not None:
+            check_credit(str(payer.id))
+        if row is None:
+            row = LibraryArtifact(id=str(uuid.uuid4()), user_id=paper.user_id, paper_id=paper.id,
+                document_id=document.id, kind=f"reference_{kind}", source_version=current_version,
+                cache_key=cache_key, data={}, created_at=now)
+            db.add(row)
+        row.data = {"claimed_at": now}
+        row_id, data = row.id, row.data
+        db.commit()
+        return payer, row_id, data, True
+
+
+def _save_reference_receipt(row_id, claim, **answer):
+    with get_db() as db:
+        row = db.query(LibraryArtifact).filter_by(id=row_id).with_for_update().first()
+        if row is None or row.data != claim:
+            raise HTTPException(409, "Reference lookup changed")
+        row.data = {**claim, **answer}
+        db.commit()
+        return row.data
+
+
 def _reference_payer(db, paper, user):
     from open_webui.utils.library import groups
     from open_webui.utils.library.funding import share_payer
@@ -464,7 +467,7 @@ def _reference_payer(db, paper, user):
     return user
 
 
-def _reference_completion(request, user, paper_id):
+def _reference_completion(request, user, paper_id, version=None):
     from open_webui.routers.dsh_web import _initial_authorized_model_id
     from open_webui.utils.library import model_gateway
 
@@ -483,22 +486,25 @@ def _reference_completion(request, user, paper_id):
                     or _initial_authorized_model_id(request, catalog))
     if not model_id:
         return None
-    async def verify(system, prompt):
-        def current_payer():
-            with get_db() as db:
-                return _reference_payer(db, service.require_paper(db, str(user.id), paper_id), user)
 
-        current = await asyncio.to_thread(current_payer)
-        if current.id != payer.id:
-            raise HTTPException(409, "Group payer changed")
-        complete = model_gateway.openwebui_complete(request, current, job_id=f"reference-{uuid.uuid4()}",
+    async def verify(system, prompt):
+        current, receipt_id, data, claimed = await asyncio.to_thread(
+            _claim_reference_receipt, user, paper_id, "verification", f"{model_id}\n{system}\n{prompt}",
+            payer_id=payer.id, version=version)
+        if not claimed:
+            if "answer" in data:
+                return {"text": data["answer"]}
+            raise HTTPException(409, "Reference verification in progress")
+        complete = model_gateway.openwebui_complete(request, current, job_id=f"reference-{receipt_id}",
                                                     purpose="reference_abstract", reasoning_effort="off", timeout_seconds=20)
-        return await complete(model_id, system, prompt)
+        verified = await complete(model_id, system, prompt)
+        await asyncio.to_thread(_save_reference_receipt, receipt_id, data, answer=verified["text"])
+        return verified
 
     return verify
 
 
-def _reference_search(user, paper_id):
+def _reference_search(user, paper_id, version=None):
     """Professional search for abstracts the free sources lack, charged to the reference payer per answered query."""
     from open_webui.utils.professional_search import load_professional_search
 
@@ -513,28 +519,30 @@ def _reference_search(user, paper_id):
         from open_webui.utils.credit.utils import ensure_sufficient_credit
         from open_webui.utils.professional_search import query_professional_search
 
-        def current_payer():
-            with get_db() as db:
-                payer = _reference_payer(db, service.require_paper(db, str(user.id), paper_id), user)
-            ensure_sufficient_credit(str(payer.id))
-            return payer
-
         try:
-            payer = await asyncio.to_thread(current_payer)
-            result = await query_professional_search(config, query)
+            payer, receipt_id, data, claimed = await asyncio.to_thread(
+                _claim_reference_receipt, user, paper_id, "search", query, version=version,
+                check_credit=ensure_sufficient_credit)
+            if claimed:
+                result = await query_professional_search(config, query)
+                data = await asyncio.to_thread(_save_reference_receipt, receipt_id, data,
+                    answer=result["items"], price=str(config.price if result["total"] else 0), occurred_at=int(time.time()))
         except (HTTPException, aiohttp.ClientError, TimeoutError):
             return None
-        if result["total"] and config.price:
-            receipt = f"library-reference-search:{uuid.uuid4()}"
+        if "answer" not in data:
+            return None
+        price = Decimal(data["price"])
+        if price:
+            receipt = f"library-reference-search:{receipt_id}"
             usage = {"configured_tool_request_id": receipt, "configured_tool_billing_source": "configured_tool",
                      "wanglab_credit_model_id": "web_research", "wanglab_web_tool": {"tool": "web_research", "quantity": 1},
-                     "total_cost": str(config.price), "total_price": str(config.price), "price_source": "configured_tool"}
+                     "total_cost": str(price), "total_price": str(price), "price_source": "configured_tool"}
             await asyncio.to_thread(Credits.add_credit_by_user_id_once, AddCreditForm(
-                user_id=payer.id, amount=-config.price, idempotency_key=receipt, occurred_at=int(time.time()),
+                user_id=payer.id, amount=-price, idempotency_key=receipt, occurred_at=data["occurred_at"],
                 detail=SetCreditFormDetail(api_path=f"/api/v1/library/papers/{paper_id}/references/abstracts",
                     api_params={"model": {"id": "web_research", "name": "web_research"}},
                     usage=usage, desc="Professional search")))
-        return result["items"]
+        return data["answer"]
 
     return search
 
@@ -558,21 +566,18 @@ async def _fill_references(request, user, paper_id: str, version: str, wanted: d
             await save_found(filled)
             if any(references.ai_due(item) for item in filled):
                 try:
-                    complete = await asyncio.to_thread(_reference_completion, request, user, paper_id)
+                    complete = await asyncio.to_thread(_reference_completion, request, user, paper_id, version)
                 except HTTPException:
                     complete = None
-                if complete:
-                    search = await asyncio.to_thread(_reference_search, user, paper_id)
-                    filled = await reference_web.fill(filled, complete, search=search)
-                else:
-                    retry = int(time.time()) + reference_web.RETRY_SOON
-                    filled = [{**item, "abstract_ai_retry_at": retry} if references.ai_due(item) else item for item in filled]
+                search = await asyncio.to_thread(_reference_search, user, paper_id, version) if complete else None
+                filled = await reference_web.fill(filled, complete, search=search)
             await save(list(zip(wanted, wanted.values(), filled)))
     except Exception:
         log.exception("Reference abstracts for paper %s failed", paper_id)
         retry = int(time.time()) + reference_web.RETRY_SOON
         try:
-            await save([(index, asked, {**asked, "locator_checked_at": int(time.time()), "abstract_retry_at": retry, "abstract_ai_retry_at": retry})
+            await save([(index, asked, {**asked, "locator_checked_at": int(time.time()), "abstract_retry_at": retry,
+                                        "abstract_ai_retry_at": retry, "abstract_web_checked_at": int(time.time())})
                         for index, asked in wanted.items()])
         except Exception:
             log.exception("Could not defer reference abstracts for paper %s", paper_id)

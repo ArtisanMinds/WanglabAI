@@ -13,6 +13,7 @@ import unicodedata
 
 GEOMETRY_VERSION = "source-geometry-v5"
 FIGURE_CROP_VERSION = "figure-crops-v3"
+ALGORITHM_CROP_VERSION = "algorithm-crops-v1"
 MATERIAL_KINDS = {"figure", "table", "formula", "algorithm"}
 
 
@@ -359,36 +360,102 @@ def saved_material_crops(db, row):
     return [{**item, **repairs.get(str(position), {})} for position, item in enumerate(saved)], key
 
 
-def repair_figure_crops(path, pages, items) -> bool:
-    """Recheck previously unavailable or old verified crops against the paired captions.
+def _ruled_algorithms(page):
+    """Find numbered algorithms enclosed by matching native header and body rules."""
+    import pymupdf
 
-    Each figure is tried once per crop version (`crop_repair`); returns whether any item changed,
-    so the caller can save the result instead of repeating the page analysis on every read.
-    """
+    from open_webui.utils.library.parse import _bbox
+
+    width, height = page.cropbox.width, page.cropbox.height
+    rules = sorted({
+        tuple(path["rect"]) for path in page.get_drawings()
+        if path["rect"].width >= .2 * width and path["rect"].height <= 1
+    }, key=lambda rule: rule[1])
+    if not rules:
+        return {}
+
+    boxes = {}
+    text = page.get_text("dict", flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)
+    for block in text["blocks"]:
+        for line in block.get("lines", ()):
+            heading = "".join(span["text"] for span in line["spans"]).strip()
+            number = re.match(r"Algorithm\s+(\d+)\s*[:.](?:\s|$)", heading, re.I)
+            if not number:
+                continue
+            left, top, right, bottom = line["bbox"]
+            line_height = bottom - top
+            above = [rule for rule in rules if rule[0] <= left and rule[2] >= right
+                     and 0 <= top - rule[3] <= line_height]
+            if len(above) != 1:
+                continue
+            border = above[0]
+            below = [rule for rule in rules if abs(rule[0] - border[0]) <= 1 and abs(rule[2] - border[2]) <= 1
+                     and rule[1] >= bottom]
+            if len(below) < 2 or below[0][1] - bottom > line_height or below[1][1] - below[0][3] < 2 * line_height:
+                continue
+            footer = below[1]
+            # The step-number gutter confirms that the lower rule closes the algorithm body.
+            gutter = pymupdf.Rect(border[0] - 3, below[0][3], border[0] + line_height, footer[1])
+            steps = sorted((word for word in page.get_text("words", clip=gutter)
+                            if re.fullmatch(r"\d+[.):]?", word[4])), key=lambda word: word[1])
+            if len(steps) < 2 or footer[1] - steps[-1][3] > 1.5 * line_height:
+                continue
+            numbers = [int(word[4].rstrip(".):")) for word in steps]
+            if numbers != list(range(1, len(steps) + 1)):
+                continue
+            left_edge = min(border[0], min(word[0] for word in steps))
+            box = _bbox((left_edge, border[1], footer[2], footer[3]), width, height)
+            boxes.setdefault(number[1], []).append({"bbox": box})
+    return {number: matches[0] for number, matches in boxes.items() if len(matches) == 1}
+
+
+def _algorithm_number(item):
+    match = re.fullmatch(r"Algorithm\s+(\d+)\.?", item.get("label") or "", re.I)
+    return match[1] if match else None
+
+
+def repair_material_crops(path, pages, items) -> bool:
+    """Recheck figures and previously unverified algorithms once per crop version."""
     from collections import defaultdict
 
     import pymupdf
 
     missing = defaultdict(list)
     for item in items:
+        if not (type(item.get("page_index")) is int and item["page_index"] >= 0):
+            continue
         if (item.get("kind") == "figure" and item.get("caption")
                 and item.get("crop_repair") != FIGURE_CROP_VERSION
-                and type(item.get("page_index")) is int and item["page_index"] >= 0
                 and item.get("caption_page_index") == item["page_index"]
                 and item.get("caption_bbox")):
+            missing[item["page_index"]].append(item)
+        elif (item.get("kind") == "algorithm" and item.get("bbox_source") == "page"
+              and item.get("crop_repair") != ALGORITHM_CROP_VERSION and _algorithm_number(item)):
             missing[item["page_index"]].append(item)
     if not missing:
         return False
 
     page_info = {page["page_index"]: page for page in pages if "page_index" in page}
     with pymupdf.open(path) as document:
-        for index, figures in missing.items():
+        for index, materials in missing.items():
+            figures = [item for item in materials if item["kind"] == "figure"]
+            algorithms = [item for item in materials if item["kind"] == "algorithm"]
             for figure in figures:
                 figure["crop_repair"] = FIGURE_CROP_VERSION
+            for algorithm in algorithms:
+                algorithm["crop_repair"] = ALGORITHM_CROP_VERSION
             if index >= len(document):
                 continue
             page = document[index]
             page.set_rotation(0)
+            if algorithms:
+                matches = _ruled_algorithms(page)
+                for algorithm in algorithms:
+                    if match := matches.get(_algorithm_number(algorithm)):
+                        algorithm.update(bbox=match["bbox"], bbox_source="structure", crop_available=True,
+                                         geometry_status="verified", geometry_version=GEOMETRY_VERSION)
+            if not figures:
+                continue
             structural = page_info.get(index, {}).get("structure_regions", [])
             sources = _source_candidates(page, structural)
             images = _native_figure_regions(page)
@@ -436,6 +503,8 @@ def calibrate_regions(path, page_index, regions, *, page_info=None):
                 if textpage is not None:
                     region["bbox_source"] = "ocr"
         images = _native_figure_regions(page)
+        algorithms = _ruled_algorithms(page) if any(
+            region["kind"] == "algorithm" and _algorithm_number(region) for region in aligned) else {}
         for region in aligned:
             if region["kind"] not in MATERIAL_KINDS:
                 continue
@@ -446,6 +515,9 @@ def calibrate_regions(path, page_index, regions, *, page_info=None):
             peers = [item for item in aligned if item["kind"] == region["kind"]]
             visual_match = (_figure_match(page, region, caption, structural, images, peers, sources) if region["kind"] == "figure"
                             else _structure_match(region, structural, caption, peers))
+            ruled = algorithms.get(_algorithm_number(region)) if region["kind"] == "algorithm" else None
+            if ruled:
+                region.update(bbox=ruled["bbox"], bbox_source="structure")
             if visual_match and (region["kind"] in {"figure", "formula"} or region.get("bbox_source") not in {"text_layer", "ocr"}):
                 region.update(bbox=list(visual_match["bbox"]), bbox_source="structure",
                               geometry_score=visual_match.get("confidence", 1))

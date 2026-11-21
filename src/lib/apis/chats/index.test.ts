@@ -1,10 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { CHAT_FOLDER_MOVED_EVENT, openNativeChat, updateChatFolderIdById } from './index';
+import { CHAT_FOLDER_MOVED_EVENT, deleteAllChats, openNativeChat, updateChatFolderIdById } from './index';
 
 afterEach(() => {
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
+});
+
+it('requests the IDs removed by the bulk delete transaction', async () => {
+	const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(['old-chat'])));
+	vi.stubGlobal('fetch', fetchMock);
+	await expect(deleteAllChats('token')).resolves.toEqual(['old-chat']);
+	expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/chats\/\?include_deleted_ids=true$/), {
+		method: 'DELETE',
+		headers: { Accept: 'application/json', authorization: 'Bearer token' }
+	});
 });
 
 describe('moving conversations between folders', () => {

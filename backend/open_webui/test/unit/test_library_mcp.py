@@ -79,6 +79,64 @@ def test_stateless_requests_keep_their_own_user_and_paper_scope(library_db):
         assert write["isError"]
 
 
+def test_sdk_paper_repairs_figures_before_opening_the_reader(library_db, monkeypatch, tmp_path):
+    import pymupdf
+
+    from open_webui.utils.library import geometry, service, storage
+    from open_webui.utils.library.model_gateway import cache_key
+
+    monkeypatch.setattr(storage, "DATA_DIR", tmp_path)
+    left, right = [.05, .12, .47, .32], [.53, .12, .95, .32]
+    left_caption, right_caption = [.05, .34, .47, .37], [.53, .34, .95, .37]
+    caption = "Fig. 2. With the rotors aligned"
+    item = {"index": 0, "region_id": "saved-figure", "label": "Fig. 2", "kind": "figure", "page_index": 0,
+            "bbox": [0, 0, 1, 1], "bbox_source": "page", "geometry_status": "page_only", "crop_available": False,
+            "caption": caption, "caption_page_index": 0, "caption_bbox": left_caption}
+    with library_db.db() as db:
+        document = db.get(library_db.models.LibraryDocument, "doc-paper-a")
+        path = storage.get_document_path(document)
+        path.parent.mkdir(parents=True)
+        document.meta = {"pages": [{"page_index": 0, "structure_regions": [
+            *({"kind": "figure", "bbox": box} for box in (left, right)),
+            *({"kind": "caption", "label": "figure_caption", "bbox": box} for box in (left_caption, right_caption)),
+        ]}]}
+        row = db.get(library_db.models.LibraryArtifact, "materials")
+        row.data = {"items": [item]}
+        stale_key = "material_crops:" + cache_key(row.id, "figure-crops-v2", [item])
+        db.add(library_db.models.LibraryArtifact(
+            id="old-half-crop", user_id="user-a", paper_id="paper-a", document_id=document.id,
+            kind="material_crops", cache_key=stale_key, source_version="hash:v1", created_at=1,
+            data={"items": {"0": {"bbox": left, "crop_repair": "figure-crops-v2", "crop_available": True}}},
+        ))
+        db.commit()
+
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        page.draw_rect(pymupdf.Rect(22, 62, 184, 158), fill=(1, 0, 0))
+        page.draw_rect(pymupdf.Rect(214, 62, 378, 158), fill=(0, 0, 1))
+        page.insert_text((20, 182), caption)
+        page.insert_text((212, 182), "across the gap, both sides rotate.")
+        pdf.save(path)
+
+    with client() as http:
+        result = rpc(http, "tools/call", {"name": "library_paper", "arguments": {"sections": ["materials"]}},
+                     path="/mcp?paper_id=paper-a").json()["result"]
+        assert not result["isError"]
+        figure = result["structuredContent"]["materials"][0]
+        assert figure["crop_available"] is True
+        assert figure["crop_url"] == "http://testserver/api/v1/library/papers/paper-a/materials/0/image"
+
+    def fail(*args, **kwargs):
+        raise AssertionError("The reader should reuse the repaired crop")
+
+    monkeypatch.setattr(geometry, "_source_candidates", fail)
+    items, _ = service.read_material_items("paper-a", "user-a")
+    assert items[0]["bbox"] == [left[0], left[1], right[2], right[3]]
+    assert items[0]["crop_repair"] == geometry.FIGURE_CROP_VERSION
+    with library_db.db() as db:
+        assert db.get(library_db.models.LibraryArtifact, "materials").data == {"items": [item]}
+
+
 def test_sdk_search_invokes_shared_hybrid_executor(library_db, monkeypatch):
     from open_webui.utils.library import service
     called = []

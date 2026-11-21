@@ -378,6 +378,64 @@ async def test_material_routes_recover_saved_figures_with_clipped_images(lib, mo
 
 
 @pytest.mark.asyncio
+async def test_material_routes_locate_saved_algorithms_by_number_and_native_rules(lib):
+    from copy import deepcopy
+
+    import pymupdf
+
+    from open_webui.utils.library.geometry import ALGORITHM_CROP_VERSION, GEOMETRY_VERSION
+
+    with pymupdf.open() as pdf:
+        pdf.new_page(width=400, height=500)
+        page = pdf.new_page(width=400, height=500)
+        for number, x in ((3, 22), (4, 212), (5, 22)):
+            top = 60 if number < 5 else 240
+            page.insert_text((x + 4, top + 13), f"Algorithm {number}: Search", fontsize=10)
+            for y in (top, top + 18, top + 70):
+                if number != 5 or y < top + 70:
+                    page.draw_line((x, y), (x + 165, y))
+            for step in range(1, 4):
+                page.insert_text((x + 2, top + 28 + step * 12), str(step), fontsize=9)
+                page.insert_text((x + 14, top + 28 + step * 12), f"Step {step} of algorithm {number}", fontsize=9)
+        page.insert_text((22, 160), "Algorithm 4 describes the neighboring procedure.", fontsize=10)
+        content = pdf.tobytes()
+
+    saved = [{"index": index, "region_id": f"saved-{number}", "label": f"Algorithm {number}", "page_index": 1,
+              "kind": "algorithm", "bbox": [0, 0, 1, 1], "bbox_source": "page", "crop_available": False,
+              "geometry_version": GEOMETRY_VERSION, "geometry_status": "page_only",
+              "text": f"Algorithm {number}: Original", "translation": f"Algorithm {number}: Translation"}
+             for index, number in enumerate((4, 3, 5))]
+    async with client(lib) as http:
+        paper, _ = await parsed(lib, http, content=content, filename="ruled-algorithms.pdf")
+        with lib.db() as db:
+            document = db.get(models.LibraryDocument, paper["document_id"])
+            db.add(models.LibraryArtifact(id="old-material-algorithms", user_id=lib.user.id, paper_id=paper["id"], document_id=document.id,
+                kind="materials", cache_key="old-algorithms", source_version=f"{document.sha256}:{document.parse_version}",
+                data={"items": deepcopy(saved)}, created_at=1))
+            db.commit()
+
+        path = f"/library/papers/{paper['id']}/materials"
+        response = await http.get(path)
+        assert response.status_code == 200
+        items = response.json()["items"]
+        assert len(items) == 3
+        bounds = ([.53, .12, .9425, .26], [.055, .12, .4675, .26])
+        for item, expected, original in zip(items[:2], bounds, saved[:2], strict=True):
+            assert item == {**original, "bbox": expected, "bbox_source": "structure", "crop_available": True,
+                            "geometry_status": "verified", "crop_repair": ALGORITHM_CROP_VERSION}
+            response = await http.get(f"{path}/{item['index']}/image", params={"original": "true"})
+            assert response.status_code == 200 and response.headers["content-type"].startswith("image/")
+            image = pymupdf.Pixmap(response.content)
+            assert image.width > image.height * 2
+
+        assert items[2] == {**saved[2], "crop_repair": ALGORITHM_CROP_VERSION}
+        assert (await http.get(f"{path}/2/image")).status_code == 404
+        assert (await http.get(path)).json()["items"] == items
+        with lib.db() as db:
+            assert db.get(models.LibraryArtifact, "old-material-algorithms").data["items"] == saved
+
+
+@pytest.mark.asyncio
 async def test_material_routes_replace_old_half_width_figure_crop(lib):
     import xml.etree.ElementTree as ET
 

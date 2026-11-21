@@ -70,13 +70,15 @@ const validBox = (block: LibraryBlock) => block.bbox?.length === 4 && block.bbox
 const prose = (text: string) => text.replace(/\$\^?\{?[\d,–—-]+\}?\$|\^\{[\d,–—-]+\}|\[[\d,–— -]+\]|[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?:[–—,，][⁰¹²³⁴⁵⁶⁷⁸⁹]+)*/g, '').trim();
 const unfinished = (text: string) => !/[.!?。！？]["'”’）)\]]*$/.test(prose(text));
 const continuation = (text: string) => /^[a-zα-ω]/u.test(prose(text));
+const carriedExpression = (text: string) => /^(?:\$(?!\$)[^$\n]+\$\s*[,;]|\((?:figs?\.|figures?)\s+[^()]+\)\s*[.,;])/iu.test(prose(text));
 const list = (text: string) => /^\s*(?:[-*•]|\d+[.)]|[a-z][.)])\s+/m.test(text);
 const bridge = (block: LibraryBlock) => Boolean(noteKind(block)) || block.kind === 'caption' || block.kind === 'figure';
 
-function continuesParagraph(previous: LibraryBlock, next: LibraryBlock) {
-	if (!translationParagraph(previous) || !translationParagraph(next) || list(previous.text) || list(next.text)) return false;
+function continuesParagraph(previous: LibraryBlock, next: LibraryBlock, acrossPage = false) {
+	if (!translationParagraph(previous) || !translationParagraph(next) || list(next.text) || (!acrossPage && list(previous.text))) return false;
 	const startsParagraph = next.meta?.paragraph_start;
-	return typeof startsParagraph === 'boolean' ? !startsParagraph : unfinished(previous.text) && continuation(next.text);
+	if (typeof startsParagraph === 'boolean') return !startsParagraph;
+	return unfinished(previous.text) && (continuation(next.text) || (acrossPage && carriedExpression(next.text)));
 }
 
 /** Rejoin source fragments for reading without rewriting cached translations or evidence IDs. */
@@ -119,7 +121,7 @@ export function libraryTranslationFlow(pages: Record<number, { blocks: LibraryBl
 		if (!nextPage) continue;
 		const previous = [...blocks].reverse().find(block => !bridge(block));
 		const next = nextPage.blocks.find(block => !bridge(block));
-		if (previous && next && !hidden.has(next.id) && continuesParagraph(previous, next)
+		if (previous && next && !hidden.has(next.id) && continuesParagraph(previous, next, true)
 			&& (next.meta?.paragraph_start === false || (validBox(previous) && validBox(next) && previous.bbox![3] > .8))) {
 			append({ block: previous, page }, { block: next, page: page + 1 });
 		}

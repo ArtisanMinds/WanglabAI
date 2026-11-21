@@ -14,7 +14,7 @@
 
 	import { chatId, chatUpdatedAtUpdates, mobile, selectedFolder, showSidebar } from '$lib/stores';
 	import { withChatRecency, withLocatedChat } from '$lib/utils/chatState';
-	import { pendingChatActions } from '$lib/utils/chatActions';
+	import { chatListRequest, confirmedChatDeletions, pendingChatActions } from '$lib/utils/chatActions';
 
 	import {
 		deleteFolderById,
@@ -68,7 +68,7 @@
 	let draggedOver = false;
 
 	let name = '';
-	$: visibleChats = withChatRecency(withLocatedChat(chats ?? [], locatedChat?.folder_id === folderId && !locatedChat.pinned && !locatedChat.archived ? locatedChat : null).filter(chat => !$pendingChatActions.has(chat.id)), $chatUpdatedAtUpdates);
+	$: visibleChats = withChatRecency(withLocatedChat(chats ?? [], locatedChat?.folder_id === folderId && !locatedChat.pinned && !locatedChat.archived ? locatedChat : null).filter(chat => !$pendingChatActions.has(chat.id) && !$confirmedChatDeletions.has(chat.id)), $chatUpdatedAtUpdates);
 
 	const selectFolder = async ({ newChat = false } = {}) => {
 		const folder = folders[folderId];
@@ -228,13 +228,20 @@
 				pendingUpsertChats = pendingUpsertChats.filter(chat => chat.id !== id);
 				if (chatsLoading) removedDuringLoad.add(id);
 			},
+			/** @param {ReadonlySet<string>} ids */
+			removeChats: (ids) => {
+				const previousCount = chats?.length ?? 0;
+				chats = chats?.filter(chat => !ids.has(chat.id)) ?? null;
+				pendingUpsertChats = pendingUpsertChats.filter(chat => !ids.has(chat.id));
+				return previousCount - (chats?.length ?? 0);
+			},
 			reveal: async () => {
 				open = true;
 				await setFolderItems();
 				await tick();
 			},
 			upsertChat: (chat) => {
-				if (chat.folder_id && chat.folder_id !== folderId) {
+				if ($confirmedChatDeletions.has(chat.id) || (chat.folder_id && chat.folder_id !== folderId)) {
 					return;
 				}
 				removedDuringLoad.delete(chat.id);
@@ -377,6 +384,7 @@
 		}
 
 		const nextPage = append ? Math.floor((chats?.length ?? 0) / SIDEBAR_CHATS_PAGE_SIZE) + 1 : 1;
+		const request = chatListRequest();
 		chatsLoading = true;
 		pendingUpsertChats = [];
 		removedDuringLoad = new Set();
@@ -389,12 +397,13 @@
 		}
 
 		try {
-			const res = await getChatListPageByFolderId(localStorage.token, folderId, nextPage);
+			const res = await getChatListPageByFolderId(request.token, folderId, nextPage);
+			if (!request.isCurrent()) return;
 			const nextChats = res?.chats ?? [];
 			const merged = append ? mergeFolderChats(chats ?? [], nextChats) : nextChats;
 			const pendingChats = pendingUpsertChats;
 			pendingUpsertChats = [];
-			chats = mergeFolderChats(merged, pendingChats).filter(chat => !removedDuringLoad.has(chat.id));
+			chats = request.filter(mergeFolderChats(merged, pendingChats)).filter(chat => !removedDuringLoad.has(chat.id));
 			hasMoreChats = res?.has_more ?? nextChats.length === SIDEBAR_CHATS_PAGE_SIZE;
 		} catch (error) {
 			pendingUpsertChats = [];

@@ -2253,6 +2253,9 @@ class ChatTable:
         ).outerjoin(AgentSession, and_(AgentSession.chat_id == Chat.id, AgentSession.user_id == Chat.user_id)).filter(
             or_(Chat.id.in_(chat_ids), Chat.user_id.in_([f"shared-{id}" for id in chat_ids]))
         ).order_by(Chat.id).with_for_update(of=Chat).all()
+        from open_webui.models.library import detach_paper_chats
+
+        detach_paper_chats(db, rows)
         enqueue_conversation_workspaces(db, rows)
         ids = list({row.id for row in rows})
         retained = db.query(ChatFile.file_id, ChatFile.user_id, FileRecord.user_id.label("file_owner")).join(
@@ -2342,14 +2345,19 @@ class ChatTable:
     def delete_chats_by_user_id(
         self, user_id: str, db: Optional[Session] = None
     ) -> bool:
+        return self.delete_and_list_chats_by_user_id(user_id, db=db) is not None
+
+    def delete_and_list_chats_by_user_id(
+        self, user_id: str, db: Optional[Session] = None
+    ) -> list[str] | None:
         try:
             with get_db_context(db) as db:
                 ids = [row.id for row in db.query(Chat.id).filter_by(user_id=user_id)]
                 self._delete_chat_rows(db, ids)
-                return True
+                return ids
         except Exception:
             log.exception("Could not delete chats for user %s", user_id)
-            return False
+            return None
 
     def delete_chats_by_user_id_and_folder_id(
         self, user_id: str, folder_id: str, db: Optional[Session] = None

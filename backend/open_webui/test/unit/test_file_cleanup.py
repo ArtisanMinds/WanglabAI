@@ -59,6 +59,46 @@ def test_deletion_keeps_other_chat_files_and_removes_the_last_reference(database
     assert db.query(CleanupJob).filter_by(kind="file").count() == 2
 
 
+def test_bulk_delete_reports_only_the_owner_chats_in_its_snapshot(database, monkeypatch):
+    db = database
+    db.add(Chat(id="foreign", user_id="other", title="Foreign", chat={}, created_at=1, updated_at=1))
+    db.commit()
+    delete_rows = Chats._delete_chat_rows
+
+    def delete_after_new_chat(session, ids):
+        with Session(session.get_bind()) as writer:
+            writer.add(Chat(id="later", user_id="owner", title="Later", chat={}, created_at=2, updated_at=2))
+            writer.commit()
+        delete_rows(session, ids)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Chats, "_delete_chat_rows", delete_after_new_chat)
+        deleted = Chats.delete_and_list_chats_by_user_id("owner", db=db)
+
+    assert set(deleted) == {"first", "second", "empty"}
+    assert {row.id for row in db.query(Chat.id)} == {"foreign", "later"}
+    assert Chats.delete_chats_by_user_id("owner", db=db) is True
+    assert Chats.delete_and_list_chats_by_user_id("owner", db=db) == []
+
+
+def test_chat_delete_unlinks_only_its_owners_paper_qa_and_preserves_notes(database):
+    from open_webui.models.library import LibraryPaper, LibraryNote
+    db = database
+    for table in (LibraryPaper, LibraryNote):
+        table.__table__.create(db.get_bind())
+    for pid, owner, chat in (("p", "owner", "first"), ("other", "someone", "first"), ("second-p", "owner", "second")):
+        db.add(LibraryPaper(id=pid, user_id=owner, document_id="doc-" + pid, title=pid,
+                            created_at=1, updated_at=1, metadata_json={"library_chat_id": chat,
+                            "library_chat_model_id": "model", "bib": {"title": pid}}))
+    db.add(LibraryNote(id="note", paper_id="p", user_id="owner", content="keep", created_at=1, updated_at=1))
+    db.commit()
+    assert Chats.delete_chat_by_id_and_user_id("first", "owner", db=db)
+    assert db.get(LibraryPaper, "p").metadata_json == {"bib": {"title": "p"}}
+    assert db.get(LibraryNote, "note").content == "keep"
+    assert db.get(LibraryPaper, "other").metadata_json["library_chat_id"] == "first"
+    assert db.get(LibraryPaper, "second-p").metadata_json["library_chat_id"] == "second"
+
+
 def test_generated_file_metadata_creates_an_owned_chat_link(database):
     saved = Files.insert_new_file("owner", FileForm(
         id="image", filename="image.png", path="/uploads/image.png",

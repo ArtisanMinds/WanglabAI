@@ -569,11 +569,12 @@ def get_session_user_chat_usage_stats(
         )
 
 
-@router.delete("/", response_model=bool)
+@router.delete("/", response_model=bool | list[str])
 def delete_all_user_chats(
     request: Request,
     user=Depends(get_verified_user),
     db: Session = Depends(get_session),
+    include_deleted_ids: bool = False,
 ):
 
     if user.role == "user" and not has_permission(
@@ -584,8 +585,10 @@ def delete_all_user_chats(
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
 
-    result = Chats.delete_chats_by_user_id(user.id, db=db)
-    return result
+    if include_deleted_ids:
+        deleted_ids = Chats.delete_and_list_chats_by_user_id(user.id, db=db)
+        return deleted_ids if deleted_ids is not None else False
+    return Chats.delete_chats_by_user_id(user.id, db=db)
 
 
 ############################

@@ -25,18 +25,17 @@ const mocks = {
  '$lib/utils/uiSettings': 'export const saveUISettings=async()=>true;',
  '$lib/utils/dshOfficePreviewBridge': 'export const createDshOfficePreviewBridge=()=>({clear(){},handle(){},readDocx(){},readPptx(){}});',
  '$lib/utils/chatState': 'export {withLocatedChat,withChatRecency} from "./src/lib/utils/chatState.ts";export const applyChatUpdatedAt=()=>{},watchChatState=()=>{},reconcileChatStates=()=>{};',
- '$lib/utils/chatActions': `import {writable} from 'svelte/store';export const pendingChatActions=writable(new Set()),resumeChatDeletions=()=>{};`,
  '$lib/apis/chats': 'export const CHAT_FOLDER_MOVED_EVENT="wangh:chat-folder-moved"; export const getChatById=async()=>null,getChatList=async()=>{window.chatListRequests=(window.chatListRequests??0)+1;return window.chatListFixture?window.chatListFixture():[]},getPinnedChatList=async()=>window.pinnedListFixture?window.pinnedListFixture():[],getAllTags=async()=>[],getChatStates=async()=>[],getChatLocation=async()=>null,toggleChatPinnedStatusById=async()=>null,updateChatFolderIdById=async()=>null,importChats=async()=>[],getChatsByFolderId=async()=>[],getChatListPageByFolderId=async(_token,id)=>{window.folderListRequests=(window.folderListRequests??0)+1;return window.folderListFixture?window.folderListFixture(id):{chats:[],has_more:false}},openNativeChat=async(...args)=>{window.historyOpenRequests=(window.historyOpenRequests??0)+1;if(window.openNativeChatFixture)return window.openNativeChatFixture(...args);throw new Error("No history RPC expected")};',
  '$lib/apis/folders': `import {get} from 'svelte/store';import {folders} from '$lib/stores';export const getFolders=async()=>get(folders),createNewFolder=async()=>null,deleteFolderById=async()=>null,updateFolderIsExpandedById=async()=>null,updateFolderById=async()=>null,getFolderById=async()=>null;`,
  '$lib/apis/configs': 'export const getBanners=async()=>[],hasLoadedBanners=()=>false,markBannersLoaded=()=>{};',
  '$app/stores': `import {writable} from 'svelte/store'; export const page=writable({url:new URL('https://surface.invalid/')});`,
  '$app/navigation': `import {page} from '$app/stores'; export const goto=async url=>{(window.routeChanges??=[]).push(url);const next=new URL(url,window.origin);if(window.chatComponent)window.chatComponent.$set({chatIdProp:next.pathname.startsWith('/c/')?decodeURIComponent(next.pathname.slice(3)):''});page.set({url:next});};`,
- 'svelte-sonner': 'export const toast={error(){}};'
+ 'svelte-sonner': 'export const toast={error(){},custom(_component,options){window.lastActionToast=options;},dismiss(){}};'
 };
-mocks['$lib/apis/chats'] += 'export {OpenNativeChatError} from "./src/lib/apis/chats/index.ts";';
+mocks['$lib/apis/chats'] += 'export {OpenNativeChatError} from "./src/lib/apis/chats/index.ts";export const archiveChatById=async()=>true,deleteChatById=async(_token,id)=>{(window.deletedChats??=[]).push(id);return true;},deleteAllChats=async()=>window.bulkDeleteFixture();';
 mocks['$lib/stores'] += 'export const skillMarketSelection=writable(null);';
 // Compile the real Svelte surface; unrelated modals and host services stay inert.
-const bundle=await build({absWorkingDir:repo,write:false,bundle:true,platform:'browser',format:'iife',logLevel:'error',stdin:{resolveDir:repo,contents:`import Surface from './src/lib/components/chat/DshSurface.svelte'; import Chat from './src/lib/components/chat/Chat.svelte'; import Inspection from './src/lib/components/chat/DshConversationInspection.svelte'; import Sidebar from './src/lib/components/layout/Sidebar.svelte'; import {tick} from 'svelte'; import {writable,get} from 'svelte/store'; import * as stores from '$lib/stores'; window.testSurface={Surface,Chat,Inspection,Sidebar,tick,writable,get,stores};`},plugins:[{name:'surface',setup(b){
+const bundle=await build({absWorkingDir:repo,write:false,bundle:true,platform:'browser',format:'iife',logLevel:'error',stdin:{resolveDir:repo,contents:`import Surface from './src/lib/components/chat/DshSurface.svelte'; import Chat from './src/lib/components/chat/Chat.svelte'; import Inspection from './src/lib/components/chat/DshConversationInspection.svelte'; import Sidebar from './src/lib/components/layout/Sidebar.svelte'; import {queueChatAction,deleteAllChatHistory} from './src/lib/utils/chatActions.ts'; import {tick} from 'svelte'; import {writable,get} from 'svelte/store'; import * as stores from '$lib/stores'; window.testSurface={Surface,Chat,Inspection,Sidebar,queueChatAction,deleteAllChatHistory,tick,writable,get,stores};`},plugins:[{name:'surface',setup(b){
  b.onResolve({filter:/.*/},args=>args.path in mocks?{path:args.path,namespace:'mocks'}:undefined);
  b.onLoad({filter:/.*/,namespace:'mocks'},args=>({contents:mocks[args.path],resolveDir:repo}));
  b.onResolve({filter:/\.svelte$/},args=>{
@@ -212,8 +211,10 @@ try {
   window.chatComponent=new Chat({target:document.body,context:new Map([['i18n',writable({t:x=>x,language:'en'})]])});
   await tick(); await tick();
  });
- await page.waitForSelector('iframe');
- await page.waitForFunction(()=>document.querySelector('iframe')?.contentDocument?.readyState==='complete');
+ await page.waitForFunction(()=>{
+  const frame=document.querySelector('iframe');
+  return frame?.contentDocument?.URL===frame?.src&&frame?.contentDocument?.readyState==='complete';
+ });
  const chat=await page.evaluate(async()=>{
   const {tick,get,stores}=window.testSurface;
   const frame=document.querySelector('iframe'),source=frame.getAttribute('src');
@@ -428,10 +429,10 @@ try {
   const pinned={...normal,id:'pinned-chat',title:'Pinned',pinned:true};
   stores.user.set({id:'test-user',role:'admin'});
   stores.config.set({default_models:'test-model',features:{enable_folders:true}});
-  stores.folders.set([{id:'folder-a',name:'A',parent_id:null,is_expanded:true,updated_at:1},{id:'folder-b',name:'B',parent_id:null,is_expanded:true,updated_at:1}]);
+  stores.folders.set([{id:'folder-a',name:'A',parent_id:null,is_expanded:true,chat_count:1,updated_at:1},{id:'folder-b',name:'B',parent_id:null,is_expanded:true,chat_count:1,updated_at:1}]);
   window.chatListFixture=()=>[normal];window.pinnedListFixture=()=>[pinned];
   window.folderListFixture=id=>id==='folder-a'?{chats:[chat],has_more:false}:new Promise(resolve=>{window.resolveFolderB=()=>resolve({chats:[],has_more:false});});
-  localStorage.sidebar='true';window.chatListRequests=0;window.folderListRequests=0;
+  localStorage.token='test-token';localStorage.sidebar='true';window.chatListRequests=0;window.folderListRequests=0;
   const component=new Sidebar({target:document.body,context:new Map([['i18n',writable({t:x=>x,language:'en'})]])});await settle();
   const initialChats=window.chatListRequests,initialFolders=window.folderListRequests;
   const move=(item,folderId)=>window.dispatchEvent(new CustomEvent('wangh:chat-folder-moved',{detail:{chat:{...item,folder_id:folderId,pinned:false}}}));
@@ -460,6 +461,85 @@ try {
  for(const [scenario,passed] of Object.entries(sidebarMove))assert.equal(passed,true,`sidebar move lifecycle: ${scenario}`);
  assert.deepEqual(errors,[]);
  console.log('PASS: real Sidebar/Folder caches, same-tick latest target, pending folder/normal/pinned responses, no duplicate list reload');
+
+ const deletionContext=await browser.newContext();
+ try {
+  await deletionContext.route('**/*',route=>route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><html><body></body></html>'}));
+  const tabs=await Promise.all([deletionContext.newPage(),deletionContext.newPage()]);
+  await Promise.all(tabs.map(async tab=>{
+   tab.on('pageerror',error=>errors.push(error.message));
+   await tab.goto('https://surface.invalid/c/delete-history');
+   await tab.addScriptTag({content:bundle.outputFiles[0].text});
+   await tab.evaluate(()=>{
+    const {Sidebar,Chat,writable,stores}=window.testSurface;
+    const context=new Map([['i18n',writable({t:x=>x,language:'en'})]]);
+    const history={id:'delete-history',title:'History',pinned:false,archived:false,folder_id:'delete-folder',updated_at:1,created_at:1};
+    const pinned={...history,id:'delete-pinned',pinned:true,folder_id:null};
+    localStorage.token='test-token';localStorage.sidebar='true';
+    stores.config.set({default_models:'test-model',features:{enable_folders:true}});
+    stores.folders.set([{id:'delete-folder',name:'History',parent_id:null,is_expanded:true,chat_count:1,updated_at:1}]);
+    window.folderListFixture=()=>({chats:[history],has_more:false});
+    window.pinnedListFixture=()=>[pinned];
+    window.openNativeChatFixture=async(_token,id)=>({
+     id,title:history.title,chat:{models:['test-model']},
+     workspace:{chatId:id,sessionId:'native-delete-history',root:'/history',projectId:null,folderId:history.folder_id,locked:true,chatPath:`/c/${id}`,folders:[]}
+    });
+    window.sidebar=new Sidebar({target:document.body,context});
+    window.chatComponent=new Chat({target:document.body,props:{chatIdProp:history.id},context});
+   });
+   await tab.waitForFunction(()=>{
+    const {get,stores}=window.testSurface;
+    return get(stores.chatId)==='delete-history'&&document.querySelector('[data-chat-id="delete-history"]')&&get(stores.pinnedChats).length===1;
+   });
+  }));
+  await tabs[0].evaluate(()=>{
+   const {queueChatAction}=window.testSurface;
+   queueChatAction('delete-history','delete',value=>value);
+   window.lastActionToast.componentProps.onUndo();
+  });
+  assert.equal(await tabs[1].evaluate(()=>window.testSurface.get(window.testSurface.stores.chatId)),'delete-history');
+  await tabs[0].evaluate(()=>{
+   const {queueChatAction}=window.testSurface;
+   queueChatAction('delete-history','delete',value=>value);
+   window.lastActionToast.componentProps.onClose();
+  });
+  await Promise.all(tabs.map(tab=>tab.waitForFunction(()=>{
+   const {get,stores}=window.testSurface;
+   return get(stores.chatId)===''&&!document.querySelector('[data-chat-id="delete-history"]')&&
+    !document.querySelector('iframe')?.src.includes('/delete-history/')&&window.routeChanges?.at(-1)==='/';
+  })));
+  assert.deepEqual(await tabs[0].evaluate(()=>window.deletedChats),['delete-history']);
+  await tabs[0].evaluate(()=>{
+   window.bulkDeleteFixture=()=>new Promise(resolve=>{window.finishBulkDelete=resolve;});
+   void window.testSurface.deleteAllChatHistory(value=>value);
+  });
+  await Promise.all(tabs.map((tab,index)=>tab.evaluate(index=>{
+   const id=`delete-survivor-${index}`;
+   const {stores}=window.testSurface;
+   stores.pinnedChats.update(list=>[...list,{id,title:'Survivor',pinned:true,created_at:2,updated_at:2}]);
+   window.chatComponent.$set({chatIdProp:id});
+  },index)));
+  await Promise.all(tabs.map((tab,index)=>tab.waitForFunction(index=>{
+   const {get,stores}=window.testSurface;
+   return get(stores.chatId)===`delete-survivor-${index}`;
+  },index)));
+  await tabs[0].evaluate(()=>window.finishBulkDelete(['delete-pinned']));
+  await Promise.all(tabs.map((tab,index)=>tab.waitForFunction(index=>{
+   const {get,stores}=window.testSurface;
+   const id=`delete-survivor-${index}`;
+   const pinned=get(stores.pinnedChats);
+   return get(stores.chatId)===id&&pinned.length===1&&pinned[0].id===id;
+  },index)));
+  await tabs[0].evaluate(()=>{
+   window.bulkDeleteFixture=async()=>['delete-survivor-1'];
+   return window.testSurface.deleteAllChatHistory(value=>value);
+  });
+  await tabs[1].waitForFunction(()=>window.testSurface.get(window.testSurface.stores.chatId)===''&&
+   window.testSurface.get(window.testSurface.stores.pinnedChats).length===0);
+  assert.equal(await tabs[0].evaluate(()=>window.testSurface.get(window.testSurface.stores.chatId)),'delete-survivor-0');
+ } finally { await deletionContext.close(); }
+ assert.deepEqual(errors,[]);
+ console.log('PASS: Chromium tabs share committed deletions, preserve undo and newer conversations, and clear removed frames and sidebar rows');
 
  const inspection=await page.evaluate(async()=>{
   const {Inspection,tick,writable}=window.testSurface;

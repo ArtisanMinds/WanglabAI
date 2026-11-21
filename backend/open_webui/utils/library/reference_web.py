@@ -87,6 +87,8 @@ async def _europe_candidates(client, citation):
     })
     response.raise_for_status()
     works = response.json()["resultList"]["result"]
+    if not isinstance(works, list):
+        raise ValueError("Invalid Europe PMC result list")
     candidates = []
     for work in works:
         if not _matches(citation, work):
@@ -184,7 +186,7 @@ async def aps_abstracts(items, *, client=None):
 async def _crossref_candidates(client, citation):
     if doi := citation.get("doi"):
         response = await client.get(f"{references.CROSSREF}/{quote(doi, safe='/')}")
-        if response.status_code == 404:
+        if response.status_code in (404, 410):
             return []
         response.raise_for_status()
         messages = [response.json()["message"]]
@@ -195,7 +197,9 @@ async def _crossref_candidates(client, citation):
         messages = response.json()["message"]["items"]
     else:
         return []
-    candidates, seen = [], set()
+    if not isinstance(messages, list):
+        raise ValueError("Invalid Crossref result list")
+    candidates, seen, unavailable = [], set(), False
     for message in messages:
         if message.get("type") in references.NOT_THE_WORK:
             continue
@@ -220,20 +224,26 @@ async def _crossref_candidates(client, citation):
             for address in dict.fromkeys([url, *([html_link] if html_link else [])]):
                 try:
                     link, abstract = await _publisher_abstract(client, address, doi, title)
+                except httpx.HTTPStatusError as error:
+                    unavailable |= error.response.status_code not in (404, 410)
+                    continue
                 except (httpx.HTTPError, ValueError):
+                    unavailable = True
                     continue
                 if link and (candidate := _candidate(work, link, abstract, "web")):
                     candidates.append(candidate)
                     break
-    return candidates
+    return candidates or (None if unavailable else [])
 
 
 async def _free_candidates(client, citation):
     failed = False
     for search in (_crossref_candidates, _europe_candidates):
         try:
-            if candidates := await search(client, citation):
+            candidates = await search(client, citation)
+            if candidates:
                 return candidates
+            failed |= candidates is None
         except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError):
             failed = True
     return None if failed else []
@@ -296,19 +306,21 @@ async def _datapro_candidates(client, citation, search):
     return candidates[:MAX_CANDIDATES]
 
 
-async def _candidates(client, citation, search=None):
+async def _candidates(client, citation, search=None, *, public_unavailable=False):
     candidates = await _free_candidates(client, citation)
     # The paid search runs only after the free sources answered without the work.
+    if candidates == [] and public_unavailable:
+        return None, False
     if candidates != [] or search is None:
-        return candidates
+        return candidates, False
     try:
-        return await _datapro_candidates(client, citation, search)
+        return await _datapro_candidates(client, citation, search), True
     except (httpx.HTTPError, ValueError, TypeError, KeyError):
-        return None
+        return None, True
 
 
 async def fill(items, complete, *, client=None, search=None):
-    """One model call for this batch. Only source text and server-built links can be saved.
+    """Save strictly matched free results and verify any remaining candidates in one batch.
 
     `search(query)` is the optional professional search: its result items, or None when unavailable.
     """
@@ -329,16 +341,32 @@ async def fill(items, complete, *, client=None, search=None):
         try:
             async with asyncio.timeout(MAX_BATCH_TIME):
                 async with _slots:
-                    candidates = await _candidates(client, citation, search)
+                    candidates, from_paid_search = await _candidates(
+                        client, citation, search if complete else None,
+                        public_unavailable=references.public_lookup_unavailable(items[positions[0]]))
         except TimeoutError:
-            candidates = None
-        return citation, candidates
+            candidates, from_paid_search = None, False
+        return citation, candidates, from_paid_search
+
+    def apply_candidate(positions, candidate):
+        url, work, abstract, source = candidate
+        for index in positions:
+            output[index] = references.merge_found(output[index], {
+                "abstract": abstract, "abstract_url": url, "abstract_source": source,
+                "title": work.get("title"), "doi": bibliography.clean_doi(work.get("doi")),
+                "abstract_checked_at": now,
+            })
 
     results = await asyncio.gather(*(find(positions) for positions in groups.values()))
-    for group, (positions, (citation, candidates)) in enumerate(zip(groups.values(), results)):
+    for group, (positions, (citation, candidates, from_paid_search)) in enumerate(zip(groups.values(), results)):
         for index in positions:
-            output[index]["abstract_ai_retry_at"] = now + (RETRY_SOON if candidates is None else MISS_TTL)
-        if candidates:
+            output[index]["abstract_web_checked_at"] = now
+            output[index]["abstract_ai_retry_at"] = now + (RETRY_SOON if candidates is None or (candidates and not complete) else MISS_TTL)
+        if candidates and len(candidates) == 1 and not from_paid_search and _matches(
+                citation, {**candidates[0][1], "authorString": candidates[0][1]["authors"],
+                           "pubYear": candidates[0][1]["year"]}):
+            apply_candidate(positions, candidates[0])
+        elif candidates and complete:
             fetched[group] = (positions, candidates)
             evidence[str(group)] = {"citation": citation, "candidates": [candidate[1] for candidate in candidates]}
     if evidence:
@@ -356,11 +384,5 @@ async def fill(items, complete, *, client=None, search=None):
         choice = selections.get(str(group))
         if type(choice) is not int or not 0 <= choice < len(candidates):
             continue
-        url, work, abstract, source = candidates[choice]
-        for index in positions:
-            output[index] = references.merge_found(output[index], {
-                "abstract": abstract, "abstract_url": url, "abstract_source": source,
-                "title": work.get("title"), "doi": bibliography.clean_doi(work.get("doi")),
-                "abstract_checked_at": now,
-            })
+        apply_candidate(positions, candidates[choice])
     return output

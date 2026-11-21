@@ -1336,36 +1336,16 @@ export const deleteTagsById = async (token: string, id: string) => {
 	return res;
 };
 
-export const deleteAllChats = async (token: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/`, {
+export const deleteAllChats = async (token: string): Promise<string[] | false> => {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/?include_deleted_ids=true`, {
 		method: 'DELETE',
 		headers: {
 			Accept: 'application/json',
-			'Content-Type': 'application/json',
 			...(token && { authorization: `Bearer ${token}` })
 		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.then((json) => {
-			return json;
-		})
-		.catch((err) => {
-			error = err.detail;
-
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
+	});
+	if (!res.ok) throw new Error((await res.json()).detail);
+	return res.json();
 };
 
 export const archiveAllChats = async (token: string) => {

@@ -291,6 +291,9 @@ async def test_hover_abstract_endpoint_is_owned_bounded_and_persists_cache(lib, 
                  if item.get("number") == 1 else {"abstract_retry_at": now + 3600, "abstract_attempts": 1})} for item in items]
 
     monkeypatch.setattr(references, "with_abstracts", fill)
+    async def no_candidates(client, citation):
+        return []
+    monkeypatch.setattr(reference_web, "_free_candidates", no_candidates)
     monkeypatch.setattr(library_metadata, "_reference_limiter", references.RateLimiter(3.0))
     async with client(lib) as http:
         paper, _ = await parsed(lib, http)
@@ -515,7 +518,7 @@ async def test_online_publisher_abstract_is_verbatim_verified_and_deduplicated(m
     assert all(row["abstract"] == source and row["abstract_url"] == published and row["abstract_source"] == "web"
                and "abstract_retry_at" not in row for row in rows)
     assert calls == ["api.crossref.org", "doi.org", "link.springer.com"]
-    assert len(completions) == 1 and completions[0]["0"]["candidates"][0]["doi"] == citation["doi"]
+    assert completions == []
     assert checked == ["https://doi.org/10.5555/publisher", published]
 
 
@@ -622,7 +625,7 @@ async def test_professional_search_waits_for_free_sources_to_answer():
 
 
 @pytest.mark.asyncio
-async def test_printed_reference_old_negative_cache_gets_verified_abstract_and_persists(lib, monkeypatch):
+async def test_printed_reference_old_negative_cache_gets_strictly_matched_abstract_and_persists(lib, monkeypatch):
     from open_webui.utils.library import model_gateway
 
     printed = {"text": "A. Smith, A survey of mechanized systems. 2020. doi:10.1234/survey",
@@ -662,15 +665,18 @@ async def test_printed_reference_old_negative_cache_gets_verified_abstract_and_p
             document = db.get(models.LibraryDocument, paper["document_id"])
             db.add(models.LibraryArtifact(id="printed-cache", user_id="alice", paper_id=paper["id"],
                 document_id=document.id, kind="printed_references", source_version=f"{document.sha256}:v1",
-                cache_key="legacy-failure", data={"items": [{**item, "abstract_retry_at": old_retry}]}, created_at=1))
+                cache_key="legacy-failure", data={"items": [{**item, "abstract_retry_at": old_retry,
+                                                             "abstract_ai_retry_at": old_retry}]}, created_at=1))
             db.commit()
+        [legacy] = (await http.get(base)).json()["items"]
+        assert "abstract_lookup_after" not in legacy
         response = await http.get(base + "/abstracts?indices=0")
         assert response.status_code == 200, response.text
         saved = response.json()["items"][0]
         assert saved["abstract"] == text("Online") and saved["abstract_url"] == "https://doi.org/10.1234/survey"
         assert (await http.get(base)).json()["items"] == [saved]
         assert (await http.get(base + "/abstracts?indices=0")).json()["items"] == [saved]
-    assert len(calls) == 1
+    assert calls == []
 
 
 @pytest.mark.asyncio
@@ -696,10 +702,55 @@ async def test_reference_professional_search_charges_the_payer_per_answered_quer
     search = library_metadata._reference_search(lib.user, paper["id"])
     assert await search("found") == [{"title": "x"}]
     assert await search("nothing") == []
-    [charge] = charges
+    # A new caller reuses the durable answer and settles with the original idempotency key.
+    reopened = library_metadata._reference_search(lib.user, paper["id"])
+    assert await reopened("found") == [{"title": "x"}]
+    assert await reopened("nothing") == []
+    charge, replay = charges
     assert (charge.user_id, charge.amount) == ("alice", Decimal("-0.075"))
+    assert replay.idempotency_key == charge.idempotency_key
+    assert replay.occurred_at == charge.occurred_at
+    assert answers == []
     monkeypatch.setattr(professional_search, "load_professional_search", lambda: professional_search.ProfessionalSearchConfig())
     assert library_metadata._reference_search(lib.user, paper["id"]) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,payload", [(403, {}), (200, {}), (503, {})])
+async def test_incomplete_public_lookup_cannot_trigger_professional_search(status, payload):
+    doi = "10.5555/public-template"
+    item = {"doi": doi, "title": "Mechanical design and rare cases"}
+
+    def handler(request):
+        if request.url.host == "api.openalex.org":
+            return httpx.Response(status, json=payload)
+        if request.url.host == "api.crossref.org":
+            return httpx.Response(404)
+        if request.url.host == "api.semanticscholar.org":
+            return httpx.Response(200, json=[None])
+        if request.url.host == "api.openaire.eu":
+            return httpx.Response(200, json={"results": []})
+        return httpx.Response(200, json={"resultList": {"result": []}})
+
+    async def unexpected(*args):
+        pytest.fail("Incomplete free results must not trigger a paid lookup")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        [public] = await references.with_abstracts([item], client=http)
+        assert references.public_lookup_unavailable(public)
+        [unresolved] = await reference_web.fill([public], unexpected, client=http, search=unexpected)
+    assert unresolved["abstract_ai_retry_at"] - unresolved["abstract_web_checked_at"] == reference_web.RETRY_SOON
+
+
+def test_science_reference_25_matches_compound_surname_and_journal_locator():
+    row = {"text": "25. G. De Schutter, G. Theraulaz, J. L. Deneubourg, Ann. Math. Artif. Intell. 31, 223 (2001).",
+           "authors": "G. De Schutter, G. Theraulaz, J. L. Deneubourg", "venue": "Ann. Math. Artif. Intell."}
+    work = {"DOI": "10.1023/a:1016638723526", "title": ["Animal–robots collective intelligence"],
+            "type": "journal-article", "author": [{"family": "De Schutter"}],
+            "container-title": ["Annals of Mathematics and Artificial Intelligence"],
+            "volume": "31", "page": "223-238", "issued": {"date-parts": [[2001, 10]]}}
+    assert references.journal_match(row, [work]) == work
+    assert references.journal_match(row, [{**work, "author": [{"family": "Schutter"}]}]) is None
 
 @pytest.mark.asyncio
 async def test_missing_printed_title_resolves_by_unique_journal_locator_and_stays_saved():

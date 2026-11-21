@@ -863,12 +863,14 @@ async def test_paper_conversation_uses_owned_draft_and_preserves_first_prompt_bi
     from open_webui.internal import db as internal_db
     from open_webui.models.agents import AgentSession, Agents
     from open_webui.models.chat_messages import ChatMessage
-    from open_webui.models.chats import Chat, ChatForm, Chats
+    from open_webui.models.chats import Chat, ChatForm, Chats, ChatFile
+    from open_webui.models.files import File
+    from open_webui.models.cleanup import CleanupJob
     from open_webui.routers import dsh_web
     from open_webui.utils.library.tools import initialize_library_session_context
 
     with setup.db() as db:
-        for table in (Chat, AgentSession, ChatMessage):
+        for table in (Chat, AgentSession, ChatMessage, ChatFile, File, CleanupJob):
             table.__table__.create(db.get_bind(), checkfirst=True)
     monkeypatch.setattr(dsh_web, "_authorized_model_catalog", lambda *args, **kwargs: {"chat-model": {"id": "chat-model"}})
     monkeypatch.setattr(internal_db, "get_db", setup.db)
@@ -938,6 +940,12 @@ async def test_paper_conversation_uses_owned_draft_and_preserves_first_prompt_bi
         setup.user.id = "bob"
         assert (await client.post(base + "/conversation", json={})).status_code == 404
         setup.user.id = "alice"
+        with setup.db() as db:
+            assert Chats.delete_chat_by_id_and_user_id(first["chat_id"], "alice", db=db)
+        fresh = (await client.post(base + "/conversation", json={})).json()
+        assert fresh["chat_id"] != first["chat_id"] and dsh_web._is_dsh_draft_id(fresh["chat_id"])
+        assert (await client.post(base + "/conversation", json={})).json() == fresh
+        assert service.paper_scope_for_chat("alice", fresh["chat_id"]) == {"paper_ids": [paper["id"]]}
         await client.delete(base)
         assert service.paper_scope_for_chat("alice", first["chat_id"]) == {"paper_ids": []}
 

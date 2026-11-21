@@ -146,7 +146,7 @@ RETRY_SOON = 30 * 60  # a source was unreachable or kept rate limiting
 RETRY_LATER = (24 * 60 * 60, 7 * 24 * 60 * 60, 30 * 24 * 60 * 60)  # every source answered without one
 FOUND = ("title", "abstract", "abstract_source", "abstract_url", "doi", "doi_source", "pmid", "arxiv_id", "year", "openalex_id", "cited_by_count")
 MARKERS = ("locator_checked_at", "abstract_checked_at", "abstract_retry_at", "abstract_attempts")
-AI_MARKERS = ("abstract_ai_retry_at",)
+AI_MARKERS = ("abstract_ai_retry_at", "abstract_web_checked_at")
 # Records that carry a work's title but describe something else (e.g. a review of the cited book).
 NOT_THE_WORK = {"book-review", "peer-review", "erratum", "retraction", "paratext", "editorial", "letter"}
 REVIEW_DOIS = ("10.5860/choice.",)  # Choice Reviews, indexed under the reviewed book's title and authors
@@ -313,6 +313,8 @@ def first_family(authors) -> str:
     """The first printed author's family name: "Y. LeCun", "LeCun Y", "LeCun, Y." or "Vaswani et al."."""
     first = re.split(r",|;|\band\b|&|\bet al\b", str(authors or ""), maxsplit=1)[0]
     words = [word for word in re.findall(r"[^\W\d_]+(?:[-‐'’][^\W\d_]+)*", first) if len(word) > 1]
+    if len(words) > 1 and words[0].casefold() in {"da", "de", "del", "della", "den", "der", "di", "dos", "du", "la", "le", "van", "von"}:
+        return _letters(" ".join(words))
     return _letters(max(words, key=len)) if words else ""
 
 
@@ -392,13 +394,16 @@ def due(item: dict, now: float | None = None) -> bool:
 
 def ai_due(item: dict, now: float | None = None) -> bool:
     return (not item.get("abstract") and bool(item.get("doi") or item.get("pmid") or item.get("title") or item.get("text"))
-            and (item.get("abstract_ai_retry_at") or 0) <= (time.time() if now is None else now))
+            and (not item.get("abstract_web_checked_at")
+                 or (item.get("abstract_ai_retry_at") or 0) <= (time.time() if now is None else now)))
 
 
 def reader_item(item, index):
     # Both lookup routes must be waiting before a reader can skip another request.
     retry = min(item.get("abstract_retry_at") or 0, item.get("abstract_ai_retry_at") or 0)
-    return {**item, "index": index, **({"abstract_lookup_after": retry} if retry and not due(item) else {})}
+    result = {key: value for key, value in item.items() if key != "abstract_lookup_after"}
+    return {**result, "index": index,
+            **({"abstract_lookup_after": retry} if retry and not due(item) and not ai_due(item) else {})}
 
 
 def merge_found(target: dict, source: dict) -> dict:
@@ -459,7 +464,7 @@ async def _request(client: httpx.AsyncClient, method: str, url: str, *, source: 
         except httpx.HTTPError:
             return None
         if response.status_code not in (429, 503):
-            return None if response.status_code >= 500 else response
+            return response if response.status_code in (200, 404, 410) else None
         try:
             delay = max(0.0, float(response.headers.get("retry-after") or 1.5 * 2 ** attempt))
         except ValueError:
@@ -479,6 +484,16 @@ def _json(response: httpx.Response, *path):
         return value
     except (ValueError, KeyError, TypeError, IndexError):
         return None
+
+
+def _records(response, *path):
+    """Return a definite empty list for a miss and None for an unavailable source."""
+    if response is None:
+        return None
+    if response.status_code in (404, 410):
+        return []
+    records = _json(response, *path)
+    return records if isinstance(records, list) else None
 
 
 def _chunks(values: list, size: int):
@@ -505,11 +520,11 @@ async def _crossref(client, refs: list[_Ref]):
         # Crossref ORs repeated filters of the same name.
         response = await _request(client, "GET", CROSSREF, source="crossref", params={
             "filter": ",".join(f"doi:{ref.doi}" for ref in chunk), "rows": len(chunk), "select": "DOI,abstract"})
+        records = _records(response, "message", "items")
         for ref in chunk:
             ref.asked.add("crossref")
-            ref.failed |= response is None
-        works = {str(work.get("DOI") or "").lower(): work for work in (_json(response, "message", "items") or [])
-                 if isinstance(work, dict)} if response is not None and response.status_code == 200 else {}
+            ref.failed |= records is None
+        works = {str(work.get("DOI") or "").lower(): work for work in records or [] if isinstance(work, dict)}
         for ref in chunk:
             if ref.doi in works:
                 ref.add("crossref", works[ref.doi].get("abstract"))
@@ -520,11 +535,11 @@ async def _openalex(client, refs: list[_Ref]):
     for chunk in _chunks(pending, BATCH["openalex"]):
         response = await _request(client, "GET", OPENALEX, source="openalex", params={
             "filter": "doi:" + "|".join(ref.doi for ref in chunk), "per-page": BATCH["openalex"], "select": OPENALEX_FIELDS})
+        records = _records(response, "results")
         for ref in chunk:
             ref.asked.add("openalex")
-            ref.failed |= response is None
-        works = {_bare_doi(work.get("doi")): work for work in (_json(response, "results") or [])
-                 if isinstance(work, dict)} if response is not None and response.status_code == 200 else {}
+            ref.failed |= records is None
+        works = {_bare_doi(work.get("doi")): work for work in records or [] if isinstance(work, dict)}
         for ref in chunk:
             if ref.doi in works:
                 _openalex_work(ref, works[ref.doi])
@@ -558,10 +573,11 @@ async def _semantic_scholar(client, refs: list[_Ref]):
         await _s2_turn()
         response = await _request(client, "POST", SEMANTIC_SCHOLAR, source="semanticscholar", params={"fields": "title,abstract,externalIds,year"},
                                   json={"ids": [key for key, _ in chunk]})
-        papers = _json(response) if response is not None and response.status_code == 200 else None
+        papers = _records(response)
+        valid = papers is not None and (response.status_code != 200 or len(papers) == len(chunk))
         for position, (_, ref) in enumerate(chunk):
             ref.asked.add("semanticscholar")
-            ref.failed |= response is None
+            ref.failed |= not valid
             paper = papers[position] if isinstance(papers, list) and position < len(papers) else None
             if isinstance(paper, dict):
                 _s2_paper(ref, paper)
@@ -616,12 +632,12 @@ async def _by_title(client, ref: _Ref, crossref_slot: asyncio.Semaphore):
     query = re.sub(r"[,|:]", " ", ref.item["title"])[:300]
     response = await _request(client, "GET", OPENALEX, source="openalex-search", params={
         "filter": f"title.search:{query}", "per-page": 5, "select": OPENALEX_FIELDS})
-    ref.failed |= response is None
-    works = [work for work in (_json(response, "results") or []) if isinstance(work, dict)
+    records = _records(response, "results")
+    ref.failed |= records is None
+    works = [work for work in records or [] if isinstance(work, dict)
              and work.get("type") not in NOT_THE_WORK and same_work(
                  ref.item, title=work.get("title"), year=work.get("publication_year"),
-                 authors=[(entry.get("author") or {}).get("display_name") for entry in work.get("authorships") or []])] \
-        if response is not None and response.status_code == 200 else []
+                 authors=[(entry.get("author") or {}).get("display_name") for entry in work.get("authorships") or []])]
     # IDs from the published version over a preprint; the abstract from any matching record.
     works.sort(key=lambda work: (work.get("type") == "preprint", not work.get("doi"), not work.get("abstract_inverted_index")))
     for work in works[:1]:
@@ -634,8 +650,8 @@ async def _by_title(client, ref: _Ref, crossref_slot: asyncio.Semaphore):
         response = await _request(client, "GET", CROSSREF, source="crossref", params={
             "query.bibliographic": (ref.item.get("text") or ref.item["title"])[:500], "rows": 5,
             "select": "DOI,title,author,issued,abstract,type"})
-    ref.failed |= response is None
-    works = _json(response, "message", "items") if response is not None and response.status_code == 200 else None
+    works = _records(response, "message", "items")
+    ref.failed |= works is None
     for work in [work for work in works or [] if isinstance(work, dict) and work.get("type") not in NOT_THE_WORK]:
         issued = ((work.get("issued") or {}).get("date-parts") or [[None]])[0] or [None]
         authors = [" ".join(filter(None, (person.get("given"), person.get("family") or person.get("name"))))
@@ -650,8 +666,8 @@ async def _s2_title(client, ref: _Ref):
     await _s2_turn()
     response = await _request(client, "GET", SEMANTIC_SCHOLAR_MATCH, source="semanticscholar", params={
         "query": ref.item["title"][:300], "fields": "title,abstract,externalIds,year,authors"})
-    ref.failed |= response is None
-    papers = _json(response, "data") if response is not None and response.status_code == 200 else None
+    papers = _records(response, "data")
+    ref.failed |= papers is None
     for paper in [paper for paper in papers or [] if isinstance(paper, dict)][:1]:
         if same_work(ref.item, title=paper.get("title"), year=paper.get("year"),
                      authors=[author.get("name") for author in paper.get("authors") or [] if isinstance(author, dict)]):
@@ -667,9 +683,10 @@ async def _by_locator(client, ref):
     fields = "DOI,title,author,issued,published-print,published-online,abstract,type,container-title,short-container-title,volume,page,article-number"
     response = await _request(client, "GET", CROSSREF, source="crossref", params={
         "query.bibliographic": ref.item["text"][:500], "rows": 5, "select": fields})
-    ref.failed |= response is None or response.status_code != 200
+    records = _records(response, "message", "items")
+    ref.failed |= records is None
     ref.found["locator_checked_at"] = int(time.time())
-    work = journal_match(ref.item, _json(response, "message", "items") or []) if response is not None and response.status_code == 200 else None
+    work = journal_match(ref.item, records or [])
     if work:
         ref.asked.add("crossref")
         ref.add("crossref", work.get("abstract"), title=work["title"][0], doi=bibliography.clean_doi(work["DOI"]))
@@ -678,8 +695,9 @@ async def _by_locator(client, ref):
 async def _openaire(client, ref):
     response = await _request(client, "GET", "https://api.openaire.eu/graph/v1/researchProducts",
                              source="openaire", params={"pid": ref.doi, "pageSize": 2})
-    ref.failed |= response is None or response.status_code != 200
-    for work in (_json(response, "results") or []) if response is not None else []:
+    records = _records(response, "results")
+    ref.failed |= records is None
+    for work in records or []:
         if (not any(pid.get("scheme") == "doi" and bibliography.clean_doi(pid.get("value")) == ref.doi
                     for pid in work.get("pids") or [])
                 or not same_title(ref.found.get("title") or ref.item.get("title"), work.get("mainTitle"))):
@@ -726,6 +744,11 @@ def _finish(ref: _Ref, now: int) -> dict:
     delay = RETRY_SOON if ref.failed else RETRY_LATER[min(attempts, len(RETRY_LATER)) - 1]
     return merge_found(ref.item, {**found, "abstract_checked_at": now, "abstract_retry_at": now + delay,
                                   "abstract_attempts": attempts})
+
+
+def public_lookup_unavailable(item: dict) -> bool:
+    checked = item.get("abstract_checked_at")
+    return bool(checked and item.get("abstract_retry_at") == checked + RETRY_SOON)
 
 
 def _key(item: dict) -> str:
