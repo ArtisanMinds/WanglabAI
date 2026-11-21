@@ -585,10 +585,7 @@ def delete_all_user_chats(
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
 
-    if include_deleted_ids:
-        deleted_ids = Chats.delete_chats_by_user_id_result(user.id, db=db)
-    else:
-        deleted_ids = Chats.delete_chats_by_user_id_result(user.id, db=db)
+    deleted_ids = Chats.delete_chats_by_user_id_result(user.id, db=db)
     if deleted_ids is None:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -50,3 +50,15 @@ def test_bulk_delete_route_reports_database_failure(monkeypatch):
         response = client.delete("/api/v1/chats/")
     assert response.status_code == 500
     assert response.json()["detail"].endswith("Failed to delete chats]")
+
+
+def test_bulk_delete_route_keeps_bool_default_and_id_list_opt_in(monkeypatch):
+    monkeypatch.setattr(chats, "has_permission", lambda *args, **kwargs: True)
+    monkeypatch.setattr(Chats, "delete_chats_by_user_id_result", Mock(return_value=["old"]))
+    with client_for_deletion() as client:
+        default = client.delete("/api/v1/chats/")
+        detailed = client.delete("/api/v1/chats/?include_deleted_ids=true")
+    assert default.status_code == 200
+    assert default.json() is True
+    assert detailed.status_code == 200
+    assert detailed.json() == ["old"]
