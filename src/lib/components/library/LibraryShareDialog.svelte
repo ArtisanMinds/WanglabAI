@@ -12,7 +12,7 @@
 	import LibraryTagEditor from './LibraryTagEditor.svelte';
 	import LibrarySupplements from './LibrarySupplements.svelte';
 	import LibrarySupplementUpload from './LibrarySupplementUpload.svelte';
-	import LibrarySupplementTabs, { isMediaFile, type SupplementTab } from './LibrarySupplementTabs.svelte';
+	import LibrarySupplementTabs, { countTabs, isMediaFile, type SupplementTab } from './LibrarySupplementTabs.svelte';
 	import { libraryPaperTags } from '$lib/utils/library';
 	import { formatFileSize } from '$lib/utils';
 	import X from '$lib/components/icons/XMark.svelte';
@@ -353,7 +353,7 @@
 	{:else}
 		<section class="space-y-2" aria-label={$i18n.t('Supplementary materials')}>
 			<h4 class="text-xs font-medium text-gray-600 dark:text-gray-300">{$i18n.t('Supplementary materials')}</h4>
-			<LibrarySupplementTabs bind:value={supplementTab} tabs={queued.map(queuedTab)} />
+			<LibrarySupplementTabs bind:value={supplementTab} counts={countTabs(queued.map(queuedTab))} />
 			<LibrarySupplementUpload kind={supplementTab} onFiles={(files) => queueSupplements(files, supplementTab === 'wechat' ? 'wechat' : undefined)} />
 			<ul>
 				{#each queued.filter((item) => queuedTab(item) === supplementTab) as entry (entry.key)}

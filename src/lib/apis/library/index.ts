@@ -774,21 +774,23 @@ export type LibrarySupplement = {
 	id: string; name: string; size: number; mime: string; kind: LibrarySupplementKind; note: string;
 	category?: 'wechat' | null;
 	preview: 'video' | 'audio' | 'image' | 'pdf' | null;
-	added_at: number; added_by: string; added_by_name: string; paper_id: string | null;
+	added_at: number; added_by: string; added_by_name?: string; paper_id?: string | null;
 	processing: LibrarySupplementProcessing;
-	state: LibraryProcessing;
+	state?: LibraryProcessing;
 	/** Seconds of a video or audio file, once measured; null when unknown. */
 	duration?: number | null;
 };
 /** File counts, total size and local PDF indexing status. */
+export type LibrarySupplementCounts = Record<'data' | 'videos' | 'wechat', number>;
 export type LibrarySupplementSummary = {
-	count: number; size: number; kinds: Partial<Record<LibrarySupplementKind, number>>; state: LibraryProcessing | null;
+	tabs?: LibrarySupplementCounts;
+	count: number; size: number; kinds: Partial<Record<LibrarySupplementKind, number>>; state?: LibraryProcessing | null;
 };
 export type LibrarySupplementOwner = { paperId: string } | { shareId: string };
 const supplementPath = (owner: LibrarySupplementOwner) =>
 	'paperId' in owner ? `/papers/${id(owner.paperId)}/supplements` : `/groups/shares/${id(owner.shareId)}/supplements`;
-export const listSupplements = (token: string, owner: LibrarySupplementOwner) =>
-	request<Items<LibrarySupplement> & { can_edit: boolean; can_remove?: boolean }>(token, supplementPath(owner));
+export const listSupplements = (token: string, owner: LibrarySupplementOwner, { filesOnly = false, signal }: { filesOnly?: boolean; signal?: AbortSignal } = {}) =>
+	request<Items<LibrarySupplement> & { can_edit: boolean; can_remove?: boolean }>(token, supplementPath(owner) + (filesOnly ? '?files_only=true' : ''), { signal });
 /** Media elements authenticate with the session cookie, so this URL works in <video src> and links. */
 export const supplementUrl = (owner: LibrarySupplementOwner, supplementId: string, download = false) =>
 	`${endpoint}${supplementPath(owner)}/${id(supplementId)}/content${download ? '?download=true' : ''}`;

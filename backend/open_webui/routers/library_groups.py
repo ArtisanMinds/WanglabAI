@@ -668,12 +668,23 @@ def revoke_share(share_id: str, user=Depends(get_verified_user)):
 
 
 @router.get("/groups/shares/{share_id}/supplements")
-def list_share_supplements(share_id: str, background_tasks: BackgroundTasks, user=Depends(get_verified_user)):
+def list_share_supplements(share_id: str, background_tasks: BackgroundTasks, user=Depends(get_verified_user), files_only: bool = False):
     with get_db() as db:
-        result = groups.share_supplements(db, str(user.id), share_id)
-        if supplements.unmeasured(supplements.items_of(db.get(LibraryGroupShare, share_id))):
-            background_tasks.add_task(supplements.measure, LibraryGroupShare, share_id)
-        return result
+        record = db.query(LibraryGroupShare.group_id, LibraryGroupShare.data["supplements"]).filter_by(
+            id=share_id, revoked_at=None).first()
+        if record is None:
+            raise HTTPException(404, "Shared paper not found")
+        group_id, items = record
+        _, role = groups.require_member(db, str(user.id), group_id)
+        items = items or []
+        if files_only:
+            rows = [supplements.file_info(item) for item in items]
+        else:
+            if supplements.unmeasured(items):
+                background_tasks.add_task(supplements.measure, LibraryGroupShare, share_id)
+            processor = groups.funding_manager(db, group_id) if any(map(supplements.indexed, items)) else None
+            rows = supplements.public_items(db, str(user.id), items, processor_id=processor)
+        return {"items": rows, "can_edit": True, "can_remove": role == "manager"}
 
 
 def _share_supplement(user, share_id, item, *, process=True):

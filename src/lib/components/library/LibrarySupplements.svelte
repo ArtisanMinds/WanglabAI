@@ -18,18 +18,19 @@
 	import X from '$lib/components/icons/XMark.svelte';
 	import LibrarySupplementPreview, { supplementFacts } from './LibrarySupplementPreview.svelte';
 	import LibrarySupplementUpload from './LibrarySupplementUpload.svelte';
-	import LibrarySupplementTabs, { categories, tabForItem, isMediaFile, type SupplementTab as Module } from './LibrarySupplementTabs.svelte';
+	import LibrarySupplementTabs, { categories, countTabs, tabForItem, isMediaFile, type SupplementTab as Module } from './LibrarySupplementTabs.svelte';
 	import { user } from '$lib/stores';
 	import { formatFileSize } from '$lib/utils';
 	import {
 		listSupplements, removeSupplement, renameSupplement, supplementUrl, uploadSupplement,
-		type LibrarySupplement, type LibrarySupplementKind, type LibrarySupplementOwner
+		type LibrarySupplement, type LibrarySupplementKind, type LibrarySupplementOwner, type LibrarySupplementCounts
 	} from '$lib/apis/library';
 	const i18n = getContext<Writable<I18n>>('i18n');
 
 	export let owner: LibrarySupplementOwner;
 	/** Share dialog: checkboxes choose what is published; all are chosen once loaded. */
 	export let selectable = false;
+	export let initialCounts: LibrarySupplementCounts | undefined = undefined;
 	export let selected: string[] | null = null;
 	export let busy = false;
 	export let onChange: (items: LibrarySupplement[]) => void = () => {};
@@ -59,11 +60,14 @@
 	let confirmRemove = false;
 	let renaming = '';
 	let renameValue = '';
-	let generation = 0;
+	let request: AbortController;
+	let chosenTab = false;
+	let listed = false;
 	$: shared = 'shareId' in owner;
 	$: ownerKey = JSON.stringify(owner);
 	$: void load(ownerKey);
 	$: busy = uploads.some((upload) => upload.state !== 'failed');
+	$: tabCounts = listed ? countTabs(items.map(tabForItem)) : initialCounts;
 	$: moduleItems = items.filter((item) => tabForItem(item) === activeTab);
 	$: activeCategory = categories.find((tab) => tab.id === activeTab) ?? categories[0];
 	$: moduleUploads = uploads.filter((upload) => upload.module === activeTab && JSON.stringify(upload.owner) === ownerKey);
@@ -71,21 +75,26 @@
 	const mayEditItem = (item: LibrarySupplement) => shared ? canRemove || item.added_by === $user?.id : canEdit;
 
 	async function load(_key: string) {
-		const request = ++generation;
-		loading = true;
+		request?.abort();
+		request = new AbortController();
+		const { signal } = request;
+		loading = true; listed = false; chosenTab = false;
+		items = []; canEdit = false; canRemove = false;
+		activeTab = categories.find(tab => initialCounts?.[tab.id])?.id ?? 'data';
 		try {
-			const result = await listSupplements(localStorage.token, owner);
-			if (request !== generation) return;
+			const result = await listSupplements(localStorage.token, owner, { filesOnly: true, signal });
+			if (signal.aborted) return;
+			listed = true;
 			items = result.items; canEdit = result.can_edit; canRemove = result.can_remove ?? result.can_edit;
-			activeTab = categories.find((tab) => items.some((item) => tabForItem(item) === tab.id))?.id ?? 'data';
+			if (!chosenTab) activeTab = categories.find((tab) => items.some((item) => tabForItem(item) === tab.id))?.id ?? 'data';
 			if (selectable && selected === null) selected = items.map((item) => item.id);
 			if (initial) {
 				const focused = items.find((item) => item.id === initial?.id);
 				if (focused) { activeTab = tabForItem(focused); primary(focused, initial.page); }
 				else toast.error($i18n.t('Supplementary material not found'));
 			}
-		} catch (reason) { if (request === generation) toast.error(message(reason)); }
-		finally { if (request === generation) loading = false; }
+		} catch (reason) { if (!signal.aborted) toast.error(message(reason)); }
+		finally { if (!signal.aborted) loading = false; }
 	}
 	function changed(next: LibrarySupplement[]) { items = next; onChange(items); }
 
@@ -180,7 +189,7 @@
 		const extension = renameValue.lastIndexOf('.');
 		node.setSelectionRange(0, extension > 0 ? extension : renameValue.length);
 	};
-	onDestroy(() => { generation++; for (const upload of uploads) upload.controller.abort(); });
+	onDestroy(() => { request?.abort(); for (const upload of uploads) upload.controller.abort(); });
 </script>
 
 <ConfirmDialog bind:show={confirmRemove} title={$i18n.t('Remove supplementary material')}
@@ -193,7 +202,7 @@
 </Modal>
 
 <div class="space-y-2 text-sm">
-	<LibrarySupplementTabs bind:value={activeTab} tabs={items.map(tabForItem)} {loading} />
+	<LibrarySupplementTabs bind:value={activeTab} counts={tabCounts} {loading} onSelect={() => chosenTab = true} />
 		<section class="flex flex-col gap-2" aria-label={$i18n.t(activeCategory.label)}>
 			{#if canEdit && manage}
 				<LibrarySupplementUpload kind={activeTab} onFiles={(files) => add(activeTab, files)} />

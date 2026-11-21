@@ -27,6 +27,8 @@
 	import LibraryTasks from './LibraryTasks.svelte';
 	import LibraryActivity from './LibraryActivity.svelte';
 	import type { LibraryWork } from '$lib/apis/library';
+	import LibrarySupplementDialog from './LibrarySupplementDialog.svelte';
+	import { summarize } from './LibrarySupplementBadge.svelte';
 	import LibraryPaperTable from './LibraryPaperTable.svelte';
 	import ColumnSettingsButton from '$lib/components/common/ColumnSettingsButton.svelte';
 	import LibraryListToolbar from './LibraryListToolbar.svelte';
@@ -53,6 +55,9 @@
 		else { void load(); void loadTags(); }
 	}
 	let papers: LibraryPaper[] = [];
+	let supplementPaper: LibraryPaper | null = null;
+	let showSupplements = false;
+	export function shareSupplementSummary(id: string) { return groupView?.supplementSummary(id); }
 	let results: LibrarySearchHit[] = [];
 	let query = '';
 	let searching = false;
@@ -286,6 +291,7 @@
 	function paperAction(paper: LibraryPaper, action: string) {
 		if (action === 'open') void goto(`/library/papers/${encodeURIComponent(paper.id)}`);
 		else if (action === 'guide') startGuide([paper.id]);
+		else if (action === 'supplements') { supplementPaper = paper; showSupplements = true; }
 		else if (action === 'info') editPaper(paper);
 		else if (action === 'tags') void openTags(paper);
 		else if (action === 'share') { sharing = paper; showShare = true; }
@@ -404,7 +410,7 @@
 		catch (reason) { toast.error(reason instanceof Error ? reason.message : String(reason)); }
 		finally { deleting = null; }
 	}
-	$: if (!active) { showGraph = false; showInfo = false; showTasks = false; showShare = false; }
+	$: if (!active) { showSupplements = false; showGraph = false; showInfo = false; showTasks = false; showShare = false; }
 	let mounted = false;
 	let personalLoaded = false;
 	$: if (groupId) personalLoaded = false;
@@ -444,6 +450,11 @@
 		{/each}
 	</div>
 </ConfirmDialog>
+{#if supplementPaper}
+	{@const id = supplementPaper.id}
+	<LibrarySupplementDialog bind:show={showSupplements} owner={{paperId: id}} title={supplementPaper.title}
+		summary={supplementPaper.supplement_summary} onChange={(items) => { papers = papers.map(paper => paper.id === id ? { ...paper, supplement_summary: summarize(items) } : paper); }} />
+{/if}
 <Modal bind:show={showGuideStart} size="sm">{#if showGuideStart}<LibraryGuideStartDialog paperIds={guideIds} subtitle={guideIds.length === 1 ? papers.find((paper) => paper.id === guideIds[0])?.title ?? '' : $i18n.t('{{count}} papers', { count: guideIds.length })} onClose={() => showGuideStart = false} onStarted={guideStarted} />{/if}</Modal>
 <Modal bind:show={showGraph} size="xl"><div class="flex h-[min(86dvh,820px)] flex-col"><div class="flex shrink-0 items-center justify-between border-b border-gray-100 px-4 py-3 dark:border-gray-850"><h2 class="text-sm font-medium">{$i18n.t('Graph')}</h2><button class="rounded-lg p-1" aria-label={$i18n.t('Close')} on:click={() => showGraph = false}><X className="size-4" /></button></div><div class="flex shrink-0 flex-wrap items-center gap-2 px-4 pt-3 text-xs"><div class="w-64"><Selector bind:value={graphFolder} items={graphBookshelves} ariaLabel={$i18n.t('Bookshelf scope')} placeholder={$i18n.t('All papers')} searchPlaceholder={$i18n.t('Search bookshelves')} /></div>{#if graphPaperIds.length}<span class="text-gray-500">{$i18n.t('{{count}} selected', { count: graphPaperIds.length })}</span>{/if}{#if graphFavorite}<span class="text-gray-500">{$i18n.t('Favorites')}</span>{/if}{#each graphTags as tag}<span class="rounded-md bg-gray-100 px-2 py-1 dark:bg-gray-850">{tag}</span>{/each}{#if graphQuery}<span class="text-gray-500">{graphQuery}</span>{/if}</div><div class="min-h-0 overflow-y-auto">{#if showGraph}<LibraryGraph paperIds={graphPaperIds} scope={graphScope} allow3d />{/if}</div></div></Modal>
 

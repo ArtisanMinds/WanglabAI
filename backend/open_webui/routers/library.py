@@ -564,6 +564,8 @@ def get_paper(paper_id: str, user=Depends(get_verified_user), reader: bool = Fal
             result["metadata"]["guide"] = {**guide, "parse_version": document.parse_version}
         if reader:
             meta = result["metadata"]
+            if not meta.get("group_share_id"):
+                result["supplement_summary"] = supplements.composition(supplements.items_of(paper))
             result["metadata"] = {key: meta[key] for key in (
                 "group_share_id", "supplement_of", "orphaned_corrections", "needs_ocr_pages", "complete") if key in meta}
             result["metadata"]["pages"] = [
@@ -680,14 +682,18 @@ class SupplementUpdate(BaseModel):
 
 
 @router.get("/papers/{paper_id}/supplements")
-def list_supplements(paper_id: str, background_tasks: BackgroundTasks, user=Depends(get_verified_user)):
+def list_supplements(paper_id: str, background_tasks: BackgroundTasks, user=Depends(get_verified_user), files_only: bool = False):
     with get_db() as db:
-        paper = service.require_paper(db, str(user.id), paper_id)
-        items = supplements.items_of(paper)
-        if supplements.unmeasured(items):
-            background_tasks.add_task(supplements.measure, LibraryPaper, paper.id)
-        return {"items": supplements.public_items(db, str(user.id), items),
-                "can_edit": not (paper.metadata_json or {}).get("group_share_id")}
+        record = db.query(LibraryPaper.metadata_json["supplements"], LibraryPaper.metadata_json["group_share_id"].as_string()).filter_by(
+            id=paper_id, user_id=str(user.id), deleted_at=None).first()
+        if record is None:
+            raise HTTPException(404, "Paper not found")
+        items, source_share = record
+        items = items or []
+        if not files_only and supplements.unmeasured(items):
+            background_tasks.add_task(supplements.measure, LibraryPaper, paper_id)
+        rows = [supplements.file_info(item) for item in items] if files_only else supplements.public_items(db, str(user.id), items)
+        return {"items": rows, "can_edit": not source_share}
 
 
 def _paper_supplement(user, paper_id, item, *, process=True):

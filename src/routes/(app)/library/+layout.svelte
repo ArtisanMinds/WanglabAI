@@ -12,6 +12,7 @@
 	let catalog: LibraryCatalog;
 	$: atCatalog = $page.route.id === '/(app)/library';
 	$: if (atCatalog) loadedFor = $user?.id;
+	setContext('libraryShareSupplementSummary', (id: string) => catalog?.shareSupplementSummary(id));
 	setContext('libraryCatalogChanged', () => catalog?.markChanged());
 </script>
 

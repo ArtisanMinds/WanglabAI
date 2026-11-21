@@ -48,7 +48,7 @@
 	import LibraryDayHeader from './LibraryDayHeader.svelte';
 	import LibraryTimeline from './LibraryTimeline.svelte';
 	import LibraryGroupLog, { logFieldLabels, logValue } from './LibraryGroupLog.svelte';
-	import LibrarySupplements from './LibrarySupplements.svelte';
+	import LibrarySupplementDialog from './LibrarySupplementDialog.svelte';
 	import LibraryOutputFields, { authorMarks } from './LibraryOutputFields.svelte';
 	import LibraryOutputTag, { outputRoleLabels } from './LibraryOutputTag.svelte';
 	import { Paperclip } from 'lucide-svelte';
@@ -167,6 +167,7 @@
 	let infoId = '';
 	let showInfo = false;
 	$: if (!active) { showGraph = false; showSupplements = false; showHistory = false; showProfile = false; showInfo = false; }
+	export function supplementSummary(id: string) { return shares.find(s => s.id === id)?.supplement_summary; }
 	export function refreshPapers() { return searchShares(false, shareStart); }
 	function updateActivity(jobs: LibraryWork, changed: boolean) {
 		shares = shares.map(share => share.translation ? { ...share, translation: { ...share.translation, active_job: jobs[share.id] ?? null } } : share);
@@ -620,21 +621,11 @@
 		<div class="mt-2 min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">{#if showHistory && historyShare}<LibraryGroupLog {groupId} shareId={historyShare.id} />{/if}</div>
 	</div>
 </Modal>
-<Modal bind:show={showSupplements} size="md">
-	<div class="flex h-[min(80dvh,720px)] flex-col p-5 text-sm">
-		<div class="flex shrink-0 items-start justify-between gap-3">
-			<div class="min-w-0"><h2 class="text-base font-medium">{$i18n.t('Supplementary materials')}</h2><p class="truncate text-xs text-gray-500" title={supplementsShare?.title}>{supplementsShare?.title ?? ''}</p></div>
-			<button type="button" class="rounded-lg p-1 hover:bg-gray-100 dark:hover:bg-gray-850" aria-label={$i18n.t('Close')} on:click={() => showSupplements = false}><X className="size-4" /></button>
-		</div>
-		<div class="mt-3 min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
-			{#if showSupplements && supplementsShare}
-				{@const id = supplementsShare.id}
-				<LibrarySupplements owner={{ shareId: id }} onChange={(items) => countSupplements(id, items)}
-					onPreview={(item) => { void open({ id }, '', { id: item.id }); }} />
-			{/if}
-		</div>
-	</div>
-</Modal>
+{#if supplementsShare}
+	{@const id = supplementsShare.id}
+	<LibrarySupplementDialog bind:show={showSupplements} owner={{shareId: id}} title={supplementsShare.title}
+		summary={supplementsShare.supplement_summary} onChange={(items) => countSupplements(id, items)} />
+{/if}
 <Modal bind:show={showSave} size="sm">{#if showSave && savingShare}<LibrarySaveShareDialog shareId={savingShare.id} title={savingShare.title} onClose={() => showSave = false} onSaved={() => markSaved(savingShare?.id)} />{/if}</Modal>
 {#if showShare}<LibraryShareDialog bind:show={showShare} groups={groups.filter((item) => item.can_share !== false)} {groupId} onClose={() => showShare = false} onShared={() => { void searchShares(); onChanged(); }} />{/if}
 <Modal bind:show={showEdit} size="sm">
@@ -763,7 +754,7 @@
 						{#if share.note || bibliography.summary}<p class="mt-1.5 line-clamp-2 whitespace-pre-wrap text-xs leading-relaxed text-gray-600 dark:text-gray-300" title={share.note || bibliography.summary}>{share.note || bibliography.summary}</p>{/if}
 						{#if share.supplement_hit}{@const hit = share.supplement_hit}<button type="button" class="mt-1.5 flex w-full min-w-0 items-baseline gap-1.5 text-left text-xs text-gray-500 hover:text-gray-900 dark:hover:text-white" title={hit.text || hit.name} on:click={() => open(share, '', { id: hit.supplement_id, page: hit.page })}><Paperclip class="size-3 shrink-0 self-center" /><span class="max-w-[40%] shrink-0 truncate font-medium">{hit.name}</span>{#if hit.page}<span class="shrink-0 tabular-nums text-gray-400">p.{hit.page}</span>{/if}{#if hit.text}<span class="truncate">{hit.text}</span>{/if}</button>{/if}
 						{#if share.tags.length}<div class="mt-2"><LibraryTagList tags={share.tags} selected={selectedTags} onTag={filterTag} /></div>{/if}
-						<div class="mt-2 flex min-h-4 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">{#if share.collection !== 'output'}<span class="inline-flex items-center gap-1.5">{#if share.user_id && share.sharer_name}<ProfileImage userId={share.user_id} className="size-4 shrink-0" />{/if}{$i18n.t('Shared by {{name}}', { name: share.sharer_name })}</span>{/if}{#if shareView === 'list'}<time datetime={dayjs(share.created_at * 1000).toISOString()}>{share.shared_day}</time>{/if}{#if share.version > 1}<Tooltip content={$i18n.t('Updated {{date}}', { date: dayjs(share.updated_at * 1000).format('YYYY-MM-DD') })}><span class="tabular-nums">v{share.version}</span></Tooltip>{/if}<LibrarySupplementBadge summary={share.supplement_summary} onClick={() => { void open(share, 'supplements'); }} />{#if share.in_library}<span class="inline-flex items-center gap-1 text-gray-500"><Check className="size-3" strokeWidth="2.5" />{$i18n.t('In my library')}</span>{/if}{#if opening === share.id}<Spinner className="size-3" />{/if}</div>
+						<div class="mt-2 flex min-h-4 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">{#if share.collection !== 'output'}<span class="inline-flex items-center gap-1.5">{#if share.user_id && share.sharer_name}<ProfileImage userId={share.user_id} className="size-4 shrink-0" />{/if}{$i18n.t('Shared by {{name}}', { name: share.sharer_name })}</span>{/if}{#if shareView === 'list'}<time datetime={dayjs(share.created_at * 1000).toISOString()}>{share.shared_day}</time>{/if}{#if share.version > 1}<Tooltip content={$i18n.t('Updated {{date}}', { date: dayjs(share.updated_at * 1000).format('YYYY-MM-DD') })}><span class="tabular-nums">v{share.version}</span></Tooltip>{/if}<LibrarySupplementBadge summary={share.supplement_summary} onClick={() => shareAction(share, 'supplements')} />{#if share.in_library}<span class="inline-flex items-center gap-1 text-gray-500"><Check className="size-3" strokeWidth="2.5" />{$i18n.t('In my library')}</span>{/if}{#if opening === share.id}<Spinner className="size-3" />{/if}</div>
 					</div>
 					<WorkspaceFileMenu name={share.title} baseActions={false} disabled={Boolean(opening)} extraActions={shareActions(manager, share.in_library)} on:action={(event) => shareAction(share, event.detail)} />
 				</div>

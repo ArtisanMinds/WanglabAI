@@ -36,6 +36,7 @@
 	import LibraryTranslationPane from './LibraryTranslationPane.svelte';
 	import LibraryDiscussion from './LibraryDiscussion.svelte';
 	import LibraryPaperInfoDialog from './LibraryPaperInfoDialog.svelte';
+	import { countsOf } from './LibrarySupplementTabs.svelte';
 	import LibrarySupplements from './LibrarySupplements.svelte';
 	import LibrarySupplementPreview from './LibrarySupplementPreview.svelte';
 	import LibraryReplacePdf from './LibraryReplacePdf.svelte';
@@ -67,6 +68,7 @@
 		type LibraryArtifact, type LibraryJob, type LibraryBlock, type LibraryPageNote, type LibrarySearchHit, type LibraryCitationStyle, type LibraryReference, type LibraryMaterial, type LibrarySupplement
 	} from '$lib/apis/library';
 	export let paperId: string;
+	const shareSummary = getContext<(id: string) => import('$lib/apis/library').LibrarySupplementSummary | null | undefined>('libraryShareSupplementSummary');
 	const catalogChanged = getContext<() => void>('libraryCatalogChanged') ?? (() => {});
 	export let initialPage: number | undefined = undefined;
 	export let initialPanel: string | null = null;
@@ -774,7 +776,7 @@
 					<div class="reader-panel-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pb-12">
 						<div class="p-4" class:hidden={!manageSupplements && supplementSection !== 'files'}>
 							{#key supplementShare}
-								<LibrarySupplements owner={supplementOwner} initial={initialSupplement}
+								<LibrarySupplements owner={supplementOwner} initial={initialSupplement} initialCounts={countsOf(supplementShare ? shareSummary?.(supplementShare) : paper.supplement_summary)}
 									manage={manageSupplements} onPreview={previewSupplement} onChange={supplementChanges} />
 							{/key}
 						</div>

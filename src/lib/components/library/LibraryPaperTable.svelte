@@ -150,7 +150,7 @@
 						<div class="truncate text-sm font-medium" title={paper.title}>{paper.title}</div>
 						{#if bib.title_translation}<div class="truncate text-xs text-gray-500" title={bib.title_translation}>{bib.title_translation}</div>{/if}
 					</a>
-					<LibrarySupplementBadge summary={paper.supplement_summary} href={`/library/papers/${encodeURIComponent(paper.id)}?panel=supplements`} />
+					<LibrarySupplementBadge summary={paper.supplement_summary} onClick={() => onAction(paper, 'supplements')} />
 				</div>
 				<LibraryTranslationProgress progress={paper.translation} activeOnly />
 				<div class="compact-meta mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500 md:hidden">

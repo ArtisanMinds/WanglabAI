@@ -12,7 +12,6 @@
 	import type { Writable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
 	import { getContext, onMount } from 'svelte';
-	import PDFViewer from '$lib/components/common/PDFViewer.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Download from '$lib/components/icons/ArrowDownTray.svelte';
 	import X from '$lib/components/icons/XMark.svelte';
@@ -54,7 +53,9 @@
 		<div class="flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-xl bg-black"><img src={supplementUrl(owner, item.id)} alt={item.name} class="size-full object-contain" /></div>
 	{:else if item.preview === 'pdf'}
 		<div class="min-h-0 flex-1 overflow-hidden rounded-xl border border-gray-100 dark:border-gray-850">
-			<PDFViewer url={supplementUrl(owner, item.id)} documentId={`supplement:${item.id}`} initialPage={page} className="h-full w-full" />
+			{#await import('$lib/components/common/PDFViewer.svelte') then viewer}
+				<svelte:component this={viewer.default} url={supplementUrl(owner, item.id)} documentId={`supplement:${item.id}`} initialPage={page} className="h-full w-full" />
+			{:catch error}<p role="alert">{String(error)}</p>{/await}
 		</div>
 	{/if}
 </section>

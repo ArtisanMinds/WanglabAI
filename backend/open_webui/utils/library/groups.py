@@ -1851,13 +1851,6 @@ def supplement_editor(db, user_id: str, share_id: str, *, lock=False, remove=Fal
     return share
 
 
-def share_supplements(db, user_id: str, share_id: str) -> dict:
-    share, role = require_share(db, user_id, share_id)
-    return {"items": supplements.public_items(db, user_id, supplements.items_of(share),
-                                              processor_id=funding_manager(db, share.group_id)),
-            "can_edit": True, "can_remove": role == "manager"}
-
-
 READABLE = ("ready", "partial", "no_text", "needs_ocr")
 
 

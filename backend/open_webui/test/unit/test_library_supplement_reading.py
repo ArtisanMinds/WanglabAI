@@ -126,7 +126,8 @@ async def test_group_search_finds_supplements_by_name_and_processed_text(guided)
         everything = (await http.get("/library/groups/lab/shares")).json()["items"]
         assert all("supplement_hit" not in entry for entry in everything)
         summary = next(entry for entry in everything if entry["id"] == share["id"])["supplement_summary"]
-        assert summary == {"count": 2, "size": item["size"] + 64, "kinds": {"video": 1, "pdf": 1}, "state": "none"}
+        assert summary == {"count": 2, "size": item["size"] + 64, "kinds": {"video": 1, "pdf": 1},
+                           "tabs": {"data": 1, "videos": 1, "wechat": 0}, "state": "none"}
         assert next(entry for entry in everything if entry["id"] == other["id"])["supplement_summary"] is None
 
 
@@ -152,7 +153,8 @@ async def test_bookshelf_lists_a_supplement_summary_and_media_durations(lab, mon
         assert len(lab.scheduled) == scheduled
         [listed] = (await http.get("/library/papers")).json()["items"]
         assert listed["supplement_summary"] == {"count": 3, "size": 100 + 4 + 17,
-                                                "kinds": {"video": 1, "pdf": 1, "data": 1}, "state": None}
+                                                "kinds": {"video": 1, "pdf": 1, "data": 1},
+                                                "tabs": {"data": 2, "videos": 1, "wechat": 0}, "state": None}
         items = (await http.get(base)).json()["items"]
         assert [entry["duration"] for entry in items] == [83.4, None, None]
         (await http.get(base)).json()
@@ -181,3 +183,43 @@ async def test_archived_supplement_with_legacy_text_is_only_readable_as_original
             scope = {"paper_ids": paper_ids} if paper_ids else {}
             result = await tools.execute_library_search("alice", SimpleNamespace(context_state={"library": scope}), args)
             assert result["results"] == []
+
+@pytest.mark.asyncio
+async def test_files_only_lists_use_authorized_metadata_without_index_or_media_work(guided, monkeypatch):
+    lab = guided
+    async with client(lab) as http:
+        await fund(lab, http)
+        share = (await direct_upload(http, pdf_bytes())).json()
+        shared = f"/library/groups/shares/{share['id']}/supplements"
+        act(lab, "alice")
+        paper = await upload(http)
+        private = f"/library/papers/{paper['id']}/supplements"
+        for endpoint in (shared, private):
+            uploaded = await http.post(endpoint, params={"name": "Methods.pdf", "category": "wechat", "processing": "index"},
+                                       content=pdf_bytes("WeChat summary."))
+            assert uploaded.status_code == 200, uploaded.text
+        summary = (await http.get("/library/papers")).json()["items"][0]["supplement_summary"]
+        assert summary["tabs"] == {"wechat": 1, "videos": 0, "data": 0}
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("An attachment list should only read file metadata")
+
+        for operation in ("processing_states", "measure", "blob_path"):
+            monkeypatch.setattr(supplements, operation, unexpected)
+        params = {"files_only": True}
+        for endpoint in (shared, private):
+            result = (await http.get(endpoint, params=params)).json()
+            assert result["can_edit"]
+            [row] = result["items"]
+            assert row["category"] == "wechat" and row["preview"] == "pdf" and "state" not in row
+        act(lab, "bob")
+        assert not (await http.get(shared, params=params)).json()["can_remove"]
+        assert (await http.get(private, params=params)).status_code == 404
+        act(lab, "carol")
+        assert (await http.get(shared, params=params)).status_code == 404
+
+
+def test_category_counts_agree_with_legacy_wechat_and_audio_entries():
+    entries = [{"kind": "audio", "name": "a.ogg"}, {"kind": "pdf", "name": "公众号.pdf"},
+               {"kind": "pdf", "name": "公众号.pdf", "sequence": 2}, {"kind": "pdf", "name": "methods.pdf"}]
+    assert supplements.composition(entries)["tabs"] == {"data": 2, "videos": 1, "wechat": 1}

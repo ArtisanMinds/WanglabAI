@@ -321,6 +321,12 @@ def processing_states(db, user_id: str, sha256s, *, processor_id: str | None = N
     return result
 
 
+def file_info(item: dict) -> dict:
+    return {**{key: item.get(key) for key in ("id", "name", "size", "mime", "kind", "note", "added_at", "added_by")},
+            "preview": preview(item), "duration": item.get("duration"), "processing": processing_of(item),
+            "category": "wechat" if is_wechat(item) else None}
+
+
 def public_items(db, user_id: str, items: list[dict], *, processor_id: str | None = None) -> list[dict]:
     """Expose local index readiness only for indexed attachments."""
     names = {row.id: row.name for row in db.query(User.id, User.name).filter(
@@ -331,10 +337,7 @@ def public_items(db, user_id: str, items: list[dict], *, processor_id: str | Non
     for item in items:
         state = states.get(item["sha256"]) if indexed(item) else None
         state = state or {"paper_id": None, "state": "none"}
-        result.append({**{key: item.get(key) for key in ("id", "name", "size", "mime", "kind", "note", "added_at", "added_by")},
-                       "added_by_name": names.get(item.get("added_by"), ""), "preview": preview(item),
-                       "duration": item.get("duration"), "processing": processing_of(item),
-                       "category": "wechat" if is_wechat(item) else None, **state})
+        result.append({**file_info(item), "added_by_name": names.get(item.get("added_by"), ""), **state})
     return result
 
 
@@ -342,11 +345,16 @@ def composition(items: list[dict]) -> dict | None:
     """Count, total size and kinds (in a fixed order) of a list; None without files."""
     if not items:
         return None
-    order = [*KINDS, "other"]
-    kinds = {}
-    for item in sorted(items, key=lambda entry: order.index(entry["kind"]) if entry["kind"] in order else len(order)):
-        kinds[item["kind"]] = kinds.get(item["kind"], 0) + 1
-    return {"count": len(items), "size": sum(int(item.get("size") or 0) for item in items), "kinds": kinds}
+    kinds = dict.fromkeys((*KINDS, "other"), 0)
+    wechat = size = 0
+    for item in items:
+        kind = item["kind"]
+        kinds[kind] = kinds.get(kind, 0) + 1
+        size += int(item.get("size") or 0)
+        wechat += is_wechat(item)
+    videos = kinds["video"] + kinds["audio"]
+    return {"count": len(items), "size": size, "kinds": {k: n for k, n in kinds.items() if n},
+            "tabs": {"data": len(items) - videos - wechat, "videos": videos, "wechat": wechat}}
 
 
 def summaries(db, user_id: str, lists: dict[str, list[dict]], *, processor_id: str | None = None) -> dict[str, dict | None]:
