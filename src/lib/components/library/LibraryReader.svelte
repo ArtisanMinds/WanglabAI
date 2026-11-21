@@ -115,12 +115,27 @@
 	let pdfCitation: { anchor: HTMLElement; rect: DOMRect; numbers: number[]; items?: LibraryReference[]; key: string } | null = null;
 	let sourceHighlight: PdfHighlight | null = null;
 	let sourceHighlightTimer: ReturnType<typeof setTimeout>;
-	async function loadReferences(revision: string) {
+	let referenceRetry: ReturnType<typeof setTimeout>;
+	async function loadReferences(revision: string, retry = true) {
+		clearTimeout(referenceRetry);
+		if (referencesRevision !== revision) { references = []; citationStyles = []; }
 		referencesRevision = revision;
 		const result = await listReferences(localStorage.token, paperId).catch(() => null);
 		if (disposed || referencesRevision !== revision) return;
-		references = result?.items ?? [];
-		citationStyles = result?.citation_styles ?? [];
+		if (!result) {
+			if (retry) referenceRetry = setTimeout(() => void loadReferences(revision, false), 1800);
+			return;
+		}
+		references = result.items;
+		citationStyles = result.citation_styles ?? [];
+	}
+	function updateReferences(updated: LibraryReference[]) {
+		if (!updated.length) return;
+		const byIndex = new Map(updated.map(item => [item.index, item]));
+		references = references.map(item => {
+			const next = byIndex.get(item.index);
+			return next && next.text === item.text && next.label === item.label ? next : item;
+		});
 	}
 	function citationHovered(citation: { anchor: HTMLElement; rect: DOMRect; numbers: number[]; items?: LibraryReference[] } | null) {
 		if (!citation) { pdfCitation = null; return; }
@@ -595,7 +610,7 @@
 		})();
 	});
 	onDestroy(() => {
-		disposed = true; blockController?.abort(); searchController?.abort();
+		disposed = true; clearTimeout(referenceRetry); blockController?.abort(); searchController?.abort();
 		materialsController?.abort(); materialDraftController.abort();
 		clearTimeout(sourceHighlightTimer);
 		for (const request of pageRequests.values()) request.abort();
@@ -611,7 +626,7 @@
 	if (event.key === 'Escape' && activeSupplement && !event.defaultPrevented && !document.querySelector('.modal')) void closeSupplement();
 }} />
 
-{#if pdfCitation}{#key pdfCitation.anchor}{#key pdfCitation.key}<LibraryReferenceHover {paperId} anchor={pdfCitation.anchor} rect={pdfCitation.rect} items={pdfCitation.items ?? pdfCitation.numbers.flatMap(number => referenceByNumber.get(number) ?? [])} missing={pdfCitation.numbers.filter(number => !referenceByNumber.has(number))} onClose={() => pdfCitation = null} />{/key}{/key}{/if}
+{#if pdfCitation}{#key pdfCitation.anchor}{#key pdfCitation.key}<LibraryReferenceHover {paperId} onResolved={updateReferences} anchor={pdfCitation.anchor} rect={pdfCitation.rect} items={pdfCitation.items ?? pdfCitation.numbers.flatMap(number => referenceByNumber.get(number) ?? [])} missing={pdfCitation.numbers.filter(number => !referenceByNumber.has(number))} onClose={() => pdfCitation = null} />{/key}{/key}{/if}
 
 {#if showShare && paper && canShare}<LibraryShareDialog bind:show={showShare} groups={myGroups.filter(group => group.can_share)} paper={paper} onClose={() => showShare = false} onShared={paperShared} />{/if}
 <LibraryReplacePdf bind:this={replacer} bind:busy={replacing} {paperId} onReplaced={pdfReplaced} />
@@ -711,7 +726,7 @@
 					</PDFViewer>
 				</div>
 				<div inert={Boolean(activeSupplement)} class="min-h-0 min-w-0 {view === 'original' ? 'hidden' : view === 'bilingual' && mobilePane !== 'translation' ? 'hidden lg:block' : ''}">
-					{#if translationOpened}<LibraryTranslationPane {references} {citationStyles} onLocate={locateSource} {readingMode} pages={pageCache} {sourcePosition} figures={materials} {pageAspects} onAskMaterial={askMaterial} {askingMaterial} materialAskDisabled={openingConversation} onAskText={askTranslation} onNoteText={addToNotes} onPositionChange={translationMoved} {paperId} page={currentPage} pageCount={paper.page_count ?? 1} {blocks} translations={pageTranslations} loading={blocksLoading} busy={starting || !!guideJob} bind:dirty={translationDirty} onPageChange={jump} onTranslate={() => panel = 'guide'} onSaved={translationSaved} />{/if}
+					{#if translationOpened}<LibraryTranslationPane onReferencesResolved={updateReferences} {references} {citationStyles} onLocate={locateSource} {readingMode} pages={pageCache} {sourcePosition} figures={materials} {pageAspects} onAskMaterial={askMaterial} {askingMaterial} materialAskDisabled={openingConversation} onAskText={askTranslation} onNoteText={addToNotes} onPositionChange={translationMoved} {paperId} page={currentPage} pageCount={paper.page_count ?? 1} {blocks} translations={pageTranslations} loading={blocksLoading} busy={starting || !!guideJob} bind:dirty={translationDirty} onPageChange={jump} onTranslate={() => panel = 'guide'} onSaved={translationSaved} />{/if}
 				</div>
 				{#if view === 'bilingual' && !activeSupplement}<PanelResizeHandle className="hidden lg:block" label={$i18n.t('Resize reading panes')} position="var(--reader-divider-start)" value={pagesWidth * sourceShare / 100} min={pagesWidth * .25} max={pagesWidth * .75} defaultValue={pagesWidth / 2} deferResize onResize={width => sourceShare = width / pagesWidth * 100} onCommit={rememberWidths} />{/if}
 				{#if activeSupplement}

@@ -2,7 +2,7 @@
 name: ai-guide
 title: AI 导读
 description: Read a research paper from its page images with one vision model, translate it page by page, then write its record, a short summary and a reading guide.
-version: 21
+version: 22
 ---
 
 The Library host reads this file. It sends the shared model rules and one stage prompt to each
@@ -152,8 +152,9 @@ Kinds: paragraph, heading, caption, table, formula, algorithm, figure, footnote,
   (e.g. "(17)") when it has one. Inline math stays in $…$ inside paragraphs.
   For named coordinate planes, use one math span for both axes and the printed dash, for example
   `$x\text{–}y$` or `$x\text{–}z$`. Use literal currency signs for amounts in prose.
-- algorithm: an Algorithm block, verbatim inside a ``` code block; give "label" (e.g. "Algorithm 1").
-  Preserve line numbers, indentation and mathematical expressions; translate prose comments only.
+- algorithm: copy each printed step on its own line with its number and indentation; give the printed "label".
+  Use $…$ only for mathematical expressions. Keep control words, identifiers and function names as code.
+  In the translation, translate the heading, input/output descriptions and comments. Preserve the steps and notation.
 - reference: one bibliography entry, copied verbatim, never translated; give "label" as its printed
   number (e.g. "[12]") and "ref": {"title", "authors", "venue", "year", "doi"} parsed from the entry.
   Leave its translation empty; the reader displays the verbatim entry.

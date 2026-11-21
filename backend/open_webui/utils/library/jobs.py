@@ -505,13 +505,18 @@ async def _recognize(job, document, path, blocks, *, complete, checkpoint, ensur
 
 def _known_references(job, document) -> list[dict]:
     from open_webui.internal.db import get_db
-    from open_webui.models.library import LibraryArtifact
 
     with get_db() as db:
-        row = db.query(LibraryArtifact.data).filter_by(user_id=job["user_id"], paper_id=job["paper_id"],
-            document_id=document["id"], source_version=f"{document['sha256']}:{document['parse_version']}",
-            kind="references").order_by(LibraryArtifact.created_at.desc()).first()
-        return list((row[0] or {}).get("items", [])) if row else []
+        return _saved_reference_items(db, job, document["id"], f"{document['sha256']}:{document['parse_version']}")
+
+
+def _saved_reference_items(db, job, document_id, version):
+    from open_webui.models.library import LibraryArtifact
+
+    rows = db.query(LibraryArtifact.data).filter_by(user_id=job["user_id"], paper_id=job["paper_id"],
+        document_id=document_id, source_version=version).filter(
+        LibraryArtifact.kind.in_(("printed_references", "references"))).order_by(LibraryArtifact.created_at)
+    return [item for (data,) in rows for item in (data or {}).get("items", [])]
 
 
 async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ensure_active):
@@ -700,6 +705,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
         from open_webui.models.library import LibraryArtifact, LibraryBlock, LibraryDocument, LibraryJob
         from open_webui.utils.library.service import require_paper
 
+        paper = require_paper(db, job["user_id"], job["paper_id"], lock=True)
         _save_recognition(job, document, blocks, merged)(db, current)
         db.flush()
         source = db.query(LibraryDocument).filter_by(id=document["id"], user_id=job["user_id"]).one()
@@ -756,6 +762,10 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             retained = [dict(item) for item in (previous_list.data or {}).get("items", [])
                         if item.get("page_index") not in done] if previous_list else []
             combined = sorted([*retained, *items], key=lambda item: item.get("page_index", -1))
+            if kind == "references" and combined:
+                from open_webui.utils.library.references import keep_known
+                for ver in dict.fromkeys((previous_version, version)):
+                    combined = keep_known(combined, _saved_reference_items(db, job, source.id, ver))
             if kind == "materials":
                 combined = [{**item, "index": index} for index, item in enumerate(combined)]
             if current_list is not None:
@@ -766,7 +776,6 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                 db.add(LibraryArtifact(id=str(uuid.uuid4()), user_id=job["user_id"], paper_id=job["paper_id"],
                     document_id=source.id, kind=kind, cache_key=cache_key("guide", kind, version), model_id=model_id,
                     source_version=version, data={"items": combined}, created_at=now))
-        paper = require_paper(db, job["user_id"], job["paper_id"], lock=True)
         previous = (paper.metadata_json or {}).get("guide") or {}
         # Page provenance survives subsequent recognition merges. Native parsed
         # pages are readable but cannot stand in for completed guide recognition.

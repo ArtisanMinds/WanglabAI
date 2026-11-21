@@ -360,15 +360,22 @@ def update_profile(db, group_id: str, user_id: str, profile: dict):
     return record
 
 
-def list_members(db, group_id: str, *, viewer_role: str, days: int | None = None) -> list[dict]:
-    """The roster with each member's shares and top three themes, over the last `days` or all time."""
+def list_members(db, group_id: str, *, viewer_role: str, days: int | None = None, period=None, start_week=None, end_week=None) -> list[dict]:
+    """The roster with each member's shares and top three themes, in the selected sharing period."""
     rows = db.query(User.id, User.name, User.email, GroupMember.created_at).join(
         GroupMember, GroupMember.user_id == User.id).filter(GroupMember.group_id == group_id).all()
     roles = roles_for(db, group_id, [row.id for row in rows])
     main = main_manager_id(db, group_id)
     shared = db.query(LibraryGroupShare).filter_by(group_id=group_id, revoked_at=None).filter(in_collection("shared"))
-    if days:
-        shared = shared.filter(LibraryGroupShare.created_at >= int(time.time()) - days * 86400)
+    now = int(time.time())
+    shared = shared.filter(LibraryGroupShare.created_at <= now)
+    if period and period != "all":
+        today = _beijing_day(now)
+        start, end = parse_stats_weeks(today, start_week, end_week) if period == "custom_weeks" else (None, None)
+        first, after = stats_window(today, period, start, end)
+        shared = shared.filter(LibraryGroupShare.created_at >= _day_start(first), LibraryGroupShare.created_at < _day_start(after))
+    elif days and not period:
+        shared = shared.filter(LibraryGroupShare.created_at >= now - days * 86400)
     settings = group_settings(db, group_id)
     vocabulary = set(settings["guide_vocabulary"])
     aliases = _category_aliases(settings, vocabulary)
@@ -1023,7 +1030,7 @@ def _published_source(db, share):
 def _publication_artifacts(db, paper, document, *, include_translations, group_id=None, published=frozenset()):
     """The paper's current processing results, newest per kind (and per block and language for
     translations). Keys in `published`, as `_published_artifacts` builds them, are left out."""
-    kinds = ["materials", "references", "graph", "guide_paper", *(["translation"] if include_translations else [])]
+    kinds = ["materials", "references", "printed_references", "graph", "guide_paper", *(["translation"] if include_translations else [])]
     version = f"{document.sha256}:{document.parse_version}"
     rows = db.query(LibraryArtifact).filter_by(user_id=paper.user_id, paper_id=paper.id,
         document_id=document.id, source_version=version).filter(LibraryArtifact.kind.in_(kinds)).order_by(
@@ -2280,10 +2287,18 @@ def _copy_shared_evidence(db, share, source, paper, target, id_map) -> bool:
     existing = {row.kind for row in db.query(LibraryArtifact.kind).filter_by(
         user_id=paper.user_id, paper_id=paper.id, source_version=version)}
     published = {row["kind"]: row for row in _published_artifacts(db, share, source) if row["kind"] != "translation"}
-    for kind in ("materials", "references", "graph"):
-        if kind in existing:
-            continue
+    for kind in ("materials", "references", "printed_references", "graph"):
         row = published.get(kind)
+        if kind in existing:
+            if kind in {"references", "printed_references"} and row:
+                from open_webui.utils.library.references import keep_known
+                own = db.query(LibraryArtifact).filter_by(user_id=paper.user_id, paper_id=paper.id,
+                    source_version=version, kind=kind).order_by(LibraryArtifact.created_at.desc()).first()
+                positive = [r for r in row["data"].get("items", []) if r.get("abstract")]
+                items = keep_known(own.data.get("items", []), positive)
+                if items != own.data.get("items", []):
+                    own.data = {**own.data, "items": items}
+            continue
         if row is None:
             continue
         if kind == "graph":
@@ -2809,6 +2824,16 @@ def _day_start(day) -> int:
     return int(datetime(day.year, day.month, day.day, tzinfo=BEIJING).timestamp())
 
 
+def parse_stats_weeks(today, start_week, end_week):
+    try:
+        start, end = (date.fromisoformat(value + "-1") for value in (start_week, end_week))
+    except (TypeError, ValueError):
+        raise HTTPException(422, "Choose a valid week range") from None
+    if end > today:
+        raise HTTPException(422, "Choose a valid week range")
+    return start, end
+
+
 def stats_window(today, period: str, start=None, end=None, first_share=None):
     """The selected [start, end) window of Beijing days; a custom window includes both dates."""
     monday = today - timedelta(days=today.weekday())
@@ -2941,12 +2966,7 @@ def group_stats(db, group_id: str, period: str = "1w", start=None, end=None, sta
         LibraryGroupShare.group_id == group_id, LibraryGroupShare.revoked_at.is_(None), in_collection("shared"),
         LibraryGroupShare.created_at <= now).order_by(LibraryGroupShare.created_at.desc()).all()
     if period == "custom_weeks":
-        try:
-            start, end = (date.fromisoformat(value + "-1") for value in (start_week, end_week))
-        except (TypeError, ValueError):
-            raise HTTPException(422, "Choose a valid week range") from None
-        if end > today:
-            raise HTTPException(422, "Choose a valid week range")
+        start, end = parse_stats_weeks(today, start_week, end_week)
     window = stats_window(today, period, start, end, _beijing_day(rows[-1].created_at) if rows else today)
     weekly = period in ("2w", "4w", "all", "custom_weeks")
     step = 7 if weekly else 1

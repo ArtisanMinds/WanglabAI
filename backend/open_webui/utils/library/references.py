@@ -12,6 +12,9 @@ asks free, keyless public indexes, most authoritative first, and only for entrie
    name agree. Such a match also supplies the missing DOI/PMID, and steps 1-4 run again for those
    entries; Semantic Scholar's title match is the last resort for entries still without any ID.
 
+Printed articles without titles are matched by author, journal, year, volume and first page.
+OpenAIRE can supply a repository abstract for a verified DOI and title.
+
 A source that rate limits is paused for as long as it asks (OpenAlex pauses anonymous search under
 load), so a run falls through to the next source instead of hammering it.
 
@@ -141,8 +144,8 @@ CACHE_TTL = 24 * 60 * 60
 MISS_TTL = 60 * 60  # entries checked before retry markers existed
 RETRY_SOON = 30 * 60  # a source was unreachable or kept rate limiting
 RETRY_LATER = (24 * 60 * 60, 7 * 24 * 60 * 60, 30 * 24 * 60 * 60)  # every source answered without one
-FOUND = ("abstract", "abstract_source", "abstract_url", "doi", "doi_source", "pmid", "arxiv_id", "year", "openalex_id", "cited_by_count")
-MARKERS = ("abstract_checked_at", "abstract_retry_at", "abstract_attempts")
+FOUND = ("title", "abstract", "abstract_source", "abstract_url", "doi", "doi_source", "pmid", "arxiv_id", "year", "openalex_id", "cited_by_count")
+MARKERS = ("locator_checked_at", "abstract_checked_at", "abstract_retry_at", "abstract_attempts")
 AI_MARKERS = ("abstract_ai_retry_at",)
 # Records that carry a work's title but describe something else (e.g. a review of the cited book).
 NOT_THE_WORK = {"book-review", "peer-review", "erratum", "retraction", "paratext", "editorial", "letter"}
@@ -332,10 +335,55 @@ def same_work(item: dict, *, title, year=None, authors=()) -> bool:
     return bool(printed or family) or normalize_title(title) == normalize_title(item.get("title"))
 
 
+# Science-style references often omit the title and DOI but print a unique journal locator.
+_LOCATOR = re.compile(r"\b(\d+)(?:\s*\(\d+\))?\s*[,：:]\s*([A-Za-z]?\d+)(?:[–−—-]\w+)?\s*\(((?:19|20)\d{2})\)", re.I)
+
+
+def journal_locator(item):
+    if item.get("title") or item.get("doi"):
+        return None
+    match = _LOCATOR.search(str(item.get("text") or ""))
+    if match:
+        before = item["text"][:match.start()].strip(" .,")
+        family = first_family(item.get("authors") or re.sub(r"^\s*(?:\[\d+\]|\d+[.)])\s*", "", before))
+        venue = normalize_title(item.get("venue") or before.rsplit(",", 1)[-1])
+        if family and venue:
+            return family, venue, *match.groups()
+    return None
+
+
+def journal_match(item, works):
+    locator = journal_locator(item)
+    if not locator:
+        return None
+    family, venue, volume, page, year = locator
+    def words(name):
+        return [word for word in normalize_title(name).split() if word not in {"the", "of", "and", "for", "in"}]
+    abbreviated = words(venue)
+    matches = {}
+    for work in works:
+        if not isinstance(work, dict) or work.get("type") != "journal-article":
+            continue
+        names = [words(name) for key in ("container-title", "short-container-title") for name in work.get(key) or []]
+        authors = work.get("author") or []
+        years = {str(parts[0]) for key in ("issued", "published-print", "published-online")
+                 for parts in (work.get(key) or {}).get("date-parts") or [] if parts}
+        doi = bibliography.clean_doi(work.get("DOI"))
+        if (doi and (work.get("title") or [""])[0] and authors and _letters(authors[0].get("family")) == family
+                and year in years and str(work.get("volume")) == volume
+                and re.split(r"[–—−-]", str(work.get("page") or work.get("article-number") or ""))[0].casefold() == page.casefold()
+                and abbreviated and any(len(abbreviated) == len(name) and all(full.startswith(short)
+                    for short, full in zip(abbreviated, name)) for name in names)):
+            matches[doi] = work
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
 def due(item: dict, now: float | None = None) -> bool:
     """Missing an abstract and past its retry marker."""
     if item.get("abstract"):
         return False
+    if not item.get("locator_checked_at") and journal_locator(item):
+        return True
     retry = item.get("abstract_retry_at")
     if retry is None and item.get("abstract_checked_at"):
         retry = item["abstract_checked_at"] + MISS_TTL
@@ -345,6 +393,12 @@ def due(item: dict, now: float | None = None) -> bool:
 def ai_due(item: dict, now: float | None = None) -> bool:
     return (not item.get("abstract") and bool(item.get("doi") or item.get("pmid") or item.get("title") or item.get("text"))
             and (item.get("abstract_ai_retry_at") or 0) <= (time.time() if now is None else now))
+
+
+def reader_item(item, index):
+    # Both lookup routes must be waiting before a reader can skip another request.
+    retry = min(item.get("abstract_retry_at") or 0, item.get("abstract_ai_retry_at") or 0)
+    return {**item, "index": index, **({"abstract_lookup_after": retry} if retry and not due(item) else {})}
 
 
 def merge_found(target: dict, source: dict) -> dict:
@@ -367,13 +421,21 @@ def merge_found(target: dict, source: dict) -> dict:
 def keep_known(items: list[dict], known: list[dict]) -> list[dict]:
     """Carry abstracts and retry markers from an earlier run over to the same entries, so a rerun
     neither empties filled cards nor asks again for entries that are waiting out a miss."""
-    def identity(item):
-        return item.get("label"), item.get("page_index"), item.get("title") or item.get("text")
+    def identities(item):
+        prefix = item.get("number") or item.get("label"), item.get("page_index")
+        return [(prefix, field, item[field]) for field in ("text", "title") if item.get(field)]
 
-    found = {identity(entry): entry for entry in known if identity(entry)[-1]
-             and (entry.get("abstract") or entry.get("abstract_checked_at") or entry.get("abstract_ai_retry_at"))}
-    return [merge_found(item, prior) if not item.get("abstract") and (prior := found.get(identity(item))) else item
-            for item in items]
+    found = {key: entry for entry in sorted(known, key=lambda r: (bool(r.get("abstract")), r.get("abstract_checked_at") or 0))
+             if entry.get("abstract") or entry.get("abstract_checked_at") or entry.get("abstract_ai_retry_at")
+             for key in identities(entry)}
+    out = []
+    for item in items:
+        prior = next((found[key] for key in identities(item) if key in found and
+                      all(not item.get(f) or not found[key].get(f) or item[f] == found[key][f] for f in ("doi", "title"))), None)
+        out.append(merge_found(item, prior) if prior and not item.get("abstract") and
+                   (prior.get("abstract") or not item.get("abstract_checked_at")
+                    or prior.get("abstract_checked_at", 0) > item.get("abstract_checked_at", 0)) else item)
+    return out
 
 
 # ---------------------------------------------------------------- sources
@@ -601,6 +663,34 @@ async def _by_ids(client, refs: list[_Ref]):
         await source(client, refs)
 
 
+async def _by_locator(client, ref):
+    fields = "DOI,title,author,issued,published-print,published-online,abstract,type,container-title,short-container-title,volume,page,article-number"
+    response = await _request(client, "GET", CROSSREF, source="crossref", params={
+        "query.bibliographic": ref.item["text"][:500], "rows": 5, "select": fields})
+    ref.failed |= response is None or response.status_code != 200
+    ref.found["locator_checked_at"] = int(time.time())
+    work = journal_match(ref.item, _json(response, "message", "items") or []) if response is not None and response.status_code == 200 else None
+    if work:
+        ref.asked.add("crossref")
+        ref.add("crossref", work.get("abstract"), title=work["title"][0], doi=bibliography.clean_doi(work["DOI"]))
+
+
+async def _openaire(client, ref):
+    response = await _request(client, "GET", "https://api.openaire.eu/graph/v1/researchProducts",
+                             source="openaire", params={"pid": ref.doi, "pageSize": 2})
+    ref.failed |= response is None or response.status_code != 200
+    for work in (_json(response, "results") or []) if response is not None else []:
+        if (not any(pid.get("scheme") == "doi" and bibliography.clean_doi(pid.get("value")) == ref.doi
+                    for pid in work.get("pids") or [])
+                or not same_title(ref.found.get("title") or ref.item.get("title"), work.get("mainTitle"))):
+            continue
+        for value in work.get("descriptions") or []:
+            if isinstance(value, str) and re.match(r"^\s*abstract\b", value, re.I):
+                ref.add("openaire", value)
+                if ref.done:
+                    return
+
+
 async def _resolve(client, refs: list[_Ref]):
     await _by_ids(client, refs)
     titled = [ref for ref in refs if not ref.done and not ref.doi and ref.item.get("title")][:MAX_TITLE_SEARCHES]
@@ -609,13 +699,23 @@ async def _resolve(client, refs: list[_Ref]):
     async def search(ref):
         async with slots:
             await _by_title(client, ref, crossref_slot)
-    await asyncio.gather(*(search(ref) for ref in titled))
+    locators = [ref for ref in refs if not (ref.done or ref.doi) and journal_locator(ref.item)]
+    async def located(ref):
+        async with slots:
+            await _by_locator(client, ref)
+    await asyncio.gather(*(search(ref) for ref in titled), *(located(ref) for ref in locators))
+
     # A title match can supply a DOI or PMID that the ID sources know an abstract for.
-    await _by_ids(client, [ref for ref in titled if not ref.done])
+    await _by_ids(client, [ref for ref in [*titled, *locators] if not ref.done])
     matched = [ref for ref in titled if not (ref.done or ref.doi or ref.arxiv or ref.pmid)][:MAX_TITLE_MATCHES]
     for ref in matched:
         await _s2_title(client, ref)
     await _by_ids(client, [ref for ref in matched if not ref.done])
+    async def repository(ref):
+        async with slots:
+            await _openaire(client, ref)
+    await asyncio.gather(*(repository(ref) for ref in refs if ref.doi and not ref.done
+                           and (ref.item.get("title") or ref.found.get("title"))))
 
 
 def _finish(ref: _Ref, now: int) -> dict:
@@ -631,6 +731,8 @@ def _finish(ref: _Ref, now: int) -> dict:
 def _key(item: dict) -> str:
     """The cache key: the DOI, else title|year|authors; "" (not cached) for an entry with neither."""
     doi = bibliography.clean_doi(item.get("doi"))
+    if not doi and journal_locator(item):
+        return "print:" + normalize_title(item["text"])
     return doi or ("|".join(str(item.get(field) or "").strip().casefold() for field in ("title", "year", "authors"))
                    if item.get("title") else "")
 

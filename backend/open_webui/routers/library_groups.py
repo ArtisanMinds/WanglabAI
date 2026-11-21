@@ -266,12 +266,14 @@ def get_group(group_id: str, user=Depends(get_verified_user)):
 
 
 @router.get("/groups/{group_id}/members")
-def list_members(group_id: str, days: int | None = None, user=Depends(get_verified_user)):
+def list_members(group_id: str, days: int | None = None, period: Literal["1w", "2w", "4w", "all", "custom_weeks"] | None = None,
+                 start_week: str | None = Query(None, pattern=r"^\d{4}-W\d{2}$"),
+                 end_week: str | None = Query(None, pattern=r"^\d{4}-W\d{2}$"), user=Depends(get_verified_user)):
     if days not in (None, 7, 14, 30):
         raise HTTPException(422, "Choose 7, 14 or 30 days")
     with get_db() as db:
         _, role = groups.require_member(db, str(user.id), group_id)
-        return {"items": groups.list_members(db, group_id, viewer_role=role, days=days)}
+        return {"items": groups.list_members(db, group_id, viewer_role=role, days=days, period=period, start_week=start_week, end_week=end_week)}
 
 
 @router.get("/groups/{group_id}/candidates")

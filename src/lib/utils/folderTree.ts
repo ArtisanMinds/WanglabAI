@@ -1,4 +1,4 @@
-export type FolderNode = { id: string; name: string; parent_id?: string | null };
+export type FolderNode = { id: string; name: string; parent_id?: string | null; meta?: { system?: string } | null };
 
 export function folderTree<T extends FolderNode>(folders: readonly T[], locale?: string) {
 	const byId = new Map(folders.map((folder) => [folder.id, folder]));
@@ -10,7 +10,10 @@ export function folderTree<T extends FolderNode>(folders: readonly T[], locale?:
 		siblings.push(folder);
 		children.set(parent, siblings);
 	}
-	for (const siblings of children.values()) siblings.sort((a, b) => collator.compare(a.name, b.name));
+	for (const [parent, siblings] of children) {
+		siblings.sort((a, b) => (parent === null ? Number(b.meta?.system === 'library') - Number(a.meta?.system === 'library') : 0)
+			|| collator.compare(a.name, b.name));
+	}
 	const rows: { folder: T; ancestors: string[]; path: string[]; depth: number; hasChildren: boolean }[] = [];
 	const visited = new Set<string>();
 	function visit(folder: T, ancestors: string[], path: string[]) {

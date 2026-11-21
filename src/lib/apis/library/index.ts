@@ -418,8 +418,11 @@ export const listLibraryJobs = (token: string, active = false, signal?: AbortSig
 	request<Items<LibraryJob>>(token, `/jobs?active=${active}&limit=100`, { signal });
 export const listResearchGroups = (token: string) => request<Items<LibraryGroup>>(token, '/groups');
 export const getResearchGroup = (token: string, groupId: string) => request<LibraryGroup>(token, `/groups/${id(groupId)}`);
-export const listGroupMembers = (token: string, groupId: string, days?: 7 | 14 | 30 | null) =>
-	request<Items<LibraryGroupMember>>(token, `/groups/${id(groupId)}/members${days ? `?days=${days}` : ''}`);
+export type WeekPeriod = '1w' | '2w' | '4w' | 'all' | 'custom_weeks';
+const statsPeriodQuery = (period: LibraryGroupStatsPeriod, range?: {start: string; end: string}) =>
+	new URLSearchParams({ period, ...(period === 'custom_weeks' && range ? { start_week: range.start, end_week: range.end } : period === 'custom' ? range : {}) });
+export const listGroupMembers = (token: string, groupId: string, period?: WeekPeriod, range?: {start: string; end: string}) =>
+	request<Items<LibraryGroupMember>>(token, `/groups/${id(groupId)}/members${period ? '?' + statsPeriodQuery(period, range) : ''}`);
 export const searchGroupCandidates = (token: string, groupId: string, query: string, signal?: AbortSignal) =>
 	request<Items<{ user_id: string; name: string; email: string }>>(token, `/groups/${id(groupId)}/candidates?query=${id(query)}`, { signal });
 export const addGroupMembers = (token: string, groupId: string, userIds: string[]) =>
@@ -479,7 +482,7 @@ export const getGroupRelation = (token: string, groupId: string) =>
 	request<LibraryGroupRelation>(token, `/groups/${id(groupId)}/outputs/relation`);
 /** `range` (Beijing dates, inclusive) is required for the custom period. */
 export const getGroupStats = (token: string, groupId: string, period: LibraryGroupStatsPeriod = '1w', range?: { start: string; end: string }) =>
-	request<LibraryGroupStats>(token, `/groups/${id(groupId)}/stats?${new URLSearchParams({ period, ...(period === 'custom_weeks' && range ? { start_week: range.start, end_week: range.end } : period === 'custom' ? range : {}) })}`);
+	request<LibraryGroupStats>(token, `/groups/${id(groupId)}/stats?${statsPeriodQuery(period, range)}`);
 export const listGroupTags = (token: string, groupId: string, signal?: AbortSignal) =>
 	request<Items<{ name: string; count: number }>>(token, `/groups/${id(groupId)}/tags`, { signal });
 /** Labels the group's papers carry that its reading guide vocabulary lacks; managers only. */
@@ -730,7 +733,7 @@ export type LibraryReference = {
 	label: string; number: number | null; text: string; page_index: number; title?: string; authors?: string;
 	venue?: string; year?: string; doi?: string; abstract?: string; cited_by_count?: number;
 	index?: number; abstract_source?: string; abstract_url?: string; abstract_checked_at?: number; abstract_ai_retry_at?: number;
-	abstract_pending?: boolean;
+	abstract_pending?: boolean; abstract_lookup_after?: number;
 };
 export type LibraryCitationStyle = 'superscript' | 'bracketed' | 'parenthesized' | 'author-year';
 export const listReferences = (token: string, paperId: string, signal?: AbortSignal) =>

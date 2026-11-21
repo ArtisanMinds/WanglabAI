@@ -233,7 +233,7 @@
 						{#if !collapsed.has('group-tags')}{@render tagRows(shownGroupTags, groupTags.length, groupSelectedTags, (next) => onGroupFilter({ tags: next }))}{/if}
 					{/if}
 					{#if groupPeople.length}
-						{@render header('sharers', $i18n.t('Shared by'), sharerAction)}
+						{@render header('sharers', $i18n.t('Sharer'), sharerAction)}
 						{#if !collapsed.has('sharers')}
 							{#each groupPeople as person (person.user_id)}
 								{@const active = groupSharers.includes(person.user_id)}

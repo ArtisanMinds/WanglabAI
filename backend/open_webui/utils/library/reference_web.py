@@ -356,10 +356,11 @@ async def fill(items, complete, *, client=None, search=None):
         choice = selections.get(str(group))
         if type(choice) is not int or not 0 <= choice < len(candidates):
             continue
-        url, _, abstract, source = candidates[choice]
+        url, work, abstract, source = candidates[choice]
         for index in positions:
             output[index] = references.merge_found(output[index], {
                 "abstract": abstract, "abstract_url": url, "abstract_source": source,
+                "title": work.get("title"), "doi": bibliography.clean_doi(work.get("doi")),
                 "abstract_checked_at": now,
             })
     return output

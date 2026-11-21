@@ -41,6 +41,7 @@
 	import type { LibraryWork } from '$lib/apis/library';
 	import LibrarySupplementBadge, { summarize } from './LibrarySupplementBadge.svelte';
 	import LibrarySaveShareDialog from './LibrarySaveShareDialog.svelte';
+	import LibraryWeekPeriod from './LibraryWeekPeriod.svelte';
 	import LibraryGroupOverview from './LibraryGroupOverview.svelte';
 	import LibraryGroupTerms from './LibraryGroupTerms.svelte';
 	import { openAnalysis } from './LibraryGroupAnalysis.svelte';
@@ -174,17 +175,18 @@
 	}
 	let shareRequest = 0;
 	let loadRequest = 0;
-	let memberSort = 'role';
-	// Shares and themes over the chosen window; null is all time.
-	let memberDays: 7 | 14 | 30 | null = null;
-	const memberPeriods = [[7, 'Last {{count}} days'], [14, 'Last {{count}} days'], [30, 'Last {{count}} days'], [null, 'All time']] as const;
-	async function chooseMemberDays(value: 7 | 14 | 30 | null) {
-		memberDays = value;
-		const id = groupId;
-		try { const result = await listGroupMembers(localStorage.token, id, value); if (id === groupId && memberDays === value) members = result.items; }
-		catch (reason) { toast.error(message(reason)); }
-	}
-	$: sortedMembers = [...members].sort((a, b) => memberSort === 'shares' ? b.contributions.shares - a.contributions.shares || a.name.localeCompare(b.name) : memberSort === 'joined' ? (b.joined_at ?? 0) - (a.joined_at ?? 0) : (memberSort === 'role' ? Number(b.role === 'manager') - Number(a.role === 'manager') : 0) || a.name.localeCompare(b.name));
+	let memberSort = 'identity';
+	let memberPeriod: import('$lib/apis/library').WeekPeriod = '1w';
+	let memberStart = '', memberEnd = '', rosterRequest = 0;
+	const sortFields = [['identity', 'Identity'], ['name', 'Name'], ['shares', 'Shared paper count'], ['joined', 'Date joined']] as const;
+	const rank = (member: LibraryGroupMember) => {
+		const i = memberIdentities.indexOf(member.profile.identity as typeof memberIdentities[number]);
+		return i < 0 ? memberIdentities.length : i;
+	};
+	$: sortedMembers = [...members].sort((a, b) => (memberSort === 'shares' ? b.contributions.shares - a.contributions.shares
+		: memberSort === 'joined' ? (b.joined_at ?? 0) - (a.joined_at ?? 0)
+		: memberSort === 'identity' ? rank(a) - rank(b) : 0) || a.name.localeCompare(b.name, $i18n.language));
+	$: memberWindow = memberPeriod === 'custom_weeks' ? [memberPeriod, memberStart, memberEnd].join(':') : memberPeriod;
 	$: managerCount = members.filter((item) => item.role === 'manager').length;
 	// With a main manager the group always keeps a manager; older groups keep their last one.
 	$: hasMain = members.some((item) => item.main);
@@ -194,7 +196,7 @@
 		.sort(([a], [b]) => shareSort === 'oldest' ? a.localeCompare(b) : b.localeCompare(a))
 		.map(([day, count]) => ({ day, count }));
 	const tabs = [['papers', 'Papers'], ['overview', 'Overview'], ['members', 'Members'], ['terms', 'Terms'], ['requests', 'Share requests']] as const;
-	$: if (group?.id === groupId) void openTab(tab, groupId);
+	$: if (group?.id === groupId) void openTab(tab, groupId, tab === 'members' ? memberWindow : '');
 	$: manager = group?.role === 'manager';
 	$: void load(groupId);
 	const message = (reason: unknown) => $i18n.t(reason instanceof Error ? reason.message : String(reason));
@@ -282,20 +284,23 @@
 		if (shareStart) void searchShares();
 	}
 	function filterDays(value: number | null) { days = value; void searchShares(); }
-	async function openTab(value: typeof tab, id: string) {
-		const key = `${id}:${value}`;
+	async function openTab(value: typeof tab, id: string, periodKey: string) {
+		const key = `${id}:${value}:${periodKey}`;
 		if (loadedTab === key) return;
+		const periodChanged = loadedTab.startsWith(`${id}:members:`);
 		loadedTab = key;
 		try {
 			if (value === 'requests') await loadShareRequests(id);
-			else if (value === 'members') await loadMembers(id);
+			else if (value === 'members') await loadMembers(id, !periodChanged);
 		} catch (reason) { if (id === groupId) { loadedTab = ''; toast.error(message(reason)); } }
 	}
-	async function loadMembers(id: string) {
-		const [result, joins] = await Promise.all([listGroupMembers(localStorage.token, id, memberDays),
-			group?.role === 'manager' ? listJoinRequests(localStorage.token, id) : null]);
+	async function loadMembers(id: string, withJoins = true) {
+		const request = ++rosterRequest;
+		if (memberPeriod === 'custom_weeks' && !(memberStart && memberEnd && memberStart <= memberEnd)) { members = []; return; }
+		const [result, joins] = await Promise.all([listGroupMembers(localStorage.token, id, memberPeriod, {start: memberStart, end: memberEnd}),
+			withJoins && group?.role === 'manager' ? listJoinRequests(localStorage.token, id) : null]);
 		if (id !== groupId) return;
-		members = result.items;
+		if (request === rosterRequest) members = result.items;
 		if (joins) joinRequests = joins.items;
 	}
 	async function decideJoin(item: LibraryJoinRequest, approve: boolean) {
@@ -505,7 +510,7 @@
 	async function setRole(member: LibraryGroupMember, role: 'manager' | 'member') {
 		try {
 			const saved = await updateGroupMemberRole(localStorage.token, groupId, member.user_id, role);
-			members = members.map((item) => item.user_id === saved.user_id ? saved : item);
+			members = members.map((item) => item.user_id === saved.user_id ? { ...saved, contributions: item.contributions } : item);
 			if (member.user_id === currentUserId) { tab = 'members'; await load(groupId); onChanged(); }
 		} catch (reason) { toast.error(message(reason)); }
 	}
@@ -519,7 +524,8 @@
 	}
 	async function addMember(userId: string) {
 		try {
-			members = (await addGroupMembers(localStorage.token, groupId, [userId])).items;
+			await addGroupMembers(localStorage.token, groupId, [userId]);
+			await loadMembers(groupId, false);
 			candidates = candidates.filter((item) => item.user_id !== userId); onChanged();
 			editMember(members.find((item) => item.user_id === userId) ?? null);
 		} catch (reason) { toast.error(message(reason)); }
@@ -534,7 +540,7 @@
 		if (identity === (member.profile.identity ?? '')) return;
 		try {
 			const saved = await updateGroupMember(localStorage.token, groupId, member.user_id, { identity });
-			members = members.map((item) => item.user_id === saved.user_id ? saved : item);
+			members = members.map((item) => item.user_id === saved.user_id ? { ...saved, contributions: item.contributions } : item);
 		} catch (reason) { toast.error(message(reason)); }
 	}
 	async function saveProfile() {
@@ -542,7 +548,7 @@
 		saving = true;
 		try {
 			const saved = await updateGroupMember(localStorage.token, groupId, editing.user_id, profile);
-			members = members.map((item) => item.user_id === saved.user_id ? saved : item); showProfile = false;
+			members = members.map((item) => item.user_id === saved.user_id ? { ...saved, contributions: item.contributions } : item); showProfile = false;
 		} catch (reason) { toast.error(message(reason)); }
 		finally { saving = false; }
 	}
@@ -684,8 +690,8 @@
 
 {#snippet memberFilter(selected: string[], onChange: (next: string[]) => void)}
 	<MultiSelect value={selected} controlled={true} options={[...sharerItems, ...selected.filter((id) => !sharerItems.some((item) => item.value === id)).map((id) => ({ value: id, label: shares.find((item) => item.user_id === id)?.sharer_name || id }))]}
-		searchEnabled={sharerItems.length > 8} clearable={true} ariaLabel={$i18n.t('Shared by')} placeholder={$i18n.t('All members')} searchPlaceholder={$i18n.t('Search')}
-		summary={selected.length ? `${$i18n.t('Shared by')} · ${selected.length}` : ''} contentClassName="[&_button]:text-xs [&_input]:text-xs"
+		searchEnabled={sharerItems.length > 8} clearable={true} ariaLabel={$i18n.t('Sharer')} placeholder={$i18n.t('All members')} searchPlaceholder={$i18n.t('Search')}
+		summary={selected.length ? `${$i18n.t('Sharer')} · ${selected.length}` : ''} contentClassName="[&_button]:text-xs [&_input]:text-xs"
 		className="h-7 w-28 min-w-0 rounded-lg bg-gray-50 px-2.5 text-xs hover:bg-gray-100 dark:bg-gray-850 dark:hover:bg-gray-800"
 		on:change={(event) => onChange(event.detail)} />
 {/snippet}
@@ -834,13 +840,9 @@
 			<LibraryGroupOverview {groupId} {manager} affiliationKeywords={group?.settings?.affiliation_keywords ?? []}
 				onKeywordsSaved={(settings) => { if (group) group = { ...group, settings }; }} onOpenShare={(id) => open({ id })} />
 		{:else if tab === 'members'}
-			<div class="mb-3 flex h-8 items-center gap-3 text-xs text-gray-500">
-				<SegmentedControl>
-					{#each memberPeriods as [value, label] (label + value)}
-						<button type="button" aria-pressed={memberDays === value} on:click={() => chooseMemberDays(value)}>{$i18n.t(label, { count: value ?? 0 })}</button>
-					{/each}
-				</SegmentedControl>
-				<span>{$i18n.t('Sort by')}</span><div class="w-28"><Selector bind:value={memberSort} searchEnabled={false} triggerClassName={compactSelector} contentClassName={compactMenu} items={['role', 'name', 'shares', 'joined'].map((value, index) => ({ value, label: $i18n.t(['Role', 'Name', 'Shared papers', 'Date joined'][index]) }))} ariaLabel={$i18n.t('Sort members')} /></div>
+			<div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-gray-500">
+				<LibraryWeekPeriod bind:period={memberPeriod} bind:customStart={memberStart} bind:customEnd={memberEnd} />
+				<span>{$i18n.t('Sort by')}</span><div class="w-28"><Selector bind:value={memberSort} searchEnabled={false} triggerClassName={compactSelector} contentClassName={compactMenu} items={sortFields.map(([value, label]) => ({value, label: $i18n.t(label)}))} ariaLabel={$i18n.t('Sort members')} /></div>
 				{#if manager}<span class="ml-auto"><button type="button" class="flex items-center gap-1 rounded-lg bg-gray-100 px-2 py-1.5 text-xs font-medium dark:bg-gray-850" aria-pressed={showAdd}
 						on:click={() => { showAdd = !showAdd; candidateQuery = ''; candidates = []; }}><Plus className="size-3" strokeWidth="2.5" />{$i18n.t('Add members')}</button></span>{/if}
 			</div>
@@ -872,7 +874,7 @@
 				</div>
 			{/if}
 			<div class="overflow-x-auto"><table class="w-full min-w-[44rem] text-left text-sm">
-				<thead class="text-xs text-gray-500"><tr class="border-b border-gray-100 dark:border-gray-850"><th class="py-2 pr-3 font-medium">{$i18n.t('Name')}</th><th class="py-2 pr-3 font-medium">{$i18n.t('Identity')}</th><th class="py-2 pr-3 text-right font-medium">{$i18n.t('Shared')}</th><th class="py-2 pr-3 font-medium">{$i18n.t('Top topics')}</th><th class="py-2 pr-3 font-medium">{$i18n.t('Last share')}</th>{#if manager}<th class="w-40"></th>{/if}</tr></thead>
+				<thead class="text-xs text-gray-500"><tr class="border-b border-gray-100 dark:border-gray-850"><th class="py-2 pr-3 font-medium">{$i18n.t('Name')}</th><th class="py-2 pr-3 font-medium">{$i18n.t('Identity')}</th><th class="py-2 pr-3 text-right font-medium">{$i18n.t('Shared paper count')}</th><th class="py-2 pr-3 font-medium">{$i18n.t('Top topics')}</th><th class="py-2 pr-3 font-medium">{$i18n.t('Last share')}</th>{#if manager}<th class="w-40"></th>{/if}</tr></thead>
 				<tbody>
 					{#each sortedMembers as member (member.user_id)}
 						<tr class="border-b border-gray-50 dark:border-gray-850/60">
@@ -880,7 +882,7 @@
 							<td class="py-1 pr-3 text-gray-600 dark:text-gray-300">{#if manager}<div class="-ml-2.5 w-32"><Selector value={member.profile.identity ?? ''} items={identityItems} searchEnabled={false} triggerClassName="{compactSelector} !bg-transparent hover:!bg-gray-100 dark:hover:!bg-gray-850" contentClassName={compactMenu} placeholder={$i18n.t('Choose identity')} ariaLabel={$i18n.t('Identity')} onSelect={(value) => setIdentity(member, value)} /></div>{:else}{member.profile.identity || '–'}{/if}</td>
 							<td class="py-2 pr-3 text-right tabular-nums">{member.contributions.shares}</td>
 							<td class="py-2 pr-3"><span class="flex min-w-0 flex-wrap gap-1">{#each member.contributions.topics as topic (topic.name)}<span class="max-w-32 shrink-0 truncate rounded-md bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600 dark:bg-gray-850 dark:text-gray-300" title={`${topic.name} · ${topic.count}`}>{topic.name}</span>{:else}<span class="text-gray-400">–</span>{/each}</span></td>
-							<td class="whitespace-nowrap py-2 pr-3 text-xs tabular-nums text-gray-500">{member.contributions.last_shared_at ? dayjs(member.contributions.last_shared_at * 1000).format('YYYY-MM-DD') : '–'}</td>
+							<td class="whitespace-nowrap py-2 pr-3 text-xs tabular-nums text-gray-500">{member.contributions.last_shared_at ? new Date(member.contributions.last_shared_at * 1000 + 8 * 3600_000).toISOString().slice(0, 10) : '–'}</td>
 							{#if manager}<td class="py-1"><div class="flex items-center justify-end">{#if member.main}<Tooltip content={$i18n.t('Only a site administrator can change or remove the main manager')}><span class="whitespace-nowrap px-2 py-1 text-xs text-gray-400">{$i18n.t('Admin')}</span></Tooltip>{:else if member.role === 'manager'}<Tooltip content={$i18n.t(hasMain || managerCount > 1 ? 'Return to member. A research group keeps at least one manager.' : 'A research group needs at least one manager')}><button class="whitespace-nowrap rounded-lg px-2 py-1 text-xs text-gray-500 hover:bg-gray-100 disabled:opacity-40 dark:hover:bg-gray-850" disabled={!hasMain && managerCount <= 1} on:click={() => setRole(member, 'member')}>{$i18n.t('Remove manager role')}</button></Tooltip>{:else}<Tooltip content={$i18n.t('Managers run the group in the Library: members, labels, term approvals, sharing records and co-managers. They never see personal libraries.')}><button class="whitespace-nowrap rounded-lg px-2 py-1 text-xs text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-850" on:click={() => setRole(member, 'manager')}>{$i18n.t('Make manager')}</button></Tooltip>{/if}<Tooltip content={$i18n.t('Edit manager note')}><button class="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-850" aria-label={$i18n.t('Edit manager note')} on:click={() => editMember(member)}><Pencil className="size-3.5" /></button></Tooltip>{#if member.user_id !== currentUserId && !member.main}<Tooltip content={$i18n.t('Remove member')}><button class="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-850" aria-label={$i18n.t('Remove member')} on:click={() => { removingMember = member; confirmRemoveMember = true; }}><Trash className="size-3.5" /></button></Tooltip>{/if}</div></td>{/if}
 						</tr>
 					{/each}

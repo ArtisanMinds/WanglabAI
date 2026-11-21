@@ -12,6 +12,7 @@
 	import NotebookPen from '$lib/components/icons/BookOpen.svelte';
 	import { normalizeMath } from '$lib/utils/libraryMath';
 	import { bibliographyText, pageNoteText, pageTranslationContent, pageTranslationFlow, translatedNoteText, translationFragmentText, translationParagraph, type TranslationFragment } from '$lib/utils/libraryTranslation';
+	import LibraryAlgorithm from './LibraryAlgorithm.svelte';
 	import LibraryMaterialCard from './LibraryMaterialCard.svelte';
 	import { confirmedMaterialRegion, materialRegionId } from '$lib/utils/libraryMaterials';
 	import LibraryReferenceHover from './LibraryReferenceHover.svelte';
@@ -165,6 +166,7 @@
 	export let onTranslate: () => void;
 	export let onSaved: (artifact: LibraryArtifact) => void;
 	// Hover and keyboard focus share the same metadata/abstract card as original PDF citations.
+	export let onReferencesResolved: (items: LibraryReference[]) => void = () => {};
 	export let references: LibraryReference[] = [];
 	export let citationStyles: LibraryCitationStyle[] = [];
 	let card: { anchor: HTMLElement; rect: DOMRect; items: LibraryReference[]; missing: number[]; key: string } | null = null;
@@ -313,6 +315,8 @@
 					<button type="submit" class="pane-action pane-save gap-1 bg-gray-900 px-3 text-xs text-white dark:bg-white dark:text-gray-900" disabled={saving || !draft.trim()}>{#if saving}<Spinner className="size-3" />{:else}<Check className="w-[14px] h-[14px]" />{/if}{$i18n.t('Save')}</button>
 				</div>
 			</form>
+		{:else if translated && ['algorithm', 'pseudocode'].includes(kindOf(block))}
+			<LibraryAlgorithm {text} showNumberInTitle />
 		{:else if translated}
 			<!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
 			<div class="translation-content min-w-0" on:pointerover={openCitation} on:focusin={openCitation} on:click|capture={openCitation}>
@@ -345,7 +349,7 @@
 		<button class="pane-action gap-1.5 px-2" on:click={() => useSelection(onNoteText)}><NotebookPen className="w-[14px] h-[14px]" />{$i18n.t('Add to notes')}</button>
 	</div>
 {/if}
-{#if card}{#key card.anchor}{#key card.key}<LibraryReferenceHover {paperId} {...card} onClose={() => card = null} />{/key}{/key}{/if}
+{#if card}{#key card.anchor}{#key card.key}<LibraryReferenceHover onResolved={onReferencesResolved} {paperId} {...card} onClose={() => card = null} />{/key}{/key}{/if}
 
 <style>
 	.translation-page { padding-bottom: 28px; }

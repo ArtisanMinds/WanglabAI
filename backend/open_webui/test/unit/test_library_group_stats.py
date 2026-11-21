@@ -271,3 +271,15 @@ async def test_sharing_and_group_papers_relation(activity):
     assert list(months)[-4:] == ["2025-12", "2026-01", "2026-02", "2026-03"]
     assert not any(row["outputs"] for month, row in months.items() if month.startswith("2025-"))
     assert months["2026-03"] == {"month": "2026-03", "shares": 2, "outputs": 0}
+
+@pytest.mark.asyncio
+async def test_member_contributions_use_the_same_beijing_weeks_as_overview(activity):
+    async with client(activity) as http:
+        for query in ({"period": "1w"}, {"period": "2w"}, {"period": "4w"}, {"period": "all"},
+                      {"period": "custom_weeks", "start_week": "2026-W09", "end_week": "2026-W09"}):
+            overview = (await http.get("/library/groups/lab/stats", params=query)).json()
+            result = await http.get("/library/groups/lab/members", params=query)
+            assert result.status_code == 200, result.text
+            assert sum(row["contributions"]["shares"] for row in result.json()["items"]) == overview["shares"]
+        bad = await http.get("/library/groups/lab/members", params={"period": "custom_weeks", "start_week": "2026-W10", "end_week": "2026-W09"})
+        assert bad.status_code == 422

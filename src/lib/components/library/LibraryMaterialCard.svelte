@@ -7,6 +7,7 @@
 	import { normalizeMath } from '$lib/utils/libraryMath';
 	import { confirmedMaterialRegion, materialLabel, translatedTableDisplay } from '$lib/utils/libraryMaterials';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import LibraryAlgorithm from './LibraryAlgorithm.svelte';
 	import LibraryMaterialActions from './LibraryMaterialActions.svelte';
 	export let paperId: string;
 	export let item: LibraryMaterial;
@@ -46,12 +47,6 @@
 		if (!selectable || window.getSelection()?.toString() || (event.target as HTMLElement)?.closest('a, button')) return;
 		onSelect?.();
 	}
-	function renderText(text: string) {
-		// Models may wrap the entire algorithm in a code fence. Show its steps directly,
-		// while retaining the stored source for evidence and inline math rendering.
-		const fenced = item.kind === 'algorithm' ? /^\s*(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n\1\s*$/.exec(text) : null;
-		return normalizeMath(fenced ? fenced[2] : text, item.kind);
-	}
 	function loadImage(): Promise<string> {
 		if (image) return Promise.resolve(image);
 		imageRequest ??= materialImage(localStorage.token, paperId, item.index, controller.signal, [item.page_index, ...item.bbox].join(','), true).then(url => {
@@ -87,8 +82,9 @@
 	{:else if content}
 		<!-- The heading button provides keyboard access while the body supports native selection. -->
 		<!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
-		<div bind:this={hitTarget} class="material-text overflow-x-auto rounded-lg bg-gray-50 p-3 dark:bg-gray-850" class:algorithm={item.kind === 'algorithm'} class:material-selectable={selectable} class:material-selected={selected} on:click={selectTextMaterial}>
-			{#await import('$lib/components/chat/Messages/Markdown.svelte')}<p class="whitespace-pre-wrap">{content}</p>{:then module}<svelte:component this={module.default} content={renderText(item.kind === 'formula' ? formula : content)} preview={true} />{/await}
+		<div bind:this={hitTarget} class="material-text overflow-x-auto {item.kind === 'algorithm' ? '' : 'rounded-lg bg-gray-50 p-3 dark:bg-gray-850'}" class:material-selectable={selectable} class:material-selected={selected} on:click={selectTextMaterial}>
+			{#if item.kind === 'algorithm'}<LibraryAlgorithm text={content} />
+			{:else}{#await import('$lib/components/chat/Messages/Markdown.svelte')}<p class="whitespace-pre-wrap">{content}</p>{:then module}<svelte:component this={module.default} content={normalizeMath(item.kind === 'formula' ? formula : content, item.kind)} preview={true} />{/await}{/if}
 		</div>
 		{#if item.kind === 'formula'}<details class="text-xs text-gray-500"><summary class="cursor-pointer">{$i18n.t('LaTeX')}</summary><pre class="mt-2 overflow-x-auto whitespace-pre-wrap rounded-lg bg-gray-50 p-3 dark:bg-gray-850"><code>{item.text}</code></pre></details>{/if}
 	{/if}
@@ -114,5 +110,4 @@
 	.material-toolbar { position: fixed; z-index: 20; max-width: calc(100vw - 16px); visibility: hidden; padding: 4px; border: 1px solid rgb(128 128 128 / .2); border-radius: 10px; background: rgb(255 255 255 / .94); box-shadow: 0 4px 18px #0002; }
 	:global(.dark) .material-toolbar { background: rgb(32 32 35 / .94); }
 	.material-text :global(table) { display: block; max-width: 100%; overflow-x: auto; }
-	.algorithm :global(p) { white-space: pre-wrap; }
 </style>

@@ -1,6 +1,5 @@
 <script context="module" lang="ts">
 	import { getReferenceAbstracts, type LibraryReference } from '$lib/apis/library';
-	const LOOKUP_TIMEOUT = 25_000;
 	const abstractCache = new Map<string, { until: number; promise: ReturnType<typeof getReferenceAbstracts> }>();
 	let cacheOwner = '';
 	function cachedAbstracts(token: string, paperId: string, entries: LibraryReference[]) {
@@ -29,16 +28,18 @@
 	import type { i18n as I18n } from 'i18next';
 	import { cleanLibraryDoi } from '$lib/utils/library';
 	import { normalizeMath } from '$lib/utils/libraryMath';
+	import { referenceHeading } from '$lib/utils/libraryReferences';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	export let anchor: HTMLElement;
 	export let paperId = '';
 	export let rect: DOMRect;
 	export let items: LibraryReference[] = [];
+	export let onResolved: (updated: LibraryReference[]) => void = () => {};
 	export let missing: number[] = [];
 	export let onClose: () => void = () => {};
 	const i18n = getContext<Writable<I18n>>('i18n');
 	// Public indexes an abstract can come from; proper names, not translated.
-	const abstractSources: Record<string, string> = { crossref: 'Crossref', openalex: 'OpenAlex', semanticscholar: 'Semantic Scholar', arxiv: 'arXiv', pubmed: 'PubMed', europe_pmc: 'Europe PMC', aps: 'APS' };
+	const abstractSources: Record<string, string> = { crossref: 'Crossref', openalex: 'OpenAlex', semanticscholar: 'Semantic Scholar', arxiv: 'arXiv', pubmed: 'PubMed', europe_pmc: 'Europe PMC', aps: 'APS', openaire: 'OpenAIRE' };
 	const cardId = `library-reference-${uuidv4()}`;
 	let closeTimer: ReturnType<typeof setTimeout>;
 	let loadingIndices = new Set<number>();
@@ -71,36 +72,32 @@
 	const keepOpen = () => clearTimeout(closeTimer);
 	const closeSoon = () => { clearTimeout(closeTimer); closeTimer = setTimeout(onClose, 180); };
 	onMount(() => {
-		let stopped = false, pollTimer: ReturnType<typeof setTimeout> | undefined;
-		const pending = paperId ? items.filter(item => !item.abstract && Number.isInteger(item.index)) : [];
-		const stop = () => { stopped = true; clearTimeout(pollTimer); loadingIndices = new Set(); };
-		const deadline = pending.length ? setTimeout(stop, LOOKUP_TIMEOUT) : undefined;
-		const load = async (batch: LibraryReference[]) => {
-			let remaining: LibraryReference[] = [], wait = 0;
+		let stopped = false, timer: ReturnType<typeof setTimeout>;
+		const pending = paperId ? items.filter(item => !item.abstract && Number.isInteger(item.index)
+			&& (item.abstract_lookup_after ?? 0) * 1000 <= Date.now()) : [];
+		const queue = pending.slice();
+		loadingIndices = new Set(pending.map(item => item.index!));
+		const load = async () => {
+			const batch = queue.splice(0, 8);
+			if (!batch.length) return;
+			let delay = 0;
 			try {
 				const result = await cachedAbstracts(localStorage.token, paperId, batch);
 				if (stopped) return;
 				const found = new Map(result.items.map(item => [item.index, item]));
 				items = items.map(item => found.get(item.index) ?? item);
-				if (result.retry_after && result.retry_after > 0) {
-					remaining = batch.filter(item => {
-						const updated = found.get(item.index);
-						return updated && !updated.abstract && updated.abstract_pending;
-					});
-					wait = result.retry_after * 1000 + 50;
+				onResolved(result.items.filter(item => !item.abstract_pending));
+				if (result.retry_after) {
+					queue.push(...result.items.filter(item => item.abstract_pending));
+					delay = result.retry_after * 1000;
 				}
 			} catch { if (stopped) return; }
-			loadingIndices = new Set([...remaining, ...pending].map(item => item.index!));
-			if (remaining.length) pollTimer = setTimeout(() => void load(remaining), wait);
-			else if (pending.length) void load(pending.splice(0, 8));
-			else clearTimeout(deadline);
+			loadingIndices = new Set(queue.map(item => item.index!));
+			if (queue.length) timer = setTimeout(load, delay);
 		};
-		if (pending.length) {
-			loadingIndices = new Set(pending.map(item => item.index!));
-			pollTimer = setTimeout(() => void load(pending.splice(0, 8)), 220);
-		}
+		if (pending.length) timer = setTimeout(load, 180);
 		anchor.addEventListener('pointerleave', closeSoon); anchor.addEventListener('pointerenter', keepOpen);
-		return () => { stop(); clearTimeout(closeTimer); clearTimeout(deadline); anchor.removeEventListener('pointerleave', closeSoon); anchor.removeEventListener('pointerenter', keepOpen); };
+		return () => { stopped = true; clearTimeout(timer); clearTimeout(closeTimer); anchor.removeEventListener('pointerleave', closeSoon); anchor.removeEventListener('pointerenter', keepOpen); };
 	});
 </script>
 
@@ -112,16 +109,16 @@
 		<div id={cardId} data-library-reference-card class="reference-card space-y-3" role="dialog" aria-label={$i18n.t('References')} on:pointerenter={keepOpen} on:pointerleave={closeSoon}>
 			{#each items as item, index (item.label + index)}
 				{@const doi = cleanLibraryDoi(item.doi)}
+				{@const citation = referenceHeading(item)}
 				{@const source = abstractSources[item.abstract_source ?? '']}
 				{@const sourceUrl = item.abstract_source !== 'datapro' && item.abstract_url && /^https?:\/\//i.test(item.abstract_url) ? item.abstract_url : ''}
 				<section class:reference-divider={index > 0}>
-					<p class="reference-title text-sm font-medium leading-snug text-gray-900 dark:text-gray-100"><span class="reference-number">[{String(item.number ?? (item.label || index + 1)).replace(/^\[|\]$/g, '')}]</span>{' '}{item.title || $i18n.t('Reference {{numbers}}', { numbers: item.number ?? item.label })}</p>
-					{#if item.authors}<p class="mt-2 leading-relaxed text-gray-600 dark:text-gray-300">{item.authors}</p>{/if}
-					{#if item.venue || item.year}<p class="mt-1 text-gray-500">{[item.venue, item.year].filter(Boolean).join(' · ')}</p>{/if}
-					{#if !item.title && item.text}<p class="mt-2 break-words leading-relaxed text-gray-600 dark:text-gray-300">{item.text}</p>{/if}
+					<p class="reference-title text-sm font-medium leading-snug text-gray-900 dark:text-gray-100">{#if citation.number != null}<span class="reference-number">[{citation.number}]</span>{' '}{/if}{citation.heading}</p>
+					{#if citation.structured && item.authors && citation.heading !== item.authors}<p class="mt-2 leading-relaxed text-gray-600 dark:text-gray-300">{item.authors}</p>{/if}
+					{#if citation.structured && (item.venue || item.year)}<p class="mt-1 text-gray-500">{[item.venue, item.year].filter(Boolean).join(' · ')}</p>{/if}
+
 					{#if doi}<a class="mt-2 block break-all text-gray-500 underline underline-offset-2" href={`https://doi.org/${doi}`} target="_blank" rel="noreferrer">doi:{doi}</a>{/if}
-					<div class="mt-3 border-t border-gray-100 pt-2 dark:border-gray-800"><p class="mb-1 font-medium text-gray-500">{$i18n.t('Abstract')}{#if item.abstract && sourceUrl}<span class="font-normal text-gray-400"> · <a class="underline underline-offset-2" href={sourceUrl} target="_blank" rel="noreferrer">{source || hostname(sourceUrl)}</a></span>{:else if item.abstract && source}<span class="font-normal text-gray-400"> · {source}</span>{/if}</p>
-						{#if item.abstract}
+					<div class="mt-3 border-t border-gray-100 pt-2 dark:border-gray-800">{#if item.abstract}<p class="mb-1 font-medium text-gray-500">{$i18n.t('Abstract')}{#if sourceUrl}<span class="font-normal text-gray-400"> · <a class="underline underline-offset-2" href={sourceUrl} target="_blank" rel="noreferrer">{source || hostname(sourceUrl)}</a></span>{:else if source}<span class="font-normal text-gray-400"> · {source}</span>{/if}</p>
 							<div id={`${cardId}-abstract-${index}`} class="reference-abstract leading-relaxed text-gray-600 dark:text-gray-300" class:collapsed={!expanded.has(index)} use:measureAbstract={index}>{#await import('$lib/components/chat/Messages/Markdown.svelte')}<p>{item.abstract}</p>{:then module}<svelte:component this={module.default} content={normalizeMath(item.abstract)} preview={true} />{/await}</div>
 							{#if clipped.has(index)}<button type="button" class="mt-1 text-gray-500 underline underline-offset-2 hover:text-gray-900 dark:hover:text-gray-100" aria-expanded={expanded.has(index)} aria-controls={`${cardId}-abstract-${index}`} on:click={() => toggleAbstract(index)}>{$i18n.t(expanded.has(index) ? 'Collapse' : 'Expand')}</button>{/if}
 						{:else}<p class="leading-relaxed text-gray-500">{$i18n.t(item.index !== undefined && loadingIndices.has(item.index) ? 'Loading' : 'Abstract unavailable')}</p>{/if}

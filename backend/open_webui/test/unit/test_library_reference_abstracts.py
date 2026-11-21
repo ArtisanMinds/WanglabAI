@@ -33,7 +33,7 @@ def quiet(monkeypatch):
 
 
 def world(calls, *, crossref=None, openalex=None, s2=None, arxiv=None, pubmed=None,
-          openalex_search=None, crossref_search=None, s2_match=None):
+          openalex_search=None, crossref_search=None, s2_match=None, openaire=None):
     """A MockTransport that answers like the five public indexes, from what each one 'knows'."""
     crossref, openalex, s2 = crossref or {}, openalex or {}, s2 or {}
     arxiv, pubmed = arxiv or {}, pubmed or {}
@@ -59,6 +59,8 @@ def world(calls, *, crossref=None, openalex=None, s2=None, arxiv=None, pubmed=No
                 return answer.pop(0) if answer else httpx.Response(200, json=[s2.get(key) for key in json.loads(request.content)["ids"]])
             found = (s2_match or {}).get(params["query"])
             return httpx.Response(200, json={"data": [found]}) if found else httpx.Response(404, json={"error": "Title match not found"})
+        if host == "api.openaire.eu":
+            return httpx.Response(200, json={"results": (openaire or {}).get(params["pid"], [])})
         if host == "export.arxiv.org":
             keys = [re.sub(r"v\d+$", "", key) for key in params["id_list"].split(",")]
             entries = "".join(f"<entry><id>http://arxiv.org/abs/{key}v3</id><title>T</title><summary>{arxiv[key]}</summary></entry>"
@@ -698,3 +700,27 @@ async def test_reference_professional_search_charges_the_payer_per_answered_quer
     assert (charge.user_id, charge.amount) == ("alice", Decimal("-0.075"))
     monkeypatch.setattr(professional_search, "load_professional_search", lambda: professional_search.ProfessionalSearchConfig())
     assert library_metadata._reference_search(lib.user, paper["id"]) is None
+
+@pytest.mark.asyncio
+async def test_missing_printed_title_resolves_by_unique_journal_locator_and_stays_saved():
+    item = {"number": 27, "page_index": 3, "label": "27.", "authors": "R. Vaughan, N. Sumpter",
+            "venue": "Robot. Auton. Syst.", "text": "27. R. Vaughan, N. Sumpter, Robot. Auton. Syst. 31, 109 (2000).",
+            "abstract_retry_at": int(time.time()) + 86400, "abstract_checked_at": 42}
+    title, doi = "Experiments in automatic flock control", "10.1016/s0921-8890(99)00084-6"
+    match = {"type": "journal-article", "page": "109-117", "volume": "31", "issued": {"date-parts": [[2000]]},
+             "author": [{"family": "Vaughan"}], "container-title": ["Robotics and Autonomous Systems"], "DOI": doi, "title": [title]}
+    wrong = {**match, "DOI": "10.5555/other"}
+    assert references.journal_match(item, [match, wrong]) is None
+    for field, value in (("page", "110"), ("volume", "3"), ("author", [{"family": "Jones"}]),
+                         ("issued", {"date-parts": [[2001]]}), ("container-title", ["Science"])):
+        assert references.journal_match(item, [{**wrong, field: value}]) is None
+    record = {"pids": [{"scheme": "doi", "value": doi}], "mainTitle": title, "descriptions": ["Abstract " + text("repository")]}
+    calls = []
+    async with world(calls, crossref_search={item["text"]: [{**wrong, "page": "111"},match]},
+                     openaire={doi: [{**record, "mainTitle": "Another paper"}, record]}) as http:
+        found, = await references.with_abstracts([item], client=http)
+        assert (found["title"], found["doi"], found["abstract_source"]) == (title, doi, "openaire")
+        assert found["abstract"] == text("repository")
+        persisted, = references.keep_known([item], [found, item])
+        count = len(calls)
+        assert (await references.with_abstracts([persisted], client=http))[0] == found and len(calls) == count

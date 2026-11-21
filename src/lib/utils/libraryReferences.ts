@@ -1,5 +1,16 @@
 import type { LibraryCitationStyle, LibraryReference } from '$lib/apis/library';
 
+/** One heading per citation, including journals that omit article titles. */
+export function referenceHeading(item: LibraryReference) {
+	const label = item.label?.trim() || '';
+	const number = item.number ?? label.match(/^(?:\[(\d+)\]|(\d+)[.)]?)$/)?.slice(1).find(Boolean);
+	const text = item.text?.trim() || '';
+	const prefix = text.match(/^(?:\[(\d+)\]|\((\d+)\)|(?:([0-9]+)[.)]))\s*/);
+	const printed = prefix && number != null && Number(prefix[1] || prefix[2] || prefix[3]) === Number(number)
+		? text.slice(prefix[0].length) : text;
+	return { number, heading: item.title || printed || item.authors || label, structured: !!item.title || !printed };
+}
+
 /** Numbered scholarly citations; avoid matching Markdown link labels. */
 export const libraryCitationPattern = () => /[\[［]\s*\d{1,4}(?:(?:\s*[-−–—,，;；]\s*|[ \t\u00a0]+)\d{1,4})*\s*[\]］](?:\s*[-−–—]\s*[\[［]\s*\d{1,4}\s*[\]］])?(?!\()/g;
 const parentheticalNumber = '[*_]{0,2}\\d{1,3}[*_]{0,2}';

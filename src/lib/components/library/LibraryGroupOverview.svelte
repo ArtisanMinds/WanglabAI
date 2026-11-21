@@ -3,8 +3,7 @@
 	import type { i18n as I18n } from 'i18next';
 	import { getContext } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import dayjs from 'dayjs';
-	import isoWeek from 'dayjs/plugin/isoWeek';
+	import LibraryWeekPeriod from './LibraryWeekPeriod.svelte';
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
 	import Selector from '$lib/components/common/Selector.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
@@ -26,8 +25,6 @@
 	export let onOpenShare: ((shareId: string) => void) | undefined = undefined;
 
 	const i18n = getContext<Writable<I18n>>('i18n');
-	dayjs.extend(isoWeek);
-	const periods = [['1w', 'This week'], ['2w', 'Last 2 weeks'], ['4w', 'Last 4 weeks'], ['all', 'All time'], ['custom_weeks', 'Custom period']] as const;
 	const roles = ['led', 'participated'] as const;
 	const typeLabels: Record<LibraryGroupShareType, string> = { journalArticle: 'Journal', conferencePaper: 'Conference', preprint: 'Preprint', other: 'Other' };
 	const typeColors: Record<LibraryGroupShareType, string> = { journalArticle: 'var(--journal)', conferencePaper: 'var(--conference)', preprint: 'var(--preprint)', other: 'var(--other)' };
@@ -37,7 +34,7 @@
 		['corresponding', 'Corresponding author', 'var(--conference)'], ['other', 'Other position', 'var(--other)']] as const;
 	const roleColors = { led: 'var(--led)', participated: 'var(--participated)' } as const;
 
-	let period: LibraryGroupStatsPeriod = '1w';
+	let period: import('$lib/apis/library').WeekPeriod = '1w';
 	let customStart = '';
 	let customEnd = '';
 	let stats: LibraryGroupStats | null = null;
@@ -72,21 +69,6 @@
 		}, { rootMargin: '150px 0px' });
 		observer.observe(node);
 		return { destroy: () => observer.disconnect() };
-	}
-
-	function weekValue(date: string) {
-		const day = dayjs(date);
-		return `${day.isoWeekYear()}-W${String(day.isoWeek()).padStart(2, '0')}`;
-	}
-
-	function choosePeriod(value: LibraryGroupStatsPeriod) {
-		// A custom range starts from the dates on screen.
-		if (value === 'custom_weeks' && !customStart) {
-			const today = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
-			customStart = weekValue(stats?.range.start_date ?? today);
-			customEnd = weekValue(stats?.range.end_date ?? today);
-		}
-		period = value;
 	}
 
 	async function load(id: string, value: LibraryGroupStatsPeriod, start: string, end: string) {
@@ -167,7 +149,7 @@
 	$: rangeEnd = stats?.range.end_date ?? '';
 	$: venuePeak = peak(...[...(stats?.journals ?? []), ...(stats?.conferences ?? [])].map((item) => item.count));
 	$: yearRows = (stats?.years ?? []).map((row) => ({ label: yearLabel(row.label), title: `${yearLabel(row.label)} · ${row.count} · ${percent(row.share)}`,
-		parts: [{ name: $i18n.t('Papers shared'), value: row.count, color: 'var(--papers)' }] }));
+		parts: [{ name: $i18n.t('Shared paper count'), value: row.count, color: 'var(--papers)' }] }));
 	$: weekly = Boolean(stats?.weekly?.length);
 	$: trend = weekly ? stats!.weekly!.map(week => ({ label: `${week.start} – ${week.end}`, count: week.shares }))
 		: (stats?.daily ?? []).map(day => ({ label: day.date, count: day.shares }));
@@ -292,23 +274,7 @@
 	<section class="space-y-4" aria-labelledby="group-sharing">
 		<div class="flex flex-wrap items-center gap-x-3 gap-y-2">
 			<h3 id="group-sharing" class="text-base font-semibold">{$i18n.t('Sharing')}</h3>
-			<SegmentedControl busy={loading}>
-				{#each periods as [value, label] (value)}
-					<button type="button" aria-pressed={period === value} on:click={() => choosePeriod(value)}>{$i18n.t(label)}</button>
-				{/each}
-			</SegmentedControl>
-			<!-- The dates always show; only a custom range can be edited. -->
-			<div class="flex items-center gap-1.5 text-xs text-gray-500 tabular-nums">
-				{#if period === 'custom_weeks'}
-					<input type="week" bind:value={customStart} max={customEnd || undefined} aria-label={$i18n.t('Start week')} class="w-32 rounded-lg bg-gray-50 px-2 py-1 text-gray-700 outline-none dark:bg-gray-850 dark:text-gray-200" />
-					<span>–</span>
-					<input type="week" bind:value={customEnd} min={customStart || undefined} aria-label={$i18n.t('End week')} class="w-32 rounded-lg bg-gray-50 px-2 py-1 text-gray-700 outline-none dark:bg-gray-850 dark:text-gray-200" />
-				{:else}
-					<input type="date" value={rangeStart} disabled aria-label={$i18n.t('From')} class="w-32 rounded-lg bg-transparent px-2 py-1 text-gray-500" />
-					<span>–</span>
-					<input type="date" value={rangeEnd} disabled aria-label={$i18n.t('To')} class="w-32 rounded-lg bg-transparent px-2 py-1 text-gray-500" />
-				{/if}
-			</div>
+			<LibraryWeekPeriod bind:period bind:customStart bind:customEnd {rangeStart} {rangeEnd} busy={loading} />
 			<span class="size-3.5">{#if loading}<Spinner className="size-3.5" />{/if}</span>
 		</div>
 		{#if period === 'custom_weeks' && !(customStart && customEnd && customStart <= customEnd)}

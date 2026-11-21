@@ -21,7 +21,7 @@ router = APIRouter()
 log = logging.getLogger(__name__)
 _reference_limiter = RateLimiter(3.0)
 _reference_fills: dict[tuple[str, str, str, int], asyncio.Task] = {}
-REFERENCE_WAIT = 8
+REFERENCE_WAIT = 0.35
 REFERENCE_LOOKUP_TIMEOUT = 60
 MAX_LINKS = 20
 
@@ -386,7 +386,7 @@ def list_references(paper_id: str, user=Depends(get_verified_user)):
         document = service.require_document(db, paper)
         items = references.visible_items(db, paper, document)
         styles = citation_styles(str(storage.get_document_path(document)), document.sha256)
-    return {"items": [{**item, "index": index} for index, item in items.items()], "citation_styles": styles}
+    return {"items": [references.reader_item(item, index) for index, item in items.items()], "citation_styles": styles}
 
 
 def _reference_items(paper_id, user_id):
@@ -413,7 +413,7 @@ async def reference_abstracts(paper_id: str, request: Request, indices: str = ""
         return references.due(item) or references.ai_due(item)
 
     def reply(items, waiting=(), retry_after=2):
-        return {"items": [{**items[index], "index": index, **({"abstract_pending": True} if index in waiting else {})}
+        return {"items": [{**references.reader_item(items[index], index), **({"abstract_pending": True} if index in waiting else {})}
                           for index in selected if index in items],
                 **({"retry_after": retry_after} if waiting else {})}
 
@@ -572,7 +572,7 @@ async def _fill_references(request, user, paper_id: str, version: str, wanted: d
         log.exception("Reference abstracts for paper %s failed", paper_id)
         retry = int(time.time()) + reference_web.RETRY_SOON
         try:
-            await save([(index, asked, {**asked, "abstract_retry_at": retry, "abstract_ai_retry_at": retry})
+            await save([(index, asked, {**asked, "locator_checked_at": int(time.time()), "abstract_retry_at": retry, "abstract_ai_retry_at": retry})
                         for index, asked in wanted.items()])
         except Exception:
             log.exception("Could not defer reference abstracts for paper %s", paper_id)

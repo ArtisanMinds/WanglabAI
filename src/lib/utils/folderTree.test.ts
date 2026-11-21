@@ -33,3 +33,9 @@ describe('sidebar folder rows', () => {
 		expect(sidebarFolderRows(folders, new Set(['notes'])).map(row => row.label)).toContain('Course / Week 3 / Notes');
 	});
 });
+
+it('keeps the managed Library root first in the conversation picker and sidebar', () => {
+	const roots = [{id:'a',name:'Art'}, {id:'renamed',name:'Reading',meta:{system:'library'}}, {id:'ordinary',name:'Library'}];
+	expect(folderTree(roots).map(row => row.folder.id)).toEqual(['renamed','a','ordinary']);
+	expect(sidebarFolderRows(roots, new Set()).map(row => row.id)).toEqual(['renamed','a','ordinary']);
+});
