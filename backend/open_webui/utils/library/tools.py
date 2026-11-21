@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from open_webui.utils.library.bibliography import normalize_type_and_month
 from open_webui.utils.library.guide import MATERIAL_KINDS
-from open_webui.utils.library.metadata import KeywordFilter
+from open_webui.utils.library.metadata import KEYWORD_TYPES, KeywordFilter
 
 
 class LibrarySearchArguments(BaseModel):
@@ -72,7 +72,9 @@ def library_tool_definition(capability: dict) -> dict:
             "properties": {
                 "query": {"type": "string", "description": "A focused question or the missing fact, in any language."},
                 "paper_ids": PAPER_IDS,
-                "keyword_filter": {**KeywordFilter.model_json_schema(),
+                "keyword_filter": {"type": "object", "additionalProperties": False, "required": ["type"],
+                                   "properties": {"type": {"type": "string", "enum": list(KEYWORD_TYPES)},
+                                                  "term": {"type": "string"}},
                                    "description": "Restrict papers by recorded keyword type and optional exact English or Chinese term. Omit for broad recall including older untyped records."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8,
                           "description": "Maximum passages."},

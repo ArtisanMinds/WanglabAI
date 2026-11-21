@@ -5341,6 +5341,10 @@ async def _handoff_scoped_prompt(
             raise
         return await _wait_for_prompt_admission(request, user, run, rpc_id)
     except AgentRunConflict as error:
+        if error.code == "agent_message_run_terminal" and error.run_id:
+            previous = await asyncio.to_thread(Agents.get_run, error.run_id, user_id=user.id)
+            if previous is not None:
+                return await _wait_for_prompt_admission(request, user, previous, rpc_id)
         return _rpc_error(
             rpc_id,
             code="agent-busy",
