@@ -22,7 +22,7 @@
 	import FolderModal from '$lib/components/layout/Sidebar/Folders/FolderModal.svelte';
 	import LibraryFolders from './LibraryFolders.svelte';
 	import LibraryGraph from './LibraryGraph.svelte';
-	import LibraryGroup from './LibraryGroup.svelte';
+	import type LibraryGroup from './LibraryGroup.svelte';
 	import LibraryShareDialog from './LibraryShareDialog.svelte';
 	import LibraryTasks from './LibraryTasks.svelte';
 	import LibraryActivity from './LibraryActivity.svelte';
@@ -475,8 +475,8 @@
 		{researchGroups} selectedGroup={groupId} onGroup={selectGroup} onGroups={openGroups} onLibrary={openLibrary} {groupTab} onGroupTab={(tab) => groupTab = tab}
 		groupTags={groupTagOptions} groupSelectedTags={groupTags} {groupPeople} {groupSharers} onGroupFilter={(next) => groupView?.filter(next)} selected={folderId} busy={mutating || uploading} bind:dropTarget dragging={Boolean(dragged)} onSelect={selectFolder} onCreate={() => createFolder(rootId)} onAction={folderAction} onDragStart={(event, folder) => dragStart(event, { kind: 'folder', id: folder.id })} onDragEnd={() => { dragged = null; dropTarget = null; }} onDrop={drop} />
 	{#if groupId}
-	<div class="flex min-h-0 min-w-0 flex-1 flex-col">{#key groupId}<LibraryGroup bind:this={groupView} {groupId} {active} groups={researchGroups} currentUserId={$user?.id ?? ''} onChanged={groupChanged} sidebar
-			bind:tab={groupTab} bind:selectedTags={groupTags} bind:sharers={groupSharers} bind:tagOptions={groupTagOptions} bind:sharerOptions={groupPeople} />{/key}</div>
+	<div class="flex min-h-0 min-w-0 flex-1 flex-col">{#key groupId}{#await import('./LibraryGroup.svelte')}<div class="flex justify-center py-12"><Spinner /></div>{:then groupModule}<svelte:component this={groupModule.default} bind:this={groupView} {groupId} {active} groups={researchGroups} currentUserId={$user?.id ?? ''} onChanged={groupChanged} sidebar
+			bind:tab={groupTab} bind:selectedTags={groupTags} bind:sharers={groupSharers} bind:tagOptions={groupTagOptions} bind:sharerOptions={groupPeople} />{:catch reason}<p role="alert">{message(reason)}</p>{/await}{/key}</div>
 	{:else}
 	<div class="catalog-main flex min-h-0 min-w-0 flex-1 flex-col">
 	<input bind:this={input} type="file" class="hidden" accept="application/pdf,.pdf" multiple on:change={() => upload(input.files)} />

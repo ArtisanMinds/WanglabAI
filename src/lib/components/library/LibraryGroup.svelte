@@ -42,7 +42,6 @@
 	import LibrarySupplementBadge, { summarize } from './LibrarySupplementBadge.svelte';
 	import LibrarySaveShareDialog from './LibrarySaveShareDialog.svelte';
 	import LibraryWeekPeriod from './LibraryWeekPeriod.svelte';
-	import LibraryGroupOverview from './LibraryGroupOverview.svelte';
 	import LibraryGroupTerms from './LibraryGroupTerms.svelte';
 	import { openAnalysis } from './LibraryGroupAnalysis.svelte';
 	import LibraryGraph from './LibraryGraph.svelte';
@@ -837,8 +836,10 @@
 				{/if}
 			{/if}
 		{:else if tab === 'overview'}
-			<LibraryGroupOverview {groupId} {manager} affiliationKeywords={group?.settings?.affiliation_keywords ?? []}
+			{#await import('./LibraryGroupOverview.svelte')}<div class="flex justify-center py-12"><Spinner /></div>{:then overview}
+			<svelte:component this={overview.default} {groupId} {manager} affiliationKeywords={group?.settings?.affiliation_keywords ?? []}
 				onKeywordsSaved={(settings) => { if (group) group = { ...group, settings }; }} onOpenShare={(id) => open({ id })} />
+			{:catch reason}<p role="alert">{message(reason)}</p>{/await}
 		{:else if tab === 'members'}
 			<div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-gray-500">
 				<LibraryWeekPeriod bind:period={memberPeriod} bind:customStart={memberStart} bind:customEnd={memberEnd} />

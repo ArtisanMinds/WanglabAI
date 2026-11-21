@@ -45,7 +45,7 @@ BACKEND_TESTS = [
 ]
 FRONTEND_TESTS = [
     "src/lib/utils/libraryReferences.test.ts",
-    "src/lib/utils/libraryConversation.test.ts",
+    "src/lib/utils/libraryGuide.test.ts",
     "src/lib/utils/libraryTranslation.test.ts",
     "src/lib/utils/chatActions.test.ts",
     "src/lib/apis/chats/index.test.ts",

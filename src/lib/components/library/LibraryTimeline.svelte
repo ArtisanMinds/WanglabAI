@@ -18,8 +18,7 @@
 	let content: HTMLElement;
 	let rail: HTMLElement;
 	let active = '';
-	// Undefined follows the active month. Null keeps every month collapsed.
-	let monthOverride: string | null | undefined;
+	let monthExpanded: Record<string, boolean> = {};
 	let generation = 0;
 	let pinnedDay = '';
 	let pinnedAt: number | null = null;
@@ -45,11 +44,11 @@
 	$: yearFormat = new Intl.DateTimeFormat($i18n.language || 'zh-CN', {year:'numeric', timeZone:'Asia/Shanghai'});
 	$: dayFormat = new Intl.DateTimeFormat($i18n.language || 'zh-CN', {day:'numeric', timeZone:'Asia/Shanghai'});
 	$: activeMonth = months.find(month => active.startsWith(month.key))?.key ?? months[0]?.key;
-	$: if (monthOverride && !months.some(month => month.key === monthOverride)) monthOverride = undefined;
-	$: expandedMonth = monthOverride === undefined ? activeMonth : monthOverride;
+	$: if (activeMonth && monthExpanded[activeMonth] === undefined)
+		monthExpanded = { ...monthExpanded, [activeMonth]: true };
 
 	function dateOf(day: string) { return new Date(day + 'T12:00:00+08:00'); }
-	function synchronize(followScroll = false) {
+	function synchronize() {
 		if (pinnedDay && (pinnedAt === null || (Math.abs(content.scrollTop - pinnedAt) < 2 && marks.some(mark => mark.dataset.libraryDay === pinnedDay)))) return;
 		pinnedDay = '';
 		const top = content.getBoundingClientRect().top + 4;
@@ -59,7 +58,6 @@
 			day = mark.dataset.libraryDay;
 		}
 		if (day === active) return;
-		if (followScroll && day && active && day.slice(0, 7) !== active.slice(0, 7)) monthOverride = undefined;
 		setActive(day ?? '');
 	}
 	function setActive(day: string) {
@@ -110,14 +108,14 @@
 	<nav bind:this={rail} aria-label={$i18n.t('Timeline')} class="relative min-h-0 overflow-y-auto overscroll-contain border-r border-gray-100 pr-2 dark:border-gray-850">
 		{#each months as month, i (month.key)}
 			{@const monthDate = dateOf(month.days[0].day)}
-			{@const isExpanded = expandedMonth === month.key}
+			{@const isExpanded = monthExpanded[month.key] === true}
 			{@const datesId = `${timelineId}-${month.key}`}
 			{#if !i || months[i-1].key.slice(0,4) !== month.key.slice(0,4)}
 				<div class="px-2 pb-1 pt-3 text-xs font-semibold">{yearFormat.format(monthDate)}</div>
 			{/if}
 			<button type="button" aria-expanded={isExpanded} aria-controls={datesId} aria-label={monthLabelFormat.format(monthDate)}
 				class="month flex w-full items-center justify-between gap-1 rounded-md px-2 py-1 text-left text-xs font-medium hover:bg-gray-50 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 dark:hover:bg-gray-850"
-				on:click={() => { monthOverride = isExpanded ? null : month.key; }}>
+				on:click={() => { monthExpanded = { ...monthExpanded, [month.key]: !isExpanded }; }}>
 				<span>{monthFormat.format(monthDate)}</span>
 				<ChevronRight className="size-3 shrink-0 {isExpanded ? 'rotate-90' : ''}" />
 			</button>
@@ -132,7 +130,7 @@
 			</div>
 		{/each}
 	</nav>
-	<section aria-label={$i18n.t('Papers')} class="min-h-0 min-w-0 overflow-y-auto overscroll-contain pb-3" bind:this={content} on:scroll={() => synchronize(true)}>
+	<section aria-label={$i18n.t('Papers')} class="min-h-0 min-w-0 overflow-y-auto overscroll-contain pb-3" bind:this={content} on:scroll={synchronize}>
 		<slot />
 		{#if canLoadMore && !busy}<button use:observeMore type="button" class="mt-2 rounded-md p-2 text-xs text-gray-500 hover:underline" on:click={onLoadMore}>{$i18n.t('Load more')}</button>{/if}
 	</section>

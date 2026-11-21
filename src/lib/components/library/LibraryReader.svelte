@@ -148,7 +148,7 @@
 	let blocksLoading = false;
 	let readingMode: 'continuous' | 'page' = 'continuous';
 	let sourcePosition: PdfReadingPosition | null = null;
-	let pageCache: Record<number, { blocks: LibraryBlock[]; pageNotes?: LibraryPageNote[]; translations: LibraryArtifact[] }> = {};
+	let pageCache: Record<number, { blocks: LibraryBlock[]; pageNotes?: LibraryPageNote[]; translations: LibraryArtifact[]; translationKey?: string }> = {};
 	let cacheRevision = '';
 	const pageRequests = new Map<number, AbortController>();
 	let readerPages: HTMLDivElement;
@@ -329,36 +329,46 @@
 		.flatMap(block => pdfSourceTextLines(block.meta?.source_lines, block.page_index + 1)));
 	$: jobRevision = JSON.stringify([paper?.source_version ?? paper?.parse_version,
 		jobs.map((job) => `${job.id}:${job.status}:${job.result?.completed ?? ''}`)]);
-	$: translatedPageKey = JSON.stringify([currentPage, translationKey, jobRevision, view, readingMode]);
-	$: if (mounted && translatedPageKey) void loadBlocks(currentPage);
+	$: sourceDataKey = JSON.stringify([paperId, paper?.source_version ?? paper?.parse_version,
+		jobs.filter(job => ['guide', 'parse', 'recognize'].includes(job.kind)
+			&& (job.status === 'completed' || (job.kind === 'guide' && job.result?.stage === 'paper'))).map(job => job.id)]);
+	$: translatedDataKey = JSON.stringify([translationKey, jobs.filter(job => job.kind === 'translate'
+		&& (job.status === 'completed' || job.result?.completed)).map(job => [job.id, job.status, job.result?.completed])]);
+	$: if (mounted) void loadBlocks(currentPage, sourceDataKey, view === 'original' || !settings ? '' : translatedDataKey, readingMode);
 	$: if (mounted && initialPage !== undefined) jump(initialPage);
 
-	async function loadBlocks(page: number) {
-		const revision = JSON.stringify([translationKey, jobRevision, view === 'original']);
-		if (revision !== cacheRevision) {
-			cacheRevision = revision;
+	async function loadBlocks(page: number, sourceKey: string, targetKey: string, mode: typeof readingMode) {
+		if (sourceKey !== cacheRevision) {
+			cacheRevision = sourceKey;
 			for (const request of pageRequests.values()) request.abort();
 			pageRequests.clear(); pageCache = {};
 		}
-		const numbers = [page];
-		if (view !== 'original') {
-			numbers.push(page - 1);
-			if (readingMode === 'continuous') numbers.push(page + 1);
-		}
+		const numbers = targetKey ? [page, page - 1, ...(mode === 'continuous' ? [page + 1] : [])] : [page];
 		await Promise.all(numbers.filter(number => number >= 1 && number <= (paper?.page_count ?? 1)).map(async number => {
-			if (pageCache[number] || pageRequests.has(number)) return;
+			const cached = pageCache[number];
+			if ((cached && (!targetKey || cached.translationKey === targetKey)) || pageRequests.has(number)) return;
 			const request = new AbortController(); pageRequests.set(number, request);
 			try {
-				const [response, artifacts] = await Promise.all([listBlocks(localStorage.token, paperId, number - 1, request.signal), view === 'original' ? Promise.resolve({ items: [] }) : listArtifacts(localStorage.token, paperId, 'translation', number - 1, request.signal, 0, true)]);
-				if (!request.signal.aborted && revision === cacheRevision) {
+				const [response, artifacts] = await Promise.all([
+					cached ? null : listBlocks(localStorage.token, paperId, number - 1, request.signal),
+					targetKey ? listArtifacts(localStorage.token, paperId, 'translation', number - 1, request.signal, 0, true) : null
+				]);
+				if (!request.signal.aborted && sourceKey === cacheRevision) {
 					pageCache = { ...pageCache, [number]: {
-						blocks: response.items, pageNotes: response.page_notes,
-						translations: artifacts.items.filter(item => item.data.target_language === settings?.target_language)
+						blocks: response?.items ?? cached?.blocks ?? [], pageNotes: response ? response.page_notes : cached?.pageNotes,
+						translations: (artifacts?.items ?? []).filter(item => item.data.target_language === settings?.target_language),
+						translationKey: targetKey
 					} };
 					if (number === currentPage) error = '';
 				}
 			} catch (reason) { if (!request.signal.aborted && number === currentPage) error = message(reason); }
-			finally { if (pageRequests.get(number) === request) pageRequests.delete(number); }
+			finally {
+				if (pageRequests.get(number) === request) {
+					pageRequests.delete(number);
+					if (pageCache[number] && !disposed && view !== 'original' && settings && targetKey !== translatedDataKey)
+						void loadBlocks(currentPage, sourceDataKey, translatedDataKey, readingMode);
+				}
+			}
 		}));
 	}
 	const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);

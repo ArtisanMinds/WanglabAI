@@ -175,7 +175,7 @@ export type WorkspaceOverview = {
 		missing_bytes: number;
 		stored_bytes: number;
 	};
-	workspaces: { key: string; used_bytes: number; deleted_bytes: number; object_count: number }[];
+	workspaces: { key: string; used_bytes: number; deleted_bytes: number; object_count: number; directories?: Record<string, number> }[];
 };
 
 const WORKSPACE_API = `${WEBUI_API_BASE_URL}/wanglab/agents/workspace`;

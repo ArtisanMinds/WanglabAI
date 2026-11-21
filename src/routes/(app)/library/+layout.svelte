@@ -4,7 +4,7 @@
 	import { getContext, setContext } from 'svelte';
 	import { page } from '$app/stores';
 	import { config, user, showSidebar, showSettings, WEBUI_NAME } from '$lib/stores';
-	import LibraryCatalog from '$lib/components/library/LibraryCatalog.svelte';
+	import type LibraryCatalog from '$lib/components/library/LibraryCatalog.svelte';
 	import SidebarIcon from '$lib/components/icons/Sidebar.svelte';
 	import LibraryNotifications from '$lib/components/library/LibraryNotifications.svelte';
 	const i18n = getContext<Writable<I18n>>('i18n');
@@ -28,7 +28,11 @@
 			<main class="min-h-0 flex-1 overflow-hidden">
 				{#if atCatalog || (loadedFor && loadedFor === $user?.id)}
 					{#key $user?.id}
-						<div hidden={!atCatalog} class="h-full"><LibraryCatalog bind:this={catalog} active={atCatalog} /></div>
+						<div hidden={!atCatalog} class="h-full">
+							{#await import('$lib/components/library/LibraryCatalog.svelte') then module}
+								<svelte:component this={module.default} bind:this={catalog} active={atCatalog} />
+							{:catch reason}<p role="alert">{String(reason)}</p>{/await}
+						</div>
 					{/key}
 				{/if}
 				<slot />

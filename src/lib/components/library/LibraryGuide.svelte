@@ -3,12 +3,11 @@
 	import type { i18n as I18n } from 'i18next';
 	import { getContext, onDestroy } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { getModels } from '$lib/apis';
+	import { models } from '$lib/stores';
 	import {
 		cancelLibraryJob, getGuideStatus,
 		type LibraryGuideStatus, type LibraryJob, type LibrarySettings, type LibraryPaper
 	} from '$lib/apis/library';
-	import { libraryConversationReadiness } from '$lib/utils/libraryConversation';
 	import { libraryTaskError } from '$lib/utils/library';
 	import { libraryGuideRetry, libraryGuideText } from '$lib/utils/libraryGuide';
 	import Modal from '$lib/components/common/Modal.svelte';
@@ -20,7 +19,6 @@
 
 	export let paperId: string;
 	export let paper: LibraryPaper | null = null;
-	$: readiness = libraryConversationReadiness(paper, jobs);
 	export let settings: LibrarySettings | null = null;
 	export let jobs: LibraryJob[] = [];
 	export let onStarted: () => Promise<void> | void = () => {};
@@ -30,7 +28,6 @@
 	const i18n = getContext<Writable<I18n>>('i18n');
 
 	let status: LibraryGuideStatus | null = null;
-	let modelNames: Record<string, string> = {};
 	let controller: AbortController | null = null;
 	let showBudget = false;
 	// Starting always goes through the dialog: model, language and term tables for this run.
@@ -50,13 +47,9 @@
 	$: preparing = jobs.some((job) => ['parse', 'recognize'].includes(job.kind) && ['queued', 'running'].includes(job.status));
 	$: void load(revision, paper?.source_version);
 	$: guideModel = status?.guide?.model_id ?? '';
-	$: guideModelLabel = modelNames[guideModel] ?? guideModel;
+	$: guideModelLabel = $models.find(model => model.id === guideModel)?.name || guideModel;
 	$: displayUsage = running ? progress : status?.job?.result;
 	$: current = Boolean(status?.guide && status.guide.source_version === paper?.source_version);
-
-	getModels(localStorage.token).then((catalog) => {
-		modelNames = Object.fromEntries(catalog.map((item) => [item.id, item.name || item.id]));
-	}).catch(() => {});
 
 	async function load(..._: unknown[]) {
 		controller?.abort(); const request = new AbortController(); controller = request;
@@ -131,7 +124,6 @@
 		<div class="flex flex-wrap items-center gap-2 text-xs"><p class="text-red-500" role="alert">{$i18n.t(libraryTaskError(failed.error))}</p>
 			<button class="rounded-lg bg-gray-100 px-2.5 py-1 dark:bg-gray-850" disabled={preparing} on:click={() => openStart()}>{$i18n.t('Retry')}</button></div>
 	{/if}
-	{#if paper?.parse_version}<section class="border-t border-gray-100 pt-3 dark:border-gray-800"><h3 class="mb-2 text-xs font-medium text-gray-500">{$i18n.t('Prepared data')}</h3><dl class="space-y-1.5 text-xs">{#each readiness as item}<div class="flex items-center justify-between gap-3"><dt class="text-gray-500">{$i18n.t(item.label)}</dt><dd class:text-emerald-600={item.state === 'ready'} class="tabular-nums">{$i18n.t(item.statusLabel)}{#if item.total !== undefined} · {item.completed ?? 0}/{item.total}{/if}</dd></div>{/each}</dl></section>{/if}
 	{#if displayUsage}
 		<div class="flex justify-end border-t border-gray-100 pt-2 dark:border-gray-800"><LibraryUsage result={displayUsage} model={running?.model_id ?? status?.job?.model_id ?? ''} /></div>
 	{/if}

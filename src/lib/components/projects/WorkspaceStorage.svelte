@@ -125,16 +125,10 @@
 	$: scope = { projectId, folderId, chatId };
 	$: viewKey = JSON.stringify([projectId, folderId, chatId, directory, tab]);
 	$: personal = projectId === null && folderId === null;
-	$: usage =
-		personal && chatId === null
-			? overview && {
-					used_bytes: overview.personal_bytes,
-					deleted_bytes: overview.personal_deleted_bytes
-				}
-			: (storage ??
-				overview?.workspaces.find(
-					(item) => item.key === (folderId ? `folder:${folderId}` : `project:${projectId}`)
-				));
+	$: folderUsage = overview?.workspaces.find(item => item.key === (folderId ? `folder:${folderId}` : `project:${projectId}`));
+	$: usage = personal && chatId === null
+		? overview && { used_bytes: overview.personal_bytes, deleted_bytes: overview.personal_deleted_bytes }
+		: ((!chatId && folderUsage) || storage);
 	$: collator = new Intl.Collator($i18n.language, { numeric: true });
 	$: dateFormatter = new Intl.DateTimeFormat($i18n.language, {
 		dateStyle: 'medium',
@@ -186,7 +180,7 @@
 		availability = '';
 		tab = 'files';
 		storage = null;
-		void load('.', null);
+		void load('.', null, false);
 	}
 
 	function entryKey(entry: Entry) {
@@ -274,7 +268,10 @@
 				const prepared = await prepareWorkspaceFolder(localStorage.token, target);
 				if (controller.signal.aborted) return;
 				if (prepared && preparedFolders.get(target.folderId) !== prepared) {
-					directoryCache.clear();
+					if (preparedFolders.has(target.folderId)) {
+						for (const key of directoryCache.keys())
+							if (JSON.parse(key)[0] === targetKey) directoryCache.delete(key);
+					}
 					preparedFolders.set(target.folderId, prepared);
 				}
 			}
@@ -290,14 +287,17 @@
 				const usage = await getWorkspaceStorage(localStorage.token, target, controller.signal);
 				result = { entries: usage.trash, storage: usage };
 			} else
-				result = await getWorkspaceFiles(localStorage.token, target, path, controller.signal, refresh || storage === null || listedScope !== targetKey);
+				result = await getWorkspaceFiles(localStorage.token, target, path, controller.signal,
+					!(path === '.' && !targetChatId && folderUsage?.directories) && (refresh || storage === null || listedScope !== targetKey));
 			if (controller.signal.aborted) return;
-			directoryCache.set(cacheKey, { ...result, time: Date.now() });
+			if (result !== cached) directoryCache.set(cacheKey, { ...result, time: Date.now() });
 			const oldest = directoryCache.keys().next().value;
 			if (directoryCache.size > 100 && oldest !== undefined) directoryCache.delete(oldest);
 			unavailableDirectories = result.unavailable_directories ?? 0;
 			entries = result.entries.map((entry) => ({
 				...entry,
+				...(targetTab === 'files' && !targetChatId && path === '.' && entry.type === 'directory' && folderUsage?.directories?.[entry.name] !== undefined
+					? { size: folderUsage.directories[entry.name] } : {}),
 				scope: { ...target, chatId: entry.chat_id === undefined ? target.chatId : entry.chat_id }
 			}));
 			storage = library ? null : (result.storage === undefined ? storage : result.storage);
@@ -655,6 +655,7 @@
 	directory={formDirectory}
 	location={formLocation}
 	on:complete={(event) => {
+		directoryCache.clear();
 		if (sameScope(event.detail)) void load();
 		dispatch('change');
 	}}
@@ -954,7 +955,7 @@
 								tab = value as typeof tab;
 								crumbs = [];
 								query = '';
-								void load('.', null);
+								void load('.', null, false);
 							}
 						}}>{$i18n.t(value === 'files' ? 'Files' : 'Trash')}</button
 					>
@@ -1183,6 +1184,7 @@
 	<WorkspaceUploads
 		bind:this={uploadQueue}
 		on:complete={(event) => {
+			directoryCache.clear();
 			if (event.detail.some((target) => sameScope(target.scope) && target.directory === directory))
 				void load();
 			dispatch('change');
