@@ -25,7 +25,7 @@ const mocks = {
  '$lib/utils/uiSettings': 'export const saveUISettings=async()=>true;',
  '$lib/utils/dshOfficePreviewBridge': 'export const createDshOfficePreviewBridge=()=>({clear(){},handle(){},readDocx(){},readPptx(){}});',
  '$lib/utils/chatState': 'export {withLocatedChat,withChatRecency} from "./src/lib/utils/chatState.ts";export const applyChatUpdatedAt=()=>{},watchChatState=()=>{},reconcileChatStates=()=>{};',
- '$lib/utils/chatActions': `import {writable} from 'svelte/store';export const pendingChatActions=writable(new Set());`,
+ '$lib/utils/chatActions': `import {writable} from 'svelte/store';export const pendingChatActions=writable(new Set()),resumeChatDeletions=()=>{};`,
  '$lib/apis/chats': 'export const CHAT_FOLDER_MOVED_EVENT="wangh:chat-folder-moved"; export const getChatById=async()=>null,getChatList=async()=>{window.chatListRequests=(window.chatListRequests??0)+1;return window.chatListFixture?window.chatListFixture():[]},getPinnedChatList=async()=>window.pinnedListFixture?window.pinnedListFixture():[],getAllTags=async()=>[],getChatStates=async()=>[],getChatLocation=async()=>null,toggleChatPinnedStatusById=async()=>null,updateChatFolderIdById=async()=>null,importChats=async()=>[],getChatsByFolderId=async()=>[],getChatListPageByFolderId=async(_token,id)=>{window.folderListRequests=(window.folderListRequests??0)+1;return window.folderListFixture?window.folderListFixture(id):{chats:[],has_more:false}},openNativeChat=async(...args)=>{window.historyOpenRequests=(window.historyOpenRequests??0)+1;if(window.openNativeChatFixture)return window.openNativeChatFixture(...args);throw new Error("No history RPC expected")};',
  '$lib/apis/folders': `import {get} from 'svelte/store';import {folders} from '$lib/stores';export const getFolders=async()=>get(folders),createNewFolder=async()=>null,deleteFolderById=async()=>null,updateFolderIsExpandedById=async()=>null,updateFolderById=async()=>null,getFolderById=async()=>null;`,
  '$lib/apis/configs': 'export const getBanners=async()=>[],hasLoadedBanners=()=>false,markBannersLoaded=()=>{};',
@@ -33,6 +33,8 @@ const mocks = {
  '$app/navigation': `import {page} from '$app/stores'; export const goto=async url=>{(window.routeChanges??=[]).push(url);const next=new URL(url,window.origin);if(window.chatComponent)window.chatComponent.$set({chatIdProp:next.pathname.startsWith('/c/')?decodeURIComponent(next.pathname.slice(3)):''});page.set({url:next});};`,
  'svelte-sonner': 'export const toast={error(){}};'
 };
+mocks['$lib/apis/chats'] += 'export {OpenNativeChatError} from "./src/lib/apis/chats/index.ts";';
+mocks['$lib/stores'] += 'export const skillMarketSelection=writable(null);';
 // Compile the real Svelte surface; unrelated modals and host services stay inert.
 const bundle=await build({absWorkingDir:repo,write:false,bundle:true,platform:'browser',format:'iife',logLevel:'error',stdin:{resolveDir:repo,contents:`import Surface from './src/lib/components/chat/DshSurface.svelte'; import Chat from './src/lib/components/chat/Chat.svelte'; import Inspection from './src/lib/components/chat/DshConversationInspection.svelte'; import Sidebar from './src/lib/components/layout/Sidebar.svelte'; import {tick} from 'svelte'; import {writable,get} from 'svelte/store'; import * as stores from '$lib/stores'; window.testSurface={Surface,Chat,Inspection,Sidebar,tick,writable,get,stores};`},plugins:[{name:'surface',setup(b){
  b.onResolve({filter:/.*/},args=>args.path in mocks?{path:args.path,namespace:'mocks'}:undefined);
