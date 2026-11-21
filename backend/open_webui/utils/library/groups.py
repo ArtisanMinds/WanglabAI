@@ -767,9 +767,10 @@ def normalize_guide_categories(db, paper, candidates, *, group_id: str | None = 
     if not vocabulary and verified_labels is None:
         return clean
     aliases = _category_aliases(settings, vocabulary)
-    # Only the leading proposed direction can extend an established vocabulary.
-    # Positions are fixed so replaying the same result cannot promote its next term.
-    eligible = clean[:1] if vocabulary else clean[:2]
+    # A paper entering a wholly new field can seed two directions, even in an established group.
+    # Fixed positions keep retries from promoting the next unaccepted term.
+    overlap = any(term in vocabulary or len(aliases.get(term, ())) == 1 for term in clean)
+    eligible = clean[:1] if overlap else clean[:2]
     labels = []
     for term in clean:
         if term in vocabulary:

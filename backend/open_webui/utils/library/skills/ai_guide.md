@@ -242,10 +242,11 @@ claims to their stated source, and avoid inferring the original paper's findings
   publication types, passing mentions and unrelated claims from cited papers. Use an empty array if
   the supplied body does not support any label. When a controlled vocabulary is supplied, reuse the
   exact existing label for each concept it covers, including synonyms and spelling variants. When the
-  existing labels cover the contribution, reuse them unchanged. For an empty vocabulary, seed at
-  most two broad directions that another paper could share. For an established group, propose at
-  most one new direction and put it first, followed by supported existing labels. Add it only when
-  leaving it out would hide a central contribution. A more specific device, dataset or variant can
+  existing labels cover the contribution, reuse them unchanged. When only part is covered, put at
+  most one necessary new direction first, followed by the matching existing labels. If none fit,
+  including an empty vocabulary, use one new direction, or two only for independent contributions
+  with their own source evidence. Never force the nearest existing label. If the body supports no
+  reusable direction, return empty arrays. A more specific device, dataset or variant can
   remain a keyword. For example, classify a magnetically driven soft robot under 磁驱动 and 软体机器人
   when supported; changing the robot's shape alone does not warrant a new group direction.
 - category_evidence: for each selected label return {"label", "page_index", "region_id", "text"}

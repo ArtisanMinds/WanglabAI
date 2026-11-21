@@ -607,6 +607,11 @@ async def test_guides_grow_group_vocabulary_from_paper_evidence(lab):
             saved = groups.save_group_settings(db, "lab", "root", {"guide_vocabulary_base": ["声学导航"],
                                                                    "guide_vocabulary": ["超声成像"]})
             assert set(saved["guide_vocabulary"]) == {"超声成像", "强化学习"}
+            new_field = ["光学成像", "路径规划", "材料设计"]
+            for _ in range(2):
+                assert groups.normalize_guide_categories(db, paper, new_field, group_id="lab",
+                                                        verified_labels=set(new_field)) == new_field[:2]
+            assert "材料设计" not in groups.guide_vocabulary_terms(db, "lab")
 
 
 @pytest.mark.asyncio
