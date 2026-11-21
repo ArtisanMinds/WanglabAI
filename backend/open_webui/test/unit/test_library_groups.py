@@ -597,8 +597,10 @@ async def test_guides_grow_group_vocabulary_from_paper_evidence(lab):
         with lab.db() as db:
             paper = db.get(models.LibraryPaper, paper_id)
             groups.save_group_settings(db, "lab", "root", {"glossary": {"声波导航": "声学导航"}})
-            assert groups.normalize_guide_categories(db, paper, ["声波导航", "强化学习"], group_id="lab",
-                                                    verified_labels={"声波导航", "强化学习"}) == ["声学导航", "强化学习"]
+            candidates = ["强化学习", "声波导航", "机器感知"]
+            for _ in range(2):
+                assert groups.normalize_guide_categories(db, paper, candidates, group_id="lab",
+                                                        verified_labels=set(candidates)) == ["强化学习", "声学导航"]
             db.commit()
         with lab.db() as db:
             assert set(groups.guide_vocabulary_terms(db, "lab")) == {"声学导航", "强化学习"}
@@ -1563,8 +1565,8 @@ async def test_members_tab_counts_shares_and_themes_by_period(lab, monkeypatch):
         db.add(models.LibraryGroupMember(id="r-alice", group_id="lab", user_id="alice", role="member",
                                          profile={"identity": "phd"}, created_at=now, updated_at=now))
         for identity, at, data, published in (
-            ("old", now - 400 * 86400, {"bib": {"keywords_en": ["Workload"]}}, None),
-            ("new", now - 86400, {"bib": {"keywords_en": ["workload", "Trust"]}}, {"published_artifacts": [
+            ("old", now - 400 * 86400, {"bib": {"keywords_en": ["Workload"], "keywords_zh": ["认知负荷"]}}, None),
+            ("new", now - 86400, {"bib": {"categories": ["人机协作", "认知负荷"], "keywords_en": ["workload", "Trust"]}}, {"published_artifacts": [
                 {"kind": "graph", "data": {"entities": [{"name": "Eye  tracking"}, {"name": "Trust"}]}}]}),
             ("ours", now - 86400, {"collection": "output", "bib": {"keywords_en": ["Hidden"]}}, None),
         ):
@@ -1579,9 +1581,17 @@ async def test_members_tab_counts_shares_and_themes_by_period(lab, monkeypatch):
     assert (alice["profile"]["identity"], alice["role"], alice["contributions"]["shares"]) == ("PhD", "member", 1)
     assert overall["alice"]["contributions"]["shares"] == 2
     # Only the papers shared in the period count toward its themes; group papers never do.
-    assert [topic["name"] for topic in alice["contributions"]["topics"]] == ["Eye tracking", "Trust", "workload"]
-    assert [topic["name"] for topic in overall["alice"]["contributions"]["topics"]] == ["workload", "Eye tracking", "Trust"]
+    assert [topic["name"] for topic in alice["contributions"]["topics"]] == ["人机协作", "认知负荷"]
+    assert overall["alice"]["contributions"]["topics"] == [{"name": "认知负荷", "count": 2}, {"name": "人机协作", "count": 1}]
     assert "Hidden" not in str(overall)
+
+
+def test_member_themes_reuse_group_labels_and_skip_untranslated_topics():
+    vocabulary = {"磁驱动", "自主导航"}
+    aliases = {"magnetic actuation": {"磁驱动"}, "navigation": vocabulary}
+    assert groups._share_themes({"keywords_en": ["Magnetic actuation", "navigation", "Unknown"]},
+                                ["磁驱动"], vocabulary, aliases) == {"磁驱动"}
+    assert groups._share_themes({"keywords_en": ["Unknown"]}, [], set(), {}) == set()
 
 
 @pytest.mark.asyncio

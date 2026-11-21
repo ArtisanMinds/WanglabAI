@@ -2,7 +2,7 @@
 name: ai-guide
 title: AI 导读
 description: Read a research paper from its page images with one vision model, translate it page by page, then write its record, a short summary and a reading guide.
-version: 19
+version: 20
 ---
 
 The Library host reads this file. It sends the shared model rules and one stage prompt to each
@@ -242,9 +242,12 @@ claims to their stated source, and avoid inferring the original paper's findings
   publication types, passing mentions and unrelated claims from cited papers. Use an empty array if
   the supplied body does not support any label. When a controlled vocabulary is supplied, reuse the
   exact existing label for each concept it covers, including synonyms and spelling variants. When the
-  paper develops a central direction missing from the vocabulary, create a short reusable label
-  in categories immediately. Apply this even to the first paper in a new group. Separate independent
-  concepts (e.g. 磁驱动 and 软体机器人). Do not coin a label for an incidental detail or cited work.
+  existing labels cover the contribution, reuse them unchanged. For an empty vocabulary, seed at
+  most two broad directions that another paper could share. For an established group, propose at
+  most one new direction and put it first, followed by supported existing labels. Add it only when
+  leaving it out would hide a central contribution. A more specific device, dataset or variant can
+  remain a keyword. For example, classify a magnetically driven soft robot under 磁驱动 and 软体机器人
+  when supported; changing the robot's shape alone does not warrant a new group direction.
 - category_evidence: for each selected label return {"label", "page_index", "region_id", "text"}
   in an array. Copy a short verbatim passage from the paper's abstract, methods or results that
   demonstrates this paper actually studies that direction. Use the printed input region ID and its

@@ -48,8 +48,7 @@
 	$: if (active && changedInReader) {
 		changedInReader = false;
 		if (groupId) void groupView?.refreshPapers();
-		else void load();
-		void loadTags();
+		else { void load(); void loadTags(); }
 	}
 	let papers: LibraryPaper[] = [];
 	let results: LibrarySearchHit[] = [];
@@ -140,8 +139,9 @@
 	let taskTimer: ReturnType<typeof setTimeout> | null = null;
 	async function loadTasks() {
 		if (taskTimer) clearTimeout(taskTimer);
+		if (disposed || groupId || !active) return;
 		activeTasks = await listLibraryJobs(localStorage.token, true).then((result) => result.items.length, () => activeTasks);
-		if (!disposed && activeTasks) taskTimer = setTimeout(loadTasks, 5000);
+		if (!disposed && !groupId && active && activeTasks) taskTimer = setTimeout(loadTasks, 5000);
 	}
 	let sharing: LibraryPaper | null = null;
 	let showShare = false;
@@ -153,7 +153,6 @@
 	}
 	function groupChanged() {
 		void loadGroups();
-		void load(true);
 	}
 	let showTasks = false;
 	let tagging: LibraryPaper | null = null;
@@ -173,7 +172,7 @@
 		const target = researchGroups.find((group) => group.id === last) ?? researchGroups[0];
 		if (target) selectGroup(target.id);
 	}
-	function openLibrary() { selectGroup(null); void load(); void loadTags().catch((reason) => toast.error(message(reason))); }
+	function openLibrary() { selectGroup(null); }
 	function selectGroup(id: string | null) {
 		if (id !== groupId) groupTab = 'papers';
 		groupId = id;
@@ -199,7 +198,7 @@
 	}
 	async function loadGroups() {
 		try { researchGroups = (await listResearchGroups(localStorage.token)).items; }
-		catch { researchGroups = []; }
+		catch (reason) { if (!disposed) toast.error(message(reason)); return; }
 		if (active && groupId && !researchGroups.some((group) => group.id === groupId)) selectGroup(null);
 	}
 	$: canShare = researchGroups.some((group) => group.can_share === true);
@@ -379,7 +378,21 @@
 		finally { deleting = null; }
 	}
 	$: if (!active) { showGraph = false; showInfo = false; showTasks = false; showShare = false; }
-	onMount(() => { view = localStorage.getItem(`libraryView:${$user?.id ?? ''}`) === 'timeline' ? 'timeline' : 'list'; const savedSort = localStorage.getItem(`librarySort:${$user?.id ?? ''}`); if (savedSort && /^(added|title|year|journal|impact)(:(asc|desc))?$/.test(savedSort)) sort = savedSort; void loadGroups(); void loadTasks(); void Promise.all([loadFolders(), load(), loadTags()]).catch((reason) => { error = message(reason); }); });
+	let mounted = false;
+	let personalLoaded = false;
+	$: if (groupId) personalLoaded = false;
+	$: if (mounted && active && !groupId && !personalLoaded) {
+		personalLoaded = true;
+		void Promise.all([loadFolders(), load(), loadTags()]).catch((reason) => { error = message(reason); });
+	}
+	$: if (mounted && active && !groupId) void loadTasks();
+	onMount(() => {
+		view = localStorage.getItem(`libraryView:${$user?.id ?? ''}`) === 'timeline' ? 'timeline' : 'list';
+		const savedSort = localStorage.getItem(`librarySort:${$user?.id ?? ''}`);
+		if (savedSort && /^(added|title|year|journal|impact)(:(asc|desc))?$/.test(savedSort)) sort = savedSort;
+		mounted = true;
+		void loadGroups();
+	});
 	const message = (reason: unknown) => $i18n.t(reason instanceof Error ? reason.message : String(reason));
 	onDestroy(() => { disposed = true; controller?.abort(); if (taskTimer) clearTimeout(taskTimer); finishDuplicateUpload(false); });
 </script>

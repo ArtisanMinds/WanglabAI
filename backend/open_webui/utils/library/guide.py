@@ -16,7 +16,7 @@ from open_webui.utils.library.bibliography import _funding, normalize_type_and_m
 from open_webui.utils.library.model_gateway import cache_key, json_response
 
 GUIDE_VERSION = "ai-guide-v8"
-PAPER_VERSION = "paper-record-v10"
+PAPER_VERSION = "paper-record-v11"
 PAPER_OUTPUT_POLICY = "segmented-30000-v1"
 SINGLE_PAPER_OUTPUT_POLICY = "compact-30000-v1"
 PAPER_SPLIT_RETRY_ERRORS = frozenset({"model_output_truncated", "invalid_model_result"})

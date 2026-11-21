@@ -369,22 +369,22 @@ def list_members(db, group_id: str, *, viewer_role: str, days: int | None = None
     shared = db.query(LibraryGroupShare).filter_by(group_id=group_id, revoked_at=None).filter(in_collection("shared"))
     if days:
         shared = shared.filter(LibraryGroupShare.created_at >= int(time.time()) - days * 86400)
-    from open_webui.utils.library.graph_analysis import _published_items
-
-    shares, last_share, themes, labels = Counter(), {}, {}, {}
-    rows_shared = shared.order_by(LibraryGroupShare.created_at.desc()).all()
-    graphs = _published_items(db, [share.id for share in rows_shared], kinds=("graph",)) if rows_shared else {}
-    # Newest first: a theme keeps its newest spelling.
-    for share in rows_shared:
-        shares[share.user_id] += 1
-        last_share[share.user_id] = max(last_share.get(share.user_id, 0), share.created_at)
-        for key, label in _share_themes(share, graphs.get(share.id, ())).items():
-            labels.setdefault(key, label)
-            themes.setdefault(share.user_id, Counter())[key] += 1
+    settings = group_settings(db, group_id)
+    vocabulary = set(settings["guide_vocabulary"])
+    aliases = _category_aliases(settings, vocabulary)
+    shares, last_share, themes = Counter(), {}, {}
+    data = LibraryGroupShare.data
+    records = shared.with_entities(LibraryGroupShare.user_id, LibraryGroupShare.created_at,
+                                   data["bib"], data["tags"], data["category"])
+    for user_id, created_at, bib, tags, category in records:
+        shares[user_id] += 1
+        last_share[user_id] = max(last_share.get(user_id, 0), created_at)
+        names = _share_themes(bib or {}, _share_tag_names(tags, category), vocabulary, aliases)
+        themes.setdefault(user_id, Counter()).update(names)
 
     def top(user_id):
-        ranked = sorted(themes.get(user_id, Counter()).items(), key=lambda pair: (-pair[1], labels[pair[0]].casefold()))
-        return [{"name": labels[key], "count": count} for key, count in ranked[:3]]
+        ranked = sorted(themes.get(user_id, Counter()).items(), key=lambda pair: (-pair[1], pair[0]))
+        return [{"name": label, "count": count} for label, count in ranked[:3]]
 
     result = []
     for row in rows:
@@ -743,6 +743,15 @@ def guide_vocabulary(db, paper, *, group_id: str | None = None) -> list[str]:
     return guide_vocabulary_terms(db, group_id) if group_id else []
 
 
+def _category_aliases(settings, vocabulary):
+    aliases = {}
+    for table in settings["glossaries"]:
+        for term, label in table.get("terms", {}).items():
+            if label in vocabulary:
+                aliases.setdefault(_normalized(term), set()).add(label)
+    return aliases
+
+
 def normalize_guide_categories(db, paper, candidates, *, group_id: str | None = None, verified_labels=None) -> list[str]:
     """Resolve unambiguous aliases to the group's configured labels."""
     from open_webui.utils.library.guide import category_candidates
@@ -757,11 +766,10 @@ def normalize_guide_categories(db, paper, candidates, *, group_id: str | None = 
     vocabulary = set(settings["guide_vocabulary"])
     if not vocabulary and verified_labels is None:
         return clean
-    aliases = {}
-    for table in settings["glossaries"]:
-        for term, label in table.get("terms", {}).items():
-            if label in vocabulary:
-                aliases.setdefault(term.strip(), set()).add(label)
+    aliases = _category_aliases(settings, vocabulary)
+    # Only the leading proposed direction can extend an established vocabulary.
+    # Positions are fixed so replaying the same result cannot promote its next term.
+    eligible = clean[:1] if vocabulary else clean[:2]
     labels = []
     for term in clean:
         if term in vocabulary:
@@ -769,7 +777,7 @@ def normalize_guide_categories(db, paper, candidates, *, group_id: str | None = 
         elif term in aliases:
             if len(aliases[term]) == 1:
                 labels.append(next(iter(aliases[term])))
-        elif verified_labels is not None and term in verified_labels:
+        elif verified_labels is not None and term in eligible and term in verified_labels:
             labels.append(term)
     if additions := set(labels) - vocabulary:
         save_group_settings(db, group_id, paper.user_id, {"guide_vocabulary": sorted(vocabulary | additions)})
@@ -2818,16 +2826,27 @@ def _share_topics(share) -> dict:
     return topics
 
 
-def _share_themes(share, graphs) -> dict:
-    """Normalized theme -> label: the paper's keywords and tags plus the entities of its published graphs."""
-    themes = {key: label for key, (label, _) in _share_topics(share).items()}
-    for item in graphs:
-        if isinstance(item, dict) and item.get("kind") == "graph":
-            for entity in (item.get("data") or {}).get("entities") or []:
-                name = " ".join(str(entity.get("name") or "").split()) if isinstance(entity, dict) else ""
-                if name:
-                    themes.setdefault(_normalized(name), name)
-    return themes
+def _share_themes(bib, tags, vocabulary, aliases) -> set[str]:
+    """Prefer the guide's categories. For older papers, recover Chinese topics from saved fields."""
+    from open_webui.utils.library.guide import category_vocabulary
+
+    def resolve(terms):
+        if not vocabulary:
+            return set(category_vocabulary(terms))
+        found = set()
+        for term in terms:
+            key = _normalized(term)
+            if key in vocabulary:
+                found.add(key)
+            elif len(matches := aliases.get(key, ())) == 1:
+                found.update(matches)
+        return found
+
+    categories = bib.get("categories")
+    if isinstance(categories, list) and (directions := resolve(categories)):
+        return directions
+    keywords = metadata.keyword_fields(bib)
+    return resolve([*tags, *keywords.get("keywords_zh", []), *keywords.get("keywords_en", [])])
 
 
 def _share_venue(bib: dict) -> str:
