@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { libraryCitationNumbers, linkLibraryCitations, restoreFlattenedCitations } from './libraryReferences';
+import { citationExclusionRects, libraryCitationNumbers, linkLibraryCitations, restoreFlattenedCitations } from './libraryReferences';
 
 describe('library reference markers', () => {
+	it('leaves body citations reachable when a bibliography item has a page-wide fallback box', () => {
+		const unlocated = { kind: 'reference', page_index: 3, bbox: [0, 0, 1, 1], meta: { source_lines: [] } };
+		expect(citationExclusionRects(unlocated)).toEqual([]);
+		const localBox = [.66, .15, .92, .18];
+		const exclusion = { page: 4, x: .66, y: .15, width: expect.closeTo(.26), height: expect.closeTo(.03), coordinateSpace: 'pdf' };
+		expect(citationExclusionRects({ ...unlocated, bbox: localBox })).toEqual([exclusion]);
+		expect(citationExclusionRects({ ...unlocated, meta: { source_lines: [{ text: '27. R. Vaughan', bbox: localBox }] } }))
+			.toEqual([exclusion]);
+		expect(citationExclusionRects({ ...unlocated, kind: 'formula', bbox: localBox })).toEqual([exclusion]);
+	});
 	it('expands bounded ranges and removes duplicate reference numbers', () => {
 		expect(libraryCitationNumbers('2, 4–6, 5，9')).toEqual([2, 4, 5, 6, 9]);
 		expect(libraryCitationNumbers('[1]–[3]')).toEqual([1, 2, 3]);

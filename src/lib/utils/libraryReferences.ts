@@ -1,4 +1,15 @@
 import type { LibraryCitationStyle, LibraryReference } from '$lib/apis/library';
+import { pdfSourceTextLines, pdfSourceTextRect } from './pdfReader';
+
+export function citationExclusionRects(item: { kind?: string | null; page_index: number;
+	bbox?: readonly number[] | null; meta?: Record<string, unknown> }) {
+	const page = item.page_index + 1;
+	const bbox = item.bbox;
+	// A page-sized fallback records an unlocated bibliography item.
+	if (item.kind === 'reference' && bbox?.[0] === 0 && bbox[1] === 0 && bbox[2] === 1 && bbox[3] === 1)
+		return pdfSourceTextLines(item.meta?.source_lines, page).map(line => pdfSourceTextRect(page, line.bbox));
+	return bbox ? [pdfSourceTextRect(page, bbox)] : [];
+}
 
 /** One heading per citation, including journals that omit article titles. */
 export function referenceHeading(item: LibraryReference) {

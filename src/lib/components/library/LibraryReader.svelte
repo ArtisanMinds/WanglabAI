@@ -57,6 +57,7 @@
 	import { confirmedMaterialRegion, imageDataUrl, materialPassage, materialRegionId } from '$lib/utils/libraryMaterials';
 	import type { PdfHighlight, PdfReadingProgress, PdfViewState, PdfReadingPosition, PdfSourceRegion, PdfMaterialRegion } from '$lib/utils/pdfReader';
 	import { pdfDisplayRect, pdfSourceTextLines, pdfSourceTextRect, pdfTextColumns } from '$lib/utils/pdfReader';
+	import { citationExclusionRects } from '$lib/utils/libraryReferences';
 	import {
 		getPaper, updatePaper, saveReadingProgress, paperContentUrl, getLibrarySettings, listNotes,
 		listAnnotations, addAnnotation, listArtifacts, listJobs, createLibraryJob, cancelLibraryJob, retryLibraryGuideJob,
@@ -322,7 +323,7 @@
 	$: nonCitationRegions = Object.values(pageCache).flatMap(page => [
 		...(page.pageNotes ?? []),
 		...page.blocks.filter(block => ['formula', 'reference', 'table'].includes(block.kind ?? ''))
-	].flatMap(item => item.bbox ? [pdfSourceTextRect(item.page_index + 1, item.bbox)] : []));
+	].flatMap(citationExclusionRects));
 	$: sourceTextLines = Object.values(pageCache).flatMap(page => page.blocks
 		.filter(block => block.meta?.source_text_extraction === 'ocr')
 		.flatMap(block => pdfSourceTextLines(block.meta?.source_lines, block.page_index + 1)));

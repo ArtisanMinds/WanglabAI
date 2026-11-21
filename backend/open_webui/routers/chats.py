@@ -586,9 +586,15 @@ def delete_all_user_chats(
         )
 
     if include_deleted_ids:
-        deleted_ids = Chats.delete_and_list_chats_by_user_id(user.id, db=db)
-        return deleted_ids if deleted_ids is not None else False
-    return Chats.delete_chats_by_user_id(user.id, db=db)
+        deleted_ids = Chats.delete_chats_by_user_id_result(user.id, db=db)
+    else:
+        deleted_ids = Chats.delete_chats_by_user_id_result(user.id, db=db)
+    if deleted_ids is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=ERROR_MESSAGES.DEFAULT("Failed to delete chats"),
+        )
+    return deleted_ids if include_deleted_ids else True
 
 
 ############################
@@ -1915,9 +1921,15 @@ def delete_chat_by_id(
             (chat.meta or {}).get("tags", []), chat.user_id, threshold=1, db=db
         )
 
-        result = Chats.delete_chat_by_id(id, db=db)
-
-        return result
+        result = Chats.delete_chat_by_id_result(id, db=db)
+        if result == "failed":
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=ERROR_MESSAGES.DEFAULT("Failed to delete chat"),
+            )
+        if result == "missing":
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND)
+        return True
     else:
         if not has_permission(
             user.id, "chat.delete", request.app.state.config.USER_PERMISSIONS
@@ -1937,8 +1949,15 @@ def delete_chat_by_id(
             (chat.meta or {}).get("tags", []), chat.user_id, threshold=1, db=db
         )
 
-        result = Chats.delete_chat_by_id_and_user_id(id, user.id, db=db)
-        return result
+        result = Chats.delete_chat_by_id_and_user_id_result(id, user.id, db=db)
+        if result == "failed":
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=ERROR_MESSAGES.DEFAULT("Failed to delete chat"),
+            )
+        if result == "missing":
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND)
+        return True
 
 
 ############################

@@ -2221,26 +2221,38 @@ class ChatTable:
             return False
 
     def delete_chat_by_id(self, id: str, db: Optional[Session] = None) -> bool:
+        return self.delete_chat_by_id_result(id, db=db) == "deleted"
+
+    def delete_chat_by_id_result(
+        self, id: str, db: Optional[Session] = None
+    ) -> str:
         try:
             with get_db_context(db) as db:
+                if not db.query(Chat.id).filter_by(id=id).first():
+                    return "missing"
                 self._delete_chat_rows(db, [id])
-                return True
+                return "deleted"
         except Exception:
             log.exception("Could not delete chat %s", id)
-            return False
+            return "failed"
 
     def delete_chat_by_id_and_user_id(
         self, id: str, user_id: str, db: Optional[Session] = None
     ) -> bool:
+        return self.delete_chat_by_id_and_user_id_result(id, user_id, db=db) == "deleted"
+
+    def delete_chat_by_id_and_user_id_result(
+        self, id: str, user_id: str, db: Optional[Session] = None
+    ) -> str:
         try:
             with get_db_context(db) as db:
                 if not db.query(Chat.id).filter_by(id=id, user_id=user_id).first():
-                    return False
+                    return "missing"
                 self._delete_chat_rows(db, [id])
-                return True
+                return "deleted"
         except Exception:
             log.exception("Could not delete chat %s", id)
-            return False
+            return "failed"
 
     def _delete_chat_rows(self, db: Session, chat_ids: list[str]) -> None:
         from open_webui.models.cleanup import enqueue_conversation_workspaces, remove_unreferenced_files
@@ -2345,9 +2357,9 @@ class ChatTable:
     def delete_chats_by_user_id(
         self, user_id: str, db: Optional[Session] = None
     ) -> bool:
-        return self.delete_and_list_chats_by_user_id(user_id, db=db) is not None
+        return self.delete_chats_by_user_id_result(user_id, db=db) is not None
 
-    def delete_and_list_chats_by_user_id(
+    def delete_chats_by_user_id_result(
         self, user_id: str, db: Optional[Session] = None
     ) -> list[str] | None:
         try:
@@ -2358,6 +2370,11 @@ class ChatTable:
         except Exception:
             log.exception("Could not delete chats for user %s", user_id)
             return None
+
+    def delete_and_list_chats_by_user_id(
+        self, user_id: str, db: Optional[Session] = None
+    ) -> list[str] | None:
+        return self.delete_chats_by_user_id_result(user_id, db=db)
 
     def delete_chats_by_user_id_and_folder_id(
         self, user_id: str, folder_id: str, db: Optional[Session] = None

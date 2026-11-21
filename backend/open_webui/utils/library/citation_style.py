@@ -1,9 +1,10 @@
 """Infer in-text citation conventions from the paper's native typography."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from functools import lru_cache
 import re
+import unicodedata
 
 
 _NUMBERS = r"[1-9]\d{0,2}(?:\s*[,;–—−-]\s*[1-9]\d{0,2})*"
@@ -15,6 +16,63 @@ _BIB_ENTRY = re.compile(r"^\s*(?:\[\d+\]|\d+\.)\s+[A-Z]")
 _WORDS = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
 _PERSON = re.compile(r"[\s,*†‡]*(?:[A-ZÀ-Þ][^\W\d_]+[ -]+){1,3}[A-ZÀ-Þ][^\W\d_]+")
 _UNIT = re.compile(r"\b(?:[mcnkµμ]?m|s|Hz|Pa|V|W|A)$")
+_STRUCTURAL = re.compile(r"(?:公式|方程|图|表|步骤|算法|第|情形|定理|节)\s*$")
+_DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
+_RAISED = re.compile(rf"(?P<unicode>[{_DIGITS}]+(?:\s*[,，;；–—−-]\s*[{_DIGITS}]+)*)"
+                     rf"|\^\{{(?P<tex>{_NUMBERS})\}}|<sup>(?P<html>{_NUMBERS})</sup>", re.I)
+_MATH = re.compile(r"\$\$[\s\S]*?\$\$|(?<!\\)\$(?:\\.|[^$\n])+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]")
+_ID_SEPARATORS = str.maketrans("，；、–—−", ",;,---")
+
+
+def numeric_citations(text: str, styles: tuple[str, ...]):
+    """Return citation identities while leaving ordinary numbers and math out."""
+    if not set(styles).intersection({"parenthesized", "bracketed", "superscript"}):
+        return Counter()
+    # Keep raised digits before NFKC, which would turn sub- and superscripts into baseline digits.
+    text = _RAISED.sub(lambda m: "^{"+ m[0].translate(str.maketrans(_DIGITS, "0123456789")) + "}"
+                       if m["unicode"] else m[0], text)
+    text = unicodedata.normalize("NFKC", text).translate(_ID_SEPARATORS)
+    text = re.sub(r"(?<=\d)[*_]+|[*_]+(?=\d)", "", text)
+    math = list(_MATH.finditer(text))
+    markers = Counter()
+
+    def usable(match, start=None):
+        prefix = text[:match.start() if start is None else start].rstrip()
+        suffix = text[match.end():].lstrip()
+        return (prefix and not (_LOCAL.search(prefix) or _STRUCTURAL.search(prefix) or _UNIT.search(prefix))
+                and re.search(r"(?:[^\W\d_]\w+|[\u3400-\u9fff]|[)\]”’])$", prefix)
+                and not re.match(r"^(?:[+*/=<>]|(?:mm|cm|kg|Hz|kPa)\b)", suffix))
+
+    for match in _MARKER.finditer(text):
+        if match.lastgroup in styles and not any(m.start() <= match.start() < m.end() for m in math) and usable(match):
+            markers[re.sub(r"\s+", "", match[match.lastgroup])] += 1
+    if "superscript" in styles:
+        for match in _RAISED.finditer(text):
+            enclosing = next((m for m in math if m.start() <= match.start() < m.end()), None)
+            if enclosing:
+                continue
+            if usable(match, enclosing.start() if enclosing else None):
+                markers[re.sub(r"\s+", "", match["tex"] or match["html"])] += 1
+    return markers
+
+
+def anchored_citation_source(region: dict, styles: tuple[str, ...]) -> str:
+    """Use matched native lines when they confirm different printed citation numbers."""
+    text = region["text"]
+    native_styles = tuple(style for style in styles if style in {"parenthesized", "bracketed"})
+    lines = (region.get("meta") or region).get("source_lines") or []
+    if not native_styles or not lines:
+        return text
+    from difflib import SequenceMatcher
+    from open_webui.utils.library.geometry import _key
+    from open_webui.utils.library.paragraphs import join_lines
+
+    native = join_lines([line["text"] for line in lines])
+    if numeric_citations(text, native_styles) == numeric_citations(native, native_styles):
+        return text
+    if SequenceMatcher(None, _key(_MARKER.sub("", text)), _key(_MARKER.sub("", native)), autojunk=False).ratio() >= .97:
+        return native
+    return text
 
 
 @lru_cache(maxsize=128)
