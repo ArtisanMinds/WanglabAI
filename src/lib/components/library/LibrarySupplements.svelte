@@ -1,3 +1,12 @@
+<script context="module" lang="ts">
+	export type SupplementCache = {
+		key: string; time: number;
+		result: Awaited<ReturnType<typeof import('$lib/apis/library').listSupplements>>;
+		tab: import('./LibrarySupplementTabs.svelte').SupplementTab;
+		groups: ReturnType<typeof import('./LibrarySupplementTabs.svelte').groupItems>;
+	};
+</script>
+
 <script lang="ts">
 	import type { Writable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
@@ -18,7 +27,7 @@
 	import X from '$lib/components/icons/XMark.svelte';
 	import LibrarySupplementPreview, { supplementFacts } from './LibrarySupplementPreview.svelte';
 	import LibrarySupplementUpload from './LibrarySupplementUpload.svelte';
-	import LibrarySupplementTabs, { categories, countTabs, tabForItem, isMediaFile, type SupplementTab as Module } from './LibrarySupplementTabs.svelte';
+	import LibrarySupplementTabs, { categories, groupItems, tabForItem, isMediaFile, type SupplementTab as Module } from './LibrarySupplementTabs.svelte';
 	import { user } from '$lib/stores';
 	import { formatFileSize } from '$lib/utils';
 	import {
@@ -30,6 +39,7 @@
 	export let owner: LibrarySupplementOwner;
 	/** Share dialog: checkboxes choose what is published; all are chosen once loaded. */
 	export let selectable = false;
+	export let cache: SupplementCache | null = null;
 	export let initialCounts: LibrarySupplementCounts | undefined = undefined;
 	export let selected: string[] | null = null;
 	export let busy = false;
@@ -65,28 +75,35 @@
 	let listed = false;
 	$: shared = 'shareId' in owner;
 	$: ownerKey = JSON.stringify(owner);
-	$: void load(ownerKey);
+	$: loadKey = JSON.stringify([$user?.id, owner]);
+	$: void load(loadKey);
 	$: busy = uploads.some((upload) => upload.state !== 'failed');
-	$: tabCounts = listed ? countTabs(items.map(tabForItem)) : initialCounts;
-	$: moduleItems = items.filter((item) => tabForItem(item) === activeTab);
+	let grouped = groupItems(items);
+	$: tabCounts = listed ? { data: grouped.data.length, videos: grouped.videos.length, wechat: grouped.wechat.length } : initialCounts;
+	$: moduleItems = grouped[activeTab];
 	$: activeCategory = categories.find((tab) => tab.id === activeTab) ?? categories[0];
 	$: moduleUploads = uploads.filter((upload) => upload.module === activeTab && JSON.stringify(upload.owner) === ownerKey);
 	const message = (reason: unknown) => $i18n.t(reason instanceof Error ? reason.message : String(reason));
 	const mayEditItem = (item: LibrarySupplement) => shared ? canRemove || item.added_by === $user?.id : canEdit;
 
-	async function load(_key: string) {
+	async function load(key: string) {
 		request?.abort();
 		request = new AbortController();
 		const { signal } = request;
+		const counts = cache?.groups;
+		const sameCounts = !initialCounts || (counts && categories.every(tab => counts[tab.id].length === initialCounts?.[tab.id]));
+		const cached = cache?.key === key && sameCounts && Date.now() - cache.time < 15000 ? cache : null;
 		loading = true; listed = false; chosenTab = false;
-		items = []; canEdit = false; canRemove = false;
+		items = []; grouped = groupItems(items); canEdit = false; canRemove = false;
 		activeTab = categories.find(tab => initialCounts?.[tab.id])?.id ?? 'data';
 		try {
-			const result = await listSupplements(localStorage.token, owner, { filesOnly: true, signal });
+			const result = cached?.result ?? await listSupplements(localStorage.token, owner, { filesOnly: true, signal });
 			if (signal.aborted) return;
 			listed = true;
 			items = result.items; canEdit = result.can_edit; canRemove = result.can_remove ?? result.can_edit;
-			if (!chosenTab) activeTab = categories.find((tab) => items.some((item) => tabForItem(item) === tab.id))?.id ?? 'data';
+			grouped = cached?.groups ?? groupItems(items);
+			if (!chosenTab) activeTab = cached?.tab ?? categories.find(tab => grouped[tab.id].length)?.id ?? 'data';
+			cache = { key, time: cached?.time ?? Date.now(), result, tab: activeTab, groups: grouped };
 			if (selectable && selected === null) selected = items.map((item) => item.id);
 			if (initial) {
 				const focused = items.find((item) => item.id === initial?.id);
@@ -96,7 +113,16 @@
 		} catch (reason) { if (!signal.aborted) toast.error(message(reason)); }
 		finally { if (!signal.aborted) loading = false; }
 	}
-	function changed(next: LibrarySupplement[]) { items = next; onChange(items); }
+	function changed(next: LibrarySupplement[]) {
+		items = next; grouped = groupItems(items);
+		cache = { key: loadKey, time: Date.now(), tab: activeTab, groups: grouped,
+			result: { items, can_edit: canEdit, can_remove: canRemove } };
+		onChange(items);
+	}
+	function selectTab(tab: Module) {
+		chosenTab = true;
+		if (cache?.key === loadKey) cache = { ...cache, tab };
+	}
 
 	function add(module: Module, files: FileList) {
 		if (!canEdit || !files?.length) return;
@@ -166,16 +192,20 @@
 		const name = renameValue.trim();
 		renaming = '';
 		if (!name || name === item.name) return;
+		const key = loadKey;
 		try {
 			const saved = await renameSupplement(localStorage.token, owner, item.id, name);
+			if (key !== loadKey) return;
 			changed(items.map((entry) => entry.id === saved.id ? saved : entry));
 		} catch (reason) { toast.error(message(reason)); }
 	}
 	async function remove() {
 		const item = removing;
 		if (!item) return;
+		const key = loadKey;
 		try {
 			await removeSupplement(localStorage.token, owner, item.id);
+			if (key !== loadKey) return;
 			if (selectable) selected = (selected ?? []).filter((id) => id !== item.id);
 			changed(items.filter((entry) => entry.id !== item.id));
 		} catch (reason) { toast.error(message(reason)); }
@@ -202,7 +232,7 @@
 </Modal>
 
 <div class="space-y-2 text-sm">
-	<LibrarySupplementTabs bind:value={activeTab} counts={tabCounts} {loading} onSelect={() => chosenTab = true} />
+	<LibrarySupplementTabs bind:value={activeTab} counts={tabCounts} {loading} onSelect={selectTab} />
 		<section class="flex flex-col gap-2" aria-label={$i18n.t(activeCategory.label)}>
 			{#if canEdit && manage}
 				<LibrarySupplementUpload kind={activeTab} onFiles={(files) => add(activeTab, files)} />

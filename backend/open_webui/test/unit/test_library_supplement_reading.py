@@ -127,7 +127,7 @@ async def test_group_search_finds_supplements_by_name_and_processed_text(guided)
         assert all("supplement_hit" not in entry for entry in everything)
         summary = next(entry for entry in everything if entry["id"] == share["id"])["supplement_summary"]
         assert summary == {"count": 2, "size": item["size"] + 64, "kinds": {"video": 1, "pdf": 1},
-                           "tabs": {"data": 1, "videos": 1, "wechat": 0}, "state": "none"}
+                           "tabs": {"data": 1, "videos": 1, "wechat": 0}}
         assert next(entry for entry in everything if entry["id"] == other["id"])["supplement_summary"] is None
 
 
@@ -154,7 +154,7 @@ async def test_bookshelf_lists_a_supplement_summary_and_media_durations(lab, mon
         [listed] = (await http.get("/library/papers")).json()["items"]
         assert listed["supplement_summary"] == {"count": 3, "size": 100 + 4 + 17,
                                                 "kinds": {"video": 1, "pdf": 1, "data": 1},
-                                                "tabs": {"data": 2, "videos": 1, "wechat": 0}, "state": None}
+                                                "tabs": {"data": 2, "videos": 1, "wechat": 0}}
         items = (await http.get(base)).json()["items"]
         assert [entry["duration"] for entry in items] == [83.4, None, None]
         (await http.get(base)).json()
@@ -207,6 +207,11 @@ async def test_files_only_lists_use_authorized_metadata_without_index_or_media_w
         for operation in ("processing_states", "measure", "blob_path"):
             monkeypatch.setattr(supplements, operation, unexpected)
         params = {"files_only": True}
+        personal = (await http.get("/library/papers")).json()["items"]
+        assert personal[0]["supplement_summary"]["tabs"]["wechat"] == 1
+        assert "supplements" not in personal[0]["metadata"]
+        shared_list = (await http.get("/library/groups/lab/shares")).json()["items"]
+        assert shared_list[0]["supplement_summary"]["tabs"]["wechat"] == 1
         for endpoint in (shared, private):
             result = (await http.get(endpoint, params=params)).json()
             assert result["can_edit"]

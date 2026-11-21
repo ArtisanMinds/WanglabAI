@@ -780,11 +780,11 @@ export type LibrarySupplement = {
 	/** Seconds of a video or audio file, once measured; null when unknown. */
 	duration?: number | null;
 };
-/** File counts, total size and local PDF indexing status. */
+/** File counts and total size, independent of indexing. */
 export type LibrarySupplementCounts = Record<'data' | 'videos' | 'wechat', number>;
 export type LibrarySupplementSummary = {
 	tabs?: LibrarySupplementCounts;
-	count: number; size: number; kinds: Partial<Record<LibrarySupplementKind, number>>; state?: LibraryProcessing | null;
+	count: number; size: number; kinds: Partial<Record<LibrarySupplementKind, number>>;
 };
 export type LibrarySupplementOwner = { paperId: string } | { shareId: string };
 const supplementPath = (owner: LibrarySupplementOwner) =>

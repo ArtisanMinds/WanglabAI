@@ -391,10 +391,8 @@ def _list_papers(user_id, **filters):
             item["translation"] = progress.get(item["id"])
             item["processing"] = processing_state(item["metadata"].get("guide"), item["translation"], item["source_version"])
             item["shared_group_ids"] = shared.get(item["document_id"], [])
-        summaries = supplements.summaries(db, user_id, {item["id"]: item["metadata"].get("supplements") or []
-                                                        for item in result["items"]})
-        for item in result["items"]:
-            item["supplement_summary"] = summaries[item["id"]]
+            item["supplement_summary"] = supplements.composition(item["metadata"].pop("supplements", []))
+            item["metadata"].pop("supplement_sequences", None)
         return result
 
 

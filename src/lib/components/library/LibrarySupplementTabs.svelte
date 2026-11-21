@@ -14,6 +14,11 @@
 		for (const tab of tabs) counts[tab]++;
 		return counts;
 	}
+	export function groupItems(items: LibrarySupplement[]): Record<SupplementTab, LibrarySupplement[]> {
+		const groups: Record<SupplementTab, LibrarySupplement[]> = { data: [], videos: [], wechat: [] };
+		for (const item of items) groups[tabForItem(item)].push(item);
+		return groups;
+	}
 	export const countsOf = (summary: LibrarySupplementSummary | null | undefined) =>
 		summary === null ? countTabs([]) : summary?.tabs;
 	export const isMediaFile = (file: File) => /^(video|audio)\//.test(file.type) ||

@@ -624,7 +624,7 @@
 {#if supplementsShare}
 	{@const id = supplementsShare.id}
 	<LibrarySupplementDialog bind:show={showSupplements} owner={{shareId: id}} title={supplementsShare.title}
-		summary={supplementsShare.supplement_summary} onChange={(items) => countSupplements(id, items)} />
+		summary={shares.find(share => share.id === id)?.supplement_summary} onChange={(items) => countSupplements(id, items)} />
 {/if}
 <Modal bind:show={showSave} size="sm">{#if showSave && savingShare}<LibrarySaveShareDialog shareId={savingShare.id} title={savingShare.title} onClose={() => showSave = false} onSaved={() => markSaved(savingShare?.id)} />{/if}</Modal>
 {#if showShare}<LibraryShareDialog bind:show={showShare} groups={groups.filter((item) => item.can_share !== false)} {groupId} onClose={() => showShare = false} onShared={() => { void searchShares(); onChanged(); }} />{/if}

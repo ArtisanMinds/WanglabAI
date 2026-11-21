@@ -1378,8 +1378,7 @@ def share_dict(db, share, *, viewer_id: str, progress=None, context=None) -> dic
         unread = share.id in context["unread"]
     bib = share_bibliography(share)
     files = supplements.items_of(share)
-    summary = context["supplements"].get(share.id) if context is not None else supplements.summaries(
-        db, viewer_id, {share.id: files}, processor_id=group_processor(db, share.group_id))[share.id]
+    summary = supplements.composition(files)
     return {"id": share.id, "group_id": share.group_id, "user_id": share.user_id,
             "sharer_name": name, "title": share.title, "note": share.note,
             "tags": share_tags(share), "category": (share.data or {}).get("category", ""), "bib": bib,
@@ -1395,7 +1394,7 @@ def share_dict(db, share, *, viewer_id: str, progress=None, context=None) -> dic
             "version": len(versions(share)) + 1,
             "translation": progress if (share.data or {}).get("include_translations") else None,
             "processing": processing_state((share.data or {}).get("guide"), progress),
-            "supplement_count": len(files), "supplement_kinds": sorted({item["kind"] for item in files}),
+            "supplement_count": len(files), "supplement_kinds": sorted(summary["kinds"]) if summary else [],
             "supplement_summary": summary,
             "created_at": share.created_at, "updated_at": share.updated_at,
             "member_authors": (share.data or {}).get("member_authors") or [],
@@ -1454,8 +1453,6 @@ def list_shares(db, group_id: str, viewer_id: str, *, target_language: str, quer
         "unread": {share_id for (share_id,) in db.query(LibraryGroupNotification.share_id).filter(
             LibraryGroupNotification.user_id == viewer_id, LibraryGroupNotification.kind.in_(NEW_PAPER_KINDS),
             LibraryGroupNotification.read_at.is_(None), LibraryGroupNotification.share_id.in_(identities))},
-        "supplements": supplements.summaries(db, viewer_id, {share.id: supplements.items_of(share) for share in shares},
-                                             processor_id=group_processor(db, group_id)),
     }
     return {
         "items": [{**share_dict(db, share, viewer_id=viewer_id, progress=(

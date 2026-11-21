@@ -357,22 +357,6 @@ def composition(items: list[dict]) -> dict | None:
             "tabs": {"data": len(items) - videos - wechat, "videos": videos, "wechat": wechat}}
 
 
-def summaries(db, user_id: str, lists: dict[str, list[dict]], *, processor_id: str | None = None) -> dict[str, dict | None]:
-    """Summarize file types and local indexes without loading paper guide records."""
-    states = processing_states(db, user_id, [item["sha256"] for items in lists.values() for item in items if indexed(item)],
-                               processor_id=processor_id)
-    result = {}
-    for key, items in lists.items():
-        summary = composition(items)
-        if summary is not None:
-            tracked = [states[item["sha256"]]["state"]
-                       for item in items if indexed(item)]
-            summary["state"] = None if not tracked else "running" if "running" in tracked else (
-                "done" if all(state == "done" for state in tracked) else "none")
-        result[key] = summary
-    return result
-
-
 MEDIA = {"video", "audio"}
 MAX_PROBES = 20
 
