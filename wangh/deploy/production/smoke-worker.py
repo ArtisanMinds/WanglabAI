@@ -1,5 +1,6 @@
 """Run inside an isolated Worker image, without production volumes or model calls."""
 
+import argparse
 import asyncio
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import secrets
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
@@ -17,6 +19,7 @@ from websockets.asyncio.client import connect
 
 
 ORIGIN = "http://127.0.0.1:8000"
+REQUIRED_LIBRARY_TOOLS = {"library_search", "library_paper", "library_update_paper", "library_graph"}
 
 
 def fetch(path, *, key=None, body=None, direct=False):
@@ -65,7 +68,29 @@ def verify_managed_catalog(rpc):
     return {"provider": provider, "model": model}
 
 
+def verify_library_tools(rpc, session_id, tools):
+    definitions = {tool["name"]: tool for tool in tools}
+    names = definitions.keys()
+    assert REQUIRED_LIBRARY_TOOLS <= names, ("Missing Library tools", sorted(REQUIRED_LIBRARY_TOOLS - names))
+    keyword_filter = definitions["library_search"]["parameters"]["properties"]["keyword_filter"]
+    assert "term" in keyword_filter["properties"] and "term" not in keyword_filter.get("required", [])
+    registered = rpc("session/setTools", {"request": {"sessionId": session_id, "tools": tools}})
+    assert registered["count"] == len(tools), registered
+    catalog = rpc("session/toolCatalog", {"request": {"sessionId": session_id}})
+    enabled = {tool["name"] for tool in catalog["tools"] if tool["enabled"]}
+    assert names <= enabled, ("Library tools not enabled", sorted(names - enabled))
+    return sorted(names)
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--library-tools-stdin", action="store_true",
+                        help="Register JSON output from the candidate WebUI's dsh_library_tools.")
+    args = parser.parse_args()
+    library_tools = json.load(sys.stdin) if args.library_tools_stdin else None
+    if args.library_tools_stdin and not isinstance(library_tools, list):
+        parser.error("dsh_library_tools must provide a JSON array")
+
     with tempfile.TemporaryDirectory(prefix="wangh-worker-smoke-") as directory:
         root = Path(directory)
         key = secrets.token_urlsafe(24)
@@ -128,6 +153,9 @@ def main():
             }})
             assert selected["selected"]["provider"] == selection["provider"]
             assert selected["selected"]["model"] == selection["model"]
+            library_result = {}
+            if library_tools is not None:
+                library_result["registered_library_tools"] = verify_library_tools(rpc, session_id, library_tools)
             renamed = rpc("session/rename", {"request": {"sessionId": session_id, "title": "隔离启动验证"}})
             assert renamed["title"] == "隔离启动验证"
             rows = rpc("session/list", {"request": {}})
@@ -138,6 +166,7 @@ def main():
             asyncio.run(verify_stream(key))
             print(json.dumps({"worker_smoke": "passed", "boot_seconds": boot_seconds,
                               "provider_inference_requests": 0,
+                              **library_result,
                               "checks": ["entrypoint", "health", "auth", "html", "managed_catalog", "session_create", "select_model", "rename", "history", "search", "stream"]}))
         except Exception:
             print(log_path.read_text()[-18000:])

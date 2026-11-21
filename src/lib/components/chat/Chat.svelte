@@ -13,7 +13,7 @@
 		selectedFolder, folders, pendingSkillDraft, pinnedChats, refreshFolderChatLists
 	} from '$lib/stores';
 	import {
-		getChatById, getChatList, getAllTags, openNativeChat, CHAT_FOLDER_MOVED_EVENT, type ChatFolderMoveResponse
+		getChatById, getChatList, getAllTags, openNativeChat, OpenNativeChatError, CHAT_FOLDER_MOVED_EVENT, type ChatFolderMoveResponse
 	} from '$lib/apis/chats';
 	import { getBanners, hasLoadedBanners, markBannersLoaded } from '$lib/apis/configs';
 	import { resolveNewChatModelSelection, wanghFolderIdFromFolder, wanghProjectIdFromFolder } from '$lib/utils/wangh';
@@ -37,6 +37,7 @@
 	}
 	let target: ConversationTarget | null = null;
 	let surface: DshSurface;
+	let surfaceRevision = 0;
 	let loading = true;
 	let loadError = '';
 	let mounted = false;
@@ -203,6 +204,7 @@
 			await goto(`/c/${encodeURIComponent(id)}`);
 			void refreshSidebar(child.folder_id ?? null);
 		} catch (error) {
+			if (destroyed || $chatId !== sourceId) return;
 			console.error('Could not open conversation branch', error);
 			toast.error($i18n.t('Failed to create branch'));
 		}
@@ -239,11 +241,30 @@
 	}
 	function newChat(event: Event) {
 		event.preventDefault();
+		const deletedChatId = (event as CustomEvent<{ deletedChatId?: string }>).detail?.deletedChatId;
+		if (deletedChatId && deletedChatId === $chatId) {
+			void leaveDeletedChat();
+			return;
+		}
 		if (blankDraft() && !target?.folderId && !$selectedFolder) return;
 		selectedFolder.set(null);
 		pendingPanel = null;
 		surface?.resetWorkspace();
 		void initNewChat({ fresh: true });
+	}
+
+	async function leaveDeletedChat() {
+		selectedFolder.set(null);
+		pendingPanel = null;
+		coldOpenId = '';
+		surfaceRevision += 1;
+		await initNewChat({ fresh: true, replaceRoute: true });
+	}
+
+	function chatRemoved(event: Event) {
+		const detail = (event as CustomEvent<{ chatId?: string; action?: string }>).detail;
+		if (detail?.action !== 'delete' || detail.chatId !== $chatId) return;
+		void leaveDeletedChat();
 	}
 
 	function openChat(event: Event) {
@@ -321,7 +342,7 @@
 		}
 	}
 
-	async function initNewChat(options: { fresh?: boolean; work?: boolean; modelId?: string } = {}) {
+	async function initNewChat(options: { fresh?: boolean; work?: boolean; modelId?: string; replaceRoute?: boolean } = {}) {
 		if (!options.fresh && blankDraft()) return;
 		chatLoad?.abort();
 		chatLoad = null;
@@ -351,7 +372,7 @@
 		navigationId = '';
 		const routePending = pendingChatNavigation !== null;
 		pendingChatNavigation = null;
-		if ($page.url.pathname !== '/' || routePending) await goto('/', { replaceState: true, noScroll: true, keepFocus: true });
+		if ($page.url.pathname !== '/' || routePending || options.replaceRoute) await goto('/', { replaceState: true, noScroll: true, keepFocus: true });
 		await tick();
 	}
 
@@ -360,6 +381,9 @@
 		pendingMovedWorkspace = null;
 		workspaceSelection.reset();
 		const controller = new AbortController();
+		const token = localStorage.token;
+		const isCurrent = () => chatLoad === controller && !controller.signal.aborted &&
+			!destroyed && localStorage.token === token;
 		chatLoad = controller;
 		loading = true;
 		loadError = '';
@@ -373,8 +397,8 @@
 			target = { id, modelId: '', isImageModel: false, projectId: null, folderId: null, workspace: null };
 		}
 		try {
-			const chat = await openNativeChat(localStorage.token, id, controller.signal);
-			if (controller.signal.aborted || destroyed) return;
+			const chat = await openNativeChat(token, id, controller.signal);
+			if (!isCurrent()) return;
 			const workspace = parseDshWorkspaceBinding(chat.workspace);
 			if (!workspace || workspace.chatId !== id) throw new Error('Invalid conversation workspace');
 			const modelId = chat.chat.models[0] ?? '';
@@ -384,15 +408,20 @@
 			target = { id, modelId, isImageModel: isImageModel(modelId), projectId: workspace.projectId, folderId: workspace.folderId ?? null, workspace };
 			if (coldStart && chat.imported) surface?.restart();
 		} catch (error) {
-			if (controller.signal.aborted || destroyed) return;
+			if (!isCurrent()) return;
+			if (error instanceof OpenNativeChatError && error.chatMissing) {
+				await leaveDeletedChat();
+				return;
+			}
 			console.error('Could not open conversation', error);
 			loadError = $i18n.t('Could not open conversation');
 		} finally {
 			if (chatLoad === controller) {
+				const applyMove = isCurrent() && !loadError;
 				loading = false;
 				chatLoad = null;
 				const moved = takePendingMovedWorkspace();
-				if (moved?.chatId === id && !controller.signal.aborted && !destroyed && !loadError) {
+				if (moved?.chatId === id && applyMove) {
 					applyMovedWorkspace(moved);
 				}
 			}
@@ -409,6 +438,7 @@
 	onMount(() => {
 		restoreHomeDraft = !chatIdProp && window.location.pathname === '/';
 		window.addEventListener('wangh:new-chat', newChat);
+		window.addEventListener('wangh:chat-removed', chatRemoved);
 		window.addEventListener('wangh:open-chat', openChat);
 		window.addEventListener('wangh:folder-selected', selectFolder);
 		window.addEventListener('wangh:folder-deleted', folderDeleted);
@@ -424,6 +454,7 @@
 		mounted = true;
 		return () => {
 			window.removeEventListener('wangh:new-chat', newChat);
+			window.removeEventListener('wangh:chat-removed', chatRemoved);
 			window.removeEventListener('wangh:open-chat', openChat);
 			window.removeEventListener('wangh:folder-selected', selectFolder);
 			window.removeEventListener('wangh:folder-deleted', folderDeleted);
@@ -452,17 +483,19 @@
 	<div id="chat-pane" class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
 		{#if target?.modelId || (target && target.id === coldOpenId)}
 			<div class="flex min-h-0 flex-1 flex-col" class:invisible={Boolean(loadError)} inert={loading || Boolean(loadError)}>
-				<DshSurface bind:this={surface} chatId={target.id} modelId={target.modelId} isImageModel={target.isImageModel}
-					navigationPending={loading}
-					workspaceBinding={target.workspace} chatTitle={$chatTitle} projectId={target.projectId} folderId={target.folderId}
-					locale={$i18n.language} {backgroundImageUrl} onPromptAccepted={promptAccepted} onModelSelected={modelSelected}
-					onReady={ready} onWorkspaceBound={workspaceBound} onChatForked={chatForked} />
+				{#key surfaceRevision}
+					<DshSurface bind:this={surface} chatId={target.id} modelId={target.modelId} isImageModel={target.isImageModel}
+						navigationPending={loading}
+						workspaceBinding={target.workspace} chatTitle={$chatTitle} projectId={target.projectId} folderId={target.folderId}
+						locale={$i18n.language} {backgroundImageUrl} onPromptAccepted={promptAccepted} onModelSelected={modelSelected}
+						onReady={ready} onWorkspaceBound={workspaceBound} onChatForked={chatForked} />
+				{/key}
 			</div>
 		{/if}
 		{#if loadError}
 			<div class="absolute inset-0 flex flex-col items-center justify-center gap-3 text-sm text-gray-500" role="alert">
 				<p>{loadError}</p>
-				<button type="button" class="rounded-lg px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-800" on:click={() => loadChat(chatIdProp)}>{$i18n.t('Retry')}</button>
+				<button type="button" class="rounded-lg px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-800" on:click={() => loadChat($chatId)}>{$i18n.t('Retry')}</button>
 			</div>
 		{:else if !loading && target && !target.modelId && target.id !== coldOpenId && $modelCatalogStatus !== 'loading'}
 			<div class="absolute inset-0 flex flex-col items-center justify-center gap-3 px-4 text-center text-sm text-gray-500" role="alert">

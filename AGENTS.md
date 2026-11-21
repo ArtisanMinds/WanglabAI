@@ -17,3 +17,7 @@
 
 - Treat uncommitted changes as user-owned. Do not reset or overwrite unrelated work. An authorized release includes current changes to the three product modules; do not require status, diff, preflight, or upstream checks unless requested.
 - Deploy through `wangh/deploy/production/compose.json`. Update that canonical file before deployment; cache Compose files are evidence only. For an app-only release, if Compose proposes recreating unrelated services such as Redis or PostgreSQL, stop and correct the invocation.
+
+## Development standard
+
+- Follow [DEVELOPMENT.md](DEVELOPMENT.md) for implementation, user-facing copy, and regressions from production incidents. Record new incidents there instead of duplicating rules.

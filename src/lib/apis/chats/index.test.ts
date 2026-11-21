@@ -44,6 +44,17 @@ describe('moving conversations between folders', () => {
 });
 
 describe('opening historical conversations', () => {
+	it.each([
+		{ status: 404, body: '{"detail":"WanglabAI chat not found"}', chatMissing: true },
+		{ status: 404, body: '{"detail":"WanglabAI chat model not found"}', chatMissing: false },
+		{ status: 404, body: 'Not Found', chatMissing: false },
+		{ status: 503, body: '{"detail":"WanglabAI chat not found"}', chatMissing: false },
+	])('distinguishes a missing conversation from other errors ($status, $body)', async ({ status, body, chatMissing }) => {
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status })));
+		await expect(openNativeChat('token', 'chat-1', new AbortController().signal))
+			.rejects.toMatchObject({ status, chatMissing });
+	});
+
 	it.each(['deadline', 'navigation'])('rejects a pending opening request after %s cancellation', async (source) => {
 		const deadline = new AbortController();
 		const navigation = new AbortController();

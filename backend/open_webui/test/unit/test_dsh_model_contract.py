@@ -1649,7 +1649,8 @@ def test_create_native_child_folder_passes_parent_to_folder_table(monkeypatch):
     )
 
 
-def test_prompt_admission_conflict_happens_before_draft_materialization(monkeypatch):
+@pytest.mark.parametrize("previous_result", ["busy", "accepted", "rejected", "failed_before_admission"])
+def test_prompt_admission_conflict_happens_before_draft_materialization(monkeypatch, previous_result):
     context = _model_context()
     context = dsh_web.DshChatContext(
         chat_id="draft-" + "f" * 32,
@@ -1694,17 +1695,32 @@ def test_prompt_admission_conflict_happens_before_draft_materialization(monkeypa
         dsh_web,
         "prepare_agent_run",
         lambda **_kwargs: (_ for _ in ()).throw(
-            dsh_web.AgentRunConflict("busy", code="user-concurrency-limit")
+            dsh_web.AgentRunConflict("busy", code=(
+                "user-concurrency-limit" if previous_result == "busy" else "agent_message_run_terminal"
+            ), run_id="previous-run", status="failed")
         ),
     )
     monkeypatch.setattr(dsh_web, "_materialize_dsh_draft", materialize)
+
+    original_error = {"code": "internal", "message": "Tool registration failed", "details": {}}
+    previous = SimpleNamespace(id="previous-run", status="failed", error=original_error)
+    monkeypatch.setattr(dsh_web.Agents, "get_run", lambda *_args, **_kwargs: previous)
+    receipt = None if previous_result == "failed_before_admission" else SimpleNamespace(
+        data={"ok": previous_result == "accepted", "error": original_error})
+    monkeypatch.setattr(dsh_web.Agents, "get_event_by_dedupe_key", lambda *_args, **_kwargs: receipt)
 
     response = asyncio.run(
         dsh_web._handoff_scoped_prompt(request, _user(), context, envelope)
     )
 
     body = json.loads(response.body)
-    assert body["result"]["error"]["code"] == "agent-busy"
+    if previous_result == "busy":
+        assert body["result"]["error"]["code"] == "agent-busy"
+    elif previous_result == "accepted":
+        assert body["result"] == {"ok": True, "value": {"accepted": True}}
+    else:
+        assert body["result"]["error"]["code"] == "internal"
+        assert body["result"]["error"]["message"] == "Tool registration failed"
     assert materialized == []
 
 

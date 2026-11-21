@@ -2,7 +2,7 @@ import { get, writable } from 'svelte/store';
 import { toast } from 'svelte-sonner';
 import { goto } from '$app/navigation';
 import { archiveChatById, deleteChatById, getAllTags } from '$lib/apis/chats';
-import { chatId, chats, pinnedChats, tags } from '$lib/stores';
+import { chatId, chats, pinnedChats, tags, user } from '$lib/stores';
 import ChatActionToast from '$lib/components/ChatActionToast.svelte';
 
 type Action = 'archive' | 'delete';
@@ -16,7 +16,15 @@ type NoticeOptions = {
 };
 
 export const pendingChatActions = writable<ReadonlySet<string>>(new Set());
-let writes = Promise.resolve();
+// The tab stores ids only. An interrupted deletion is replayed only for its owner.
+const deletionKey = (owner: string, id = '') => `wangh:delete:${encodeURIComponent(owner)}:${id}`;
+
+export function resumeChatDeletions(owner: string, t: Translate) {
+	const prefix = deletionKey(owner);
+	for (const key of Object.keys(sessionStorage)) {
+		if (key.startsWith(prefix)) scheduleChatAction(key.slice(prefix.length), 'delete', t, {}, true);
+	}
+}
 
 function release(id: string) {
 	pendingChatActions.update((current) => {
@@ -61,26 +69,46 @@ export function queueChatAction(
 	t: Translate,
 	options: { title?: string; onCommitted?: () => void | Promise<void> } = {}
 ) {
+	scheduleChatAction(id, action, t, options, false);
+}
+
+function scheduleChatAction(
+	id: string, action: Action, t: Translate,
+	options: { title?: string; onCommitted?: () => void | Promise<void> }, resume: boolean
+) {
 	if (get(pendingChatActions).has(id)) return;
+	const owner = get(user)?.id;
+	const key = action === 'delete' && owner ? deletionKey(owner, id) : null;
+	if (key) sessionStorage.setItem(key, '1');
 	pendingChatActions.update((current) => new Set([...current, id]));
-	if (get(chatId) === id) void goto('/');
+	if (get(chatId) === id) {
+		const handled = action === 'delete' && !window.dispatchEvent(new CustomEvent('wangh:new-chat', {
+			cancelable: true, detail: { deletedChatId: id }
+		}));
+		if (!handled) void goto('/');
+	}
 	const token = localStorage.token;
 	let pending = true;
 	const commit = () => {
 		if (!pending) return;
 		pending = false;
-		writes = writes.then(async () => {
+		window.removeEventListener('pagehide', commit);
+		void (async () => {
 			try {
 				const result = await (action === 'delete' ? deleteChatById : archiveChatById)(token, id);
 				if (!result) throw new Error('Chat action was not applied');
 			} catch {
+				if (key) sessionStorage.removeItem(key);
 				release(id);
+				if (owner !== get(user)?.id) return;
 				toast.error(t(action === 'delete' ? 'Failed to delete chat.' : 'Failed to archive chat.'));
 				return;
 			}
+			if (key) sessionStorage.removeItem(key);
+			if (owner !== get(user)?.id) { release(id); return; }
 			chats.update((list) => list?.filter((chat) => chat.id !== id));
 			pinnedChats.update((list) => list?.filter((chat) => chat.id !== id));
-			window.dispatchEvent(new CustomEvent('wangh:chat-removed', { detail: { chatId: id } }));
+			window.dispatchEvent(new CustomEvent('wangh:chat-removed', { detail: { chatId: id, action } }));
 			try {
 				const [allTags] = await Promise.all([
 					getAllTags(token),
@@ -92,8 +120,10 @@ export function queueChatAction(
 			} finally {
 				release(id);
 			}
-		});
+		})();
 	};
+	if (resume) { commit(); return; }
+	if (action === 'delete') window.addEventListener('pagehide', commit, { once: true });
 	showChatActionToast(action, t, {
 		title: options.title,
 		onClose: commit,
@@ -101,6 +131,8 @@ export function queueChatAction(
 		onUndo: () => {
 			if (!pending) return;
 			pending = false;
+			window.removeEventListener('pagehide', commit);
+			if (key) sessionStorage.removeItem(key);
 			release(id);
 		}
 	});

@@ -31,12 +31,25 @@ export const getChatLocation = async (token: string, id: string, signal?: AbortS
 	return response.json();
 };
 
+export class OpenNativeChatError extends Error {
+	constructor(readonly status: number, message: string) {
+		super(message);
+	}
+
+	get chatMissing() {
+		return this.status === 404 && this.message === 'WanglabAI chat not found';
+	}
+}
+
 export const openNativeChat = async (token: string, id: string, signal: AbortSignal) => {
 	const response = await fetch(`${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${requireChatPathId(id)}/_wangh/import-history`, {
 		method: 'POST', headers: { Authorization: `Bearer ${token}` },
 		signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)])
 	});
-	if (!response.ok) throw await response.json();
+	if (!response.ok) {
+		const body = await response.json().catch(() => null);
+		throw new OpenNativeChatError(response.status, readChatErrorMessage(body, `HTTP ${response.status}`));
+	}
 	return response.json();
 };
 
@@ -1177,35 +1190,15 @@ export const updateChatById = async (token: string, id: string, chat: object) =>
 };
 
 export const deleteChatById = async (token: string, id: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}`, {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${requireChatPathId(id)}`, {
 		method: 'DELETE',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			...(token && { authorization: `Bearer ${token}` })
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.then((json) => {
-			return json;
-		})
-		.catch((err) => {
-			error = err.detail;
-
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
+		keepalive: true,
+		headers: { Accept: 'application/json', ...(token && { authorization: `Bearer ${token}` }) }
+	});
+	// A previous page may already have completed the same deletion.
+	if (res.status === 404) return true;
+	if (!res.ok) throw new Error((await res.json()).detail);
+	return res.json();
 };
 
 export const getTagsById = async (token: string, id: string) => {

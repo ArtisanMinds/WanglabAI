@@ -28,13 +28,13 @@ vi.mock('$lib/apis/chats', () => ({
 vi.mock('$lib/stores', async () => {
 	const { writable } = await import('svelte/store');
 	return {
-		chatId: writable(''), chats: writable([]), currentChatPage: writable(1),
+		user: writable({ id: 'owner-a' }), chatId: writable(''), chats: writable([]), currentChatPage: writable(1),
 		pinnedChats: writable([]), tags: writable([])
 	};
 });
 
 import { chatId, chats, pinnedChats, currentChatPage } from '$lib/stores';
-import { pendingChatActions, queueChatAction, showChatActionToast } from './chatActions';
+import { pendingChatActions, queueChatAction, resumeChatDeletions, showChatActionToast } from './chatActions';
 
 const t = (key: string) => key;
 const notice = (index: number) => mocks.custom.mock.calls[index][1];
@@ -42,6 +42,10 @@ const notice = (index: number) => mocks.custom.mock.calls[index][1];
 beforeEach(() => {
 	vi.clearAllMocks();
 	vi.stubGlobal('localStorage', { token: 'test-token' });
+	vi.stubGlobal('sessionStorage', {
+		setItem(key: string, value: string) { this[key] = value; },
+		removeItem(key: string) { delete this[key]; }
+	});
 	vi.stubGlobal('window', new EventTarget());
 	let id = 0;
 	mocks.custom.mockImplementation(() => ++id);
@@ -77,6 +81,26 @@ describe('chat action notifications', () => {
 		expect(mocks.archiveChat).toHaveBeenCalledWith('test-token', 'second');
 	});
 
+	it('finishes a deletion during refresh and does not delete an undone chat', async () => {
+		queueChatAction('keep', 'delete', t);
+		notice(0).componentProps.onUndo();
+		queueChatAction('remove', 'delete', t);
+		window.dispatchEvent(new Event('pagehide'));
+		expect(mocks.deleteChat).toHaveBeenCalledWith('test-token', 'remove');
+		await vi.waitFor(() => expect(get(pendingChatActions).size).toBe(0));
+		expect(mocks.deleteChat).toHaveBeenCalledTimes(1);
+		expect(Object.keys(sessionStorage).filter(k => k.startsWith('wangh:delete:'))).toEqual([]);
+	});
+
+	it('finishes only the current user’s interrupted deletion after reloading', async () => {
+		sessionStorage.setItem('wangh:delete:owner-a:mine', '1');
+		sessionStorage.setItem('wangh:delete:owner-b:theirs', '1');
+		resumeChatDeletions('owner-a', t);
+		await vi.waitFor(() => expect(get(pendingChatActions).size).toBe(0));
+		expect(mocks.deleteChat.mock.calls).toEqual([['test-token', 'mine']]);
+		expect(sessionStorage['wangh:delete:owner-b:theirs']).toBe('1');
+	});
+
 	it('commits a dismissed notification once and refreshes its originating list', async () => {
 		const onCommitted = vi.fn();
 		queueChatAction('modal-chat', 'delete', t, { onCommitted });
@@ -109,6 +133,25 @@ describe('chat action notifications', () => {
 		expect(mocks.goto).toHaveBeenCalledWith('/c/current');
 		notice(0).componentProps.onUndo();
 		expect(mocks.archiveChat).not.toHaveBeenCalled();
+	});
+
+	it('lets the resident conversation clear the active deletion before committing', () => {
+		chatId.set('current');
+		window.addEventListener('wangh:new-chat', event => {
+			expect((event as CustomEvent).detail).toEqual({ deletedChatId: 'current' });
+			event.preventDefault();
+			chatId.set('');
+		});
+		queueChatAction('current', 'delete', t);
+		expect(get(chatId)).toBe('');
+		expect(mocks.goto).not.toHaveBeenCalled();
+		expect(mocks.deleteChat).not.toHaveBeenCalled();
+	});
+
+	it('goes home when the active deletion has no resident conversation listener', () => {
+		chatId.set('current');
+		queueChatAction('current', 'delete', t);
+		expect(mocks.goto).toHaveBeenCalledWith('/');
 	});
 
 	it('keeps a committed deletion out of the list when tag refresh fails', async () => {

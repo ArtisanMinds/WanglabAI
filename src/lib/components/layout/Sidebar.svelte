@@ -25,11 +25,12 @@
 		registerFolderRefreshHandler
 	} from '$lib/stores';
 	import { reconcileChatStates, withChatRecency, withLocatedChat } from '$lib/utils/chatState';
-	import { pendingChatActions } from '$lib/utils/chatActions';
+	import { pendingChatActions, resumeChatDeletions } from '$lib/utils/chatActions';
 	import { preloadSkillMarket } from '$lib/utils/load-skill-market';
 	import { onMount, getContext, tick } from 'svelte';
 
 	const i18n = getContext('i18n');
+	$: if (typeof window !== 'undefined' && $user?.id) resumeChatDeletions($user.id, $i18n.t.bind($i18n));
 
 	import {
 		getChatList,

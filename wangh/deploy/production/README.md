@@ -141,6 +141,28 @@ docker compose --env-file wangh/deploy/production/.env -f wangh/deploy/productio
 - Validate with `smoke-worker.py` / `smoke-executor.py` and
   `check-client-artifacts.mjs <deployed runtime>` before marking a build releasable.
 
+When changing Library tool schemas, run the Worker smoke check with both candidate
+images. Set `WEBUI_IMAGE` and `WORKER_IMAGE` to those image tags and run the
+following command from the repository root.
+
+```bash
+set -o pipefail
+docker run --rm --network none --entrypoint python "$WEBUI_IMAGE" -c '
+import json
+from open_webui.utils.library.tools import dsh_library_tools
+print(json.dumps(dsh_library_tools({
+    "token": "isolated-smoke-token",
+    "runId": "isolated-smoke-run",
+    "endpoint": "http://127.0.0.1:9/internal/v1/tools/execute",
+})))
+' | docker run --rm -i --network none --entrypoint python \
+  --mount "type=bind,src=$PWD/wangh/deploy/production/smoke-worker.py,dst=/tmp/smoke-worker.py,readonly" \
+  "$WORKER_IMAGE" /tmp/smoke-worker.py --library-tools-stdin
+```
+
+The smoke check registers the full WebUI-generated schema through
+`session/setTools` and reports the enabled names in `registered_library_tools`.
+
 For a release without a database migration, omit the release record's
 `migration` field. `update-when-idle.py` attempts automatic image rollback only
 when that field is present; do not invent migration or backup metadata to enable
