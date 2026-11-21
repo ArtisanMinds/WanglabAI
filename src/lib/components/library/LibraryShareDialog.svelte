@@ -64,6 +64,7 @@
 	// Null until the paper's list loads: the server then publishes all of them.
 	let supplementIds: string[] | null = null;
 	let uploading = false;
+	let uploadPercent: number | null = null;
 	// Supplementary files for an uploaded PDF, sent to the new share once it exists.
 	type Queued = { key: number; file: File; processing: LibrarySupplementProcessing; category?: 'wechat'; progress: number; failed: boolean };
 	let queued: Queued[] = [];
@@ -251,7 +252,7 @@
 		paperController?.abort();
 	});
 	function addedMessage(result: LibraryGuideStart, output: boolean) {
-		if (result.guide === 'started') return 'Added. AI guide started.';
+		if (result.guide === 'started') return 'Added. AI guide requested.';
 		// Group papers' AI guides are paid by the group's PI; a direct upload also uses the PI's model.
 		if (result.guide === 'skipped' && result.guide_reason === 'no_model') return source === 'upload' && pi
 			? 'Added. AI guide not started: the group PI has no AI guide model in Library settings.'
@@ -283,8 +284,10 @@
 		try {
 			let result: LibraryGuideStart & { id: string };
 			if (source === 'upload' && submittedFile) {
+				uploadPercent = 0;
 				result = await uploadToGroup(localStorage.token, submittedGroupId, submittedFile, { collection: output ? 'output' : 'shared',
-					...fields, tags: submittedTags, note, auto_guide: autoGuide, duplicate_policy: policy, ...(sharerId && !output ? { sharer_id: sharerId } : {}) });
+					...fields, tags: submittedTags, note, auto_guide: autoGuide, duplicate_policy: policy, ...(sharerId && !output ? { sharer_id: sharerId } : {}) }, fraction => uploadPercent = Math.round(100 * fraction));
+				uploadPercent = null;
 				await sendSupplements(result.id);
 			} else {
 				const input = { paper_id: submittedPaperId, note, include_translations: includeTranslations, include_annotations: includeAnnotations, tags: submittedTags, duplicate_policy: policy, ...(supplementIds ? { supplement_ids: supplementIds } : {}), ...(sharerId && !output ? { sharer_id: sharerId } : {}), ...(autoGuide && !hasGuide ? { auto_guide: true } : {}) };
@@ -299,7 +302,7 @@
 				if (submittedGroupId === groupId && submittedPaperId === paperId && submittedFile === file) duplicateShare = true;
 			} else toast.error($i18n.t(reason instanceof Error ? reason.message : String(reason)));
 		}
-		finally { saving = false; }
+		finally { saving = false; uploadPercent = null; }
 	}
 </script>
 
@@ -394,6 +397,7 @@
 	</fieldset>
 	</div>
 	<div class="shrink-0 space-y-2 border-t border-gray-100/80 px-5 py-4 dark:border-gray-800/80">
+		{#if saving && uploadPercent !== null}<p role="status" class="text-xs tabular-nums text-gray-500">{uploadPercent < 100 ? $i18n.t('Uploading...') + ' ' + uploadPercent + '%' : $i18n.t('Saving...')}</p>{/if}
 		{#if duplicateShare}<p role="status" class="text-gray-600 dark:text-gray-300">{$i18n.t('This PDF has already been shared in this research group.')}</p>{/if}
 		<div class="flex flex-wrap justify-end gap-2">
 			<button type="button" class="rounded-lg px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-850" on:click={onClose}>{$i18n.t('Cancel')}</button>

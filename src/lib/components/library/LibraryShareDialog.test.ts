@@ -91,14 +91,14 @@ describe('Library sharing', () => {
 		view.editNote('Our study');
 		await view.submit();
 		expect(dependencies.uploadToGroup).toHaveBeenCalledWith('synthetic-token', 'group-a', pdf, expect.objectContaining({
-			collection: 'output', role: 'led', note: 'Our study', auto_guide: true, duplicate_policy: 'confirm' }));
+			collection: 'output', role: 'led', note: 'Our study', auto_guide: true, duplicate_policy: 'confirm' }), expect.any(Function));
 		expect(dependencies.uploadToGroup.mock.calls[0][3]).not.toHaveProperty('sharer_id');
 		expect(dependencies.uploadSupplement.mock.calls.map((call) => [call[1], call[2].name, call[5], call[6]])).toEqual([
 			[{ shareId: 'uploaded-share' }, 'Appendix S1.pdf', 'archive', undefined],
 			[{ shareId: 'uploaded-share' }, 'Biosafety certificate.pdf', 'archive', undefined],
 			[{ shareId: 'uploaded-share' }, 'a.pdf', 'index', 'wechat'], [{ shareId: 'uploaded-share' }, 'b.pdf', 'index', 'wechat']]);
 		expect(dependencies.shareToGroup).not.toHaveBeenCalled();
-		expect(dependencies.toast.success).toHaveBeenCalledWith('Added. AI guide started.');
+		expect(dependencies.toast.success).toHaveBeenCalledWith('Added. AI guide requested.');
 		expect(props.onClose).toHaveBeenCalledTimes(1);
 	});
 
@@ -166,7 +166,7 @@ describe('Library sharing', () => {
 		view.editTags(['Upload tag']);
 		view.editTags([]);
 		await view.submit();
-		expect(dependencies.uploadToGroup).toHaveBeenCalledWith('synthetic-token', 'group-a', pdf, expect.objectContaining({ tags: [] }));
+		expect(dependencies.uploadToGroup).toHaveBeenCalledWith('synthetic-token', 'group-a', pdf, expect.objectContaining({ tags: [] }), expect.any(Function));
 	});
 
 	it('sends one snapshot of the selected group, summary and sharing switches', async () => {

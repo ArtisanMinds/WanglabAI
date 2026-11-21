@@ -132,6 +132,36 @@ async def test_direct_upload_stays_in_the_group_and_starts_the_guide_once(guided
 
 
 @pytest.mark.asyncio
+async def test_member_processing_feed_separates_group_and_personal_queues(guided):
+    lab = guided
+    async with client(lab) as http:
+        await fund(lab, http)
+        first = (await direct_upload(http, pdf_bytes("First paper"))).json()["id"]
+        act(lab, "bob")
+        second = (await direct_upload(http, pdf_bytes("Second paper"))).json()["id"]
+        feed = "/library/processing?group_id=lab"
+        assert set((await http.get(feed)).json()["items"]) == {first, second}
+        with lab.db() as db:
+            source = db.get(models.LibraryGroupShare, first)
+            job = db.query(models.LibraryJob).filter_by(paper_id=source.paper_id, kind="parse").one()
+            job.kind, job.status, job.result = "guide", "running", {"done":[0, 1], "stage":"pages", "total":5}
+            db.commit()
+        for member in ("alice", "bob", "root"):
+            act(lab, member)
+            jobs = (await http.get(feed)).json()["items"]
+            assert jobs[first] == {"kind":"guide", "status":"running", "stage":"pages", "completed":2, "total":5}
+            assert jobs[second]["status"] == "queued"
+            assert (await http.get("/library/processing")).json()["items"] == {}
+        personal = await http.post("/library/papers", files={"file":("personal.pdf", pdf_bytes("Private"), "application/pdf")})
+        paper_id = personal.json()["id"]
+        assert paper_id in (await http.get("/library/processing")).json()["items"]
+        assert set((await http.get(feed)).json()["items"]) == {first, second}
+        act(lab, "carol")
+        assert (await http.get(feed)).status_code == 404
+        assert (await http.get("/library/processing")).json()["items"] == {}
+
+
+@pytest.mark.asyncio
 async def test_direct_upload_skips_the_guide_without_a_model_or_credit(guided, monkeypatch):
     from open_webui.routers import library_metadata
     from open_webui.utils.library import group_analysis

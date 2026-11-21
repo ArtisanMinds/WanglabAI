@@ -23,6 +23,7 @@
 	import LibraryTagList from './LibraryTagList.svelte';
 	import LibraryDayHeader from './LibraryDayHeader.svelte';
 	import LibraryStatusDot from './LibraryStatusDot.svelte';
+	import LibraryTranslationProgress from './LibraryTranslationProgress.svelte';
 	import LibrarySupplementBadge from './LibrarySupplementBadge.svelte';
 	import { user } from '$lib/stores';
 	import { isTranslated, nextSort, paperBib, publicationDate, libraryPaperTags, libraryColumnPreferences, libraryColumnWidths, sortDirection } from '$lib/utils/library';
@@ -143,7 +144,7 @@
 			<!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
 			<div class="hidden min-w-0 md:block" role="cell" data-column="select" on:click|capture={(event) => shift = event.shiftKey}><Checkbox state={selected.has(paper.id) ? 'checked' : 'unchecked'} ariaLabel={paper.title} on:change={() => toggle(index)} /></div>
 			<div class="paper-title relative min-w-0 pl-3.5" role="cell" data-column="title">
-				<LibraryStatusDot state={paper.processing} />
+				<LibraryStatusDot state={paper.translation?.active_job ? 'running' : paper.processing} jobStatus={paper.translation?.active_job?.status} />
 				<div class="flex min-w-0 items-start gap-2">
 					<a class="block min-w-0 flex-1" draggable="false" href={`/library/papers/${encodeURIComponent(paper.id)}`}>
 						<div class="truncate text-sm font-medium" title={paper.title}>{paper.title}</div>
@@ -151,6 +152,7 @@
 					</a>
 					<LibrarySupplementBadge summary={paper.supplement_summary} href={`/library/papers/${encodeURIComponent(paper.id)}?panel=supplements`} />
 				</div>
+				<LibraryTranslationProgress progress={paper.translation} activeOnly />
 				<div class="compact-meta mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500 md:hidden">
 					{#if bib.authors?.length}<div class="w-full min-w-0"><LibraryAuthors authors={bib.authors} affiliations={bib.affiliations} compact={true} horizontal={true} /></div>{/if}
 					<span class="select-text">{[publicationDate(bib), bib.venue_short || bib.venue, bib.metrics?.impact_factor != null ? 'IF ' + bib.metrics.impact_factor : ''].filter(Boolean).join(' · ')}</span>

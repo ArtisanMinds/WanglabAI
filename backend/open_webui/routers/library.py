@@ -358,6 +358,24 @@ def find_papers(form: PaperListForm, user=Depends(get_verified_user)):
     return _list_papers(str(user.id), **form.model_dump())
 
 
+@router.get("/processing")
+def library_processing(group_id: str | None = Query(None, min_length=1, max_length=200), user=Depends(get_verified_user)):
+    from open_webui.models.library import LibraryGroupShare
+    from open_webui.utils.library import groups
+
+    user_id = str(user.id)
+    with get_db() as db:
+        if group_id:
+            groups.require_member(db, user_id, group_id)
+            catalog = db.query(func.count(), func.max(LibraryGroupShare.created_at)).filter(
+                LibraryGroupShare.group_id == group_id, LibraryGroupShare.revoked_at.is_(None))
+        else:
+            catalog = db.query(func.count(), func.max(LibraryPaper.created_at)).filter(
+                LibraryPaper.user_id == user_id, LibraryPaper.deleted_at.is_(None), *service.personal_papers())
+        count, newest = catalog.one()
+        return {"revision": f"{count}:{newest or 0}", "items": groups.active_work(db, user_id=user_id, group_id=group_id)}
+
+
 def _list_papers(user_id, **filters):
     from open_webui.utils.library.groups import own_shared_groups, processing_state, translation_progress
 

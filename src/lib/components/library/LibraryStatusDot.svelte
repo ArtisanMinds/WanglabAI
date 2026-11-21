@@ -15,9 +15,10 @@
 	const i18n = getContext<Writable<I18n>>('i18n');
 	// Hangs in the parent's left gutter (parent: `relative pl-3.5`), centred on the first text-sm line.
 	export let state: LibraryProcessing | undefined = 'none';
+	export let jobStatus: string | undefined = undefined;
 	$: [color, label] = processingStyles[state ?? 'none'];
 </script>
 
-<Tooltip as="span" className="absolute -left-1 top-[3px] flex size-3.5 items-center justify-center" content={$i18n.t(label)}>
-	<span class="size-1.5 rounded-full {color}" role="img" aria-label={$i18n.t(label)}></span>
+<Tooltip as="span" className="absolute -left-1 top-[3px] flex size-3.5 items-center justify-center" content={$i18n.t(jobStatus === 'queued' ? 'Queued' : label)}>
+	<span class="size-1.5 rounded-full {jobStatus === 'queued' ? 'border border-amber-500' : color}" role="img" aria-label={$i18n.t(jobStatus === 'queued' ? 'Queued' : label)}></span>
 </Tooltip>

@@ -25,6 +25,8 @@
 	import LibraryGroup from './LibraryGroup.svelte';
 	import LibraryShareDialog from './LibraryShareDialog.svelte';
 	import LibraryTasks from './LibraryTasks.svelte';
+	import LibraryActivity from './LibraryActivity.svelte';
+	import type { LibraryWork } from '$lib/apis/library';
 	import LibraryPaperTable from './LibraryPaperTable.svelte';
 	import ColumnSettingsButton from '$lib/components/common/ColumnSettingsButton.svelte';
 	import LibraryListToolbar from './LibraryListToolbar.svelte';
@@ -58,6 +60,10 @@
 	let total = 0;
 	let busy = true;
 	let uploading = false;
+	let uploadPercent = 0;
+	let uploadIndex = 0;
+	let uploadTotal = 0;
+	function uploadProgress(fraction: number) { uploadPercent = Math.round(fraction * 100); }
 	let confirmUpload = false;
 	let duplicateFilename = '';
 	let duplicateOwn = true;
@@ -136,6 +142,24 @@
 	let groupTagOptions: { name: string; count: number }[] = [];
 	let groupPeople: { user_id: string; name: string; count: number }[] = [];
 	let activeTasks = 0;
+	async function updateActivity(jobs: LibraryWork, changed: boolean) {
+		papers = papers.map(paper => paper.translation ? { ...paper, translation: { ...paper.translation, active_job: jobs[paper.id] ?? null } } : paper);
+		if (!changed || busy || groupId || disposed) return;
+		const previous = controller;
+		const timeline = view === 'timeline';
+		const first = timeline ? firstTimelinePage : page;
+		const last = timeline ? lastTimelinePage : page;
+		const pages = [];
+		for (let current = first; current <= last; current++) {
+			if (controller !== previous || groupId || disposed) return;
+			const response = await listPapers(localStorage.token, query, current, previous?.signal, folderId,
+				{tags:selectedTags, ...(favoriteOnly ? {favorite:true} : {}), timeline, sort:timeline && !sort.startsWith('added') ? 'added' : sort});
+			if (controller !== previous || groupId || disposed) return;
+			pages.push(...response.items);
+			total = response.total; days = response.days ?? [];
+		}
+		papers = pages;
+	}
 	let taskTimer: ReturnType<typeof setTimeout> | null = null;
 	async function loadTasks() {
 		if (taskTimer) clearTimeout(taskTimer);
@@ -188,12 +212,12 @@
 		catch (reason) { toast.error(message(reason)); }
 		finally { savingTags = false; }
 	}
-	// AI guide starts from the dialog; one runs at a time per user, the rest wait in the queue in this order.
+	// The dispatcher admits guide requests after submission.
 	let guideIds: string[] = [];
 	let showGuideStart = false;
 	function startGuide(ids: string[]) { guideIds = ids; showGuideStart = true; }
 	function guideStarted() {
-		toast.success($i18n.t('AI guide started for {{count}} papers', { count: guideIds.length }));
+		toast.success($i18n.t('AI guide requested for {{count}} papers', { count: guideIds.length }));
 		void loadTasks();
 	}
 	async function loadGroups() {
@@ -337,13 +361,15 @@
 		const targetFolder = folderId ?? rootId;
 		const token = localStorage.token;
 		uploading = true;
+		uploadIndex = 0; uploadTotal = selectedFiles.length;
 		let added = 0;
 		try {
 			for (const file of selectedFiles) {
+				uploadIndex++; uploadPercent = 0;
 				if (disposed) break;
 				try {
 					try {
-						await uploadPaper(token, file, targetFolder, 'confirm');
+						await uploadPaper(token, file, targetFolder, 'confirm', uploadProgress);
 					} catch (reason) {
 						if (!isLibraryDuplicate(reason)) throw reason;
 						if (disposed) break;
@@ -352,7 +378,8 @@
 						confirmUpload = true;
 						const keep = await new Promise<boolean>((resolve) => { resolveDuplicateUpload = resolve; });
 						if (!keep || disposed) continue;
-						await uploadPaper(token, file, targetFolder, 'add');
+						uploadPercent = 0;
+						await uploadPaper(token, file, targetFolder, 'add', uploadProgress);
 					}
 					added++;
 				} catch (reason) {
@@ -396,6 +423,8 @@
 	const message = (reason: unknown) => $i18n.t(reason instanceof Error ? reason.message : String(reason));
 	onDestroy(() => { disposed = true; controller?.abort(); if (taskTimer) clearTimeout(taskTimer); finishDuplicateUpload(false); });
 </script>
+
+{#if active && !groupId}<LibraryActivity update={updateActivity} />{/if}
 
 <style>
 	.catalog-pane { container-type: inline-size; scrollbar-gutter: stable; }
@@ -465,7 +494,7 @@
 			<Tooltip content={$i18n.t('Tasks')}><button on:click={() => showTasks = true} aria-label={$i18n.t('Tasks')} class="rounded-xl p-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-850"><QueueList className="size-4" /></button></Tooltip>
 			<Tooltip content={$i18n.t('Graph')}><button aria-label={$i18n.t('Graph')} on:click={openGraph} class="library-action hover:bg-gray-100 dark:hover:bg-gray-850"><PaperGraph className="size-3.5" /><span class="hidden md:inline">{$i18n.t('Graph')}</span></button></Tooltip>
 			<button disabled={uploading} on:click={() => input.click()} aria-label={$i18n.t('Upload PDF')} class="library-action bg-black text-white dark:bg-white dark:text-black disabled:opacity-50">
-				{#if uploading}<Spinner className="size-3.5" />{:else}<Plus className="size-3.5" strokeWidth="2" />{/if}<span class="hidden md:inline">{$i18n.t('Upload PDF')}</span>
+				{#if uploading}<Spinner className="size-3.5" /><span class="tabular-nums">{uploadIndex}/{uploadTotal} · {uploadPercent < 100 ? uploadPercent + '%' : $i18n.t('Saving...')}</span>{:else}<Plus className="size-3.5" strokeWidth="2" /><span class="hidden md:inline">{$i18n.t('Upload PDF')}</span>{/if}
 			</button>
 		</svelte:fragment>
 		<svelte:fragment slot="settings">{#if view === 'list' && papers.length}<ColumnSettingsButton on:open={() => showColumns = true} />{/if}</svelte:fragment>

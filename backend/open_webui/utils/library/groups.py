@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from sqlalchemy import JSON, case, column, func, or_, select, true, tuple_
+from sqlalchemy import JSON, and_, case, column, func, or_, select, true, tuple_
 
 from open_webui.models.groups import Group, GroupMember
 from open_webui.models.library import (
@@ -634,7 +634,37 @@ def search_users(db, query: str, *, exclude_group_id: str, limit: int = 10) -> l
     return [{"user_id": row.id, "name": row.name, "email": row.email} for row in rows]
 
 
-def translation_progress(db, user_id: str, pairs, *, target_language: str) -> dict:
+def active_work(db, *, user_id=None, group_id=None, paper_ids=None):
+    """A compact public progress record per visible paper or share."""
+    key = LibraryGroupShare.id if group_id else LibraryPaper.id
+    result = LibraryJob.result
+    rows = db.query(key, LibraryJob.kind, LibraryJob.status, result["done"], result["completed"],
+                    result["total"], result["stage"]).select_from(LibraryJob).join(
+        LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).filter(
+        LibraryPaper.deleted_at.is_(None), LibraryJob.user_id == LibraryPaper.user_id,
+        LibraryJob.status.in_(("running", "queued")))
+    if group_id:
+        rows = rows.join(LibraryGroupShare, LibraryGroupShare.paper_id == LibraryPaper.id).filter(
+            LibraryGroupShare.group_id == group_id, LibraryGroupShare.revoked_at.is_(None),
+            LibraryGroupShare.document_id == LibraryPaper.document_id,
+            or_(LibraryPaper.metadata_json["group_upload"].as_string() == group_id,
+                LibraryJob.options["_guide_group_id"].as_string() == group_id,
+                and_(LibraryJob.kind == "parse", LibraryGroupShare.data["awaiting_guide"].as_boolean().is_(True))))
+    else:
+        rows = rows.filter(LibraryPaper.user_id == user_id)
+        if paper_ids is None:
+            rows = rows.filter(*service.personal_papers())
+    if paper_ids is not None:
+        rows = rows.filter(LibraryPaper.id.in_(paper_ids))
+    items = {}
+    for identity, kind, status, done, completed, total, stage in rows.order_by(
+            LibraryJob.status.desc(), LibraryJob.created_at, LibraryJob.id):
+        items.setdefault(identity, {"kind": kind, "status": status, "stage": stage,
+            "completed": len(done) if isinstance(done, list) else completed, "total": total})
+    return items
+
+
+def translation_progress(db, user_id: str, pairs, *, target_language: str, group_id=None) -> dict:
     """Return per-paper {completed,total} for current revisions; pairs are (paper, document)."""
     if not pairs:
         return {}
@@ -652,13 +682,7 @@ def translation_progress(db, user_id: str, pairs, *, target_language: str) -> di
         LibraryArtifact.data["target_language"].as_string() == target_language,
         LibraryArtifact.data["translation_stale"].as_boolean().is_not(True),
     ).group_by(LibraryArtifact.paper_id).all())
-    active = {}
-    for job in db.query(LibraryJob).filter(LibraryJob.paper_id.in_(list(owners)),
-                                           LibraryJob.status.in_(("queued", "running"))).order_by(LibraryJob.created_at):
-        if owners.get(job.paper_id) == job.user_id:
-            active.setdefault(job.paper_id, {"kind": job.kind, "status": job.status,
-                                             "completed": (job.result or {}).get("completed"),
-                                             "total": (job.result or {}).get("total")})
+    active = {} if group_id else active_work(db, user_id=user_id, paper_ids=list(owners))
     return {paper.id: {"completed": min(completed.get(paper.id, 0), totals.get(document.id, 0)),
                        "total": totals.get(document.id, 0), "target_language": target_language,
                        "active_job": active.get(paper.id)} for paper, document in pairs}
@@ -1379,7 +1403,8 @@ def list_shares(db, group_id: str, viewer_id: str, *, target_language: str, quer
     shares = rows.order_by(ordering, LibraryGroupShare.id).offset(offset).limit(limit).all()
     pairs = db.query(LibraryPaper, LibraryDocument).join(LibraryDocument, LibraryDocument.id == LibraryPaper.document_id).filter(
         LibraryPaper.id.in_([share.paper_id for share in shares])).all()
-    progress = translation_progress(db, viewer_id, pairs, target_language=target_language)
+    progress = translation_progress(db, viewer_id, pairs, target_language=target_language, group_id=group_id)
+    group_jobs = active_work(db, group_id=group_id, paper_ids=[paper.id for paper, _ in pairs]) if pairs else {}
     identities = [share.id for share in shares]
     context = {
         "names": user_names(db, {share.user_id for share in shares}),
@@ -1409,7 +1434,8 @@ def list_shares(db, group_id: str, viewer_id: str, *, target_language: str, quer
                                              processor_id=group_processor(db, group_id)),
     }
     return {
-        "items": [{**share_dict(db, share, viewer_id=viewer_id, progress=progress.get(share.paper_id), context=context),
+        "items": [{**share_dict(db, share, viewer_id=viewer_id, progress=(
+            {**progress[share.paper_id], "active_job": group_jobs.get(share.id)} if share.paper_id in progress else None), context=context),
                    **({"supplement_hit": hits[share.id]} if share.id in hits else {})} for share in shares],
         "total": sum(day_counts.values()), "day_counts": day_counts,
     }

@@ -36,6 +36,9 @@
 	import LibraryTagFilter from './LibraryTagFilter.svelte';
 	import MultiSelect from '$lib/components/common/MultiSelect.svelte';
 	import LibraryStatusDot from './LibraryStatusDot.svelte';
+	import LibraryTranslationProgress from './LibraryTranslationProgress.svelte';
+	import LibraryActivity from './LibraryActivity.svelte';
+	import type { LibraryWork } from '$lib/apis/library';
 	import LibrarySupplementBadge, { summarize } from './LibrarySupplementBadge.svelte';
 	import LibrarySaveShareDialog from './LibrarySaveShareDialog.svelte';
 	import LibraryGroupOverview from './LibraryGroupOverview.svelte';
@@ -165,6 +168,10 @@
 	let showInfo = false;
 	$: if (!active) { showGraph = false; showSupplements = false; showHistory = false; showProfile = false; showInfo = false; }
 	export function refreshPapers() { return searchShares(false, shareStart); }
+	function updateActivity(jobs: LibraryWork, changed: boolean) {
+		shares = shares.map(share => share.translation ? { ...share, translation: { ...share.translation, active_job: jobs[share.id] ?? null } } : share);
+		if (changed) void searchShares(false, shareStart, true);
+	}
 	let shareRequest = 0;
 	let loadRequest = 0;
 	let memberSort = 'role';
@@ -238,15 +245,22 @@
 		} catch (reason) { if (request === loadRequest) toast.error(message(reason)); }
 		finally { if (request === loadRequest) busy = false; }
 	}
-	async function searchShares(append = false, seekOffset = 0) {
-		if (append && sharesBusy) return;
+	async function searchShares(append = false, seekOffset = 0, quiet = false) {
+		if ((append || quiet) && sharesBusy) return;
 		const request = ++shareRequest, id = groupId;
 		const offset = append ? shareOffset : seekOffset;
-		sharesBusy = true; sharesRefreshing = !append;
+		sharesBusy = true; sharesRefreshing = !append && !quiet;
 		try {
-			const result = await listGroupShares(localStorage.token, id, query, undefined, {
+			const fetchWindow = (offset: number) => listGroupShares(localStorage.token, id, query, undefined, {
 				tags: selectedTags, days, ...(author ? { author } : {}), ...(sharers.length ? { sharer: sharers } : {}), ...(collection ? { collection } : {}), ...(collection === 'output' && role ? { role } : {}), sort: shareSort, ...(offset ? { offset } : {})
 			});
+			const result = await fetchWindow(offset);
+			const target = quiet ? Math.min(shares.length, result.total - offset) : 0;
+			while (result.items.length && result.items.length < target && request === shareRequest) {
+				const page = await fetchWindow(offset + result.items.length);
+				if (!page.items.length) break;
+				result.items.push(...page.items);
+			}
 			if (request !== shareRequest || id !== groupId || (seekOffset && shareView !== 'timeline')) return;
 			const loadedIds = new Set(append ? shares.map((share) => share.id) : []);
 			const added = result.items.filter((share) => !loadedIds.has(share.id));
@@ -256,7 +270,7 @@
 			shareDayCounts = result.day_counts ?? {};
 			shareTotal = result.total ?? shares.length;
 			if (!append) shareStart = offset;
-			shareOffset = offset + result.items.length;
+			shareOffset = shareStart + shares.length;
 		} catch (reason) { if (request === shareRequest) toast.error(message(reason)); }
 		finally { if (request === shareRequest) { sharesBusy = false; sharesRefreshing = false; } }
 	}
@@ -541,6 +555,8 @@
 	onDestroy(() => { if (candidateTimer) clearTimeout(candidateTimer); candidateRequest?.abort(); versionSearch?.abort(); });
 </script>
 
+{#if active && tab === 'papers'}<LibraryActivity {groupId} update={updateActivity} />{/if}
+
 {#snippet approvalDiff(before: string, after: string)}
 	<dl class="grid gap-2 sm:grid-cols-2">
 		<div class="min-w-0 rounded-lg bg-gray-50 p-2 dark:bg-gray-850">
@@ -721,8 +737,9 @@
 				{/if}
 				<div class="flex items-start gap-3 border-b border-gray-100 py-3 dark:border-gray-850">
 					<div class="relative min-w-0 flex-1 pl-3.5">
-						<LibraryStatusDot state={share.processing} />
+						<LibraryStatusDot state={share.translation?.active_job ? 'running' : share.processing} jobStatus={share.translation?.active_job?.status} />
 						<button class="block w-full text-left text-sm font-medium leading-snug hover:text-blue-600 dark:hover:text-blue-400" disabled={Boolean(opening)} on:click={() => open(share)}><span class="line-clamp-2">{share.title}{#if share.is_new}<span class="ml-1.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">{$i18n.t('Newly shared')}</span>{/if}</span></button>
+						<LibraryTranslationProgress progress={share.translation} activeOnly />
 						<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs leading-5 text-gray-500">
 							{#if share.collection === 'output'}<LibraryOutputTag role={share.role} authors={share.member_authors} />{/if}
 							<span class="inline-flex items-start gap-1">

@@ -43,8 +43,11 @@ export type LibraryLink = {
 export type LibraryReadingStatus = 'to_read' | 'reading' | 'read';
 export type LibraryTranslationProgress = {
 	completed: number; total: number; target_language: string;
-	active_job: { kind: string; status: string; completed?: number | null; total?: number | null } | null;
+	active_job: { kind: string; status: string; stage?: string | null; completed?: number | null; total?: number | null } | null;
 };
+export type LibraryWork = Record<string, NonNullable<LibraryTranslationProgress['active_job']>>;
+export const libraryProcessing = (token: string, groupId: string, signal: AbortSignal) =>
+	request<{revision:string; items:LibraryWork}>(token, '/processing' + (groupId ? '?' + new URLSearchParams({group_id:groupId}) : ''), {signal});
 export type LibraryFolder = {
 	id: string; parent_id: string | null; name: string; is_default: boolean;
 	workspace_root: string; paper_count: number; direct_paper_count?: number;
@@ -317,10 +320,10 @@ export const libraryDuplicate = (error: unknown): { own: boolean; groups: Librar
 export const isLibraryDuplicate = (error: unknown, group = false) =>
 	typeof error === 'object' && error !== null && 'code' in error && error.code === (group ? 'library_group_duplicate' : 'library_duplicate');
 
-export function uploadPaper(token: string, file: File, folderId?: string | null, duplicatePolicy?: LibraryDuplicatePolicy) {
+export function uploadPaper(token: string, file: File, folderId?: string | null, duplicatePolicy?: LibraryDuplicatePolicy, onProgress?: (fraction: number) => void) {
 	const body = new FormData(); body.append('file', file);
 	const query = new URLSearchParams({ ...(folderId ? { folder_id: folderId } : {}), ...(duplicatePolicy ? { duplicate_policy: duplicatePolicy } : {}) });
-	return request<LibraryPaper>(token, `/papers${query.size ? `?${query}` : ''}`, { method: 'POST', body });
+	return uploadBody<LibraryPaper>(token, `/papers${query.size ? `?${query}` : ''}`, body, onProgress);
 }
 /** An earlier PDF of a paper, newest last; `metadata.versions` on the paper. */
 export type LibraryPaperVersion = { document_id: string; sha256: string; filename: string; size: number; page_count: number | null; replaced_at: number };
@@ -589,7 +592,7 @@ export type LibraryGroupUpload = {
 	links?: string[];
 };
 /** A PDF straight into the group; it never appears on my bookshelves. The fields travel as query parameters. */
-export function uploadToGroup(token: string, groupId: string, file: File, input: LibraryGroupUpload) {
+export function uploadToGroup(token: string, groupId: string, file: File, input: LibraryGroupUpload, onProgress?: (fraction: number) => void) {
 	const body = new FormData(); body.append('file', file);
 	const query = new URLSearchParams();
 	if (input.tags?.length === 0) query.set('tags_edited', 'true');
@@ -597,7 +600,7 @@ export function uploadToGroup(token: string, groupId: string, file: File, input:
 		if (Array.isArray(value)) value.forEach((item) => query.append(key, item));
 		else if (value !== undefined && value !== '') query.set(key, String(value));
 	}
-	return request<LibraryGroupShare & LibraryGuideStart>(token, `/groups/${id(groupId)}/upload?${query}`, { method: 'POST', body });
+	return uploadBody<LibraryGroupShare & LibraryGuideStart>(token, `/groups/${id(groupId)}/upload?${query}`, body, onProgress);
 }
 export const revokeGroupShare = (token: string, shareId: string) => request<void>(token, `/groups/shares/${id(shareId)}`, { method: 'DELETE' });
 /** The paper this member reads for a share: their own copy of the same PDF, or a private reading entry kept in the group space. */
@@ -793,22 +796,27 @@ export const removeSupplement = (token: string, owner: LibrarySupplementOwner, s
 /** Streams the file as the raw request body, reporting upload progress (0–1). */
 export function uploadSupplement(token: string, owner: LibrarySupplementOwner, file: File,
 	onProgress: (fraction: number) => void = () => {}, signal?: AbortSignal, processing?: LibrarySupplementProcessing, category?: 'wechat') {
-	return new Promise<LibrarySupplement>((resolve, reject) => {
+	return uploadBody<LibrarySupplement>(token, `${supplementPath(owner)}?${new URLSearchParams({ name: file.name, ...(processing ? { processing } : {}), ...(category ? { category } : {}) })}`, file, onProgress, signal);
+}
+function uploadBody<T>(token: string, path: string, body: File | FormData, onProgress?: (fraction: number) => void, signal?: AbortSignal) {
+	return new Promise<T>((resolve, reject) => {
 		const xhr = new XMLHttpRequest();
-		xhr.open('POST', `${endpoint}${supplementPath(owner)}?${new URLSearchParams({ name: file.name, ...(processing ? { processing } : {}), ...(category ? { category } : {}) })}`);
+		xhr.open('POST', endpoint + path);
 		xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-		xhr.setRequestHeader('X-File-Size', String(file.size));
+		if (body instanceof File) xhr.setRequestHeader('X-File-Size', String(body.size));
 		xhr.responseType = 'json';
-		xhr.upload.onprogress = (event) => { if (event.lengthComputable) onProgress(event.loaded / event.total); };
+		xhr.upload.onprogress = (event) => { if (event.lengthComputable && event.total) onProgress?.(event.loaded / event.total); };
 		xhr.onload = () => {
 			if (xhr.status >= 200 && xhr.status < 300) return resolve(xhr.response);
 			const detail = xhr.response?.detail;
-			reject(Object.assign(new Error(typeof detail === 'string' ? detail : `Request failed (${xhr.status})`), { status: xhr.status }));
+			reject(Object.assign(new Error(typeof detail === 'string' ? detail : `Request failed (${xhr.status})`), { status: xhr.status, code:detail?.code, detail }));
 		};
 		xhr.onerror = () => reject(new Error('Upload failed'));
 		xhr.onabort = () => reject(new DOMException('Upload cancelled', 'AbortError'));
-		if (signal?.aborted) return xhr.abort();
-		signal?.addEventListener('abort', () => xhr.abort(), { once: true });
-		xhr.send(file);
+		if (signal?.aborted) return reject(new DOMException('Upload cancelled', 'AbortError'));
+		const abort = () => xhr.abort();
+		signal?.addEventListener('abort', abort, { once: true });
+		xhr.onloadend = () => signal?.removeEventListener('abort', abort);
+		xhr.send(body);
 	});
 }

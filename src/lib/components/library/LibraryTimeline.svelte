@@ -24,6 +24,11 @@
 		});
 	}
 	$: dates = offsets(days);
+	$: monthFormat = new Intl.DateTimeFormat($i18n.language || 'zh-CN', {month:'short', timeZone:'Asia/Shanghai'});
+	$: yearFormat = new Intl.DateTimeFormat($i18n.language || 'zh-CN', {year:'numeric', timeZone:'Asia/Shanghai'});
+	$: dayFormat = new Intl.DateTimeFormat($i18n.language || 'zh-CN', {day:'numeric', timeZone:'Asia/Shanghai'});
+	$: activeMonth = (active || dates[0]?.day || '').slice(0, 7);
+	function dateOf(day: string) { return new Date(day + 'T12:00:00+08:00'); }
 	function synchronize() {
 		if (pinnedDay && Math.abs(content.scrollTop - pinnedAt) < 2 && marks.some(mark => mark.dataset.libraryDay === pinnedDay)) return;
 		pinnedDay = '';
@@ -35,7 +40,10 @@
 		}
 		if (!day || day === active) return;
 		active = day;
-		const button = rail.querySelector<HTMLElement>(`[data-date="${day}"]`);
+		void tick().then(() => reveal(day));
+	}
+	function reveal(day: string) {
+		const button = rail?.querySelector<HTMLElement>(`[data-date="${day}"]`);
 		if (button && (button.offsetTop < rail.scrollTop || button.offsetTop + button.offsetHeight > rail.scrollTop + rail.clientHeight))
 			rail.scrollTop = Math.max(0, button.offsetTop - rail.clientHeight / 2);
 	}
@@ -70,10 +78,17 @@
 <div class="timeline">
 	<nav bind:this={rail} aria-label={$i18n.t('Timeline')} class="relative min-h-0 overflow-y-auto overscroll-contain border-r border-gray-100 pr-2 dark:border-gray-850">
 		{#each dates as item, i (item.day)}
-			{#if !i || dates[i-1].day.slice(0,4) !== item.day.slice(0,4)}<div class="px-2 pb-1 pt-3 text-xs text-gray-500">{item.day.slice(0,4)}</div>{/if}
+			{#if !i || dates[i-1].day.slice(0,4) !== item.day.slice(0,4)}<div class="px-2 pb-1 pt-3 text-xs font-semibold">{yearFormat.format(dateOf(item.day))}</div>{/if}
+			{#if !i || dates[i-1].day.slice(0,7) !== item.day.slice(0,7)}
+				<button type="button" aria-expanded={activeMonth === item.day.slice(0,7)} aria-label={item.day.slice(0,7)}
+					class="w-full rounded-md px-2 py-1 text-left text-xs font-medium hover:bg-gray-50 dark:hover:bg-gray-850"
+					on:click={() => jump(item.day,item.start)}>{monthFormat.format(dateOf(item.day))}</button>
+			{/if}
+			{#if activeMonth === item.day.slice(0,7)}
 			<button type="button" data-date={item.day} aria-label={item.day + ' · ' + $i18n.t('{{count}} papers',{count:item.count})} aria-current={active === item.day ? 'date' : undefined}
 				class="date flex w-full items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-xs tabular-nums text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-850"
-				on:click={() => jump(item.day,item.start)}><time datetime={item.day}>{item.day.slice(5)}</time><span>{item.count}</span></button>
+				on:click={() => jump(item.day,item.start)}><time datetime={item.day}>{dayFormat.format(dateOf(item.day))}</time><span>{item.count}</span></button>
+			{/if}
 		{/each}
 	</nav>
 	<section aria-label={$i18n.t('Papers')} class="min-h-0 min-w-0 overflow-y-auto overscroll-contain pb-3" bind:this={content} on:scroll={synchronize}>
