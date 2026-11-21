@@ -20,6 +20,18 @@ const job = (kind: string, status: string, paperId = 'synthetic-paper'): Library
 	({ id: `synthetic-${kind}`, paper_id: paperId, kind, status, result: {}, model_id: null, error: null, created_at: 1 });
 
 describe('Library conversation readiness', () => {
+	it('shows stored quality results for this source, including an analyzed empty graph', () => {
+		const paper = current();
+		const pipeline = paper.metadata.guide.pipeline;
+		pipeline.graph = { ...pipeline.graph, entities: 0, relations: 0 };
+		Object.assign(pipeline, {
+			materials: { source_version: source, status: 'partial', items: 3, unlocated: 1 },
+			references: { source_version: source, status: 'ready', items: 7, missing_abstracts: 6 },
+			translations: { source_version: source, status: 'partial', translated_blocks: 9, total_blocks: 9, citation_issues: 1 }
+		});
+		expect(states(paper)).toEqual(['ready', 'ready', 'ready', 'partial', 'ready', 'partial']);
+		expect(libraryConversationReadiness(paper)[3]).toMatchObject({ completed: 2, total: 3 });
+	});
 	it('reports current-source complete recognition, vectors and graph independently', () => {
 		expect(states()).toEqual(['ready', 'ready', 'ready']);
 		expect(libraryConversationReadiness(current())).toEqual(expect.arrayContaining([

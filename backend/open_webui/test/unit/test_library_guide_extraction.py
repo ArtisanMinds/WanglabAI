@@ -251,6 +251,17 @@ def test_a_figure_only_page_is_valid_and_keeps_a_crop():
     assert len(regions) == 1 and regions[0]["material"] and guide.text_regions(regions) == []
 
 
+def test_complete_metadata_requires_the_guide_as_well_as_the_bibliography():
+    from open_webui.utils.library import guide
+
+    bib = {"title": "Paper", "summary": "Summary"}
+    sections = [{"title": title, "content": title} for title in guide.GUIDE_TITLES]
+    assert guide.metadata_stage(bib, sections, "zh-CN")["status"] == "ready"
+    assert guide.metadata_stage(bib, sections[:-1], "zh-CN")["status"] == "partial"
+    assert guide.metadata_stage(bib, [*sections[1:], sections[0]], "zh-CN")["status"] == "partial"
+    assert guide.metadata_stage({"title": "Paper"}, sections, "zh-CN")["status"] == "partial"
+
+
 def test_guide_sections_are_not_repeated_and_author_year_labels_are_not_numbers():
     record = guide.paper_record({"guide": [
         {"title": "实验与结果", "content": "在三个系统上检验。"},
@@ -261,6 +272,57 @@ def test_guide_sections_are_not_repeated_and_author_year_labels_are_not_numbers(
     assert [part["title"] for part in record["guide"]] == ["实验与结果", "局限与启发"]
     refs = guide.references({0: {"regions": [{"kind": "reference", "label": "Smith (2020)", "text": "Smith (2020). A paper."}]}})
     assert refs[0]["number"] is None
+
+
+def test_references_fill_printed_gaps_only_on_recognized_pages(tmp_path):
+    import pymupdf
+
+    path = tmp_path / "bibliography.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((72, 650), "References\n1. Published first book\n2. Published second article doi:10.5555/verified")
+        page = pdf.new_page()
+        page.insert_text((72, 90), "3. Published third article\nSupporting Online Material\nNot a bibliographic entry")
+        pdf.save(path)
+    first = {"kind": "reference", "label": "1.", "text": "Published first book", "ref": {"title": "First book"}}
+    partial = guide.references({0: {"regions": [first]}}, path=path)
+    assert [(item["number"], item["page_index"]) for item in partial] == [(1, 0), (2, 0)]
+    assert partial[0]["title"] == "First book" and partial[1]["doi"] == "10.5555/verified"
+    assert guide.reference_stage(partial, path=path, recognition_complete=False) == {
+        "status": "partial", "coverage_source": "printed", "expected_numbered": 3,
+        "missing_numbers": [3], "duplicate_numbers": [], "items": 2, "abstracts": 0, "missing_abstracts": 2,
+    }
+    complete = guide.references({0: {"regions": [first]}, 1: {"regions": []}}, path=path)
+    assert complete[-1]["text"] == "Published third article"
+    status = guide.reference_stage(complete, path=path, recognition_complete=True)
+    assert (status["status"], status["missing_numbers"], status["missing_abstracts"]) == ("ready", [], 3)
+
+
+def test_reference_stage_distinguishes_absent_unreadable_and_unnumbered_bibliographies(tmp_path):
+    import pymupdf
+
+    def create_pdf(name, text):
+        path = tmp_path / name
+        with pymupdf.open() as pdf:
+            page = pdf.new_page()
+            if text:
+                page.insert_text((72, 100), text)
+            pdf.save(path)
+        return path
+
+    without = create_pdf("body-only.pdf", "Readable body text with no cited works.")
+    scan = create_pdf("scan.pdf", "")
+    unextracted = create_pdf("references-heading.pdf", "Some body text\nReferences\nSmith, 2020. A scholarly work.")
+    assert guide.reference_stage([], path=without, recognition_complete=True)["coverage_source"] == "none"
+    assert guide.reference_stage([], path=without, recognition_complete=True)["status"] == "ready"
+    for path in (scan, unextracted):
+        status = guide.reference_stage([], path=path, recognition_complete=True)
+        assert (status["status"], status["coverage_source"]) == ("partial", "unverified")
+    rows = [{"number": None, "text": "Smith, 2020. A scholarly work."}]
+    status = guide.reference_stage(rows, path=unextracted, recognition_complete=True)
+    assert (status["status"], status["coverage_source"], status["expected_numbered"]) == ("ready", "recognized", None)
+    duplicate = guide.reference_stage([{"number": 1}, {"number": 1}, {"number": 3}], path=scan, recognition_complete=True)
+    assert (duplicate["status"], duplicate["missing_numbers"], duplicate["duplicate_numbers"]) == ("partial", [2], [1])
 
 
 def test_summary_rewrite_receives_year_verified_authors_and_affiliations():

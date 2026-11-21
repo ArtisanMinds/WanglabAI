@@ -2,7 +2,7 @@
 name: ai-guide
 title: AI 导读
 description: Read a research paper from its page images with one vision model, translate it page by page, then write its record, a short summary and a reading guide.
-version: 22
+version: 23
 ---
 
 The Library host reads this file. It sends the shared model rules and one stage prompt to each
@@ -11,7 +11,9 @@ The host renders page images, selects and runs the requests, reuses finished pag
 positions against native PDF text and local layout. It anchors material regions, looks up DOI
 and journal metadata, saves artifacts and receipts, validates the returned graph against saved
 source evidence and queues local vector indexing. Each region keeps its source coordinates
-and a stable evidence ID.
+and a stable evidence ID. Before declaring a paper ready, the host checks the saved page coverage,
+guide sections, material locations, bibliography, translation anchors, graph and local vectors
+against the same source revision. A missing external abstract is counted separately from a missing reference.
 
 The full-paper call proposes Chinese topic labels along with the bilingual keywords. An applicable
 group vocabulary is included with that call. The host adds supported new directions when it saves
@@ -130,6 +132,7 @@ Use kind="heading" and plain translated text for each standalone heading, includ
 availability, Data availability and References. The reader styles these uniformly. Inside a
 paragraph mark only the words visibly emphasized in the source. Keep a citation list distinct
 from a range: preserve the printed commas or range dash and keep the whole marker together.
+The translation must cite the same numbers as the source at the same claim, including both ends of a range.
 
 Kinds: paragraph, heading, caption, table, formula, algorithm, figure, footnote, reference, header, metadata.
 - header: running heads, page numbers, journal banners, copyright, licence and download notices.
@@ -157,7 +160,7 @@ Kinds: paragraph, heading, caption, table, formula, algorithm, figure, footnote,
   In the translation, translate the heading, input/output descriptions and comments. Preserve the steps and notation.
 - reference: one bibliography entry, copied verbatim, never translated; give "label" as its printed
   number (e.g. "[12]") and "ref": {"title", "authors", "venue", "year", "doi"} parsed from the entry.
-  Leave its translation empty; the reader displays the verbatim entry.
+  Stop at the next section; supporting-material notices are not part of the final entry. Leave its translation empty.
 
 Order: the regions array follows the reading order exactly. A display equation, figure, table or
 algorithm block is placed between the paragraphs where it appears on the page (an equation right

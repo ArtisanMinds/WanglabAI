@@ -11,7 +11,7 @@ type ReadinessPaper = Pick<LibraryPaper, 'id' | 'status' | 'parse_version' | 'pa
 	source_version?: string; semantic_index?: unknown;
 };
 export type LibraryConversationReadiness = {
-	kind: 'recognition' | 'embedding' | 'graph'; label: string; state: LibraryReadinessState;
+	kind: 'recognition' | 'embedding' | 'graph' | 'materials' | 'references' | 'translations' | 'metadata'; label: string; state: LibraryReadinessState;
 	statusLabel: string; completed?: number; total?: number;
 };
 
@@ -87,11 +87,26 @@ export function libraryConversationReadiness(paper: ReadinessPaper | null, jobs:
 
 	const graph = stage('graph');
 	let graphState = stateOf(graph.status);
-	if (graphState === 'ready' && (!fullyRecognized || !count(graph.entities))) graphState = 'partial';
+	if (graphState === 'ready' && (!fullyRecognized || count(graph.entities) === undefined)) graphState = 'partial';
 	graphState = busyState(graphState, ['index']);
-	return [
+	const result = [
 		item('recognition', 'Text recognition', recognitionState, totalPages ? recognized : undefined, totalPages || undefined),
 		item('embedding', 'Semantic index', embeddingState, indexed, totalBlocks),
 		item('graph', 'Knowledge graph', graphState)
 	];
+	const materials = stage('materials');
+	const totalMaterials = count(materials.items);
+	const unlocated = count(materials.unlocated);
+	if (materials.status) result.push(item('materials', 'Materials', stateOf(materials.status),
+		totalMaterials !== undefined && unlocated !== undefined ? Math.max(0, totalMaterials - unlocated) : undefined,
+		unlocated === undefined || !totalMaterials ? undefined : totalMaterials));
+	const references = stage('references');
+	if (references.status) result.push(item('references', 'References', stateOf(references.status)));
+	const translations = stage('translations');
+	if (translations.status) result.push(item('translations', 'Translation', stateOf(translations.status),
+		count(translations.translated_blocks), count(translations.total_blocks) || undefined));
+	const metadataStage = stage('metadata');
+	if (metadataStage.status && count(metadataStage.sections) !== undefined)
+		result.push(item('metadata', 'AI guide', stateOf(metadataStage.status)));
+	return result;
 }

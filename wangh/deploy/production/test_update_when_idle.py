@@ -56,6 +56,65 @@ class IdleReleaseTests(unittest.TestCase):
             self.assertFalse(release.idle({**snapshot, 'workers': workers}, conversations_only=True))
 
 
+class LibraryGateTests(unittest.TestCase):
+    build = 'a' * 40
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.receipt_path = self.directory / release.LIBRARY_RECEIPT
+        checks = json.loads((release.ACCEPTANCE / 'library-gate-checks.json').read_text())
+        self.receipt = {'build_hash': self.build, 'read_only': True, 'passed': True,
+                        'results': [{'name': check, 'exit_code': 0} for check in checks]}
+
+    def verify(self):
+        release.verify_library_gate(self.directory, {'build_hash': self.build})
+
+    def test_only_complete_receipt_for_this_build_is_accepted(self):
+        self.receipt_path.write_text(json.dumps(self.receipt))
+        self.verify()
+        for updates in (
+            {'build_hash': 'b' * 40}, {'passed': False},
+            {'results': [entry for entry in self.receipt['results'] if entry['name'] != 'chromium-surface']},
+            {'results': [*self.receipt['results'][:-1], {**self.receipt['results'][-1], 'exit_code': 1}]},
+        ):
+            with self.subTest(updates=updates):
+                self.receipt_path.write_text(json.dumps({**self.receipt, **updates}))
+                with self.assertRaisesRegex(ValueError, 'invalid or for a different build'):
+                    self.verify()
+
+    def test_missing_receipt_blocks_library_changes_but_allows_unrelated_changes(self):
+        running = [{'Config': {'Labels': {'org.opencontainers.image.revision': 'b' * 40}}}]
+        cases = (
+            ('--- a/src/lib/components/library/LibraryReader.svelte\n+      open()', True),
+            ('--- a/backend/open_webui/main.py\n+from open_webui.routers import library', True),
+            ('--- a/src/routes/(app)/c/[id]/+page.svelte\n+const id = params.id', True),
+            ('--- a/backend/open_webui/routers/dsh_web.py\n+await dispatch(run)', True),
+            ('--- a/wangh/dsh/apps/web/driver.ts\n+const interval = 5;', False),
+        )
+        for difference, expected in cases:
+            with self.subTest(difference=difference), patch.object(release, 'command_json', return_value=running), patch.object(
+                release.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout=difference)
+            ):
+                if expected:
+                    with self.assertRaisesRegex(ValueError, 'receipt is required'):
+                        self.verify()
+                else:
+                    self.verify()
+
+    def test_current_release_needs_no_new_receipt(self):
+        running = [{'Config': {'Labels': {'org.opencontainers.image.revision': self.build}}}]
+        with patch.object(release, 'command_json', return_value=running):
+            self.verify()
+
+    def test_unknown_historical_revision_does_not_allow_unverified_candidate(self):
+        running = [{'Config': {'Labels': {'org.opencontainers.image.revision': 'older-tag'}}}]
+        with patch.object(release, 'command_json', return_value=running):
+            with self.assertRaisesRegex(ValueError, 'receipt is required'):
+                self.verify()
+
+
 class NativeActivityTests(unittest.TestCase):
     def probe(self, replies):
         stack = ExitStack()
@@ -123,6 +182,8 @@ class MigrationCutoverTests(unittest.TestCase):
             'recent_users': 0, 'active_runs': 0, 'unfinished_jobs': 0, 'library_jobs': 0, 'workers': [0, 0, 0, 0],
         }))
         self.verify_images = self.stack.enter_context(patch.object(release, 'verify_images'))
+        self.verify_library_gate = self.stack.enter_context(patch.object(release, 'verify_library_gate'))
+        self.verify_compose_images = self.stack.enter_context(patch.object(release, 'verify_compose_images'))
         self.verify_deployment = self.stack.enter_context(patch.object(release, 'verify_deployment', return_value={'version': 'candidate'}))
         self.run = self.stack.enter_context(patch.object(release.subprocess, 'run'))
         self.copyfile = self.stack.enter_context(patch.object(release.shutil, 'copyfile'))
@@ -217,6 +278,20 @@ class MigrationCutoverTests(unittest.TestCase):
         self.assertNotIn(str(self.directory / 'compose.release.json'), command)
         self.assertIn('--no-deps', command)
         self.copyfile.assert_not_called()
+
+    def test_missing_library_receipt_never_starts_idle_wait_or_deployment(self):
+        self.verify_library_gate.side_effect = ValueError('Library release gate receipt is required')
+        with self.assertRaisesRegex(ValueError, 'receipt is required'):
+            release.main()
+        self.observe.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_library_receipt_is_checked_again_before_deployment(self):
+        self.verify_library_gate.side_effect = [None, ValueError('Library release gate receipt is required')]
+        with self.assertRaisesRegex(ValueError, 'receipt is required'):
+            release.main()
+        self.assertEqual(self.verify_library_gate.call_count, 2)
+        self.run.assert_not_called()
 
 
 if __name__ == '__main__':

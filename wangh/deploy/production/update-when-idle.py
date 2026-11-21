@@ -3,10 +3,24 @@
 import argparse
 import fcntl
 import json
+import re
 import shutil
 import subprocess
 import time
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+ACCEPTANCE = ROOT / 'wangh/deploy/acceptance'
+LIBRARY_RECEIPT = 'library-release-gate.json'
+LIBRARY_SOURCE = (
+    'src', 'static', 'backend/open_webui', 'agent-runtime', 'wangh/dsh',
+    'wangh/terminals', 'wangh/open-terminal', 'wangh/runtime', 'Dockerfile',
+    'wangh/deploy/production/Dockerfile.runtime',
+)
+LIBRARY_CHANGE = re.compile(
+    r'library|pdf.reader|pdfmathtranslate|chat|conversation|dsh_web|src/routes/\(app\)/c/',
+    re.IGNORECASE,
+)
 
 
 DATABASE_ACTIVITY = r'''
@@ -100,6 +114,53 @@ def verify_images(release):
         assert info['Config']['Labels']['org.opencontainers.image.revision'] == release['build_hash']
 
 
+def library_gate_required(candidate):
+    running = command_json(['docker', 'inspect', 'wanglabai-webui'])[0]
+    current = (running['Config'].get('Labels') or {}).get('org.opencontainers.image.revision')
+    if current == candidate:
+        return False
+    if not all(isinstance(value, str) and re.fullmatch(r'[a-f0-9]{40}', value) for value in (current, candidate)):
+        return True
+    try:
+        difference = subprocess.run(
+            ['git', 'diff', '--no-ext-diff', '--no-renames', '--unified=0', current, candidate, '--', *LIBRARY_SOURCE],
+            cwd=ROOT, capture_output=True, text=True, timeout=30, check=True,
+        ).stdout
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return True
+    return any(
+        LIBRARY_CHANGE.search(line) for line in difference.splitlines()
+        if (line.startswith(('--- ', '+++ ')) or line.startswith(('+', '-')))
+    )
+
+
+def verify_library_gate(directory, release):
+    path = directory / LIBRARY_RECEIPT
+    if not path.is_file():
+        if library_gate_required(release['build_hash']):
+            raise ValueError(f'Library release gate receipt is required: {path}')
+        return
+    receipt = json.loads(path.read_text())
+    expected_checks = set(json.loads((ACCEPTANCE / 'library-gate-checks.json').read_text()))
+    results = receipt.get('results', [])
+    if (receipt.get('passed') is not True
+            or receipt.get('read_only') is not True
+            or receipt.get('build_hash') != release['build_hash']
+            or len(results) != len(expected_checks)
+            or {result['name'] for result in results} != expected_checks
+            or any(type(result['exit_code']) is not int or result['exit_code'] != 0 for result in results)):
+        raise ValueError(f'Library release gate receipt invalid or for a different build: {path}')
+
+
+def verify_compose_images(compose_path, release):
+    services = json.loads(compose_path.read_text())['services']
+    expected = {'webui': release['images']['webui']['name']}
+    expected.update({f'dsh-worker-{index}': release['images']['worker']['name'] for index in range(1, 5)})
+    for service, image in expected.items():
+        if services[service]['image'] != image:
+            raise ValueError(f'Canonical Compose image for {service} differs from the release record')
+
+
 def verify_deployment(release):
     for name in ['wanglabai-webui'] + [f'wanglabai-dsh-worker-{index}' for index in range(1, 5)]:
         info = command_json(['docker', 'inspect', name])[0]
@@ -140,6 +201,9 @@ def main():
         record = json.loads((directory / 'release.json').read_text())
         assert record['state'] == 'ready' and record['deployment_authorized'] is True
         assert record['verification']['image_smokes_passed'] is True
+        compose_path = Path(__file__).with_name('compose.json').resolve()
+        verify_library_gate(directory, record)
+        verify_compose_images(compose_path, record)
         migration = record.get('migration')
         if migration:
             assert Path(migration['backup_complete']).is_file(), 'Migration backup is incomplete'
@@ -164,6 +228,8 @@ def main():
                 previous = state
             if observations >= args.idle_observations:
                 verify_images(record)
+                verify_library_gate(directory, record)
+                verify_compose_images(compose_path, record)
                 # New activity resets the wait instead of losing the scheduled release.
                 try:
                     if idle(observe(conversations_only=args.conversations_only), conversations_only=args.conversations_only):
@@ -173,7 +239,6 @@ def main():
                     pass
                 observations = 0
             time.sleep(30)
-        compose_path = Path(__file__).with_name('compose.json').resolve()
         compose = ['docker', 'compose', '--env-file', str(args.env_file.resolve()), '-f', str(compose_path)]
         services = ['dsh-worker-1', 'dsh-worker-2', 'dsh-worker-3', 'dsh-worker-4', 'webui']
         write_json(directory / 'idle-update-status.json', {'state': 'deploying', 'started_at': int(time.time())})

@@ -1237,7 +1237,8 @@ def test_stopped_guide_cannot_enqueue_timeout_retry(store, stopped_status):
 def _paper_response():
     from open_webui.utils.library import guide
     source = guide._anchor_regions(_guide_page(0)['regions'], 0)[0]['region_id']
-    return {'text': json.dumps({'title': 'Public synthetic paper', 'year': '2018', 'summary': SUMMARY, 'guide': [],
+    return {'text': json.dumps({'title': 'Public synthetic paper', 'year': '2018', 'summary': SUMMARY,
+        'guide': [{'title': title, 'content': f'{title}：Methods and data (第 1 页)'} for title in guide.GUIDE_TITLES],
         'graph': {'entities': [{'name': name, 'type': kind, 'source_ids': [source]}
                               for name, kind in [('Method Alpha', 'method'), ('Dataset Beta', 'dataset')]],
             'relations': [{'source': 'Method Alpha', 'target': 'Dataset Beta', 'predicate': 'uses',
@@ -1245,8 +1246,119 @@ def _paper_response():
         'usage': {'total_cost': .02, 'total_tokens': 20}}
 
 
-def test_full_guide_then_local_embedding_publishes_one_current_source_pipeline(store, monkeypatch):
-    from open_webui.utils.library import guide, semantic
+def test_guide_saves_native_citations_and_material_geometry_before_reader_access(store, monkeypatch):
+    import pymupdf
+
+    from open_webui.utils.library import references, storage
+    from open_webui.utils.library.geometry import FIGURE_CROP_VERSION
+
+    task_id = _guide_task(store, pages=1)
+    with store.db() as db:
+        document = db.get(store.models.LibraryDocument, "doc")
+        path = storage.get_document_path(document)
+        document.meta = {"pages": [{"page_index": 0, "width": 595, "height": 842, "structure_regions": [
+            {"kind": "figure", "bbox": [.08, .2, .48, .4]},
+        ]}]}
+        db.commit()
+    path.parent.mkdir(parents=True)
+    caption = "Fig. 1. The simulation agrees with findings from earlier work (18)."
+    source_without_citation = "We then replicated the observed result."
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.draw_rect(pymupdf.Rect(48, 169, 286, 336), fill=(0, 0, 1))
+        page.insert_text((49, 357), caption)
+        page.insert_text((49, 410), "Earlier studies have verified the result (4, 5).")
+        page.insert_text((49, 450), "Additional data substantiate this conclusion (7).")
+        page.insert_text((49, 500), source_without_citation)
+        page.insert_text((49, 677), "References")
+        page.insert_text((49, 700), "1. A. Example, Experiments and observations (2010).")
+        page.insert_text((49, 717), "2. B. Example, Testing the same question (2014).")
+        pdf.save(path)
+
+    calls = []
+    async def complete(model, system, prompt, images=None):
+        calls.append(bool(images))
+        if not images:
+            return _paper_response()
+        return {"text": json.dumps({"regions": [
+            {"kind": "figure", "label": "Fig. 1", "bbox": [78, 200, 481, 400]},
+            {"kind": "caption", "label": "Fig. 1", "bbox": [78, 400, 620, 440],
+             "text": caption.replace("(18)", "(28)"), "translation": "图 1。模拟结果支持既有研究（28）。"},
+            {"kind": "paragraph", "bbox": [78, 470, 500, 510],
+             "text": "Earlier studies have verified the result (4, 5).", "translation": "既有研究证实该结果（4、5）。"},
+            {"kind": "paragraph", "bbox": [78, 520, 500, 560],
+             "text": "Additional data substantiate this conclusion (7).", "translation": "其他数据支持该结论。"},
+            {"kind": "paragraph", "bbox": [78, 580, 500, 610],
+             "text": source_without_citation, "translation": "随后我们复现了结果（9）。"},
+            {"kind": "formula", "label": "(1)", "text": r"x = y \tag{1}"},
+        ]})}
+    async def no_network(items):
+        return items
+
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    monkeypatch.setattr(references, "with_abstracts", no_network)
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), task_id))
+    with store.db() as db:
+        job = db.get(store.models.LibraryJob, task_id)
+        assert job.status == "completed", job.error
+        stored = db.query(store.models.LibraryArtifact).filter_by(kind="guide_page").one().data
+        wrong = {region["region_id"] for region in stored["regions"]
+                 if region["text"].endswith("(7).") or region["text"] == source_without_citation}
+        assert len(wrong) == 2
+        issues = stored["quality"]["citation_issues"]
+        assert {issue["region_id"]: issue["status"] for issue in issues} == dict.fromkeys(wrong, "translation_mismatch")
+        materials = db.query(store.models.LibraryArtifact).filter_by(kind="materials").one().data
+        figure, equation = materials["items"]
+        assert figure["bbox"] == [.08, .2, .48, .4]
+        assert figure["crop_repair"] == FIGURE_CROP_VERSION and figure["geometry_status"] == "verified"
+        assert figure["caption"] == caption and figure["caption_translation"].endswith("（18）。")
+        assert equation["geometry_status"] == "page_only" and not equation["crop_available"]
+        assert materials["unlocated"] == [equation["region_id"]]
+        cited = db.query(store.models.LibraryArtifact).filter_by(kind="references").one().data
+        assert [item["number"] for item in cited["items"]] == [1, 2]
+        translations = db.query(store.models.LibraryArtifact).filter_by(kind="translation").all()
+        assert {item.data["translation"] for item in translations} == {
+            "图 1。模拟结果支持既有研究（18）。", "既有研究证实该结果（4、5）。", r"x = y \tag{1}"}
+        state = db.get(store.models.LibraryPaper, "paper").metadata_json["guide"]
+        assert state["pipeline"]["materials"]["status"] == "partial"
+        assert state["pipeline"]["translations"]["citation_issues"] == 2
+        block = db.query(store.models.LibraryBlock).filter_by(text=source_without_citation).one()
+        version = state["source_version"]
+        key = jobs.cache_key("guide-translation", block.id, block.text, "vision", "zh-CN")
+        db.add(store.models.LibraryArtifact(id="unchecked-translation", user_id="owner", paper_id="paper",
+            document_id="doc", kind="translation", cache_key=key, model_id="vision", source_version=version, created_at=1,
+            data={"block_id": block.id, "source": block.text, "translation": "随后我们复现了结果（9）。",
+                  "target_language": "zh-CN"}))
+        db.commit()
+    assert calls.count(True) == 1
+
+    # A new explicit guide can reuse the checked page without re-reading its figure.
+    from open_webui.utils.library import geometry
+
+    def no_reanalysis(*args, **kwargs):
+        pytest.fail("Guide reanalyzed a source page with saved crop geometry")
+
+    monkeypatch.setattr(geometry, "_source_candidates", no_reanalysis)
+    reuse_id = _guide_task(store, pages=1)
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), reuse_id))
+    with store.db() as db:
+        reused = db.get(store.models.LibraryJob, reuse_id)
+        assert reused.status == "completed", reused.error
+        assert reused.result["reused_pages"] == 1
+        stored = db.query(store.models.LibraryArtifact).filter_by(kind="guide_page").one().data
+        assert stored["quality"]["citation_issues"] == issues
+        old = db.get(store.models.LibraryArtifact, "unchecked-translation")
+        assert old.data["translation_stale"] is True
+    assert calls.count(True) == 1
+
+
+@pytest.mark.parametrize('has_unparsed_bibliography', [False, True], ids=['no-bibliography', 'unparsed-bibliography'])
+def test_full_guide_then_local_embedding_publishes_one_current_source_pipeline(
+    store, monkeypatch, has_unparsed_bibliography
+):
+    import pymupdf
+
+    from open_webui.utils.library import guide, semantic, storage
 
     reads, model_calls, embed_calls = [], [], []
     async def read_page(path, page, **kwargs):
@@ -1269,16 +1381,35 @@ def test_full_guide_then_local_embedding_publishes_one_current_source_pipeline(s
     monkeypatch.setattr(semantic, 'configured', lambda: True)
     monkeypatch.setattr(semantic, '_request', vectors)
     task_id = _guide_task(store)
+    with store.db() as db:
+        path = storage.get_document_path(db.get(store.models.LibraryDocument, 'doc'))
+    path.parent.mkdir(parents=True)
+    with pymupdf.open() as pdf:
+        for index in range(2):
+            page = pdf.new_page(width=612, height=792)
+            page.insert_text((61, 96), _guide_page(index)['regions'][0]['text'])
+        if has_unparsed_bibliography:
+            page.insert_text((61, 160), 'References')
+            page.insert_text((61, 180), 'Bibliography data available separately.')
+        pdf.save(path)
+
+    references_status = 'partial' if has_unparsed_bibliography else 'ready'
+    coverage_source = 'unverified' if has_unparsed_bibliography else 'none'
+    before_index = 'partial' if has_unparsed_bibliography else 'pending'
+    after_index = 'partial' if has_unparsed_bibliography else 'ready'
     user = SimpleNamespace(id='owner')
     asyncio.run(jobs.run_job(None, user, task_id))
     with store.db() as db:
         document = db.get(store.models.LibraryDocument, 'doc')
         version = f'hash:{document.parse_version}'
         state = db.get(store.models.LibraryPaper, 'paper').metadata_json['guide']
-        assert state['source_version'] == version and state['status'] == 'pending' and not state['complete']
+        assert state['source_version'] == version and state['status'] == before_index and not state['complete']
         assert state['pipeline']['recognition']['done_pages'] == [0, 1]
         assert all(state['pipeline'][name]['status'] == 'ready' for name in ['recognition', 'metadata', 'materials', 'translations', 'graph'])
         assert state['pipeline']['graph']['relations'] == 1
+        bibliography = state['pipeline']['references']
+        assert bibliography['source_version'] == version and bibliography['items'] == 0
+        assert bibliography['status'] == references_status and bibliography['coverage_source'] == coverage_source
         embed_id = state['embedding_job_id']
         assert db.get(store.models.LibraryJob, embed_id).options['_parse_version'] == document.parse_version
         graph = db.query(store.models.LibraryArtifact).filter_by(kind='graph', source_version=version).one().data
@@ -1288,9 +1419,13 @@ def test_full_guide_then_local_embedding_publishes_one_current_source_pipeline(s
     asyncio.run(jobs.run_job(None, user, embed_id))
     with store.db() as db:
         state = db.get(store.models.LibraryPaper, 'paper').metadata_json['guide']
-        assert state['status'] == 'ready' and state['complete']
+        assert state['status'] == after_index and state['complete'] is (not has_unparsed_bibliography)
+        assert state['pipeline']['references'] == bibliography
+        assert state['pipeline']['embedding']['status'] == 'ready'
         assert state['pipeline']['embedding']['indexed_blocks'] == state['pipeline']['embedding']['total_blocks'] == 2
-        assert db.get(store.models.LibraryJob, task_id).result['complete'] is True
+        result = db.get(store.models.LibraryJob, task_id).result
+        assert result['status'] == after_index and result['complete'] is (not has_unparsed_bibliography)
+        assert result['pipeline'] == state['pipeline']
         assert semantic.readiness(db, 'owner', paper_ids=['paper'])['status'] == 'ready'
         found = store.service.search(db, 'owner', 'Method Alpha', paper_ids=['paper'])
         assert found['status'] == 'ready' and found['semantic_index']['retrieval'] == 'used'
@@ -1313,6 +1448,9 @@ def test_full_guide_then_local_embedding_publishes_one_current_source_pipeline(s
         assert record.document_id == 'doc' and record.source_version == version and record.cache_key == rerun.result['paper_key']
         repeat_embed = rerun.result['embedding_job_id']
     asyncio.run(jobs.run_job(None, user, repeat_embed))
+    with store.db() as db:
+        rerun = db.get(store.models.LibraryJob, repeat).result
+        assert rerun['status'] == after_index and rerun['pipeline']['references'] == bibliography
     assert sorted(reads) == [0, 1] and model_calls == ['paper'] and len(embed_calls) == 3
 
 
@@ -1346,7 +1484,8 @@ def test_full_guide_cache_reviews_only_old_automatic_local_graphs(store, monkeyp
         if cached_graph_kind == "other_model":
             saved.data = {**saved.data, "graph_model": "other-model"}
         if cached_graph_kind == "manual":
-            graph_artifact.data = {**graph_artifact.data, "manually_edited": True}
+            graph_artifact.data = {**graph_artifact.data, "manually_edited": True, "entities": [],
+                                   "status": "partial", "complete": False}
         saved_id, graph_id, before = saved.id, graph_artifact.id, saved.data
         db.commit()
 
@@ -1383,6 +1522,8 @@ def test_full_guide_cache_reviews_only_old_automatic_local_graphs(store, monkeyp
             assert saved.data == before and graph.data["relations"] == []
         if cached_graph_kind == "manual":
             assert graph.id == graph_id and graph.data["manually_edited"]
+            assert task.result["pipeline"]["graph"]["entities"] == 0
+            assert task.result["pipeline"]["graph"]["status"] == "partial"
     if cached_graph_kind == "local":
         asyncio.run(jobs.run_job(None, user, _guide_task(store)))
     assert reviews == ([retry] if cached_graph_kind == "local" else [])

@@ -2,8 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import { launchChromium } from './chromium.mjs';
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((pairs, value, index, all) => {
   if (value.startsWith('--')) pairs.push([value.slice(2), all[index + 1]]);
@@ -20,20 +19,6 @@ assert(typeof identity.token === 'string' && identity.token.length > 0, 'Fixture
 const origin = new URL(identity.origin).origin;
 const output = path.resolve(args.output);
 fs.mkdirSync(output, { recursive: true, mode: 0o700 });
-let playwright;
-for (const location of [path.join(process.cwd(), 'package.json'), '/tmp/wanglab020-browser/package.json']) {
-  try {
-    const require = createRequire(location);
-    const loaded = await import(pathToFileURL(require.resolve('playwright-core')).href);
-    playwright = loaded.chromium ? loaded : loaded.default;
-    break;
-  } catch (error) {
-    if (error.code !== 'MODULE_NOT_FOUND') throw error;
-  }
-}
-assert(playwright?.chromium, 'Use the existing repository or /tmp/wanglab020-browser Playwright installation');
-const executablePath = args.chromium ?? '/home/wanglab/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome';
-assert(fs.existsSync(executablePath), 'Existing Chromium executable missing; this script does not install browsers');
 const report = { phase, suite, started: new Date().toISOString(), steps: [], requests: [], consoleErrors: [], pageErrors: [], pageErrorDetails: [], measurements: {}, screenshots: [] };
 const clean = value => String(value).replaceAll(identity.token, '[redacted]').replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
 const safePath = value => {
@@ -41,8 +26,8 @@ const safePath = value => {
   catch { return '[invalid URL]'; }
 };
 const save = () => fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(report, null, 2), { mode: 0o600 });
-const browser = await playwright.chromium.launch({ executablePath, headless: true,
-  args: ['--no-sandbox', `--unsafely-treat-insecure-origin-as-secure=${origin}`] });
+const browser = await launchChromium({ executablePath: args.chromium,
+  args: [`--unsafely-treat-insecure-origin-as-secure=${origin}`] });
 let page;
 let frame;
 let firstChatId;
@@ -213,7 +198,9 @@ async function ready(expectedChatId) {
     const element = document.querySelector('iframe[data-dsh-conversation]');
     if (!element || element.closest('[inert]') || element.classList.contains('invisible')
       || element.closest('[data-dsh-surface]')?.getAttribute('aria-busy') !== 'false') return false;
-    const editor = element.contentDocument?.querySelector('[data-composer-input][contenteditable="true"]');
+    const doc = element.contentDocument;
+    if (!doc?.body || doc.URL === 'about:blank' || doc.URL !== element.src) return false;
+    const editor = doc.querySelector('[data-composer-input][contenteditable="true"]');
     return editor && editor.getAttribute('aria-disabled') !== 'true' && editor.getBoundingClientRect().height > 0
       && (!expected || element.contentWindow.__WANGH_WORKSPACE__?.chatId === expected
         || element.contentWindow.__DSH_SESSION_ID__ === expected);

@@ -160,7 +160,8 @@ _SECTION = re.compile(r"^\s*(?:references(?: and notes)?|bibliography|参考文�
 _ENTRY = re.compile(r"^\s*(?:\[\s*(\d{1,4})\s*\]|(\d{1,4})\s*\.)\s*(?!\d)(.*)$")
 _END_SECTION = re.compile(
     r"^\s*(?:acknowledg(?:e)?ments?|author contributions?|competing interests?|"
-    r"additional information|supplementary materials?|publisher[’']?s note|extended data|open access)\b", re.I)
+    r"additional information|supplementary materials?|supporting online material|"
+    r"publisher[’']?s note|extended data|open access)\b", re.I)
 _BIOGRAPHY = re.compile(
     r"^[^\n]{2,100}?\s+(?:\([^()\n]*IEEE\)\s+)?re-?\s*ceived (?:his|her|the)\s+"
     r"(?:[BM]\s*\.\s*[A-Z]|Ph\s*\.\s*D|bachelor|master)", re.I)
@@ -218,6 +219,27 @@ def printed_references(path: str, sha256: str) -> tuple[dict, ...]:
     except (OSError, RuntimeError, ValueError):
         return ()
     return tuple(entries)
+
+
+@lru_cache(maxsize=48)
+def printed_bibliography_presence(path: str, sha256: str) -> bool | None:
+    """Distinguish a missing extraction from a readable source without bibliography evidence."""
+    import pymupdf
+
+    from open_webui.utils.library.citation_style import citation_styles
+
+    try:
+        with pymupdf.open(path) as document:
+            readable = bool(len(document))
+            for page in document:
+                lines = page.get_text().splitlines()
+                if any(_SECTION.fullmatch(line) for line in lines):
+                    return True
+                if not re.search(r"[^\W\d_]{3,}", " ".join(lines), re.UNICODE):
+                    readable = False
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return False if readable and not citation_styles(path, sha256) else None
 
 
 @dataclass(eq=False)

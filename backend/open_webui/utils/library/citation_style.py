@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from difflib import SequenceMatcher
 from functools import lru_cache
 import re
 import unicodedata
@@ -22,6 +23,62 @@ _RAISED = re.compile(rf"(?P<unicode>[{_DIGITS}]+(?:\s*[,，;；–—−-]\s*[{_
                      rf"|\^\{{(?P<tex>{_NUMBERS})\}}|<sup>(?P<html>{_NUMBERS})</sup>", re.I)
 _MATH = re.compile(r"\$\$[\s\S]*?\$\$|(?<!\\)\$(?:\\.|[^$\n])+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]")
 _ID_SEPARATORS = str.maketrans("，；、–—−", ",;,---")
+_PRINTED_CHARS = str.maketrans("（）［］０１２３４５６７８９", "()[]0123456789")
+
+
+def _printed_markers(text, styles):
+    normalized = text.translate(_PRINTED_CHARS).translate(_ID_SEPARATORS)
+    math = list(_MATH.finditer(normalized))
+    for match in _MARKER.finditer(normalized):
+        if match.lastgroup not in styles or any(span.start() <= match.start() < span.end() for span in math):
+            continue
+        prefix = normalized[:match.start()].rstrip()
+        suffix = normalized[match.end():].lstrip()
+        if (_LOCAL.search(prefix) or _STRUCTURAL.search(prefix) or _UNIT.search(prefix)
+                or not re.search(r"(?:[^\W\d_]\w+|[\u3400-\u9fff]|[)\]”’])$", prefix)
+                or re.match(r"^(?:[+*/=<>]|(?:mm|cm|kg|Hz|kPa)\b)", suffix)):
+            continue
+        yield match, re.sub(r"\s+", "", match[match.lastgroup])
+
+
+def _replace_markers(text, markers, replacements):
+    for (match, number), replacement in reversed(list(zip(markers, replacements, strict=True))):
+        if number == replacement:
+            continue
+        lo, hi = match.span(match.lastgroup)
+        printed = text[lo:hi]
+        digits = iter(re.findall(r"\d+", replacement))
+        # Keep the translation's spaces, range punctuation and list separators when possible.
+        value = re.sub(r"\d+", lambda _: next(digits), printed) if (
+            re.sub(r"\d", "", number) == re.sub(r"\d", "", replacement)) else replacement
+        text = text[:lo] + value + text[hi:]
+    return text
+
+
+def correct_printed_citations(source, translation, native, styles):
+    """Apply an unambiguous OCR number replacement without changing surrounding words."""
+    original = list(_printed_markers(source, styles))
+    printed = list(_printed_markers(native, styles))
+    if not original or len(original) != len(printed):
+        return source, translation
+    orig_numbers = [number for _, number in original]
+    numbers = [number for _, number in printed]
+    if orig_numbers == numbers:
+        return source, translation
+    from open_webui.utils.library.geometry import _key
+
+    def segments(text, markers):
+        ends = [0] + [match.end() for match, _ in markers]
+        starts = [match.start() for match, _ in markers] + [len(text)]
+        return [_key(text[lo:hi]) for lo, hi in zip(ends, starts, strict=True)]
+
+    if any(a != b and SequenceMatcher(None, a, b, autojunk=False).ratio() < .97
+           for a, b in zip(segments(source, original), segments(native, printed), strict=True)):
+        return source, translation
+    translated = list(_printed_markers(translation, styles))
+    if [number for _, number in translated] == orig_numbers:
+        translation = _replace_markers(translation, translated, numbers)
+    return _replace_markers(source, original, numbers), translation
 
 
 def numeric_citations(text: str, styles: tuple[str, ...]):

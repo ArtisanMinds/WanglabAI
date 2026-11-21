@@ -10,6 +10,7 @@ import asyncio
 import json
 import math
 import re
+from collections import Counter
 from pathlib import Path
 
 from open_webui.utils.library.bibliography import _funding, normalize_type_and_month
@@ -51,10 +52,21 @@ GUIDE_TITLES = ("一句话结论", "研究问题", "方法要点", "实验与结
 CHINESE_CATEGORY = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]{2,8}")
 
 
+def metadata_stage(bib: dict, sections: list, language: str) -> dict:
+    """Check the six delivered guide sections after deduplication and the saved record."""
+    titles = [section.get("title", "").strip() for section in sections if section.get("content", "").strip()]
+    complete = (tuple(titles) == GUIDE_TITLES if language.lower().startswith("zh") else
+                len(titles) == len(GUIDE_TITLES) and all(titles) and len(set(titles)) == len(titles))
+    has_record = all(isinstance(bib.get(field), str) and bib[field].strip() for field in ("title", "summary"))
+    return {"status": "ready" if complete and has_record else "partial", "sections": len(titles)}
+
+
 def pipeline_status(stages: dict) -> str:
     """A completed request is separate from a fully prepared current source."""
     states = [stages.get(name, {}).get("status", "partial") for name in
               ("recognition", "metadata", "materials", "translations", "graph", "embedding")]
+    if "references" in stages:  # Older saved guides predate bibliography coverage measurements.
+        states.append(stages["references"]["status"])
     if "failed" in states:
         return "failed"
     if any(state not in {"ready", "pending"} for state in states):
@@ -206,7 +218,7 @@ def page_regions(value: dict, crop, *, ordered: bool = True, require_translation
         if len(text) > 30000:
             raise ValueError("invalid_recognition_text")
         position = _box(region.get("bbox"), crop)
-        if not text and not (kind == "figure" and position):
+        if not text and not (kind == "figure" and (position or str(region.get("label") or "").strip())):
             continue
         translation = region.get("translation")
         translation = translation.strip() if isinstance(translation, str) else ""
@@ -228,7 +240,7 @@ def page_regions(value: dict, crop, *, ordered: bool = True, require_translation
         if kind == "reference" and isinstance(region.get("ref"), dict):
             item["ref"] = {key: str(region["ref"][key])[:500] for key in ("title", "authors", "venue", "year", "doi")
                            if region["ref"].get(key)}
-        if kind in MATERIAL_KINDS and position:
+        if kind in MATERIAL_KINDS:
             item["material"] = True
         if position:
             item["_position"] = position
@@ -335,6 +347,7 @@ def materials(pages: dict[int, dict]) -> list[dict]:
                           "crop_available": region.get("crop_available", region.get("bbox_source") != "page"),
                           **({"geometry_version": region["geometry_version"], "geometry_status": region["geometry_status"]}
                              if region.get("geometry_version") else {}),
+                          **({"crop_repair": region["crop_repair"]} if region.get("crop_repair") else {}),
                           "translation": region["translation"] if region["kind"] in {"table", "algorithm", "formula"} else "",
                           "caption": caption["text"] if caption else "",
                           "caption_translation": caption["translation"] if caption else "",
@@ -345,7 +358,7 @@ def materials(pages: dict[int, dict]) -> list[dict]:
 
 
 def references(pages: dict[int, dict], *, path=None, sha256: str = "") -> list[dict]:
-    from open_webui.utils.library.bibliography import clean_doi
+    from open_webui.utils.library.bibliography import clean_doi, find_identifiers
     from open_webui.utils.library.references import bibliography_indices, printed_references
 
     items = []
@@ -357,10 +370,46 @@ def references(pages: dict[int, dict], *, path=None, sha256: str = "") -> list[d
             reference = dict(region.get("ref") or {})
             if "doi" in reference:
                 reference["doi"] = clean_doi(reference["doi"]) or ""
-            items.append({"label": region.get("label", ""), "number": int(number.group(1)) if number else None,
-                          "text": region["text"], "page_index": index, **reference})
-    native = printed_references(str(path), sha256) if path and items and (items[0]["number"] or 0) > 1 else ()
-    return [items[index] for index in bibliography_indices(items, native)]
+            items.append({**reference, "label": region.get("label", ""), "number": int(number.group(1)) if number else None,
+                          "text": region["text"], "page_index": index})
+    native = printed_references(str(path), sha256) if path else ()
+    items = [items[index] for index in bibliography_indices(items, native)]
+    numbered = {item["number"] for item in items}
+    additions = [item for item in native if item["page_index"] in pages and item["number"] not in numbered]
+    for item in additions:
+        doi = find_identifiers(item["text"])["doi"]
+        entry = {**item, **({"doi": doi, "doi_source": "printed"} if doi else {})}
+        before = next((index for index, existing in enumerate(items)
+                       if existing["page_index"] > item["page_index"]
+                       or (existing["page_index"] == item["page_index"] and existing["number"] is not None
+                           and existing["number"] > item["number"])), len(items))
+        items.insert(before, entry)
+    return items
+
+
+def reference_stage(items: list[dict], *, path=None, sha256: str = "", recognition_complete: bool) -> dict:
+    from open_webui.utils.library.references import printed_bibliography_presence, printed_references
+
+    native = printed_references(str(path), sha256) if path else ()
+    numbers = Counter(item["number"] for item in items if type(item.get("number")) is int and 1 <= item["number"] <= 9999)
+    expected = max(native[-1]["number"] if native else 0, max(numbers, default=0))
+    missing = [number for number in range(1, expected + 1) if number not in numbers]
+    duplicates = sorted(number for number, count in numbers.items() if count > 1)
+    abstracts = sum(bool(item.get("abstract")) for item in items)
+    if native:
+        coverage_source = "printed"
+    elif items:
+        coverage_source = "recognized"
+    elif path and printed_bibliography_presence(str(path), sha256) is False:
+        coverage_source = "none"
+    else:
+        coverage_source = "unverified"
+    return {
+        "status": "ready" if recognition_complete and coverage_source != "unverified" and not (missing or duplicates) else "partial",
+        "items": len(items), "abstracts": abstracts, "missing_abstracts": len(items) - abstracts,
+        "expected_numbered": native[-1]["number"] if native else None,
+        "missing_numbers": missing, "duplicate_numbers": duplicates, "coverage_source": coverage_source,
+    }
 
 
 async def _read(path, page, crops, *, model_id: str, system: str, complete, receipts: list,
@@ -499,6 +548,49 @@ def calibrate_page_regions(path, page: dict, regions: list[dict]) -> list[dict]:
     positioned = [{**region, **({"_position": region["bbox"]} if region.get("bbox_source") != "page" else {})}
                   for region in regions]
     return _anchor_regions(reading_order(positioned), page["page_index"])
+
+
+def check_page_citations(regions: list[dict], styles: tuple[str, ...], previous_issues=()):
+    """Check translated passages after native geometry has aligned their source lines."""
+    from open_webui.utils.library.citation_style import correct_printed_citations, numeric_citations
+    from open_webui.utils.library.paragraphs import join_lines
+
+    previous = {issue["region_id"]: issue for issue in previous_issues}
+    issues = []
+    checked = []
+    for region in regions:
+        if region["kind"] not in {"paragraph", "heading", "caption", "footnote"} or not styles:
+            checked.append(region)
+            continue
+        text, translation = region["text"], region["translation"]
+        lines = region.get("source_lines") if region.get("bbox_source") == "text_layer" else None
+        native = join_lines([line["text"] for line in lines]) if lines else ""
+        if native:
+            text, translation = correct_printed_citations(text, translation, native, styles)
+        expected = numeric_citations(text, styles)
+        if native and numeric_citations(native, styles) != expected:
+            issues.append({"region_id": region["region_id"], "status": "source_unconfirmed"})
+            translation = ""
+        elif numeric_citations(translation, styles) != expected:
+            issues.append({"region_id": region["region_id"], "status": "translation_mismatch"})
+            translation = ""
+        elif not translation and region["region_id"] in previous:
+            issues.append(previous[region["region_id"]])
+        checked.append({**region, "text": text, "translation": translation})
+    return checked, {"citation_issues": issues}
+
+
+def prepare_page_materials(path, page, regions):
+    """Keep the material crop from the guide in its reusable page receipt."""
+    from open_webui.utils.library.geometry import repair_material_crops
+
+    items = materials({page["page_index"]: {"regions": regions}})
+    if not repair_material_crops(path, [page], items):
+        return regions
+    crops = {item["region_id"]: {key: item[key] for key in ("bbox", "bbox_source", "crop_available",
+             "geometry_version", "geometry_status", "crop_repair") if key in item}
+             for item in items if item.get("crop_repair")}
+    return [{**region, **crops.get(region["region_id"], {})} for region in regions]
 
 
 def find_shared(key: str):

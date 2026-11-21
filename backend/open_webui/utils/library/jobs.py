@@ -651,10 +651,13 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             spent["cost"] += value.get("cost", 0)
             spent["tokens"] += value.get("tokens", 0)
         value.setdefault("recognition_key", cache_key(value["regions"]))
+        value["regions"], value["quality"] = guide.check_page_citations(
+            value["regions"], styles, value.get("quality", {}).get("citation_issues", ()))
+        value["regions"] = await asyncio.to_thread(guide.prepare_page_materials, path, page, value["regions"])
         done[index] = value
         await checkpoint(_save_artifact(job, document, key, "guide_page",
                                         {"regions": value["regions"], "recognition_key": value["recognition_key"],
-                                         "status": "ready"}, progress=progress()))
+                                         "quality": value["quality"], "status": "ready"}, progress=progress()))
 
     if cached_pages_only:
         await asyncio.gather(*(read(page, cache_only=True) for page in all_pages))
@@ -715,12 +718,19 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             LibraryBlock.page_index.in_(sorted(done))).all()
         now = int(time.time())
         updated_translations = set()
+        citation_issue_ids = {issue["region_id"] for page in done.values() for issue in page["quality"]["citation_issues"]}
         for row in rows:
             regions = guide.text_regions(done[row.page_index]["regions"])
             translation = regions[row.block_index]["translation"] if row.block_index < len(regions) else ""
-            if not translation:
-                continue
             key = cache_key("guide-translation", row.id, row.text, model_id, language)
+            if not translation:
+                if (row.meta or {}).get("region_id") in citation_issue_ids:
+                    saved = db.query(LibraryArtifact).filter_by(user_id=job["user_id"], paper_id=job["paper_id"],
+                        document_id=source.id, source_version=version, kind="translation", cache_key=key).first()
+                    if saved and not (saved.data.get("manually_edited") or saved.data.get("translation_stale")):
+                        saved.data = {**saved.data, "translation_stale": True}
+                        updated_translations.add(saved.id)
+                continue
             if db.query(LibraryArtifact.id).filter_by(user_id=job["user_id"], paper_id=job["paper_id"],
                 document_id=source.id, source_version=version, kind="translation").filter(
                     LibraryArtifact.data["block_id"].as_string() == row.id,
@@ -737,7 +747,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                 db.add(LibraryArtifact(id=str(uuid.uuid4()), user_id=job["user_id"], paper_id=job["paper_id"],
                     document_id=source.id, kind="translation", cache_key=key, model_id=model_id, source_version=version,
                     data={**data, "revision": 1}, created_at=now))
-            elif any(saved.data.get(field) != value for field, value in data.items()):
+            elif saved.data.get("translation_stale") or any(saved.data.get(field) != value for field, value in data.items()):
                 saved.data = {**data, "revision": (saved.data.get("revision") or 1) + 1}
                 saved.created_at = now
                 updated_translations.add(saved.id)
@@ -747,6 +757,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             for export in exports:
                 if updated_translations.intersection((export.data or {}).get("translation_artifact_ids") or []):
                     export.data = {**export.data, "translation_stale": True}
+        stored_lists = {}
         for kind, items in (("materials", materials), ("references", cited)):
             # A page run replaces its finished pages and retains other current-source pages.
             previous_version = f"{document['sha256']}:{document['parse_version']}"
@@ -754,6 +765,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                 document_id=source.id, kind=kind, source_version=version).order_by(
                     LibraryArtifact.created_at.desc(), LibraryArtifact.id.desc()).first()
             if current_list is not None and (current_list.data or {}).get("manually_edited"):
+                stored_lists[kind] = (current_list.data or {}).get("items", [])
                 continue
             previous_list = current_list or db.query(LibraryArtifact).filter_by(
                 user_id=job["user_id"], paper_id=job["paper_id"], document_id=source.id,
@@ -768,14 +780,19 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                     combined = keep_known(combined, _saved_reference_items(db, job, source.id, ver))
             if kind == "materials":
                 combined = [{**item, "index": index} for index, item in enumerate(combined)]
+            stored_lists[kind] = combined
+            artifact_data = {"items": combined}
+            if kind == "materials":
+                artifact_data["unlocated"] = [item["region_id"] for item in combined
+                                               if item.get("geometry_status") == "page_only"]
             if current_list is not None:
-                current_list.data = {"items": combined}
+                current_list.data = artifact_data
                 current_list.model_id = model_id
                 current_list.created_at = now
             else:
                 db.add(LibraryArtifact(id=str(uuid.uuid4()), user_id=job["user_id"], paper_id=job["paper_id"],
                     document_id=source.id, kind=kind, cache_key=cache_key("guide", kind, version), model_id=model_id,
-                    source_version=version, data={"items": combined}, created_at=now))
+                    source_version=version, data=artifact_data, created_at=now))
         previous = (paper.metadata_json or {}).get("guide") or {}
         # Page provenance survives subsequent recognition merges. Native parsed
         # pages are readable but cannot stand in for completed guide recognition.
@@ -784,6 +801,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             page_state[index]["guide"] = {"version": guide.GUIDE_VERSION, "model_id": model_id,
                 "target_language": language, "glossary_hash": glossary_hash,
                 "instructions_hash": instructions_hash,
+                "quality": done[index]["quality"],
                 "recognition_key": done[index]["recognition_key"]}
         source.meta = {**(source.meta or {}), "pages": [page_state[index] for index in sorted(page_state)]}
         coverage = sorted(index for index, page in page_state.items()
@@ -802,11 +820,21 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
         translated = sum(row.id in translated_ids for row in translation_rows)
         embed_job = db.query(LibraryJob).filter_by(user_id=job["user_id"], paper_id=job["paper_id"],
             idempotency_key=f"recognize-embed:{job['id']}").first()
+        covered = not (missing or failed)
+        unlocated = sum(item.get("crop_available") is False or item.get("geometry_status") == "page_only"
+                        for item in stored_lists["materials"])
+        citation_issues = sum(len((page_state[index]["guide"].get("quality") or {}).get("citation_issues") or [])
+                              for index in coverage)
+        reference_stage = guide.reference_stage(stored_lists["references"], path=path, sha256=source.sha256,
+                                                recognition_complete=covered)
         pipeline = {"recognition": {"status": "partial" if missing or failed else "ready", "done_pages": coverage,
                         "total_pages": everything},
                     "metadata": {"status": "pending" if full_read else "partial"},
-                    "materials": {"status": "partial" if missing or failed else "ready", "items": len(materials)},
-                    "translations": {"status": "ready" if not missing and translated == len(translation_rows) else "partial",
+                    "materials": {"status": "ready" if covered and not unlocated else "partial",
+                                  "items": len(stored_lists["materials"]), "unlocated": unlocated},
+                    "references": reference_stage,
+                    "translations": {"status": "ready" if covered and not citation_issues and translated == len(translation_rows) else "partial",
+                        "citation_issues": citation_issues,
                         "translated_blocks": translated, "total_blocks": len(translation_rows)},
                     "graph": {"status": "pending" if full_read else "partial"},
                     "embedding": {"status": "pending" if embed_job else "not_indexed",
@@ -819,7 +847,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             "mode": "serial" if serial else "parallel", "version": guide.GUIDE_VERSION,
             "source_revision": source.sha256, "parse_version": source.parse_version, "source_version": version,
             "job_id": job["id"], "embedding_job_id": embed_job.id if embed_job else None,
-            "status": "pending" if full_read else "partial", "complete": False, "pipeline": pipeline,
+            "status": guide.pipeline_status(pipeline), "complete": False, "pipeline": pipeline,
             "cost": round(previous.get("cost", 0) + result["cost"], 6), "pages": coverage,
             "missing_pages": missing, "failed_pages": sorted(failed), "created_at": now}}
         result.update(source_version=version, parse_version=source.parse_version,
@@ -972,9 +1000,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             metadata.store(paper, source, bib)
             state["sections"] = record["guide"]
             state["paper_key"] = result["paper_key"]
-            has_record = all(isinstance(record["bib"].get(field), str) and record["bib"][field].strip()
-                             for field in ("title", "summary"))
-            pipeline["metadata"] = {"status": "ready" if has_record else "partial", "source_version": version}
+            pipeline["metadata"] = {**guide.metadata_stage(bib, state["sections"], language), "source_version": version}
             rows = db.query(LibraryBlock).filter_by(document_id=source.id, user_id=source.user_id,
                                                     parse_version=source.parse_version).all()
             graph = graph_from_guide(record.get("graph"), [record_dict(row) for row in rows],
@@ -985,7 +1011,11 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             key = cache_key("guide-graph", guide.GUIDE_VERSION, source.sha256, source.parse_version)
             current_graphs = db.query(LibraryArtifact).filter_by(user_id=job["user_id"], paper_id=job["paper_id"],
                 document_id=source.id, source_version=version, kind="graph").all()
-            if not any((row.data or {}).get("manually_edited") for row in current_graphs):
+            manual = max((row for row in current_graphs if (row.data or {}).get("manually_edited")),
+                         key=lambda row: (row.created_at, row.id), default=None)
+            if manual is not None:
+                graph = manual.data
+            else:
                 for row in current_graphs:
                     db.delete(row)
                 db.flush()
@@ -993,7 +1023,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                     document_id=source.id, kind="graph", cache_key=key, model_id=record.get("graph_model", model_id),
                     source_version=version, data=graph, created_at=now))
             result.update(entities=len(graph["entities"]), relations=len(graph["relations"]))
-            pipeline["graph"] = {"status": graph["status"],
+            pipeline["graph"] = {"status": graph.get("status") or ("ready" if graph.get("complete") else "partial"),
                 "source_version": version, "entities": len(graph["entities"]), "relations": len(graph["relations"])}
         status = guide.pipeline_status(pipeline)
         state.update(pipeline=pipeline, status=status, complete=status == "ready",

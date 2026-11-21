@@ -4,21 +4,12 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { launchChromium } from './chromium.mjs';
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(path.join(repo,'package.json'));
 const { build } = require('esbuild');
 const { preprocess, compile } = require('svelte/compiler');
 const { vitePreprocess } = await import(pathToFileURL(path.join(repo,'node_modules/@sveltejs/vite-plugin-svelte/src/index.js')));
-let chromium;
-for (const location of [path.join(repo, 'package.json'), '/tmp/wanglab020-browser/package.json']) {
- try {
-  const loaded = await import(pathToFileURL(createRequire(location).resolve('playwright-core')));
-  chromium = (loaded.chromium ? loaded : loaded.default).chromium;
-  if (chromium) break;
- }
- catch (error) { if (error.code !== 'MODULE_NOT_FOUND') throw error; }
-}
-assert(chromium, 'Reuse the existing Playwright installation; this check does not install a browser');
 const mocks = {
  '$lib/stores': `import {writable} from 'svelte/store'; export const settings=writable({}),theme=writable('light'),showSkillMarket=writable(false),showSettings=writable(false),folders=writable([]),user=writable({id:'test-user'}),chatId=writable(''),chats=writable([]),config=writable({default_models:'test-model'}),models=writable([{id:'test-model',info:{id:'test-model'},urlIdx:0}]),modelCatalogStatus=writable('ready'),showSidebar=writable(false),WEBUI_NAME=writable('Test'),banners=writable([]),socket=writable(null),showControls=writable(false),currentChatPage=writable(1),mobile=writable(false),chatTitle=writable(''),chatTitleUpdates=writable({}),chatAttention=writable({}),chatUpdatedAtUpdates=writable({}),activeChatIds=writable(new Set()),tags=writable([]),showArtifacts=writable(false),selectedFolder=writable(null),pendingSkillDraft=writable(null),pinnedChats=writable([]),showSearch=writable(false),showArchivedChats=writable(false),scrollPaginationEnabled=writable(false),isApp=writable(false),sidebarWidth=writable(260); export const refreshFolderChatLists=async()=>{},registerFolderRefreshHandler=()=>()=>{};`,
  '$lib/constants': `export const WEBUI_API_BASE_URL='/api/v1', WEBUI_BASE_URL='', WEBUI_BUILD_HASH='test', PASTED_TEXT_CHARACTER_LIMIT=512;`,
@@ -50,9 +41,24 @@ const bundle=await build({absWorkingDir:repo,write:false,bundle:true,platform:'b
   return {contents:compile(prepared.code,{filename:args.path,generate:'client',css:'injected',compatibility:{componentApi:4}}).js.code,resolveDir:path.dirname(args.path)};
  });
 }}]});
-const browser=await chromium.launch({executablePath:'/home/wanglab/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome',headless:true,args:['--no-sandbox']});
+const browser=await launchChromium();
 try {
  const page=await browser.newPage();
+ await page.addInitScript(() => {
+  window.waitForFixtureFrame = async (frame) => {
+   const target = frame.src;
+   if (!target || target === 'about:blank') throw new Error('Fixture iframe has no target URL');
+   const limit = performance.now() + 5000;
+   do {
+    const doc = frame.contentDocument;
+    if (doc?.URL === target && doc.readyState === 'complete' && doc.body) return doc;
+    await new Promise(resolve => setTimeout(resolve, 16));
+   } while (frame.isConnected && performance.now() < limit);
+   throw new Error(`Fixture iframe did not load ${target}`);
+  };
+ });
+ const waitForFrame = (name) => page.evaluate(name =>
+  window.waitForFixtureFrame(name ? window[name] : document.querySelector('iframe')).then(() => undefined), name);
  const errors=[]; page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',route=>route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><html><body></body></html>'}));
  await page.goto('https://surface.invalid/');
@@ -107,7 +113,7 @@ try {
   window.recoveryComponent=new Surface({target:document.body,props:{chatId:'recovery-a',modelId:'test-model',locale:'en'},context:new Map([['i18n',writable({t:x=>x,language:'en'})]])});
   await tick();window.recoveryFrame=document.querySelector('iframe');
  });
- await page.waitForFunction(()=>window.recoveryFrame.contentDocument?.readyState==='complete');
+ await waitForFrame('recoveryFrame');
  const recovery=await page.evaluate(async()=>{
   const {tick}=window.testSurface;
   const component=window.recoveryComponent,frame=window.recoveryFrame;
@@ -163,7 +169,7 @@ try {
   window.workspaceComponent=new Surface({target:document.body,props:{chatId:'draft-stable',modelId:'test-model',locale:'en',onWorkspaceBound:value=>window.workspaceCallbacks.push(value)},context:new Map([['i18n',writable({t:x=>x,language:'en'})]])});
   await tick(); window.workspaceFrame=document.querySelector('iframe');
  });
- await page.waitForFunction(()=>window.workspaceFrame.contentDocument?.readyState==='complete');
+ await waitForFrame('workspaceFrame');
  const workspace=await page.evaluate(async()=>{
   const {tick}=window.testSurface;
   const frame=window.workspaceFrame, source=frame.getAttribute('src');
@@ -211,10 +217,7 @@ try {
   window.chatComponent=new Chat({target:document.body,context:new Map([['i18n',writable({t:x=>x,language:'en'})]])});
   await tick(); await tick();
  });
- await page.waitForFunction(()=>{
-  const frame=document.querySelector('iframe');
-  return frame?.contentDocument?.URL===frame?.src&&frame?.contentDocument?.readyState==='complete';
- });
+ await waitForFrame();
  const chat=await page.evaluate(async()=>{
   const {tick,get,stores}=window.testSurface;
   const frame=document.querySelector('iframe'),source=frame.getAttribute('src');
@@ -271,7 +274,7 @@ try {
   for(let i=0;i<5;i++){await Promise.resolve();await tick();}
   window.editFrame=document.querySelector('iframe');
  });
- await page.waitForFunction(()=>window.editFrame.contentDocument?.readyState==='complete');
+ await waitForFrame('editFrame');
  const edit=await page.evaluate(async()=>{
   const {tick,get,stores}=window.testSurface;
   const frame=window.editFrame,source=frame.getAttribute('src'),resident=frame.contentWindow;
@@ -318,7 +321,7 @@ try {
   for(let i=0;i<5;i++){await Promise.resolve();await tick();}
   window.editFrame=document.querySelector('iframe');
  });
- await page.waitForFunction(()=>window.editFrame.contentDocument?.readyState==='complete');
+ await waitForFrame('editFrame');
  const heldEdit=await page.evaluate(async()=>{
   const {tick}=window.testSurface;
   const frame=window.editFrame,source=frame.getAttribute('src'),resident=frame.contentWindow;
@@ -353,7 +356,7 @@ try {
   for(let i=0;i<5;i++){await Promise.resolve();await tick();}
   window.movedFrame=document.querySelector('iframe');
  });
- await page.waitForFunction(()=>window.movedFrame.contentDocument?.readyState==='complete');
+ await waitForFrame('movedFrame');
  const moved=await page.evaluate(async()=>{
   const {tick,get,stores}=window.testSurface;
   const frame=window.movedFrame,source=frame.getAttribute('src');
@@ -402,7 +405,7 @@ try {
   const move=async folderId=>{const chat={...saved('slow-history'),folder_id:folderId,workspace:{...saved('slow-history').workspace,folderId}};
    window.dispatchEvent(new CustomEvent('wangh:chat-folder-moved',{detail:{chat}}));await settle();};
   await move('folder-a');await move('folder-b');window.resolveHistoryOpen();await settle();
-  if(frame.contentDocument?.readyState!=='complete')await new Promise(resolve=>frame.addEventListener('load',resolve,{once:true}));
+  await window.waitForFixtureFrame(frame);
   frame.contentWindow.__WANGH_WORKSPACE__=saved('slow-history').workspace;
   const sent=[];frame.contentWindow.postMessage=message=>sent.push(message);
   const post=(type,extra={})=>window.dispatchEvent(new MessageEvent('message',{origin:window.origin,source:frame.contentWindow,data:{type,sessionId:'native-slow-history',...extra}}));
@@ -564,6 +567,7 @@ try {
   language.set({t:x=>x,language:'zh-CN'}); await tick();
   const localeResident=current===document.querySelector('iframe')&&frameSource===current.getAttribute('src');
   const sent=[];
+  await window.waitForFixtureFrame(current);
   current.contentWindow.postMessage=message=>sent.push(message);
   component.$set({source:source('third'),binding:binding('third')}); await tick(); await tick();
   const request=sent.find(message=>message.type==='wangh:dsh:chat-rebind');
@@ -599,7 +603,7 @@ try {
   window.coldDraftComponent=new Surface({target:document.body,props:{chatId:'draft-restart',modelId:'test-model',locale:'en'},context:new Map([['i18n',writable({t:x=>x,language:'en'})]])});
   await tick();window.coldDraftFrame=document.querySelector('iframe');
  });
- await page.waitForFunction(()=>window.coldDraftFrame.contentDocument?.readyState==='complete');
+ await waitForFrame('coldDraftFrame');
  const coldDraft=await page.evaluate(async()=>{
   const {tick}=window.testSurface;
   const component=window.coldDraftComponent,frame=window.coldDraftFrame;

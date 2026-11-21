@@ -49,13 +49,13 @@
 
 ## 每批成果的发布门禁
 
-“识别完成”指一条完整流水线完成，而不是某个页面能打开。文献任务必须按同一 source_version（sha256:parse_version）保存原文块、材料坐标、引用、翻译、图谱和向量状态。每个阶段都要返回 ready、partial、not_indexed 或 failed，读取时只取当前版本；不能用“有节点”“有文件”代替阶段状态。
+每次导读都要按同一 source_version（sha256:parse_version）验收落库成果：页覆盖、书目和六节导读、材料定位、参考文献、译文、图谱和向量七项齐备才能显示整篇就绪。队列任务结束只表示不再运行。原件与缓存走同一套引用核对；不能确认的引用保留原文，不能定位的材料保留页码。书目缺项与外部摘要缺失分开统计。零实体可以是有证据的分析结果。个人库与共享版本沿用同一质量结论。
 
-一批代码或 skill 在进入构建前必须运行只读门禁：
+先固定提交并构建候选前端，再运行以下隔离验收。RELEASE_DIR 指本次镜像的发布记录目录：
 
-    python3 wangh/deploy/acceptance/library-release-gate.py --build-dir build
+    python3 wangh/deploy/acceptance/library-release-gate.py --build-dir build --output "$RELEASE_DIR/library-release-gate.json"
 
-门禁包含后端对话删除和论文问答生命周期、结构识别和材料裁图、引用/摘要回执、图谱范围、MCP 读写边界的隔离测试，前端引用/翻译/删除测试，完整 Chromium 表面验收，构建 hash 与 ai_guide.md 版本核对。它不连接生产数据库、不上传文献、不调用模型。失败时不能生成“完成”或发布记录；修复后从失败门重新运行整批，不能只重跑最后一个断言。
+验收覆盖后端对话删除和论文问答、导读到向量检索、材料裁图、引用和摘要、图谱及 MCP 边界，前端覆盖引用、译文、准备状态和删除。完整 Chromium 场景、构建 hash 和导读 skill 版本一起记录。不连接生产数据库，不调用计费模型。与图书馆或对话有关的发布，切换脚本必须读到同一构建的全部通过记录。候选 WebUI 生成工具、真实 Worker 接受 session/setTools 和 Executor 启动另做镜像联测，只有实际通过后才能写入镜像验证结果。
 
 线上只读复核另列数据证据：个人与共享范围、当前版本的图谱实体/关系、向量 indexed/total、导读引用已保存/缺失、任务队列和计费回执。复核结果必须和代码门禁一起归档。旧 artifact 不因修复自动重写，除非明确创建版本迁移并单独验收。
 

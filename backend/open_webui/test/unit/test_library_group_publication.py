@@ -52,7 +52,9 @@ async def test_reader_retains_revision_identity_for_owner_and_legacy_share(lab):
             doc.meta = {**(doc.meta or {}), "complete": True}
             row.metadata_json = {**row.metadata_json, "guide": {
                 "source_version": source, "pages": [0, 1], "sections": [{"title": "Guide", "content": "Evidence"}],
-                "pipeline": {"recognition": {"source_version": source, "status": "ready", "done_pages": [0, 1]}}}}
+                "pipeline": {"recognition": {"source_version": source, "status": "ready", "done_pages": [0, 1]},
+                             "references": {"source_version": source, "status": "partial", "missing_numbers": [7]},
+                             "translations": {"source_version": source, "status": "partial", "citation_issues": 1}}}}
             db.commit()
         owner = (await http.get(path, params={"reader": True})).json()
         assert owner["metadata"]["complete"] is True
@@ -66,6 +68,10 @@ async def test_reader_retains_revision_identity_for_owner_and_legacy_share(lab):
         assert guide["parse_version"] == reader["parse_version"] and guide["source_version"] == source
         assert guide["pipeline"]["recognition"]["status"] == "ready"
         assert guide["pipeline"]["graph"]["status"] != "ready"
+        assert guide["pipeline"]["references"]["status"] == "partial"
+        assert guide["pipeline"]["references"]["missing_numbers"] == [7]
+        assert guide["pipeline"]["translations"]["citation_issues"] == 1
+        assert guide["status"] == "partial" and not guide["complete"]
         act(lab, "alice")
         with lab.db() as db:
             row = db.get(models.LibraryPaper, paper["id"])

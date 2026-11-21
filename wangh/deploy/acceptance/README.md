@@ -1,5 +1,24 @@
 # Complete host acceptance
 
+For a Library or conversation release, run the gate against the built WebUI artifact from the repository root.
+
+```bash
+python3 wangh/deploy/acceptance/library-release-gate.py --build-dir "$BUILD_DIR" \
+  --output "$RELEASE_DIR/library-release-gate.json"
+python3 wangh/deploy/production/update-when-idle.py "$RELEASE_DIR" \
+  --env-file wangh/deploy/production/.env
+```
+
+The first command runs the isolated backend and frontend suites and the Chromium
+surface fixture. It reads the immutable source revision from `webui-build.json`
+and verifies that the runtime source matches it. The second command checks the
+receipt and the canonical Compose images before waiting and again before cutover.
+The receipt must include a passing Chromium run and match the revision in
+`release.json`. The updater looks up Library and conversation changes against the currently
+running WebUI revision, so an unrelated release can proceed without a receipt.
+Use the updater for those cutovers because a standalone Compose invocation has
+no receipt check.
+
 For the host components' startup/navigation regression, run
 `node wangh/deploy/acceptance/surface-lifecycle.mjs` from the repository root.
 It compiles the actual main-conversation and search-inspection Svelte components
@@ -72,9 +91,9 @@ The host's non-streaming JSON title request receives the fixed structured title
 Ordinary non-streaming requests retain the Markdown reply. This supports checking
 title persistence and UI refresh; it does not evaluate real-model title quality.
 
-The browser reaches the WebUI container's internal IPv4 address directly. The
-existing Playwright library is `/tmp/wanglab020-browser/node_modules/playwright-core/index.mjs`
-and Chromium is `/home/wanglab/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome`.
+The browser reaches the WebUI container's internal IPv4 address directly.
+The acceptance runners use the repository's Playwright installation and its
+installed Chromium. Set `ACCEPTANCE_CHROMIUM` to use a specific installed executable.
 The browser runner uses real clicks in the Svelte host and its resident iframe.
 
 Use the same seeded messages, viewport (1440×1000), locale, Chromium version,

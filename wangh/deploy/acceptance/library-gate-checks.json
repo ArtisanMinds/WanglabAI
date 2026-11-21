@@ -1,0 +1,9 @@
+[
+  "git-diff-check",
+  "build-manifest",
+  "build-source",
+  "guide-skill-version",
+  "backend-unit",
+  "frontend-unit",
+  "chromium-surface"
+]

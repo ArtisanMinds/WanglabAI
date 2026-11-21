@@ -901,7 +901,8 @@ def _public_guide(guide):
     if isinstance(guide.get("pipeline"), dict):
         result["pipeline"] = {name: {key: value for key, value in stage.items() if key in {
             "status", "source_version", "indexed_blocks", "total_blocks", "entities", "relations",
-            "done_pages", "total_pages", "translated_blocks", "items",
+            "done_pages", "total_pages", "translated_blocks", "items", "unlocated", "citation_issues", "sections",
+            "expected_numbered", "missing_numbers", "duplicate_numbers", "coverage_source", "abstracts", "missing_abstracts",
         }} for name, stage in guide["pipeline"].items() if isinstance(stage, dict)}
     return result
 
@@ -970,6 +971,22 @@ def linked_guide_state(db, paper, document):
                   "entities": len(graph_data.get("entities") or []), "relations": len(graph_data.get("relations") or [])},
         "embedding": {key: embedding[key] for key in ("status", "indexed_blocks", "total_blocks")},
     }
+    # Opening a shared copy must not promote an incomplete result to ready merely
+    # because the corresponding rows were copied. Use the evidence frozen with it.
+    published_stages = snapshot.get("pipeline") or {}
+    for name in ("references", "materials", "translations", "metadata"):
+        stage = published_stages.get(name) or {}
+        if stage.get("source_version") != version:
+            continue
+        if name == "references":
+            pipeline[name] = {**stage, "status": stage["status"] if "references" in artifacts else "partial"}
+        else:
+            effective = pipeline[name]
+            if stage.get("status") != "ready":
+                effective["status"] = "partial"
+            for key in ("unlocated", "citation_issues", "sections"):
+                if key in stage:
+                    effective[key] = stage[key]
     pipeline = {name: {**stage, "source_version": version} for name, stage in pipeline.items()}
     status = guide.pipeline_status(pipeline)
     return {**snapshot, "source_version": version, "pages": done_pages, "pipeline": pipeline,
