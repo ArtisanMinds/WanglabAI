@@ -50,6 +50,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build")
     parser.add_argument("--output", type=Path, default=Path("/tmp/wanglab-library-release-gate.json"))
+    parser.add_argument("--expected-build-hash", help="Use the immutable source hash used for the build when deployment metadata was committed afterwards")
     parser.add_argument("--skip-browser", action="store_true")
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -70,8 +71,9 @@ def main() -> int:
         results.append(run("chromium-surface", ["node", "wangh/deploy/acceptance/surface-lifecycle.mjs"],
                            env, run_dir / "browser.log"))
     build_manifest = args.build_dir / "webui-build.json"
+    expected = args.expected_build_hash or head
     try:
-        manifest_ok = json.loads(build_manifest.read_text())["build_hash"] == head
+        manifest_ok = json.loads(build_manifest.read_text())["build_hash"] == expected
     except (FileNotFoundError, ValueError, KeyError):
         manifest_ok = False
     results.append({"name": "build-manifest", "exit_code": 0 if manifest_ok else 1,
@@ -80,7 +82,7 @@ def main() -> int:
     skill_ok = "version: 22" in skill.read_text()
     results.append({"name": "guide-skill-version", "exit_code": 0 if skill_ok else 1,
                     "seconds": 0, "log": str(skill)})
-    record = {"head": head, "created_at": int(time.time()), "read_only": True,
+    record = {"head": head, "expected_build_hash": expected, "created_at": int(time.time()), "read_only": True,
               "results": results, "passed": all(item["exit_code"] == 0 for item in results)}
     args.output.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
     print(json.dumps({"passed": record["passed"], "head": head,
