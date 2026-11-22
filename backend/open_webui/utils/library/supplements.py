@@ -221,7 +221,7 @@ def assigned_name(kind: str, wechat: bool, original_name: str, items: list[dict]
     return f"{prefix}{sequence}{Path(original_name).suffix.lower()}", sequence
 
 
-def entry(staged: Staged, user_id: str, processing: str | None = None, category: str | None = None,
+def entry(staged: Staged, user_id: str | None, processing: str | None = None, category: str | None = None,
           *, items: list[dict], sequences=None) -> dict:
     if category == "wechat":
         if staged.kind != "pdf":
@@ -244,7 +244,7 @@ def items_of(record) -> list[dict]:
     return list((data or {}).get("supplements") or [])
 
 
-def add_entry(data: dict | None, staged: Staged, user_id: str, processing: str | None, category: str | None):
+def add_entry(data: dict | None, staged: Staged, user_id: str | None, processing: str | None, category: str | None):
     data = data or {}
     items = data.get("supplements") or []
     sequences = data.get("supplement_sequences") or {}

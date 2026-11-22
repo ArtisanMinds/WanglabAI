@@ -86,7 +86,7 @@
 		const values = { name: entry.user_name, requester: entry.requester_name ?? '', title: entry.version?.to.title || entry.share_title, version: entry.version?.to.version, file: entry.supplement?.name ?? '', member: entry.member_name ?? entry.on_behalf_of_name ?? '', page: entry.page };
 		const output = entry.collection === 'output';
 		const key = {
-			shared: output ? '{{name}} added group paper “{{title}}”'
+			shared: output ? (entry.user_id === null ? '“{{title}}” was added to the group papers' : '{{name}} added group paper “{{title}}”')
 				: entry.on_behalf_of_name ? '{{name}} shared “{{title}}” on behalf of {{member}}' : '{{name}} shared “{{title}}”',
 			edited: output ? '{{name}} edited group paper “{{title}}”' : '{{name}} edited “{{title}}”',
 			version: '{{name}} published version {{version}} of “{{title}}”',
@@ -95,7 +95,8 @@
 			approved: '{{name}} approved {{requester}}’s request for “{{title}}”',
 			rejected: '{{name}} rejected {{requester}}’s request for “{{title}}”',
 			stale: '{{requester}}’s request for “{{title}}” is outdated',
-			supplement_added: '{{name}} added supplementary material “{{file}}” to “{{title}}”',
+			supplement_added: entry.user_id === null ? 'Supplementary material “{{file}}” was added to “{{title}}”'
+				: '{{name}} added supplementary material “{{file}}” to “{{title}}”',
 			supplement_removed: '{{name}} removed supplementary material “{{file}}” from “{{title}}”',
 			translation_edited: '{{name}} corrected the translation of “{{title}}” (p. {{page}})',
 			joined: '{{member}} joined the group',

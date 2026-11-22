@@ -1784,39 +1784,49 @@ async def test_group_writing_conversation_is_paid_by_the_main_manager(writing, m
 
 
 @pytest.mark.asyncio
-async def test_writing_conversation_is_filed_in_the_library_and_keeps_history(writing, monkeypatch):
+@pytest.mark.parametrize("group_id", [None, "lab"])
+async def test_writing_conversation_is_filed_in_the_library_and_keeps_history(writing, monkeypatch, group_id):
     from open_webui.models.agents import AgentSession
     from open_webui.models.chat_messages import ChatMessage
     from open_webui.models.chats import Chat, ChatForm, Chats
     from open_webui.models.folders import Folder
     from open_webui.routers import dsh_web
-    from open_webui.utils.library import service, workspace, writing_tools
+    from open_webui.utils.library import funding, service, workspace, writing_tools
 
     with writing.db() as db:
         for table in (Chat, ChatMessage, Folder, AgentSession):
             table.__table__.create(db.get_bind(), checkfirst=True)
-    for module in (service, writing_tools):
+        if group_id:
+            groups.set_main_manager(db, group_id, "root", "root")
+            db.commit()
+    for module in (funding, service, writing_tools):
         monkeypatch.setattr(module, "get_db", writing.db)
+    monkeypatch.setattr(funding, "ENABLE_LIBRARY", True)
     monkeypatch.setattr("open_webui.models.chats.get_db", writing.db)
     monkeypatch.setattr("open_webui.internal.db.get_db", writing.db)
     monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", False)
     monkeypatch.setattr(dsh_web, "_authorized_model_catalog", lambda *args, **kwargs: {"chat-model": {"id": "chat-model"}})
     async with client(writing) as http:
-        project = (await http.post("/library/tex/projects", json={"title": "Thesis"})).json()
+        project = (await http.post("/library/tex/projects", json={"title": "Thesis", "group_id": group_id})).json()
         url = f"/library/tex/projects/{project['id']}"
         first = (await http.post(url + "/conversation", json={})).json()
         assert first["folder_id"] == workspace.library_folder_id("alice")
+        assert first.get("paid_by_name") == ("Root" if group_id else None)
         with writing.db() as db:
             assert workspace.is_library_folder(db.get(Folder, first["folder_id"]))
-        assert (await http.post(url + "/conversation", json={"new": True})).json()["chat_id"] == first["chat_id"]
+        assert (await http.post(url + "/conversation", json={"new": True})).json() == first
         assert service.library_link("alice", first["chat_id"]) == {"project_id": project["id"]}
+        assert funding.chat_payer(first["chat_id"], "alice") == ("root" if group_id else None)
         with writing.db() as db:
             Chats.insert_new_chat("alice", ChatForm(chat={"title": "Intro"}, folder_id=first["folder_id"]), db=db,
                                   chat_id=first["chat_id"], meta={"library": {"project_id": project["id"]}})
         second = (await http.post(url + "/conversation", json={"new": True})).json()
         assert second["chat_id"] != first["chat_id"]
+        assert second.get("paid_by_name") == first.get("paid_by_name")
         assert service.library_link("alice", first["chat_id"]) == {"project_id": project["id"]}
         assert service.library_link("alice", second["chat_id"]) == {"project_id": project["id"]}
+        assert funding.chat_payer(first["chat_id"], "alice") == funding.chat_payer(second["chat_id"], "alice")
         assert [item["id"] for item in (await http.get(url + "/conversations")).json()["items"]] == [first["chat_id"]]
-        act(writing, "bob")
+        act(writing, "carol")
+        assert (await http.post(url + "/conversation", json={})).status_code == 404
         assert (await http.get(url + "/conversations")).status_code == 404

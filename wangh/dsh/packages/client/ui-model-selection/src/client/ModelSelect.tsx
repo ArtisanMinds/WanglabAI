@@ -389,16 +389,22 @@ export function ModelSelect(
      right edges (x = rect.right - width), so the measure-and-clamp plumbing repeats. */
   useLayoutEffect(() => {
     if (!open) { setMenuPos(null); return }
+    const libraryColumn = triggerRef.current?.closest('[data-paper-conversation]')
     const place = (): void => {
       /* v8 ignore next 2 -- the trigger ref is attached whenever the menu is open. */
       const rect = triggerRef.current?.getBoundingClientRect()
-      if (rect === undefined) return
+      const menu = menuRef.current
+      if (rect === undefined || menu === null) return
       const MARGIN = 12
-      const lw = menuRef.current?.offsetWidth ?? 0
-      const lh = menuRef.current?.offsetHeight ?? 0
+      const column = libraryColumn?.getBoundingClientRect()
+      const left = Math.max(0, column?.left ?? 0)
+      const right = Math.min(window.innerWidth, column?.right ?? window.innerWidth)
+      if (column !== undefined) menu.style.maxWidth = `${Math.max(0, right - left - 4 * MARGIN)}px`
+      const lw = menu.offsetWidth
+      const lh = menu.offsetHeight
       let x = rect.right - lw
       let y = rect.top - 8 - lh
-      if (lw > 0) x = Math.min(Math.max(x, MARGIN), window.innerWidth - lw - MARGIN)
+      if (lw > 0) x = Math.min(Math.max(x, left + MARGIN), right - lw - MARGIN)
       if (lh > 0) y = Math.min(Math.max(y, MARGIN), window.innerHeight - lh - MARGIN)
       setMenuPos({ left: x, top: y })
     }
@@ -407,9 +413,15 @@ export function ModelSelect(
     place()
     window.addEventListener('scroll', place, true)
     window.addEventListener('resize', place)
+    let columnSize: ResizeObserver | undefined
+    if (libraryColumn != null) {
+      columnSize = new ResizeObserver(place)
+      columnSize.observe(libraryColumn)
+    }
     return () => {
       window.removeEventListener('scroll', place, true)
       window.removeEventListener('resize', place)
+      columnSize?.disconnect()
     }
   }, [open, pane, state, query])
   /* jscpd:ignore-end */

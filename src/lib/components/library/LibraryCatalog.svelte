@@ -465,7 +465,7 @@
 		{#each duplicateGroups as copy (copy.share_id)}
 			<button type="button" class="flex w-full items-center gap-2 rounded-lg bg-gray-50 px-3 py-2 text-left hover:bg-gray-100 dark:bg-gray-850 dark:hover:bg-gray-800" on:click={() => { finishDuplicateUpload(false); confirmUpload = false; selectGroup(copy.group_id); }}>
 				<span class="min-w-0 flex-1"><span class="block truncate">{copy.group_name} · {$i18n.t(copy.collection === 'output' ? 'Group papers' : 'Shared papers')}</span>
-				<span class="block truncate text-xs text-gray-500">{$i18n.t('Shared by {{name}}', { name: copy.sharer_name })}</span></span>
+				<span class="block truncate text-xs text-gray-500">{copy.sharer_name === null ? $i18n.t('Group papers') : $i18n.t('Shared by {{name}}', { name: copy.sharer_name })}</span></span>
 				<span class="shrink-0 text-xs text-blue-600 dark:text-blue-400">{$i18n.t('View')}</span>
 			</button>
 		{/each}

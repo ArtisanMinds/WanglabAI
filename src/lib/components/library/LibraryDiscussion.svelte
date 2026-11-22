@@ -97,7 +97,7 @@
 		<div class="min-h-0 flex-1 overflow-y-auto px-4 pb-3">
 			{#if items.length > 1}<div class="mb-3 flex flex-wrap gap-1">{#each items as item (item.id)}<button class="rounded-lg px-2 py-1 text-xs hover:bg-gray-100 dark:hover:bg-gray-850" aria-pressed={item.id === share.id} class:bg-gray-100={item.id === share.id} class:dark:bg-gray-850={item.id === share.id} on:click={() => shareId = item.id}>{item.group_name}</button>{/each}</div>{/if}
 			<div class="border-b border-gray-100 pb-3 text-xs text-gray-500 dark:border-gray-850">
-				<div class="flex flex-wrap items-center gap-x-1.5 gap-y-1"><span>{share.group_name} ·</span><span class="inline-flex items-center gap-1.5">{#if share.user_id && share.sharer_name}<ProfileImage userId={share.user_id} className="size-4 shrink-0" />{/if}{$i18n.t('Shared by {{name}}', { name: share.sharer_name })}</span><span>· {dayjs(share.created_at * 1000).format('YYYY-MM-DD')}</span></div>
+				<div class="flex flex-wrap items-center gap-x-1.5 gap-y-1"><span>{share.group_name}</span>{#if share.user_id !== null}<span>·</span><span class="inline-flex items-center gap-1.5">{#if share.user_id && share.sharer_name}<ProfileImage userId={share.user_id} className="size-4 shrink-0" />{/if}{$i18n.t('Shared by {{name}}', { name: share.sharer_name })}</span>{/if}<span>· {dayjs(share.created_at * 1000).format('YYYY-MM-DD')}</span></div>
 				{#if share.note}<p class="mt-2 whitespace-pre-wrap text-sm text-gray-700 dark:text-gray-200">{share.note}</p>{/if}
 				{#if share.annotations.length}
 					<details class="mt-2"><summary class="cursor-pointer">{$i18n.t('{{count}} highlights', { count: share.annotations.length })}</summary>

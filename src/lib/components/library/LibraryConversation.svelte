@@ -8,7 +8,7 @@
 </script>
 
 <script lang="ts">
-	import { getContext, onDestroy, tick } from 'svelte';
+	import { getContext, onDestroy, onMount, tick } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
 	import { DropdownMenu } from 'bits-ui';
@@ -23,6 +23,7 @@
 	import type { LibraryPassage } from '$lib/utils/libraryConversation';
 
 	export let paperId = '';
+	export let autoOpen = false;
 	type Conversation = Awaited<ReturnType<typeof openPaperConversation>>;
 	/** Open the current conversation, or with `fresh` start another one. */
 	export let open: (modelId?: string, fresh?: boolean) => Promise<Conversation> =
@@ -88,6 +89,7 @@
 		const image = imageDataUrl ? { name: `paper-region.${imageDataUrl.startsWith('data:image/png') ? 'png' : 'jpg'}`, dataUrl: imageDataUrl } : undefined;
 		return surface.insertPassageInDraft(passage, image);
 	}
+	onMount(() => { if (autoOpen) void ensureOpen(); });
 	onDestroy(() => { disposed = true; });
 </script>
 <div class="relative flex h-full min-h-0 flex-1 flex-col">

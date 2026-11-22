@@ -689,30 +689,33 @@ def writing_conversation(request: Request, project_id: str, form: ConversationCr
     from open_webui.models.users import Users
     from open_webui.routers.dsh_web import _authorized_model_catalog, _initial_authorized_model_id
     from open_webui.utils.library import workspace
+    from open_webui.utils.library.funding import conversation_payer_details, project_payer
     from open_webui.utils.library.writing_tools import linked_writing_chat
 
     authorized = _authorized_model_catalog(request, user, include_images=False)
     if form.model_id and form.model_id not in authorized:
         raise HTTPException(404, "Conversation model not found")
+    user_id = str(user.id)
     with get_db() as db:
-        _project(db, str(user.id), project_id)
-        folder_id = workspace.ensure_library_folder(db, str(user.id)).id
+        _project(db, user_id, project_id)
+        payer_details = conversation_payer_details(db, project_payer(db, project_id, user_id))
+        folder_id = workspace.ensure_library_folder(db, user_id).id
         db.commit()
-        linked_id = linked_writing_chat(db, str(user.id), project_id)
-        linked = db.query(Chat.folder_id).filter_by(id=linked_id, user_id=str(user.id)).first() if linked_id else None
+        linked_id = linked_writing_chat(db, user_id, project_id)
+        linked = db.query(Chat.folder_id).filter_by(id=linked_id, user_id=user_id).first() if linked_id else None
         if linked_id and not (form.new and linked):
-            session_model = db.query(AgentSession.model_id).filter_by(user_id=str(user.id), chat_id=linked_id).scalar()
+            session_model = db.query(AgentSession.model_id).filter_by(user_id=user_id, chat_id=linked_id).scalar()
             model_id = (_initial_authorized_model_id(request, authorized, session_model or "")
                         or _initial_authorized_model_id(request, authorized, form.model_id or ""))
             return {"chat_id": linked_id, "model_id": model_id or None,
-                    "folder_id": linked.folder_id if linked else folder_id}
+                    "folder_id": linked.folder_id if linked else folder_id, **payer_details}
     model_id = (_initial_authorized_model_id(request, authorized, form.model_id or "")
                 or (_initial_authorized_model_id(request, authorized) if not form.model_id else ""))
     if not model_id:
         raise HTTPException(409, "No conversation model is available")
     # A concurrent open may have linked its conversation first; both callers then open that one.
-    chat_id = Users.set_wangh_writing_chat_by_id(str(user.id), project_id, f"draft-{uuid.uuid4().hex}", linked_id)
-    return {"chat_id": chat_id, "model_id": model_id, "folder_id": folder_id}
+    chat_id = Users.set_wangh_writing_chat_by_id(user_id, project_id, f"draft-{uuid.uuid4().hex}", linked_id)
+    return {"chat_id": chat_id, "model_id": model_id, "folder_id": folder_id, **payer_details}
 
 
 @router.get("/{project_id}/conversations")

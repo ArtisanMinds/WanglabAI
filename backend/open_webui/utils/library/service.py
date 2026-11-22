@@ -299,7 +299,8 @@ def group_copies(db, user_id: str, sha256: str) -> list[dict]:
                                               LibraryGroupShare.group_id.in_(list(groups))).all()
     names = dict(db.query(User.id, User.name).filter(User.id.in_({row.user_id for row in rows}))) if rows else {}
     return [{"group_id": row.group_id, "group_name": groups[row.group_id], "share_id": row.id, "title": row.title,
-             "sharer_name": names.get(row.user_id, ""), "collection": (row.data or {}).get("collection") or "shared"}
+             "sharer_name": None if row.user_id is None else names.get(row.user_id, ""),
+             "collection": (row.data or {}).get("collection") or "shared"}
             for row in rows]
 
 

@@ -1,10 +1,13 @@
 import time
+from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
+from fastapi import BackgroundTasks, HTTPException, Request, UploadFile
 
 from open_webui.models import library as models
 from open_webui.models.groups import Group, GroupMember
+from open_webui.routers import library_groups
 from open_webui.test.unit.test_library_api import setup  # noqa: F401  (fixture reuse)
 from open_webui.test.unit.test_library_groups import act, client, lab  # noqa: F401
 from open_webui.utils.library import groups, service, storage, supplements
@@ -309,7 +312,8 @@ async def test_direct_upload_skips_the_guide_without_a_model_or_credit(guided, m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tags_edited", [False, True])
-async def test_group_paper_dates_by_its_bibliography_and_publishes_the_finished_guide(guided, tags_edited):
+@pytest.mark.parametrize("archive_as_group", [False, True])
+async def test_group_paper_dates_by_its_bibliography_and_publishes_the_finished_guide(guided, tags_edited, archive_as_group):
     lab = guided
     async with client(lab) as http:
         await fund(lab, http)
@@ -317,7 +321,16 @@ async def test_group_paper_dates_by_its_bibliography_and_publishes_the_finished_
         with lab.db() as db:
             db.add(GroupMember(id="temporary-member", group_id="lab", user_id="carol", created_at=now, updated_at=now))
             db.commit()
-        share = (await direct_upload(http, pdf_bytes(), name="upload.pdf", collection="output", role="led", tags_edited=tags_edited)).json()
+        if archive_as_group:
+            request = Request({"type": "http", "method": "POST", "path": "/library", "headers": [], "app": lab.app, "state": {}})
+            with BytesIO(pdf_bytes()) as file:
+                share = await library_groups.publish_group_upload(request, "lab", BackgroundTasks(),
+                    UploadFile(file, filename="upload.pdf"), lab.user, collection="output", role="led",
+                    tags_edited=tags_edited, archive_as_group=True)
+        else:
+            share = (await direct_upload(http, pdf_bytes(), name="upload.pdf", collection="output", role="led",
+                                         tags_edited=tags_edited)).json()
+        assert share["user_id"] == (None if archive_as_group else "alice")
         act(lab, "bob")
         assert (await http.get("/library/notifications")).json()["items"] == []
         with lab.db() as db:
@@ -325,6 +338,10 @@ async def test_group_paper_dates_by_its_bibliography_and_publishes_the_finished_
             assert row.data["published"] is None and row.data["dated_at"] is None and row.title == "upload"
             paper = db.get(models.LibraryPaper, row.paper_id)
             document = db.get(models.LibraryDocument, paper.document_id)
+            assert paper.user_id == document.user_id == "root"
+            if archive_as_group:
+                assert "submitted_by" not in row.data and "published_by" not in row.data
+                assert row.data["log"][0]["by"] is None
             # The guide has checkpoints on the group's paper, under the paying manager.
             document.status, document.parse_version, document.page_count = "ready", "v1", 1
             version = f"{document.sha256}:v1"
@@ -363,12 +380,14 @@ async def test_group_paper_dates_by_its_bibliography_and_publishes_the_finished_
         assert not service.finish_job("retry", "root", "retry-lease", "completed", result)
         [notice] = (await http.get("/library/notifications")).json()["items"]
         assert (notice["kind"], notice["title"], notice["share_id"], notice["actor_name"]) == (
-            "output", "Workload and attention", share["id"], "Alice")
+            "output", "Workload and attention", share["id"], None if archive_as_group else "Alice")
         with lab.db() as db:
-            assert {row.user_id for row in db.query(models.LibraryGroupNotification).filter_by(share_id=share["id"])} == {
-                "root", "bob",
-            }
-        [listed] = (await http.get("/library/groups/lab/shares")).json()["items"]
+            notices = db.query(models.LibraryGroupNotification).filter_by(share_id=share["id"]).all()
+            assert {row.user_id for row in notices} == ({"alice", "root", "bob"} if archive_as_group else {"root", "bob"})
+            assert {row.actor_id for row in notices} == {None if archive_as_group else "alice"}
+        listing = (await http.get("/library/groups/lab/shares")).json()
+        [listed] = listing["items"]
+        assert listing["sharers"] == ([] if archive_as_group else [{"user_id": "alice", "name": "Alice", "count": 1}])
         assert listed["title"] == "Workload and attention" and listed["shared_day"] == "2024-03-01"
         assert listed["bib"]["year"] == 2024
         assert listed["tags"] == ([] if tags_edited else ["认知负荷"])
@@ -378,6 +397,53 @@ async def test_group_paper_dates_by_its_bibliography_and_publishes_the_finished_
         assert [item["data"]["translation"] for item in translations["items"]] == ["负荷"]
         with lab.db() as db:
             assert groups.output_stats(db, "lab")["years"] == [2024]
+
+
+@pytest.mark.asyncio
+async def test_maintenance_archive_keeps_paper_and_attachment_attribution_private(guided):
+    async with client(guided) as http:
+        paper = (await http.post("/library/papers", files={"file": ("source.pdf", pdf_bytes(), "application/pdf")})).json()
+        path = f"/library/papers/{paper['id']}/supplements"
+        source_file = (await http.post(path, params={"name": "numbers.csv"}, content=b"x,y\n1,2\n")).json()
+        assert source_file["added_by"] == "alice"
+        options = {"note": "", "include_annotations": False, "include_translations": False, "archive_as_group": True}
+        with guided.db() as db:
+            with pytest.raises(HTTPException) as wrong_collection:
+                groups.share_paper(db, "alice", "lab", paper["id"], **options)
+            assert wrong_collection.value.status_code == 422
+            with pytest.raises(HTTPException) as outsider:
+                groups.share_paper(db, "carol", "lab", paper["id"], collection="output", output={"role": "led"}, **options)
+            assert outsider.value.status_code == 404
+            archived, _ = groups.share_paper(db, "alice", "lab", paper["id"], collection="output", output={"role": "led"}, **options)
+            share_id = archived.id
+            assert archived.paper_id == paper["id"] and archived.user_id is None
+            assert supplements.items_of(archived)[0]["added_by"] is None
+            assert supplements.items_of(db.get(models.LibraryPaper, paper["id"]))[0]["added_by"] == "alice"
+            db.commit()
+            [copy] = service.group_copies(db, "bob", archived.sha256)
+            assert copy["share_id"] == share_id and copy["sharer_name"] is None
+
+        sent = False
+
+        async def receive():
+            nonlocal sent
+            body = b"group data" if not sent else b""
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        request = Request({"type": "http", "method": "POST", "path": "/library", "headers": [], "app": guided.app, "state": {}}, receive)
+        added = await library_groups.publish_group_supplement(request, share_id, BackgroundTasks(), guided.user,
+                                                               name="group.txt", archive_as_group=True)
+        assert added["added_by"] is None and added["added_by_name"] == ""
+        base = f"/library/groups/shares/{share_id}"
+        regular = (await http.post(base + "/supplements", params={"name": "manual.txt"}, content=b"manual addition")).json()
+        assert regular["added_by"] == "alice"
+        [created] = (await http.get("/library/groups/lab/log", params={"share_id": share_id, "action": "shared"})).json()["items"]
+        assert created["user_id"] is None and created["collection"] == "output"
+        log = (await http.get("/library/groups/lab/log", params={"share_id": share_id, "action": "supplement_added"})).json()["items"]
+        assert {entry["supplement"]["name"]: entry["user_id"] for entry in log} == {added["name"]: None, regular["name"]: "alice"}
+        assert (await http.get(base + "/citation", params={"format": "bibtex"})).status_code == 200
+        assert (await http.get(base + f"/supplements/{added['id']}/content")).content == b"group data"
 
 
 def test_supplement_classes():

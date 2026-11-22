@@ -10,6 +10,12 @@ from open_webui.env import ENABLE_LIBRARY
 from open_webui.internal.db import get_db
 
 
+def conversation_payer_details(db, payer_id: str | None) -> dict:
+    from open_webui.utils.library.groups import user_names
+
+    return {"paid_by_name": user_names(db, [payer_id]).get(payer_id, "")} if payer_id else {}
+
+
 def chat_payer(chat_id: str | None, user_id: str) -> str | None:
     """The main manager paying for this member's conversation about a group's paper or writing project, else None."""
     if not ENABLE_LIBRARY or not chat_id:

@@ -503,9 +503,11 @@ button.crumb:hover {
   overflow-y: auto;
 }
 
-/* The Library owns the paper heading; its existing composer stays at the panel floor. */
+/* The Library empty headline fills the space above the docked composer. */
 .embeddedBody[data-paper-conversation] .scrollBody {
   justify-content: flex-start;
+  margin-inline: 2px;
+  scrollbar-gutter: stable both-edges;
 }
 
 .embeddedBody[data-paper-conversation] .composerSeat {

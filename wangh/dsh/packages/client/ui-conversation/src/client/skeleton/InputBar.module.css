@@ -32,6 +32,15 @@
   padding: 0 var(--dsh-composer-side-clearance);
 }
 
+:global([data-paper-conversation]) .root {
+  padding-bottom: 8px;
+}
+
+:global([data-paper-conversation]) .dock {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
 .notice {
   width: 100%;
   max-width: var(--dsh-composer-card-max-width);
@@ -394,6 +403,15 @@
 .row[data-model-compact] {
   --dsh-composer-model-text-display: none;
   --dsh-composer-model-icon-display: block;
+}
+
+@container (max-width: 400px) {
+  :global([data-paper-conversation]) .row > .tools {
+    --dsh-composer-tool-text-display: none;
+    --dsh-composer-tool-padding: 0 6px;
+    --dsh-composer-preset-width: 28px;
+    --dsh-composer-tool-chevron-display: none;
+  }
 }
 
 .tools,

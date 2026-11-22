@@ -198,7 +198,7 @@ export type LibraryGroupMember = {
 	contributions: { shares: number; last_shared_at: number | null; topics: { name: string; count: number }[] };
 };
 export type LibraryGroupShare = {
-	id: string; group_id: string; user_id: string; sharer_name: string; title: string; note: string; tags: string[];
+	id: string; group_id: string; user_id: string | null; sharer_name: string; title: string; note: string; tags: string[];
 	bib?: LibraryBib;
 	/** Links shown with the paper, such as the group's WeChat article ('wechat'). */
 	links?: { url: string; kind: 'wechat' | 'web' }[];
@@ -230,7 +230,7 @@ export type LibraryGroupLogAction = 'shared' | 'edited' | 'version' | 'removed' 
 	| 'manager_appointed' | 'manager_removed' | 'main_manager_set';
 export type LibraryGroupLogEntry = {
 	id: string; share_id: string; share_title: string; share_active: boolean; action: LibraryGroupLogAction; at: number;
-	user_id: string; user_name: string;
+	user_id: string | null; user_name: string;
 	changes?: Partial<Record<keyof LibraryShareChanges | keyof LibraryOutputChanges, [unknown, unknown]>>;
 	/** Present on events of group papers. */
 	collection?: 'output';
@@ -315,7 +315,7 @@ export function listPapers(token: string, query = '', page = 1, signal?: AbortSi
 export const listLibraryTags = (token: string, folderId?: string | null, signal?: AbortSignal) =>
 	request<Items<{ name: string; count: number }>>(token, `/tags${folderId ? `?folder_id=${id(folderId)}` : ''}`, { signal });
 export type LibraryDuplicatePolicy = 'reuse' | 'confirm' | 'add';
-export type LibraryGroupCopy = { group_id: string; group_name: string; share_id: string; title: string; sharer_name: string; collection: 'shared' | 'output' };
+export type LibraryGroupCopy = { group_id: string; group_name: string; share_id: string; title: string; sharer_name: string | null; collection: 'shared' | 'output' };
 export const libraryDuplicate = (error: unknown): { own: boolean; groups: LibraryGroupCopy[] } => {
 	const detail = (error as { detail?: { own?: boolean; groups?: LibraryGroupCopy[] } } | null)?.detail;
 	return { own: detail?.own ?? true, groups: detail?.groups ?? [] };
@@ -409,7 +409,7 @@ export const updateTranslationArtifact = (token: string, paperId: string, artifa
 	});
 /** One saved conversation about a paper or writing project. */
 export type LibraryConversationItem = { id: string; title: string; updated_at: number; model_id: string | null };
-/** `paid_by_name`: the research group's PI who pays for a conversation about a group's shared paper. */
+/** `paid_by_name`: the PI paying for a conversation about a group's paper or writing project. */
 export type LibraryConversationTarget = { chat_id: string; model_id: string; folder_id?: string | null; paid_by_name?: string };
 export const openPaperConversation = (token: string, paperId: string, modelId?: string, fresh = false) =>
 	request<LibraryConversationTarget>(token, `/papers/${id(paperId)}/conversation`,
@@ -716,7 +716,7 @@ export const updateGroupShare = (token: string, shareId: string, patch: LibraryS
 	request<LibraryGroupShare>(token, `/groups/shares/${id(shareId)}`, { method: 'PATCH', body: JSON.stringify(patch) });
 export type LibraryNotification = {
 	id: string; kind: 'mention' | 'reply' | 'proposal' | 'share' | 'output' | 'join_request' | 'request_decided' | 'request_replied';
-	group_id: string; group_name: string; actor_name: string; share_id: string | null;
+	group_id: string; group_name: string; actor_name: string | null; share_id: string | null;
 	title: string; available: boolean; excerpt: string; page_index: number | null; created_at: number; read: boolean;
 	/** Request messages: the decision, or `other` for a reply without one. */
 	outcome?: 'approved' | 'rejected' | 'stale' | 'pending' | 'other';
@@ -825,7 +825,7 @@ export type LibrarySupplement = {
 	id: string; name: string; size: number; mime: string; kind: LibrarySupplementKind; note: string;
 	category?: 'wechat' | null;
 	preview: 'video' | 'audio' | 'image' | 'pdf' | null;
-	added_at: number; added_by: string; added_by_name?: string; paper_id?: string | null;
+	added_at: number; added_by: string | null; added_by_name?: string; paper_id?: string | null;
 	processing: LibrarySupplementProcessing;
 	state?: LibraryProcessing;
 	/** Seconds of a video or audio file, once measured; null when unknown. */

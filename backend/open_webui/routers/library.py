@@ -864,17 +864,15 @@ def paper_conversation(request: Request, paper_id: str, form: ConversationCreate
     from open_webui.models.chats import Chat
     from open_webui.models.storage import _begin_sqlite_write
     from open_webui.routers.dsh_web import _authorized_model_catalog, _initial_authorized_model_id, _is_dsh_draft_id
+    from open_webui.utils.library.funding import conversation_payer_details, share_payer
 
     # The ordinary chat catalog and defaults, not the user's translation/index model.
     authorized = _authorized_model_catalog(request, user, include_images=False)
     if form.model_id and form.model_id not in authorized:
         raise HTTPException(404, "Conversation model not found")
     def paid_by(db, paper) -> dict:
-        """A conversation about a group's shared paper is paid by the group's PI; the reader says so."""
-        from open_webui.models.users import User
-        from open_webui.utils.library.funding import share_payer
         payer = share_payer(db, (paper.metadata_json or {}).get("group_share_id"), str(user.id))
-        return {"paid_by_name": db.query(User.name).filter_by(id=payer).scalar() or ""} if payer else {}
+        return conversation_payer_details(db, payer)
 
     def existing_conversation(db, paper):
         metadata = paper.metadata_json or {}

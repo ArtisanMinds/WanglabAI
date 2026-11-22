@@ -510,13 +510,19 @@ async def upload_to_group(request: Request, group_id: str, background_tasks: Bac
                           links: list[str] | None = Query(None, max_length=groups.MAX_SHARE_LINKS),
                           auto_guide: bool = True, duplicate_policy: Literal["confirm", "add"] = "confirm",
                           user=Depends(get_verified_user)):
-    """A PDF added straight to the group (shared paper or group paper). The uploader's own paper is its
-    source but stays off their bookshelves; parsing starts now and the AI guide follows it.
+    return await publish_group_upload(request, group_id, background_tasks, file, user, collection=collection,
+        role=role, published=published, tags=tags, tags_edited=tags_edited, note=note, sharer_id=sharer_id,
+        links=links, auto_guide=auto_guide, duplicate_policy=duplicate_policy)
 
-    The form takes only the file (as every Library upload), so the fields are query parameters.
-    """
+
+async def publish_group_upload(request, group_id, background_tasks, file, user, *, collection="shared",
+                               role=None, published=None, tags=None, tags_edited=False, note="", sharer_id=None,
+                               links=None, auto_guide=True, duplicate_policy="confirm", archive_as_group=False):
+    """Publish a direct group upload using the payer's source paper and queue its processing."""
     from open_webui.routers.library import _auto_guide, _parse_job
 
+    if archive_as_group and (collection != "output" or sharer_id is not None):
+        raise HTTPException(422, "Group archives must be group papers without a personal sharer")
     if collection == "output" and role is None:
         raise HTTPException(422, "Choose whether the group led or participated in this paper")
     try:
@@ -533,11 +539,13 @@ async def upload_to_group(request: Request, group_id: str, background_tasks: Bac
                 payer = _payer(db, group_id, user)
                 paper, document = service.group_upload_paper(db, payer.id, stored, group_id)
                 job = _parse_job(db, payer.id, paper, document)
-                guide = _auto_guide(request, payer, db, paper, document, uploader=user, group_id=group_id) if auto_guide else {}
+                guide = _auto_guide(request, payer, db, paper, document, uploader=None if archive_as_group else user,
+                                    group_id=group_id) if auto_guide else {}
                 output = {"collection": "output", "output": {"role": role, "published": published}} if collection == "output" else {}
                 result, synced, member, jobs = _publish(db, user, group_id, paper.id, guide=guide, note=note,
                     include_translations=True, include_annotations=False, tags=tags, duplicate_policy=duplicate_policy,
-                    sharer_id=sharer_id if collection == "shared" else None, owner_id=payer.id, links=links, **output)
+                    sharer_id=sharer_id if collection == "shared" else None, owner_id=payer.id, links=links,
+                    archive_as_group=archive_as_group, **output)
                 return (result, synced, member, [*([service.record_dict(job)] if job else []), *jobs]), payer
         except BaseException:
             storage.discard_staged_pdf(stored)
@@ -775,7 +783,13 @@ async def upload_share_supplement(request: Request, share_id: str, background_ta
                                   processing: Literal["translate", "archive", "index"] | None = None,
                                   category: Literal["wechat"] | None = None,
                                   user=Depends(get_verified_user)):
-    """Raw request body; the sharer or a manager adds it to the published share."""
+    return await publish_group_supplement(request, share_id, background_tasks, user, name=name,
+                                          processing=processing, category=category)
+
+
+async def publish_group_supplement(request, share_id, background_tasks, user, *, name, processing=None,
+                                   category=None, archive_as_group=False):
+    """Add a streamed attachment to a published share, and queue processing when requested."""
     from open_webui.routers.library import _schedule
 
     declared = supplements.declared_size(request)
@@ -788,7 +802,8 @@ async def upload_share_supplement(request: Request, share_id: str, background_ta
 
     def commit():
         with get_db() as db:
-            item = groups.add_share_supplement(db, str(user.id), share_id, staged, processing, category)
+            item = groups.add_share_supplement(db, str(user.id), share_id, staged, processing, category,
+                                               archive_as_group=archive_as_group)
             db.commit()
             return item
 

@@ -1253,7 +1253,10 @@
 	}
 	function openAssistant() {
 		assistantOpen = !assistantOpen;
-		if (assistantOpen) annotationsOpen = false;
+		if (assistantOpen) {
+			annotationsOpen = false;
+			updateWritingSelection();
+		}
 	}
 	/** Add the editor selection, with its file and lines, to the writing conversation's draft. */
 	async function addSelection() {
@@ -1555,7 +1558,7 @@
 								<button type="button" class="tool text-xs" disabled={selection.start === selection.end} on:click={() => run(addSelection)}>{tr('Add selection')}</button>
 								<button type="button" class="tool" aria-label={tr('Close')} on:click={() => assistantOpen = false}><X size={15}/></button>
 							</div>
-							{#key current.id}<LibraryConversation bind:this={writingConversation} title={current.title}
+							{#key current.id}<LibraryConversation bind:this={writingConversation} title={current.title} autoOpen
 								open={(m, fresh) => api.openWritingConversation(token(), current!.id, m, fresh)}
 								history={() => api.writingConversations(token(), current!.id)} />{/key}
 						</section>

@@ -219,6 +219,7 @@ export function ConversationContent(props: ConversationContentProps) {
       data-paper-conversation={paperConversation ? '' : undefined}
     >
       <div className={css.scrollBody} data-conversation-scroll="">
+        {hero && paperConversation && <HeroShell t={t} renderSlot={renderSlot} />}
         {sessionId === undefined ? null : <Views />}
         {!dshReadOnly() && composerSeat}
       </div>

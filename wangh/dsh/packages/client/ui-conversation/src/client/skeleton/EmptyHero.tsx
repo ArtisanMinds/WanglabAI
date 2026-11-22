@@ -6,6 +6,7 @@
 
 import { useEffect, useId, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
+import clsx from 'clsx'
 import {
   IconChevronDownOutlineRegular, IconFolderCloseRegular, WangHMark,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -130,40 +131,33 @@ export interface HeroShellProps {
  */
 export function HeroShell({ t, renderSlot, children }: HeroShellProps) {
   const [modelDescription, setModelDescription] = useState(embeddedModelDescription)
-  const paper = dshEmbeddedLibraryConversation()
+  const library = dshEmbeddedLibraryConversation()
   useEffect(() => {
+    if (library) return
     const refresh = (): void => { setModelDescription(embeddedModelDescription()) }
     refresh()
     window.addEventListener('wangh:model-metadata', refresh)
     return () => { window.removeEventListener('wangh:model-metadata', refresh) }
-  }, [])
-  // A Library paper panel keeps only the composer: the reader already shows the paper.
-  if (paper) return <div className={css.root}>{children}</div>
+  }, [library])
   return (
-    <div className={css.root}>
+    <div className={clsx(css.root, library && css.library)}>
       <div className={css.stack}>
         <div className={css.headline}>
           {/* Fixed 34px brand seat leading the headline. */}
-          <span className={css.markHitbox}>
+          {!library && <span className={css.markHitbox}>
             {dshEmbedded()
               ? <WangHMark size={34} className={css.heroMark} alt={t('hero.modelIconAlt')} />
               : renderSlot('conversation.hero.brand.mark', { size: 34, className: css.heroMark }, {
                 fallback: <WangHMark size={34} className={css.heroMark} alt={t('hero.modelIconAlt')} />,
               })}
-          </span>
+          </span>}
           <span className={css.headlineText}>{t('hero.headline')}</span>
         </div>
-        <div className={css.body}>
-          {modelDescription !== undefined && (
-            <div className={css.modelDescription} aria-live="polite">
-              {modelDescription}
-            </div>
-          )}
-          {/* The resident composer (ConversationRoot's root-owned scrollport;
-              the workspace row rides the stack above the card) is CSS-centered
-              in that scroll body during hero — see
-              ConversationRoot.module.css [data-phase='hero']. */}
-        </div>
+        {!library && <div className={css.body}>
+          {modelDescription !== undefined && <div className={css.modelDescription} aria-live="polite">
+            {modelDescription}
+          </div>}
+        </div>}
       </div>
       {children}
     </div>

@@ -325,9 +325,8 @@ export function dshEmbedded(): boolean {
 }
 
 /**
- * Whether WangH embeds this conversation beside a Library paper or writing project. Such a
- * panel shows no hero headline, brand mark, folder or mode choice; the paper or project, its
- * Library folder and its dedicated prompt are host-owned.
+ * Whether WangH embeds this conversation beside a Library paper or writing project.
+ * The paper or project, its Library folder and its dedicated prompt are host-owned.
  * @returns `true` only in an embed whose host supplied the paper or project heading.
  */
 export function dshEmbeddedLibraryConversation(): boolean {

@@ -666,10 +666,19 @@ try {
   await aiTooltip.waitFor({state:'hidden'});
   await aiButton.hover();
   await aiTooltip.waitFor();
+  await editor.press('Control+End');
   await aiButton.click();
   const assistant = page.getByRole('region',{name:'AI writing'});
-  await assistant.waitFor();
+  const addSelection = assistant.getByRole('button',{name:'Add selection'});
+  const surface = assistant.locator('[data-test-chat-id="draft-writing"][data-test-model-id="fixture-model"]');
+  const conversationDraft = surface.getByRole('textbox',{name:'Conversation draft'});
+  await conversationDraft.waitFor().catch(async error => {
+    throw new Error(`${error.message}\n${await assistant.ariaSnapshot()}\nConversation requests: ${JSON.stringify(conversationRequests)}\n${errors.join('\n')}`);
+  });
   assert.equal(await aiButton.getAttribute('aria-expanded'),'true');
+  assert.equal(await addSelection.isDisabled(),true);
+  assert.equal(await conversationDraft.inputValue(),'');
+  assert.equal(await assistant.getByText('Paid by PI', {exact:false}).count(),0);
   await editor.press('Control+End');
   await editor.press('Control+Shift+ArrowLeft');
   await editor.press('Control+Shift+ArrowLeft');
@@ -678,13 +687,8 @@ try {
   assert.equal(original,'Alpha beta gamma AB');
   const saved = project.files.find(file => file.path === 'main.tex');
   const saveCount = calls.filter(([action]) => action === 'save').length;
-  await assistant.getByRole('button',{name:'Add selection'}).click();
-  const surface = assistant.locator('[data-test-chat-id="draft-writing"][data-test-model-id="fixture-model"]');
-  const conversationDraft = surface.getByRole('textbox',{name:'Conversation draft'});
+  await addSelection.click();
   const expectedDraft = '`main.tex` L1\n```latex\ngamma AB\n```\n';
-  await conversationDraft.waitFor().catch(async error => {
-    throw new Error(`${error.message}\n${await assistant.ariaSnapshot()}\nConversation requests: ${JSON.stringify(conversationRequests)}\n${errors.join('\n')}`);
-  });
   await page.waitForFunction(() => document.querySelector('textarea[aria-label="Conversation draft"]')?.value);
   assert.equal(await conversationDraft.inputValue(),expectedDraft);
   assert.deepEqual(conversationRequests,[{model_id:'fixture-model',new:false}]);

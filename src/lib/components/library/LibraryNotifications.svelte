@@ -31,7 +31,7 @@
 			: item.kind === 'request_decided' || item.kind === 'request_replied' ? requestMessages[item.outcome ?? 'other'] ?? requestMessages.other
 			: item.kind === 'proposal' ? '{{name}} suggested a term change in {{group}}'
 			: item.kind === 'share' ? '{{name}} shared “{{title}}”'
-				: item.kind === 'output' ? '{{name}} added group paper “{{title}}”'
+				: item.kind === 'output' ? (item.actor_name === null ? '“{{title}}” was added to the group papers' : '{{name}} added group paper “{{title}}”')
 				: item.kind === 'reply' ? '{{name}} replied in {{title}}' : '{{name}} mentioned you in {{title}}',
 		{ name: item.actor_name, title: item.title, group: item.group_name });
 

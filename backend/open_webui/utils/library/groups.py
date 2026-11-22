@@ -1129,14 +1129,15 @@ def _notify_published_paper(db, share, version):
 
     # The caller holds the group lock and commits the snapshot with the notices.
     share.data = {key: value for key, value in data.items() if key != "awaiting_paper_notice"}
-    submitter = data.get("submitted_by") or share.user_id
     members = db.query(GroupMember.user_id).join(Group, Group.id == GroupMember.group_id).filter(
-        GroupMember.group_id == share.group_id, GroupMember.user_id != submitter,
+        GroupMember.group_id == share.group_id,
         Group.data["library"]["enabled"].as_boolean().is_(True),
-    ).distinct()
+    )
+    if share.user_id is not None:
+        members = members.filter(GroupMember.user_id != (data.get("submitted_by") or share.user_id))
     now = int(time.time())
     kind = "output" if share_collection(share) == "output" else "share"
-    for (member,) in members:
+    for (member,) in members.distinct():
         db.add(LibraryGroupNotification(id=notification_id(), user_id=member, group_id=share.group_id,
             kind=kind, actor_id=share.user_id, share_id=share.id, created_at=now))
 
@@ -1356,7 +1357,7 @@ def _author_names(share) -> list[str]:
 def group_facets(db, group_id: str, collection: str = "shared") -> dict:
     rows = db.query(LibraryGroupShare).filter_by(group_id=group_id, revoked_at=None).filter(in_collection(collection)).all()
     authors = Counter(name for share in rows for name in _author_names(share))
-    sharers = Counter(share.user_id for share in rows)
+    sharers = Counter(share.user_id for share in rows if share.user_id is not None)
     names = user_names(db, sharers)
     return {"tags": group_tags(db, group_id, collection),
             "authors": [{"name": name, "count": count} for name, count in
@@ -1643,7 +1644,7 @@ def share_paper(db, user_id: str, group_id: str, paper_id: str, *, note: str, in
                 include_annotations: bool, category: str = "", tags: list[str] | None = None,
                 duplicate_policy: str = "reject", supplement_ids: list[str] | None = None,
                 collection: str = "shared", output: dict | None = None, sharer_id: str | None = None,
-                owner_id: str | None = None, links: list[str] | None = None):
+                owner_id: str | None = None, links: list[str] | None = None, archive_as_group: bool = False):
     """Return (share, synced): `user_id` submits a paper from their own library for `sharer_id`.
 
     The share row's user_id is the attributed member; the paper, document and publication stay the
@@ -1651,8 +1652,11 @@ def share_paper(db, user_id: str, group_id: str, paper_id: str, *, note: str, in
     on another member's behalf is also added to that member's bookshelf (`synced`, as save_share).
     `owner_id` is the paper's owner when it is not the submitter: a PDF uploaded straight to the group
     belongs to the manager whose account pays for its processing.
+    The maintenance service can archive group outputs without storing the operator's identity.
     """
     require_member(db, user_id, group_id)
+    if archive_as_group and (collection != "output" or sharer_id is not None):
+        raise HTTPException(422, "Group archives must be group papers without a personal sharer")
     sharer_id = sharer_id or user_id
     if sharer_id != user_id and db.query(GroupMember.id).filter_by(group_id=group_id, user_id=sharer_id).first() is None:
         raise HTTPException(422, "Choose a member of this group as the sharer")
@@ -1676,7 +1680,8 @@ def share_paper(db, user_id: str, group_id: str, paper_id: str, *, note: str, in
     if existing is not None and duplicate_policy == "reject":
         raise HTTPException(409, duplicate_message(db, existing, collection))
     # The publication lists the same stored files; later private changes do not alter it.
-    files = [{**item, "added_by": user_id} for item in supplements.items_of(paper)
+    actor_id = None if archive_as_group else user_id
+    files = [{**item, "added_by": actor_id} for item in supplements.items_of(paper)
              if supplement_ids is None or item["id"] in supplement_ids]
     check_quota(db, group_id, document, files=files)
     annotations = []
@@ -1691,22 +1696,26 @@ def share_paper(db, user_id: str, group_id: str, paper_id: str, *, note: str, in
                                 "rects": (row.anchor or {}).get("rects", []), "color": row.color,
                                 "content": row.content[:8000]})
     now = int(time.time())
-    behalf = {"submitted_by": user_id} if sharer_id != user_id or owner_id != user_id else {}
+    attribution = {}
+    if not archive_as_group:
+        attribution["published_by"] = owner_id
+        if sharer_id != user_id or owner_id != user_id:
+            attribution["submitted_by"] = user_id
     prior_guide = (paper.metadata_json or {}).get("guide") or {}
     if prior_guide.get("category_evidence") and prior_guide.get("source_version") == f"{document.sha256}:{document.parse_version}":
         normalize_guide_categories(db, paper, share_bib(paper).get("categories"), group_id=group_id,
                                    verified_labels=prior_guide["category_evidence"])
     published, frozen = _split_snapshot(
         publication_snapshot(db, paper, document, include_translations=include_translations, group_id=group_id))
-    share = LibraryGroupShare(id=str(uuid.uuid4()), group_id=group_id, user_id=sharer_id, paper_id=paper_id,
+    share = LibraryGroupShare(id=str(uuid.uuid4()), group_id=group_id, user_id=None if archive_as_group else sharer_id, paper_id=paper_id,
         document_id=document.id, sha256=document.sha256, title=paper.title, note=note.strip(),
         data={"tags": suggested_tags(db, group_id, paper, categories=published["bib"].get("categories", [])) if tags is None else tags,
               **({"guide_tag_base": list(paper.tags or [])} if tags is None else {}), "links": share_links(links),
               "include_translations": include_translations, "category": category,
               "annotations": annotations, "parse_version": document.parse_version,
               **({"collection": "output", **fields} if collection == "output" else {}),
-              "published_by": owner_id, "awaiting_paper_notice": True, **behalf,
-              "log": [{"at": now, "by": user_id, "action": "shared", **_collection_detail(collection),
+              "awaiting_paper_notice": True, **attribution,
+              "log": [{"at": now, "by": actor_id, "action": "shared", **_collection_detail(collection),
                        **({"on_behalf_of": sharer_id} if sharer_id != user_id else {})}], "supplements": files,
               **published},
         published=frozen, created_at=now, updated_at=now)
@@ -1730,6 +1739,8 @@ def _collection_detail(collection: str) -> dict:
 
 
 def duplicate_message(db, share, collection: str = "shared") -> str:
+    if collection == "output" and share.user_id is None:
+        return "Added to group papers"
     name = user_names(db, [share.user_id]).get(share.user_id, "")
     return f"Already added to the group papers by {name}" if collection == "output" else f"Already shared in this group by {name}"
 
@@ -1753,7 +1764,7 @@ def _lock_group(db, group_id):
 LOG_LIMIT = 500
 
 
-def _log(share, user_id: str, action: str, **details):
+def _log(share, user_id: str | None, action: str, **details):
     data = dict(share.data or {})
     data["log"] = [*(data.get("log") or []), {"at": int(time.time()), "by": user_id, "action": action, **details}][-LOG_LIMIT:]
     share.data = data
@@ -1765,7 +1776,8 @@ def share_log(share) -> list[dict]:
     events = list(data.get("log") or [])
     actions = {event["action"] for event in events}
     if "shared" not in actions:
-        events.insert(0, {"at": share.created_at, "by": share.user_id, "action": "shared"})
+        events.insert(0, {"at": share.created_at, "by": share.user_id, "action": "shared",
+                          **({"collection": "output"} if share.user_id is None else {})})
     history = versions(share)
     titles = [item.get("title", "") for item in history] + [share.title]
     publishers = [item.get("updated_by") or share.user_id for item in history] + [data.get("published_by", share.user_id)]
@@ -2103,15 +2115,19 @@ def _copy_supplement_processing(db, key: str, source_paper, source, paper, targe
     service.refresh_search(paper)
 
 
-def add_share_supplement(db, user_id: str, share_id: str, staged, processing: str | None = None, category: str | None = None):
+def add_share_supplement(db, user_id: str, share_id: str, staged, processing: str | None = None,
+                         category: str | None = None, *, archive_as_group: bool = False):
     share = supplement_editor(db, user_id, share_id, lock=True)
+    if archive_as_group and (share_collection(share) != "output" or share.user_id is not None):
+        raise HTTPException(422, "Choose a group archive for this supplementary material")
     items = supplements.items_of(share)
     if len(items) >= supplements.MAX_SUPPLEMENTS:
         raise HTTPException(409, "This paper already has 100 supplementary materials")
-    item, data = supplements.add_entry(share.data, staged, user_id, processing, category)
+    actor_id = None if archive_as_group else user_id
+    item, data = supplements.add_entry(share.data, staged, actor_id, processing, category)
     check_quota(db, share.group_id, files=[item])
     share.data = data
-    _log(share, user_id, "supplement_added", supplement=supplements.summary(item))
+    _log(share, actor_id, "supplement_added", supplement=supplements.summary(item))
     return item
 
 
@@ -2728,7 +2744,7 @@ def list_notifications(db, user_id: str, *, unread_only=False) -> list[dict]:
         if row.share_id and share is None:
             continue
         item = {"id": row.id, "kind": row.kind, "group_id": row.group_id, "group_name": allowed[row.group_id],
-                "actor_name": actors.get(row.actor_id, ""), "share_id": row.share_id,
+                "actor_name": None if row.actor_id is None else actors.get(row.actor_id, ""), "share_id": row.share_id,
                 "created_at": row.created_at, "read": row.read_at is not None, "page_index": None}
         if row.kind in (*REQUEST_KINDS, *JOIN_REQUEST_KINDS):
             request, reply, title = refs.get(row.comment_id, ({}, None, ""))

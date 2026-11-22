@@ -189,12 +189,12 @@ class LibraryGroupMember(Base):
 
 
 class LibraryGroupShare(Base):
-    """A member's explicit publication of one immutable document revision to a group."""
+    """One immutable document revision published to a group."""
     __tablename__ = "library_group_share"
 
     id = Column(String, primary_key=True)
     group_id = Column(String, nullable=False)
-    user_id = Column(String, nullable=False)
+    user_id = Column(String, nullable=True)
     paper_id = Column(String, nullable=False)
     document_id = Column(String, nullable=False)
     sha256 = Column(String, nullable=False)
@@ -247,7 +247,7 @@ class LibraryGroupNotification(Base):
     user_id = Column(String, nullable=False)
     group_id = Column(String, nullable=False)
     kind = Column(String, nullable=False)
-    actor_id = Column(String, nullable=False)
+    actor_id = Column(String, nullable=True)
     share_id = Column(String, nullable=True)
     comment_id = Column(String, nullable=True)
     created_at = Column(BigInteger, nullable=False)

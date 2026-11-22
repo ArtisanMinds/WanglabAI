@@ -392,13 +392,13 @@ function mount(
 }
 
 describe('Hero chrome', () => {
-  it('shows no headline, brand mark, or paper title beside a Library paper', () => {
+  it('shows the localized headline beside a Library paper', () => {
     vi.stubGlobal('__DSH_EMBEDDED__', true)
     vi.stubGlobal('__DSH_CONVERSATION_HEADING__', 'Synthetic retrieval study')
     vi.stubGlobal('__DSH_MODEL_DESCRIPTION__', 'Generic model marketing')
     const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={() => null} />)
     expect(view.queryByText('Synthetic retrieval study')).toBeNull()
-    expect(view.queryByText('Create Future Here')).toBeNull()
+    expect(view.getByText('Create Future Here')).toBeTruthy()
     expect(view.queryByText('Generic model marketing')).toBeNull()
     expect(view.container.querySelector('img, svg')).toBeNull()
   })
@@ -430,15 +430,18 @@ describe('Hero chrome', () => {
 })
 
 describe('ConversationRoot resident composer', () => {
-  it('retains the native composer without an empty hero or folder row for a Library paper', () => {
+  it('shows the headline until a Library conversation starts while retaining the composer', () => {
     vi.stubGlobal('__DSH_EMBEDDED__', true)
     vi.stubGlobal('__DSH_CONVERSATION_HEADING__', 'Synthetic retrieval study')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/home/user/workspace/current-chat')
     const b = mount(sessionSnapshotOf({ blank: true }))
-    expect(b.view.container.querySelector('[data-composer-seat]')).toBeTruthy()
-    expect(b.slotCalls).toContain('conversation.composer.bar')
-    expect(b.view.queryByText('Create Future Here')).toBeNull()
+    const composer = b.view.getByRole('textbox')
+    expect(b.view.getByText('在这里创造未来')).toBeTruthy()
     expect(b.view.queryByText('Synthetic retrieval study')).toBeNull()
-    expect(b.view.queryByRole('button', { name: /folder/i })).toBeNull()
+    expect(b.view.queryByTestId('view-conversation.hero.workspace')).toBeNull()
+    act(() => { b.session.set(sessionSnapshotOf({ blank: false })) })
+    expect(b.view.queryByText('在这里创造未来')).toBeNull()
+    expect(b.view.getByRole('textbox')).toBe(composer)
   })
 
   it('keeps only the existing view switch in an embedded started Session', () => {
