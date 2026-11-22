@@ -1623,6 +1623,9 @@ def _resolve_chat_context(
                     from open_webui.utils.library.tools import initialize_library_session_context
 
                     session = initialize_library_session_context(str(user.id), chat_id, session)
+                    from open_webui.utils.library.writing_tools import initialize_writing_session_context
+
+                    session = initialize_writing_session_context(str(user.id), chat_id, session)
             except PermissionError as error:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
@@ -3560,6 +3563,7 @@ async def _apply_agent_mode_capabilities(
     user,
     session_id: str,
     mode_id: str,
+    writing: bool = False,
 ) -> None:
     _, mode = _agent_mode(user, mode_id)
 
@@ -3578,10 +3582,14 @@ async def _apply_agent_mode_capabilities(
     if mode_id in DSH_WIRE_AGENT_PRESETS:
         document = _agent_mode_document(user)
         saved = document.get("capability_defaults")
-        if not isinstance(saved, dict) or not isinstance(saved.get(mode_id), dict):
+        saved_mode = saved.get(mode_id) if isinstance(saved, dict) else None
+        if not isinstance(saved_mode, dict) and not writing:
             return
         defaults = _mode_capability_defaults(document)[mode_id]
-        explicit_fetch = saved[mode_id].get("fetch")
+        if writing:
+            # The writing copilot starts with professional search on.
+            defaults["professional_search"] = True
+        explicit_fetch = saved_mode.get("fetch") if isinstance(saved_mode, dict) else None
         if not isinstance(explicit_fetch, bool):
             defaults.pop("fetch", None)
         catalog = await _target_rpc(
@@ -3614,6 +3622,12 @@ async def _apply_agent_mode_capabilities(
             await select(domain, selected)
 
 
+async def _is_writing_chat(user, chat_id: str) -> bool:
+    from open_webui.utils.library.writing_tools import writing_scope_for_chat
+
+    return await asyncio.to_thread(writing_scope_for_chat, str(user.id), chat_id) is not None
+
+
 async def _new_draft_mode_defaults(
     target: DshProxyTarget, user, context: DshChatContext
 ) -> str | None:
@@ -3635,7 +3649,8 @@ async def _new_draft_mode_defaults(
     _, mode = _agent_mode(user, mode_id)
     if mode_id in DSH_WIRE_AGENT_PRESETS:
         defaults = _agent_mode_document(user).get("capability_defaults")
-        if not isinstance(defaults, dict) or not isinstance(defaults.get(mode_id), dict):
+        if (not isinstance(defaults, dict) or not isinstance(defaults.get(mode_id), dict)) \
+                and not await _is_writing_chat(user, context.chat_id):
             return None
     elif not any(isinstance(mode.get(domain), list) for domain in ("skills", "tools")):
         return None
@@ -5299,6 +5314,11 @@ async def _handoff_scoped_prompt(
                 from open_webui.utils.library.tools import initialize_library_session_context
 
                 context = replace(context, session=initialize_library_session_context(
+                    str(user.id), context.chat_id, context.session,
+                ))
+                from open_webui.utils.library.writing_tools import initialize_writing_session_context
+
+                context = replace(context, session=initialize_writing_session_context(
                     str(user.id), context.chat_id, context.session,
                 ))
             if created:
@@ -8329,7 +8349,10 @@ async def _proxy_http_request(
                     if not initialized_model and (pending is None or not isinstance(pending["values"].get("modelSelection", {}).get("next"), dict)):
                         await _select_initial_context_model(target, request, user, context)
                     if initial_mode_defaults is not None:
-                        await _apply_agent_mode_capabilities(target, user, context.harness_session_id, initial_mode_defaults)
+                        await _apply_agent_mode_capabilities(
+                            target, user, context.harness_session_id, initial_mode_defaults,
+                            writing=await _is_writing_chat(user, context.chat_id),
+                        )
                     if pending is not None:
                         await _restore_workspace_initialization(target, user, context, pending)
                 except Exception as error:

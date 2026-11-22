@@ -19,10 +19,11 @@
 
 	export let show = false;
 	export let action: 'create' | 'mkdir' | 'rename' | 'move' = 'mkdir';
-	export let scope: WorkspaceScope;
+	export let scope: WorkspaceScope = { projectId: null };
 	export let directory = '.';
 	export let location = '';
 	export let entry: WorkspaceFile | null = null;
+	export let savePath: ((destination: string) => Promise<void>) | undefined = undefined;
 	const i18n = getContext('i18n');
 	const dispatch = createEventDispatcher();
 	let filename = '';
@@ -94,13 +95,14 @@
 			const parent = action === 'move' ? targetDirectory : directory;
 			const name = action === 'move' ? entry!.name : filename.trim();
 			const destination = parent === '.' ? name : `${parent}/${name}`;
-			if (action === 'create')
+			if (savePath) await savePath(destination);
+			else if (action === 'create')
 				await uploadWorkspaceFile(localStorage.token, target, parent, new File([], name), { createOnly: true });
 			else if (action === 'mkdir')
 				await createWorkspaceDirectory(localStorage.token, target, destination);
 			else await renameWorkspaceEntry(localStorage.token, target, entry!.path, destination, action === 'move' ? destinationScope() : target, entry?.file_id);
 			show = false;
-			dispatch('complete', target);
+			if (!savePath) dispatch('complete', target);
 		} catch (reason) {
 			error = $i18n.t(reason instanceof Error ? reason.message : String(reason));
 		} finally {

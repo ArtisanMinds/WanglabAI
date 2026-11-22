@@ -1,0 +1,36 @@
+\documentclass[fleqn,usenatbib]{mnras}
+\usepackage{graphicx}
+
+\title[Short title]{Paper Title}
+\author[F. Author]{First Author$^{1}$\thanks{E-mail: author@example.org}\\
+$^{1}$Department, Institution, City, Country}
+\date{}
+\pubyear{\the\year}
+
+\begin{document}
+\label{firstpage}
+\pagerange{\pageref{firstpage}--\pageref{lastpage}}
+\maketitle
+
+\begin{abstract}
+Summarize the aims, methods and main results.
+\end{abstract}
+
+\begin{keywords}
+methods: observational
+\end{keywords}
+
+\section{Introduction}
+Introduce the scientific context and related work \citep{kopka1999}.
+
+\section{Methods}
+
+\section{Results and discussion}
+
+\section*{Data Availability}
+
+\bibliographystyle{mnras}
+\bibliography{references}
+\bsp
+\label{lastpage}
+\end{document}

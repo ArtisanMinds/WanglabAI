@@ -84,10 +84,6 @@
 			defaultPinnedModelIds = [];
 		}
 
-		if (taskConfig?.TASK_MODEL && retainCatalogModelIds([taskConfig.TASK_MODEL], catalog).length === 0) {
-			taskConfig.TASK_MODEL = '';
-		}
-
 		const modelOrderList = config.MODEL_ORDER_LIST || [];
 		const allModelIds = catalog.map((model) => model.id);
 
@@ -242,9 +238,9 @@
 										<div
 											class="divide-y divide-gray-100 pr-1 dark:divide-gray-800"
 										>
-											<TitleGeneration models={catalog} bind:config={taskConfig} />
+											<TitleGeneration bind:config={taskConfig} />
 											{#if memoryConfig}
-												<MemoryGeneration models={catalog} bind:config={memoryConfig} />
+												<MemoryGeneration bind:config={memoryConfig} />
 											{/if}
 
 											<ModelSelector

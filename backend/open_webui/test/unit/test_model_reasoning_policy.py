@@ -29,6 +29,22 @@ def test_doubao_seed_21_reasoning_uses_ark_efforts_and_thinking_switch(monkeypat
     }
 
 
+@pytest.mark.parametrize("native_id", ["doubao-seed-2.1-lite", "doubao-seed-2-1-lite-260915"])
+def test_doubao_seed_21_lite_shares_all_seven_efforts_between_directory_and_dispatch(monkeypatch, native_id):
+    monkeypatch.setattr(model_reasoning, "MODEL_REASONING_OVERRIDES", {})
+    model = {"id": "doubao-seed-2.1-lite", "catalogProvider": "doubao",
+             "catalogModelId": native_id, "api_type": "openai"}
+    directory = dsh_web._managed_catalog_profile(model["id"], model)["models"][0]
+    dispatched = harness_runtime._dsh_profile_overrides(model)[1]
+    assert directory["reasoningEfforts"] == dispatched["reasoningEfforts"] == {
+        "off": None, "minimal": "minimal", "low": "low", "medium": "medium",
+        "high": "high", "xhigh": "xhigh", "max": "max",
+    }
+    assert directory["compat"] == dispatched["compat"] == {
+        "supportsReasoningEffort": True, "thinkingFormat": "deepseek",
+    }
+
+
 @pytest.mark.parametrize("provider,native_id", [
     ("moonshotai", "kimi-k3"), ("moonshotai", "kimi-k3.1-pro"),
     (None, "kimi-k3.1-pro"), ("zai", "glm-5.3"), ("zai", "glm-5.3-flash"),

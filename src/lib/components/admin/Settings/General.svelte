@@ -4,7 +4,7 @@
 	import { getBackendConfig, getWebhookUrl, updateWebhookUrl } from '$lib/apis';
 	import { getAdminConfig, updateAdminConfig } from '$lib/apis/auths';
 	import { getBanners, setBanners, getUsageConfig, setUsageConfig } from '$lib/apis/configs';
-	import { getGroups } from '$lib/apis/groups';
+	import { getPermissionGroups } from '$lib/apis/groups';
 	import Switch from '$lib/components/common/Switch.svelte';
 	import { WEBUI_BUILD_HASH, WEBUI_VERSION } from '$lib/constants';
 	import { banners as _banners, config } from '$lib/stores';
@@ -58,7 +58,7 @@
 				webhookUrl = await getWebhookUrl(localStorage.token);
 			})(),
 			(async () => {
-				groups = await getGroups(localStorage.token);
+				groups = await getPermissionGroups(localStorage.token);
 			})()
 		]);
 

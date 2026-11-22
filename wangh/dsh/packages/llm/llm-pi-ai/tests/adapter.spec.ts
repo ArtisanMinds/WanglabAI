@@ -824,7 +824,8 @@ describe('provider profile lifecycle', () => {
 
   it('dispatches the compat-switched dialect on a declared route', async () => {
     vi.stubEnv('PI_TEST_KEY', 'test-key')
-    const server = await mockServer([{ events: textEvents }, { events: textEvents }])
+    const enabledLevels = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+    const server = await mockServer([...enabledLevels, 'off'].map(() => ({ events: textEvents })))
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(LlmPiAi, {
@@ -840,7 +841,9 @@ describe('provider profile lifecycle', () => {
             id: 'acme-think',
             contextWindow: 65_536,
             maxTokens: 4096,
-            reasoningEfforts: { off: null, high: 'high' },
+            reasoningEfforts: {
+              off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max',
+            },
           }],
         },
       },
@@ -852,12 +855,14 @@ describe('provider profile lifecycle', () => {
       messages: [],
     })
 
-    await prompt('high')
-    expect(server.requests[0]).toMatchObject({ thinking: { type: 'enabled' }, reasoning_effort: 'high' })
+    for (const [index, effort] of enabledLevels.entries()) {
+      await prompt(effort)
+      expect(server.requests[index]).toMatchObject({ thinking: { type: 'enabled' }, reasoning_effort: effort })
+    }
 
     await prompt('off')
-    expect(server.requests[1]).toMatchObject({ thinking: { type: 'disabled' } })
-    expect(server.requests[1]).not.toHaveProperty('reasoning_effort')
+    expect(server.requests.at(-1)).toMatchObject({ thinking: { type: 'disabled' } })
+    expect(server.requests.at(-1)).not.toHaveProperty('reasoning_effort')
   })
 
   it('keeps the system role on a declared route whose gateway rejects the developer one', async () => {

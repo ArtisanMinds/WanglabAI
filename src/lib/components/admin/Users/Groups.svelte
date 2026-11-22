@@ -21,7 +21,7 @@
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import Check from '$lib/components/icons/Check.svelte';
 	import { Select } from 'bits-ui';
-	import { createNewGroup, getGroups } from '$lib/apis/groups';
+	import { createNewGroup, getPermissionGroups } from '$lib/apis/groups';
 	import {
 		getUserDefaultPermissions,
 		getAllUsers,
@@ -67,7 +67,7 @@
 	let showDefaultPermissionsModal = false;
 
 	const setGroups = async () => {
-		groups = await getGroups(localStorage.token);
+		groups = await getPermissionGroups(localStorage.token);
 	};
 
 	const addGroupHandler = async (group) => {
@@ -78,7 +78,7 @@
 
 		if (res) {
 			toast.success($i18n.t('Group created successfully'));
-			groups = await getGroups(localStorage.token);
+			await setGroups();
 		}
 	};
 

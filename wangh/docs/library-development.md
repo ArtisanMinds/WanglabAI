@@ -876,3 +876,35 @@ reading-5 共享弹窗验收 10/10：中英双语、390×450 与 1180×500 两�
   - 本组成果不显示分享人；弹窗高度固定。
   - 作者区高度固定，没有作者列表时显示主导/参与的判定说明。
 - **文献信息。** 加入补充材料区（视频、补充数据）。
+
+## 独立 Wiki 的调研方案
+
+个人和课题组分别拥有知识库。复用本地 PandaWiki 的草稿、发布版本和页面目录，论文、术语和检索仍由图书馆提供。知识页引用文献版本、页码和段落 ID，可直接打开阅读器定位。
+
+一次发布保存页面正文、来源清单及其哈希、词表版本、模型和提示词版本。打开历史版本直接读取已保存页面。复现某次检索时记录查询、返回的证据片段和排序，避免索引或模型更新改变既有结果。新分享或替换文献后仅重算引用发生变化的草稿，成员选择何时发布。
+
+检索入口和引用跳转均核对当前成员资格及论文共享状态。已撤回文献涉及的片段、知识页和搜索结果需同步停止展示，旧版发布也遵循当前访问范围。
+
+本机检索服务使用 GPU 0 的 Qwen3-Embedding-4B 与 bge-reranker-v2-m3，版面识别也使用 GPU 0。新论文抽取图关系使用 GPU 1 的 Qwen3-8B。读取已保存的图和 Wiki 页面不需要重新抽取。GPU 0 的一次历史采样中，923 个样本的整卡显存最高为 12,341 MiB；GPU 1 的 32 GiB 配置是预算，尚未测得对应并发负载的峰值。只做已入库文献的向量检索可用单卡，同时入库与检索宜先保留现有双卡分工。上线 Wiki 前应以同批文献比较单卡、双卡并发下的首条结果延迟和入库耗时。
+
+## 图书馆写作
+
+从个人书库或课题组进入「写作」。在「全部项目」用加号创建项目、导入 TeX、ZIP 或文件夹。「模板库」按期刊、会议、出版方提供本地模板，可预览、下载，或在当前空间创建项目。
+
+本地化视图在 `subproject/overleaf/wanglab/`，符号链接指向产品直接构建的同一份 Svelte 源码。上游编辑器参考位于 `subproject/overleaf/services/web`。模板清单、更新日期和源文件在 `backend/open_webui/utils/library/tex_templates/`。
+
+文本和插图按内容哈希分块保存在 SATA 上的生产 PostgreSQL。文件和修订记录引用同一份内容。个人或课题组各自按该空间引用的不同内容计量。移入回收站仍占空间，彻底删除后释放最后一个引用。所有者可以把个人项目移入已加入的课题组，再从当前成员中选择合作者。下载源码 ZIP 保留目录和插图，浏览器负责选择下载位置。
+
+多人编辑通过 `/api/v1/library/tex/projects/{id}/collaboration?path=…` 传输 Yjs 增量。每个活跃文件在 WebUI 单个 ASGI worker 中维护一个会话，保存时将合并稿写入文件修订。扩展为多进程前需实现跨 worker 的文档分发。编译按入口文件、全部文件修订及编译器镜像校验已有 PDF。重新编译时复用同一入口上次成功编译的辅助文件，正文修改通常只需一遍 XeLaTeX；新增引用或修改 `\include` 文件时，latexmk 按需补跑 BibTeX。
+
+编译器源码位于 `wangh/runtime/library-tex/`。编译容器从 LCPU 固定版本的 2024.1 基础镜像提取 TeX Live 2024，使用 latexmk 和本地字体。单次编译在无网络、只读根文件系统的容器中运行，上限为 8 核、16 GiB、512 个进程和 4 GiB 的临时目录，最长运行 300 秒。日志与源文件诊断来自实际编译。
+
+WebUI 通过 Unix socket 请求编译和 SyncTeX。服务为每次编译在 SATA 创建独立目录，将源文件只读挂载并直接生成 PDF。WebUI 分块保存源文件和传回 PDF，任务取消时清理容器和暂存文件。编译使用 Compose 的 `LIBRARY_TEX_IMAGE`、`LIBRARY_TEX_BROKER_SOCKET` 和 `LIBRARY_TEX_STAGING_DIR`。校对使用独立的 LanguageTool 6.6 服务，经 `LIBRARY_TEX_PROOFREADING_URL` 接收一个已保存 TeX 文件，再由 YaLafi 提取英文并将建议定位回源文件。
+
+```sh
+docker buildx build --load -t wanglabai-library-tex:0.10.1-tl2024-compile ./wangh/runtime/library-tex
+python3 wangh/runtime/library-tex/check_templates.py wanglabai-library-tex:0.10.1-tl2024-compile
+docker buildx build --load --build-context yalafi=./subproject/YaLafi -t wanglabai-library-languagetool:0.10.1-lt6.6 ./wangh/runtime/library-languagetool
+```
+
+「校对」检查当前 TeX 文件中的英文行文。「AI 写作」从已保存的文件读取选区及上下文，可提问、预览差异或直接修改。个人项目使用个人空间，课题组项目使用组内空间。发布步骤见[生产部署说明](../deploy/production/README.md#library-tex-compiler-and-english-proofreading)。编译、模板和本地验收见[编译维护入口](../runtime/library-tex/README.md)。[LCPU 快速开始](https://github.com/lcpu-club/overleaf/wiki/快速开始)

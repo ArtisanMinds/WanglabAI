@@ -27,6 +27,14 @@
 		return effort && levels?.includes(effort) ? effort : null;
 	}
 
+	export function reasoningEffortItems(reasoning: { levels: string[]; default?: string | null } | undefined, defaultLabel: string) {
+		if (!reasoning?.levels?.length) return [];
+		return [
+			...(reasoning.default ? [] : [{ value: '', label: defaultLabel }]),
+			...reasoning.levels.map(level => ({ value: level, label: level.charAt(0).toUpperCase() + level.slice(1) }))
+		];
+	}
+
 	export function savedGuideReasoningEffort(settings: LibrarySettings, model: string) {
 		if (model !== (settings.translation_model_id ?? settings.default_guide_model_id)) return null;
 		return supportedEffort(settings.guide_reasoning_effort ?? null, settings.guide_reasoning_options?.[model]?.levels);
@@ -50,15 +58,13 @@
 	export let reasoningEffort: string | null = null;
 	export let reasoningOptions: LibraryGuideReasoningOptions | undefined = undefined;
 	export let showModelHelp = false;
+	export let modelLabel = 'AI guide model';
 	export let disabled = false;
 
 	$: reasoning = reasoningOptions?.[model];
 	$: levels = reasoning?.levels ?? [];
 	$: defaultEffort = reasoning?.default ?? null;
-	$: effortItems = levels.length ? [
-		...(defaultEffort === null ? [{ value: '', label: $i18n.t('Model default') }] : []),
-		...levels.map((level) => ({ value: level, label: level.charAt(0).toUpperCase() + level.slice(1) }))
-	] : [];
+	$: effortItems = reasoningEffortItems(reasoning, $i18n.t('Model default'));
 
 	function selectModel(id: string) {
 		model = id;
@@ -69,7 +75,7 @@
 <div class="grid grid-cols-[minmax(0,1fr)_min(8.5rem,43%)] items-start gap-3">
 	<div class="min-w-0 space-y-2">
 		<div class="flex items-center gap-1">
-			<span>{$i18n.t('AI guide model')}</span>
+			<span>{$i18n.t(modelLabel)}</span>
 			{#if showModelHelp}
 				<Tooltip content={$i18n.t('Reads page images, translates them and writes the paper information, summary and guide. Only models that accept images are listed.')}>
 					<Info className="size-3.5 text-gray-400" />
@@ -80,7 +86,7 @@
 			<Selector
 				value={model}
 				items={models}
-				ariaLabel={$i18n.t('AI guide model')}
+				ariaLabel={$i18n.t(modelLabel)}
 				placeholder={$i18n.t(models.length ? 'Select a model' : 'No models available')}
 				triggerClassName={triggerStyle}
 				onSelect={selectModel}

@@ -9,18 +9,22 @@ import time
 import uuid
 from pathlib import Path
 from typing import Annotated, Literal
+from functools import partial
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator
 from sqlalchemy import func
 
 from open_webui.internal.db import get_db
 from open_webui.models.files import Files
+from open_webui.models.folders import Folder, folder_workspace_bindings
 from open_webui.models.library import (
     LibraryAnnotation, LibraryArtifact, LibraryBlock, LibraryDocument,
-    LibraryJob, LibraryNote, LibraryPaper, LibrarySetting,
+    LibraryJob, LibraryNote, LibraryPaper, LibrarySetting, WRITING_DICTIONARY_KEY,
 )
+from open_webui.models.storage import _begin_sqlite_write
+from open_webui.models.users import User
 from open_webui.routers.dsh_attachments import _composer_upload
 from open_webui.utils.auth import get_verified_user
 from open_webui.utils.library import reader_notes, service, storage, supplements, workspace
@@ -276,6 +280,14 @@ def _page_count(document) -> int | None:
         return None  # Parsing reports the damage; the estimate then covers the paper call only.
 
 
+def _auto_guide_model(request, user, db):
+    from open_webui.utils.library.model_gateway import DEFAULT_MODEL_TASKS, default_library_model, library_model_catalog
+
+    settings = service.settings_dict(db, str(user.id))
+    catalog = library_model_catalog(request, user)
+    return settings.get(DEFAULT_MODEL_TASKS["guide"]) or default_library_model(catalog, "guide"), settings, catalog
+
+
 def _auto_guide(request, user, db, paper, document, *, uploader=None, group_id: str | None = None,
                 share_group_id: str | None = None, payer=None) -> dict:
     """Ask for the user's AI guide on a new paper, started once its text is ready (service.start_auto_guides).
@@ -288,16 +300,12 @@ def _auto_guide(request, user, db, paper, document, *, uploader=None, group_id: 
     """
     from open_webui.routers.library_metadata import _estimate
     from open_webui.utils.library.group_analysis import balance, over_budget
-    from open_webui.utils.library.model_gateway import (
-        DEFAULT_MODEL_TASKS, default_library_model, guide_reasoning_selection, library_model_catalog,
-    )
+    from open_webui.utils.library.model_gateway import guide_reasoning_selection
 
     if ((paper.metadata_json or {}).get("guide") or {}).get("sections"):
         return {"guide": "ready"}
     user_id = str(user.id)
-    settings = service.settings_dict(db, user_id)
-    catalog = library_model_catalog(request, user)
-    model_id = settings.get(DEFAULT_MODEL_TASKS["guide"]) or default_library_model(catalog, "guide")
+    model_id, settings, catalog = _auto_guide_model(request, user, db)
     if not model_id:
         return {"guide": "skipped", "guide_reason": "no_model"}
     effort, cache_effort = guide_reasoning_selection(catalog, settings, model_id)
@@ -321,13 +329,15 @@ def _auto_guide(request, user, db, paper, document, *, uploader=None, group_id: 
     return {"guide": "started"}
 
 
-def _retain(stored, user_id, *, source=None, folder_id=None, duplicate_policy="reuse", workspace_path=None):
+def _retain(stored, user_id, *, source=None, folder_id=None, duplicate_policy="reuse", workspace_path=None,
+            prepare_guide=None):
     try:
         with get_db() as db:
             paper, document, reused = service.create_paper(db, user_id, stored, source=source, folder_id=folder_id,
                                                           duplicate_policy=duplicate_policy, workspace_path=workspace_path)
             job = _parse_job(db, user_id, paper, document)
-            result = {**service.paper_dict(paper, document), "duplicate": reused,
+            guide = prepare_guide(db, paper, document) if prepare_guide else {}
+            result = {**service.paper_dict(paper, document), **guide, "duplicate": reused,
                       "job": service.record_dict(job) if job is not None else None}
             db.commit()
             return result
@@ -369,7 +379,7 @@ def library_processing(group_id: str | None = Query(None, min_length=1, max_leng
     with get_db() as db:
         if group_id:
             groups.require_member(db, user_id, group_id)
-            catalog = db.query(func.count(), func.max(LibraryGroupShare.created_at)).filter(
+            catalog = db.query(func.count(), func.max(LibraryGroupShare.updated_at)).filter(
                 LibraryGroupShare.group_id == group_id, LibraryGroupShare.revoked_at.is_(None))
         else:
             catalog = db.query(func.count(), func.max(LibraryPaper.created_at)).filter(
@@ -415,22 +425,43 @@ async def list_library_folders(request: Request, user=Depends(get_verified_user)
 
 
 @router.get("/storage")
-async def library_storage(request: Request, user=Depends(get_verified_user)):
-    from open_webui.routers.agent_files import _folder_workspace_scope, _proxy_json, _request_with
+async def library_storage(request: Request, group_id: str | None = Query(None, min_length=1, max_length=200),
+                          user=Depends(get_verified_user)):
+    from open_webui.routers.agent_files import read_workspace_storage
+    from open_webui.utils.library import groups
 
-    scope = await asyncio.to_thread(_folder_workspace_scope, user, workspace.library_folder_id(str(user.id)))
-    query = _request_with(request, method="POST", body=json.dumps({"roots": [scope.root]}).encode())
-    usage, _ = await _proxy_json(query, user, "workspace/storage/batch")
-    exempt = usage.get("exempt_roots") or []
-    counted = await asyncio.to_thread(lambda: service.folder_visible(str(user.id)))
-    if counted == (scope.root in exempt) and await _apply_folder_quota(request, user, counted=counted, current=exempt):
-        usage, _ = await _proxy_json(_request_with(request, method="POST", body=json.dumps({"roots": [scope.root]}).encode()),
-                                     user, "workspace/storage/batch")
-    library_bytes = usage["scopes"][scope.root]["used_bytes"]
-    hidden = scope.root in (usage.get("exempt_roots") or [])
-    return {"library_bytes": library_bytes, "library_counted": not hidden,
-            "other_bytes": usage["quota_used_bytes"] if hidden else max(0, usage["quota_used_bytes"] - library_bytes),
-            "quota_bytes": usage["quota_bytes"], "available_bytes": usage["available_bytes"] if usage["quota_bytes"] else None}
+    user_id = str(user.id)
+    if group_id:
+        def group_usage():
+            with get_db() as db:
+                groups.require_member(db, user_id, group_id)
+                return groups.writing_storage(db, group_id)
+
+        shared = await asyncio.to_thread(group_usage)
+        return {"library_bytes": shared["used_bytes"] - shared["source_bytes"], "library_counted": True,
+                "other_bytes": 0, "writing_bytes": shared["source_bytes"], "quota_used_bytes": shared["used_bytes"],
+                "quota_bytes": shared["quota_bytes"], "available_bytes": max(0, shared["quota_bytes"] - shared["used_bytes"])}
+
+    def personal_usage():
+        with get_db() as db:
+            folder = db.get(Folder, workspace.library_folder_id(user_id))
+            root = folder_workspace_bindings([folder])[folder.id].root if folder and workspace.is_library_folder(folder) else None
+            return root, service.folder_visible(user_id, db)
+
+    root, counted = await asyncio.to_thread(personal_usage)
+    roots = [root] if root else []
+    physical, quota, writing_bytes = await read_workspace_storage(request, user, roots)
+    exempt = physical["exempt_roots"]
+    if root and counted == (root in exempt) and await _apply_folder_quota(request, user, counted=counted, current=exempt):
+        physical, quota, writing_bytes = await read_workspace_storage(request, user, roots)
+    library_counted = root not in physical["exempt_roots"]
+    library_scope = physical["scopes"][root] if root else {}
+    # Running executors can predate per-directory quota accounting.
+    library_quota_bytes = library_scope.get("quota_used_bytes") if root and library_counted else 0
+    return {**quota, "available_bytes": quota["available_bytes"] if quota["quota_bytes"] else None,
+            "library_bytes": library_scope["used_bytes"] if root else 0,
+            "library_counted": library_counted, "writing_bytes": writing_bytes,
+            "other_bytes": None if library_quota_bytes is None else physical["quota_used_bytes"] - library_quota_bytes}
 
 
 @router.post("/folders")
@@ -459,16 +490,51 @@ async def _mirror(request: Request, user, paper_id: str) -> dict:
         return {"workspace_pending": True}
 
 
+class UploadGuideEstimate(BaseModel):
+    pages: list[PositiveInt]
+    group_id: str | None = Field(None, min_length=1, max_length=200)
+
+
+@router.post("/papers/upload-estimate")
+def estimate_upload(request: Request, form: UploadGuideEstimate, user=Depends(get_verified_user)):
+    from open_webui.routers.library_groups import _payer
+    from open_webui.routers.library_metadata import _guide_cost_estimates
+    from open_webui.utils.library.groups import require_member
+
+    with get_db() as db:
+        payer = user
+        if form.group_id:
+            require_member(db, str(user.id), form.group_id)
+            payer = _payer(db, form.group_id, user)
+        model_id, _, catalog = _auto_guide_model(request, payer, db)
+        estimate = {"pages": sum(form.pages), "available": False}
+        if model_id and form.pages:
+            costs = _guide_cost_estimates(db, model_id, [(pages, pages, True) for pages in form.pages])
+            if all(item["available"] for item in costs):
+                estimate.update(available=True, **{
+                    key: round(sum(item[key] for item in costs), 6) for key in ("total", "low", "high")
+                })
+        return {"estimate": estimate, "model_id": model_id,
+                "model_name": (catalog.get(model_id) or {}).get("name") or model_id,
+                "payer_name": getattr(payer, "name", None)}
+
+
 @router.post("/papers")
 async def upload_paper(request: Request, background_tasks: BackgroundTasks,
                        file: UploadFile = Depends(_composer_upload),
                        folder_id: str | None = Query(None, max_length=200),
-                       duplicate_policy: Literal["reuse", "confirm", "add"] = "reuse", user=Depends(get_verified_user)):
+                       duplicate_policy: Literal["reuse", "confirm", "add"] = "reuse", auto_guide: bool = False,
+                       user=Depends(get_verified_user)):
     stored = await asyncio.to_thread(storage.store_pdf, file.file, file.filename)
-    result = await asyncio.to_thread(_retain, stored, str(user.id), folder_id=folder_id, duplicate_policy=duplicate_policy)
+    prepare_guide = partial(_auto_guide, request, user) if auto_guide else None
+    result = await asyncio.to_thread(_retain, stored, str(user.id), folder_id=folder_id, duplicate_policy=duplicate_policy,
+                                     prepare_guide=prepare_guide)
     result.update(await _mirror(request, user, result["id"]))
     if result["job"]:
         _schedule(background_tasks, request, user, result["job"])
+    elif result.get("guide") == "started":
+        for job in await asyncio.to_thread(service.start_auto_guides, str(user.id), result["document_id"]):
+            _schedule(background_tasks, request, user, job)
     return result
 
 
@@ -1023,7 +1089,7 @@ def list_artifacts(paper_id: str, kind: str | None = Query(None, max_length=40),
         paper = service.require_paper(db, str(user.id), paper_id)
         document = service.require_document(db, paper)
         rows = db.query(LibraryArtifact).filter_by(user_id=str(user.id), paper_id=paper_id,
-            source_version=f"{document.sha256}:{document.parse_version}")
+            document_id=document.id, source_version=f"{document.sha256}:{document.parse_version}")
         if kind:
             rows = rows.filter_by(kind=kind)
         rows = rows.filter(LibraryArtifact.data["translation_stale"].as_boolean().is_not(True))
@@ -1048,7 +1114,10 @@ def list_artifacts(paper_id: str, kind: str | None = Query(None, max_length=40),
             from open_webui.utils.library.groups import effective_translation
             from open_webui.utils.library.model_gateway import cache_key
             settings = service.settings_dict(db, str(user.id))
-            rows = rows.filter(LibraryArtifact.data["target_language"].as_string() == settings["target_language"])
+            legacy = service.legacy_translation_ids(db, [(paper, document)], settings["target_language"])
+            rows = rows.join(LibraryBlock, service.translation_block_match(legacy)).filter(
+                LibraryBlock.parse_version == document.parse_version,
+                LibraryArtifact.data["target_language"].as_string() == settings["target_language"])
             current = (LibraryArtifact.model_id == settings["translation_model_id"]) & (
                 LibraryArtifact.data["glossary_hash"].as_string() == cache_key(effective_translation(db, str(user.id), paper_id)["glossary"]))
             order = [case((LibraryArtifact.data["manually_edited"].as_boolean().is_(True), 0), (current, 1), else_=2),
@@ -1246,6 +1315,7 @@ def _settings_response(db, user, paper_id=None, *, catalog):
                     catalog, settings, model_id, inherit_saved=False)[0]}
                for model_id, model in catalog.items() if (levels := guide_reasoning_levels(model, model_id))}
     settings.pop("guide_reasoning_model_id", None)
+    settings.pop(WRITING_DICTIONARY_KEY, None)
     return {**settings, "default_translation_prompt": TRANSLATION_PROMPT,
             "default_guide_model_id": default_model, "guide_reasoning_effort": saved,
             "guide_reasoning_options": options,
@@ -1269,6 +1339,9 @@ async def put_settings(request: Request, form: SettingsUpdate, paper_id: str | N
 
     catalog = await asyncio.to_thread(library_model_catalog, request, user)
     with get_db() as db:
+        _begin_sqlite_write(db)
+        if db.get_bind().dialect.name != "sqlite":
+            db.query(User.id).filter_by(id=str(user.id)).with_for_update().one()
         if paper_id:
             service.require_paper(db, str(user.id), paper_id)
         was_visible = service.folder_visible(str(user.id), db)
@@ -1386,8 +1459,17 @@ def analyze_graph(form: GraphScope, user=Depends(get_verified_user)):
 
 
 from open_webui.routers.library_groups import router as _groups_router  # noqa: E402
+from open_webui.routers.library_note_overview import router as _note_overview_router
+from open_webui.routers.library_tex_tools import router as _tex_tools_router
+from open_webui.routers.library_tex_collaboration import router as _tex_collaboration_router
+from open_webui.routers.library_writing import conversation_router, router as _writing_router
 
 router.include_router(_groups_router)
+router.include_router(_note_overview_router)
+router.include_router(_tex_tools_router)
+router.include_router(_tex_collaboration_router)
+router.include_router(_writing_router)
+router.include_router(conversation_router)
 
 from open_webui.routers.library_metadata import router as _metadata_router  # noqa: E402
 

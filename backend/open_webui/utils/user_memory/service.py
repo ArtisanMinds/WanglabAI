@@ -27,7 +27,6 @@ from open_webui.utils.user_memory.extract import (
     parse_extraction,
     record_billing,
     response_text,
-    select_model,
     similar_to_rejected,
 )
 from open_webui.utils.user_memory.recall import recall
@@ -166,10 +165,7 @@ async def process_turn(request, user, turn_id: str, *, complete: Optional[Comple
             asyncio.to_thread(UserMemories.recent_summaries_for_chat, user_id, turn.chat_id),
             asyncio.to_thread(UserMemories.rejected_summaries, user_id),
         )
-        values = memory_config.read(_app_config(request))
-        model_id = await select_model(request, user, values["USER_MEMORY_MODEL"])
-        if not model_id:
-            raise RuntimeError("no text model is available for memory extraction")
+        model_id = memory_config.read(_app_config(request))["USER_MEMORY_MODEL"]
         complete = complete or openwebui_complete(request, user)
         response = await complete(model_id, EXTRACT_SYSTEM,
                                   build_user_prompt(turn.question, turn.answer, prior, rejected))

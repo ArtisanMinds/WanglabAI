@@ -60,7 +60,7 @@
 	import { pdfDisplayRect, pdfSourceTextLines, pdfSourceTextRect, pdfTextColumns } from '$lib/utils/pdfReader';
 	import { citationExclusionRects } from '$lib/utils/libraryReferences';
 	import {
-		getPaper, updatePaper, saveReadingProgress, paperContentUrl, getLibrarySettings, listNotes,
+		getPaper, getGroupShare, updatePaper, saveReadingProgress, paperContentUrl, getLibrarySettings, listNotes,
 		listAnnotations, addAnnotation, listArtifacts, listJobs, createLibraryJob, cancelLibraryJob, retryLibraryGuideJob,
 		listBlocks, listReferences, listMaterials, materialImage, searchLibrary, deleteAnnotation, updateAnnotation, getPaperDiscussion, listResearchGroups,
 		clearOrphanedCorrections, type LibraryOrphanedCorrection, type LibraryDiscussion as Discussion, type LibraryGroup,
@@ -72,6 +72,7 @@
 	const catalogChanged = getContext<() => void>('libraryCatalogChanged') ?? (() => {});
 	export let initialPage: number | undefined = undefined;
 	export let initialPanel: string | null = null;
+	export let initialNoteId: string | null = null;
 	export let originGroup = '';
 	export let originShare = '';
 	export let initialSupplement: { id: string; page?: number } | null = null;
@@ -81,6 +82,8 @@
 	$: backUrl = supplementBack || (originGroup ? `/library?group=${encodeURIComponent(originGroup)}` : '/library');
 	const i18n = getContext<Writable<I18n>>('i18n');
 	let paper: LibraryPaper | null = null;
+	let sharedTitle = '';
+	$: readerTitle = sharedTitle || paper?.title || '';
 	let settings: LibrarySettings | null = null;
 	let notes: LibraryNote[] = [];
 	let notesLoading = true;
@@ -468,7 +471,7 @@
 		try {
 			conversationOpened = true; panel = 'conversation';
 			await tick();
-			if (!quote || !paper) { await conversation.open(); return; }
+			if (!quote || !paper) { await conversation.openDraft(); return; }
 			const number = quote.endPage === quote.page ? String(quote.page) : `${quote.page}–${quote.endPage}`;
 			const label = `${$i18n.t(quote.translated ? 'Translation' : 'Selected text')} · ${$i18n.t('Reading page {{number}}', { number })}`;
 			const accepted = await conversation.openWithPassage({ ...quote, paperId, filename: paper.filename || paper.title, label });
@@ -611,6 +614,10 @@
 				const value = await getPaper(localStorage.token, paperId, undefined, true);
 				if (disposed) return;
 				paper = value;
+				const shareId = originShare || String(value.metadata?.group_share_id ?? '');
+				if (shareId) void getGroupShare(localStorage.token, shareId).then(share => {
+					if (!disposed) sharedTitle = share.title;
+				}).catch(reason => { if (!disposed) error = message(reason); });
 				startingPage = initialPage ?? (value.read_progress.page || 1); currentPage = startingPage;
 				startingView = initialPage !== undefined ? { scale: value.read_progress.scale } : { ...value.read_progress };
 				mounted = true;
@@ -643,7 +650,9 @@
 
 {#if showShare && paper && canShare}<LibraryShareDialog bind:show={showShare} groups={myGroups.filter(group => group.can_share)} paper={paper} onClose={() => showShare = false} onShared={paperShared} />{/if}
 <LibraryReplacePdf bind:this={replacer} bind:busy={replacing} {paperId} onReplaced={pdfReplaced} />
-<LibraryPaperInfoDialog bind:show={showInfo} {paperId} onSaved={(saved) => { paper = { ...paper, ...saved }; catalogChanged(); }} />
+<LibraryPaperInfoDialog bind:show={showInfo} {paperId} shareId={supplementShare}
+	onSaved={(saved) => { paper = { ...paper, ...saved }; catalogChanged(); }}
+	onShareSaved={(saved) => { sharedTitle = saved.title; catalogChanged(); }} />
 <Modal bind:show={showCorrections} size="md">
 	<div class="flex max-h-[80dvh] flex-col">
 		<div class="flex shrink-0 items-center justify-between gap-3 border-b border-gray-100 px-4 py-3 dark:border-gray-850"><h2 class="text-sm font-medium">{$i18n.t('Edited translations to reapply')}</h2><button class="reader-action" aria-label={$i18n.t('Close')} on:click={() => showCorrections = false}><X className="size-4" /></button></div>
@@ -670,8 +679,8 @@
 	<div class="reader-shell flex h-full min-h-0 flex-col overflow-hidden">
 		<div class="reader-titlebar flex h-12 shrink-0 items-center gap-2 border-b border-gray-100 px-3 dark:border-gray-850">
 			<a href={backUrl} aria-label={$i18n.t('Back')} class="rounded-lg p-1.5 hover:bg-gray-100 dark:hover:bg-gray-850"><ArrowLeft className="w-[16px] h-[16px]" /></a>
-			<a href={backUrl} class="max-w-40 truncate text-xs text-gray-500 hover:text-gray-900 dark:hover:text-white">{supplementBack ? $i18n.t('Back to paper') : originGroup ? groupName || $i18n.t('Research group') : $i18n.t('My Library')}</a>
-			<span class="min-w-20 flex-1 truncate text-sm font-medium" title={paper.title}>{paper.title}</span>
+			<a href={backUrl} class="max-w-40 truncate text-xs text-gray-500 hover:text-gray-900 dark:hover:text-white">{returnTo.split('?')[0] === '/library/notes' ? $i18n.t('Notes') : supplementBack ? $i18n.t('Back to paper') : originGroup ? groupName || $i18n.t('Research group') : $i18n.t('My Library')}</a>
+			<span class="min-w-20 flex-1 truncate text-sm font-medium" title={readerTitle}>{readerTitle}</span>
 			{#if supplementOf?.title}<svelte:element this={supplementBack ? 'a' : 'span'} href={supplementBack || undefined} style="flex-shrink:1" class="hidden min-w-0 max-w-56 truncate text-xs text-gray-500 hover:text-gray-900 md:block dark:hover:text-white" title={supplementOf.title}>{$i18n.t('Supplementary material of {{title}}', { title: supplementOf.title })}</svelte:element>{/if}
 
 			{#if discussions.length}<Tooltip content={$i18n.t('Group discussion')}><button class="reader-action" aria-label={$i18n.t('Group discussion')} aria-pressed={panel === 'discussion'} on:click={() => panel = panel === 'discussion' ? null : 'discussion'}><ChatBubbles className="w-[17px] h-[17px]" /></button></Tooltip>{/if}
@@ -739,7 +748,7 @@
 					</PDFViewer>
 				</div>
 				<div inert={Boolean(activeSupplement)} class="min-h-0 min-w-0 {view === 'original' ? 'hidden' : view === 'bilingual' && mobilePane !== 'translation' ? 'hidden lg:block' : ''}">
-					{#if translationOpened}<LibraryTranslationPane onReferencesResolved={updateReferences} {references} {citationStyles} onLocate={locateSource} {readingMode} pages={pageCache} {sourcePosition} figures={materials} {pageAspects} onAskMaterial={askMaterial} {askingMaterial} materialAskDisabled={openingConversation} onAskText={askTranslation} onNoteText={addToNotes} onPositionChange={translationMoved} {paperId} page={currentPage} pageCount={paper.page_count ?? 1} {blocks} translations={pageTranslations} loading={blocksLoading} busy={starting || !!guideJob} bind:dirty={translationDirty} onPageChange={jump} onTranslate={() => panel = 'guide'} onSaved={translationSaved} />{/if}
+					{#if translationOpened}<LibraryTranslationPane onReferencesResolved={updateReferences} {references} {citationStyles} onLocate={locateSource} {readingMode} pages={pageCache} {sourcePosition} figures={materials} {pageAspects} onAskMaterial={askMaterial} {askingMaterial} materialAskDisabled={openingConversation} onAskText={askTranslation} onNoteText={addToNotes} onPositionChange={translationMoved} {paperId} page={currentPage} pageCount={paper.page_count ?? 1} {blocks} translations={pageTranslations} loading={blocksLoading} bind:dirty={translationDirty} onPageChange={jump} onSaved={translationSaved} />{/if}
 				</div>
 				{#if view === 'bilingual' && !activeSupplement}<PanelResizeHandle className="hidden lg:block" label={$i18n.t('Resize reading panes')} position="var(--reader-divider-start)" value={pagesWidth * sourceShare / 100} min={pagesWidth * .25} max={pagesWidth * .75} defaultValue={pagesWidth / 2} deferResize onResize={width => sourceShare = width / pagesWidth * 100} onCommit={rememberWidths} />{/if}
 				{#if activeSupplement}
@@ -801,7 +810,7 @@
 								{/if}
 						{:else if panel === 'exports'}<LibraryPdfExports {paperId} title={paper.title} {settings} jobs={jobs.filter(job => job.kind === 'render')} onTranslate={() => panel = 'guide'} busy={activeJobs.some((job) => job.kind === 'render')} revision={`${jobRevision}:${translationRevision}`} onStarted={refresh} />
 						{:else if panel === 'notes'}
-							{#if notesLoading}<div class="flex justify-center py-6"><Spinner className="size-4" /></div>{:else}<LibraryNotes {paperId} paperTitle={paper.title} bind:notes {annotations} bind:queue={noteQueue} bind:dirty={noteDirty} onSaved={(note) => { notes = [note, ...notes.filter((item) => item.id !== note.id)]; if (panel !== 'notes') noteDirty = false; }} />{/if}
+							{#if notesLoading}<div class="flex justify-center py-6"><Spinner className="size-4" /></div>{:else}<LibraryNotes {paperId} {initialNoteId} paperTitle={paper.title} bind:notes {annotations} bind:queue={noteQueue} bind:dirty={noteDirty} onSaved={(note) => { notes = [note, ...notes.filter((item) => item.id !== note.id)]; if (panel !== 'notes') noteDirty = false; }} />{/if}
 							<section bind:this={annotationsSection} class="border-t border-gray-100 pt-3 dark:border-gray-850" aria-label={$i18n.t('Annotations')}>
 								<h3 class="px-4 pb-2 text-xs font-medium text-gray-500">{$i18n.t('Annotations')}{#if annotations.length} · {annotations.length}{/if}</h3>
 								{#if annotationDraft}

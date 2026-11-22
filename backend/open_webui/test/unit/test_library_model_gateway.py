@@ -11,41 +11,52 @@ from open_webui.utils.library import guide, model_gateway
 
 
 @pytest.mark.asyncio
-async def test_timed_out_guide_keeps_the_same_provider_call_for_late_billing():
+async def test_standalone_translation_validates_citations_with_protected_math():
+    block = {"id": "p1", "page_index": 0, "kind": "paragraph",
+             "text": "The Reynolds number Re²[12] matters (Smith, 2020).",
+             "meta": {"formulas": [{"text": "Re²"}]}}
+    styles = ("bracketed", "superscript", "author-year")
+
+    async def complete(model, system, prompt):
+        token = next(iter(model_gateway.protect_formulas(block)[1]))
+        assert token in json.loads(prompt)["paragraph"]
+        return {"text": json.dumps({"translation": f"雷诺数 {token}［12］很重要（Smith，2020）。"})}
+
+    settings = {"model_id": "text", "target_language": "zh-CN", "glossary": {}, "citation_styles": styles}
+    result = await model_gateway.translate_block(block, complete=complete, **settings)
+    assert result["translation"] == "雷诺数 Re²［12］很重要（Smith，2020）。"
+
+    async def changed(model, system, prompt):
+        receipt = await complete(model, system, prompt)
+        return {"text": receipt["text"].replace("12", "99")}
+
+    with pytest.raises(ValueError, match="translation_citations_changed"):
+        await model_gateway.translate_block(block, complete=changed, **settings)
+
+
+@pytest.mark.asyncio
+async def test_timed_out_guide_keeps_the_same_provider_call_and_uses_its_late_result():
     calls = []
     respond = asyncio.Event()
-    settled = asyncio.Event()
 
     async def provider():
         calls.append('request')
         await respond.wait()
-        settled.set()
+        return 'settled response'
 
-    with pytest.raises(TimeoutError):
-        await model_gateway._wait_for_completion(provider(), 0.001, settle_late=True)
+    completion = asyncio.create_task(model_gateway._wait_for_completion(provider(), 0, settle_late=True))
+    await asyncio.sleep(0.01)
     assert calls == ['request']
+    assert not completion.done()
     respond.set()
-    await asyncio.wait_for(settled.wait(), 1)
+    assert await asyncio.wait_for(completion, 1) == 'settled response'
     assert calls == ['request']
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("protocol", ["openai", "anthropic"])
-@pytest.mark.parametrize("purpose", ["guide", "translate", "recognize"])
-async def test_library_deepseek_payload_at_gateway(monkeypatch, protocol, purpose):
+@pytest.fixture
+def mock_library_gateway(monkeypatch):
     from open_webui.routers import anthropic, openai
 
-    public_id, native_id = "Library Flash", "deepseek-flash"
-    model = {"id": public_id, "urlIdx": 0, "catalogProvider": "deepseek",
-             "catalogModelId": native_id,
-             "info": {"meta": {"capabilities": {"vision": True}, "max_output_tokens": 12000}}}
-    config = SimpleNamespace(OPENAI_API_CONFIGS={"0": {"api_type": protocol}},
-                             OPENAI_API_BASE_URLS=["https://gateway.test/v1"],
-                             OPENAI_API_KEYS=["fixture-key"])
-    app = SimpleNamespace(state=SimpleNamespace(MODELS={public_id: model},
-                                                 OPENAI_MODELS={public_id: model}, config=config))
-    request = Request({"type": "http", "app": app})
-    user = SimpleNamespace(id="reader", role="admin")
     monkeypatch.setattr(openai.Models, "get_model_by_id", lambda _id: None)
     monkeypatch.setattr(openai, "check_credit_by_user_id", lambda **_kwargs: None)
     monkeypatch.setattr(openai, "get_headers_and_cookies", AsyncMock(return_value=({}, {})))
@@ -61,6 +72,26 @@ async def test_library_deepseek_payload_at_gateway(monkeypatch, protocol, purpos
     monkeypatch.setattr(openai, "cleanup_response", AsyncMock())
     monkeypatch.setattr(anthropic, "_post_with_redirect", http)
 
+    def gateway(model, protocol):
+        catalog = {model["id"]: model}
+        config = SimpleNamespace(OPENAI_API_CONFIGS={"0": {"api_type": protocol}},
+                                 OPENAI_API_BASE_URLS=["https://gateway.test/v1"],
+                                 OPENAI_API_KEYS=["fixture-key"])
+        app = SimpleNamespace(state=SimpleNamespace(MODELS=catalog, OPENAI_MODELS=catalog, config=config))
+        return Request({"type": "http", "app": app}), SimpleNamespace(id="reader", role="admin"), http
+
+    return gateway
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", ["openai", "anthropic"])
+@pytest.mark.parametrize("purpose", ["guide", "translate", "recognize"])
+async def test_library_deepseek_payload_at_gateway(mock_library_gateway, protocol, purpose):
+    public_id, native_id = "Library Flash", "deepseek-flash"
+    model = {"id": public_id, "urlIdx": 0, "catalogProvider": "deepseek",
+             "catalogModelId": native_id,
+             "info": {"meta": {"capabilities": {"vision": True}, "max_output_tokens": 12000}}}
+    request, user, http = mock_library_gateway(model, protocol)
     effort = model_gateway.library_reasoning_effort(model, public_id)
     complete = model_gateway.openwebui_complete(request, user, job_id="task", purpose=purpose,
                                                reasoning_effort=effort)
@@ -87,6 +118,45 @@ async def test_library_deepseek_payload_at_gateway(monkeypatch, protocol, purpos
     assert payload["thinking"] == {"type": "enabled"}
     assert payload["max_tokens"] == 12000
     assert "tools" not in payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "native_id", "effort", "thinking"), [
+    ("moonshotai", "kimi-k3", "max", None),
+    ("moonshotai", "kimi-k3.1-pro", "low", None),
+    ("deepseek", "deepseek-flash", "max", {"type": "enabled"}),
+    ("deepseek", "deepseek-flash", "off", {"type": "disabled"}),
+    ("doubao", "doubao-seed-2-1-lite-260915", "minimal", {"type": "enabled"}),
+    ("doubao", "doubao-seed-2-1-lite-260915", "xhigh", {"type": "enabled"}),
+    ("doubao", "doubao-seed-2-1-lite-260915", "max", {"type": "enabled"}),
+    ("doubao", "doubao-seed-2-1-lite-260915", "off", {"type": "disabled"}),
+])
+async def test_writing_reasoning_reaches_chat_completions(mock_library_gateway, monkeypatch, provider, native_id,
+                                                         effort, thinking):
+    from open_webui.utils import model_reasoning
+
+    if provider == "moonshotai":
+        monkeypatch.setitem(model_reasoning.MODEL_REASONING_OVERRIDES, f"{provider}/{native_id}",
+                            {"low": "low", "high": "high", "max": "max"})
+    public_id = "Library writing model"
+    model = {"id": public_id, "urlIdx": 0, "api_type": "openai", "catalogProvider": provider,
+             "catalogModelId": native_id}
+    request, user, http = mock_library_gateway(model, "openai")
+    assert effort in model_gateway.text_reasoning_levels(model, public_id)
+    complete = model_gateway.openwebui_complete(request, user, job_id="task", purpose="tex", reasoning_effort=effort)
+
+    assert (await complete(public_id, "Output JSON.", "Synthetic LaTeX source."))["text"] == "{}"
+
+    http.assert_awaited_once()
+    assert http.call_args.kwargs["url"] == "https://gateway.test/v1/chat/completions"
+    payload = json.loads(http.call_args.kwargs["data"])
+    assert payload["model"] == native_id
+    assert payload["response_format"] == {"type": "json_object"}
+    if effort == "off":
+        assert "reasoning_effort" not in payload
+    else:
+        assert payload["reasoning_effort"] == effort
+    assert payload.get("thinking") == thinking
 
 
 def test_library_model_selection_checks_provider_vision_and_explicit_effort(monkeypatch):

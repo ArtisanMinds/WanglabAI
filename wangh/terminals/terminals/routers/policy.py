@@ -15,7 +15,7 @@ from terminals.utils.policy_lifecycle import (
     upsert_lifecycle_data,
     validate_lifecycle_data,
 )
-from terminals.utils.policy_specs import merge_policy_defaults
+from terminals.utils.policy_specs import effective_cpu_limit, merge_policy_defaults
 from terminals.utils.kubernetes_security import (
     restricted_enabled,
     restricted_env_errors,
@@ -93,12 +93,11 @@ def _clamp_policy(data: dict) -> dict:
             raise HTTPException(status_code=400, detail="; ".join(errors))
 
     # Clamp CPU
-    if settings.max_cpu and "cpu_limit" in result:
+    if "cpu_limit" in result:
         try:
-            if float(result["cpu_limit"]) > float(settings.max_cpu):
-                result["cpu_limit"] = settings.max_cpu
-        except (ValueError, TypeError):
-            pass
+            result["cpu_limit"] = effective_cpu_limit(result["cpu_limit"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # Clamp memory
     if settings.max_memory and "memory_limit" in result:

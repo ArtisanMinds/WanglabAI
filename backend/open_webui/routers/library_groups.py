@@ -6,18 +6,18 @@ import time
 from datetime import date
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, UploadFile
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from open_webui.internal.db import get_db
-from open_webui.models.groups import Group, GroupForm, GroupMember, Groups
-from open_webui.models.library import LibraryGroupMember, LibraryGroupShare, LibraryPaper
+from open_webui.models.groups import Group, GroupForm, GroupMember, Groups, RESEARCH_GROUP_KIND, research_group_condition
+from open_webui.models.library import LibraryGroupMember, LibraryGroupShare, LibraryJob, LibraryPaper
 from open_webui.models.users import User, UserModel
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.routers.dsh_attachments import _composer_upload
-from open_webui.utils.library import groups, service, storage, supplements
+from open_webui.utils.library import bibliography, groups, metadata, service, storage, supplements
 from open_webui.utils.library.metadata import KeywordFilter
 
 log = logging.getLogger(__name__)
@@ -92,6 +92,19 @@ class ShareUpdate(ShareTags):
 
 class ShareDirectUpdate(ShareUpdate, OutputFields):
     created_at: int | None = Field(None, strict=True, gt=0)
+    bib: dict | None = Field(None, max_length=40)
+
+    @field_validator("bib")
+    @classmethod
+    def validate_bib(cls, bib):
+        if bib is not None:
+            if set(bib).difference(groups.EDITABLE_SHARE_BIB_FIELDS):
+                raise ValueError("Choose shared bibliography fields")
+            if "title" in bib and (not isinstance(bib["title"], str) or not bib["title"].strip()):
+                raise ValueError("Enter a title")
+            normalized = metadata.clean(bib)
+            return {field: normalized.get(field, [] if field.startswith("keywords") else None) for field in bib}
+        return bib
 
 
 class ShareSearch(BaseModel):
@@ -534,6 +547,39 @@ async def upload_to_group(request: Request, group_id: str, background_tasks: Bac
     return await _published(request, background_tasks, user, *published_share, runner=payer)
 
 
+@router.post("/groups/shares/{share_id}/jobs/{job_id}/retry")
+async def retry_share_guide(request: Request, share_id: str, job_id: str,
+                            background_tasks: BackgroundTasks, user=Depends(get_verified_user)):
+    from open_webui.models.storage import _begin_sqlite_write
+    from open_webui.routers.library import _schedule
+
+    def enqueue():
+        with get_db() as db:
+            _begin_sqlite_write(db)
+            share, _ = groups.require_share(db, str(user.id), share_id)
+            original = db.query(LibraryJob).filter_by(id=job_id, paper_id=share.paper_id, kind="guide").first()
+            if original is None or str(user.id) not in {share.user_id, original.user_id}:
+                raise HTTPException(404, "Task not found")
+            paper = service.require_paper(db, original.user_id, share.paper_id, lock=True)
+            db.expire(share)
+            share, _ = groups._lock_share(db, str(user.id), share_id)
+            if (share.paper_id != paper.id or share.document_id != paper.document_id
+                    or share.sha256 != (original.options or {}).get("_source_revision")):
+                raise HTTPException(409, "The original guide's PDF has changed")
+            if ((original.options or {}).get("_guide_group_id") != share.group_id
+                    and (paper.metadata_json or {}).get("group_upload") != share.group_id):
+                raise HTTPException(404, "Task not found")
+            job, created = service.retry_guide_job(db, original.user_id, job_id)
+            owner = UserModel.model_validate(db.get(User, job.user_id))
+            db.commit()
+            return service.record_dict(job), created, owner
+
+    job, created, owner = await asyncio.to_thread(enqueue)
+    if created:
+        _schedule(background_tasks, request, owner, job)
+    return {"id": job["id"], "status": job["status"]}
+
+
 @router.get("/groups/{group_id}/share-requests")
 def list_share_requests(group_id: str, user=Depends(get_verified_user)):
     with get_db() as db:
@@ -628,7 +674,30 @@ def update_share(share_id: str, form: ShareDirectUpdate, user=Depends(get_verifi
     with get_db() as db:
         share = groups.update_share(db, str(user.id), share_id, form.model_dump(exclude_none=True))
         db.commit()
-        return groups.share_dict(db, share, viewer_id=str(user.id))
+        return {**groups.share_dict(db, share, viewer_id=str(user.id)), "bib": groups.share_bib_for_edit(share)}
+
+
+@router.get("/groups/shares/{share_id}")
+def read_share(share_id: str, user=Depends(get_verified_user)):
+    with get_db() as db:
+        share, role = groups.require_share(db, str(user.id), share_id)
+        return {**groups.share_dict(db, share, viewer_id=str(user.id)), "bib": groups.share_bib_for_edit(share),
+                "can_edit": role == "manager"}
+
+
+@router.get("/groups/shares/{share_id}/citation")
+def share_citation(share_id: str, format: Literal["bibtex", "ris", "csljson", "gbt7714", "apa"] | None = None,
+                   user=Depends(get_verified_user)):
+    with get_db() as db:
+        share, _ = groups.require_share(db, str(user.id), share_id)
+        title = share.title
+        bib = {**groups.share_bibliography(share), "title": title}
+    if format is None:
+        return {"formats": bibliography.citations(title, bib)}
+    text, mime, extension = bibliography.export([(title, bib)], format)
+    name = f"library-{time.strftime('%Y%m%d')}.{extension}"
+    return Response(text.encode("utf-8"), media_type=mime if "charset" in mime else f"{mime}; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.put("/groups/shares/{share_id}/version")
@@ -892,7 +961,7 @@ def research_group_overview(query: str = Query("", max_length=200), offset: int 
 @router.get("/admin/groups/{group_id}/managers")
 def get_managers(group_id: str, user=Depends(get_admin_user)):
     with get_db() as db:
-        group = db.query(Group).filter_by(id=group_id).first()
+        group = db.query(Group).filter(Group.id == group_id, research_group_condition()).first()
         if group is None:
             raise HTTPException(404, "Group not found")
         records = db.query(LibraryGroupMember).join(GroupMember,
@@ -928,9 +997,7 @@ def _manager_state(db, group_id):
 @router.put("/admin/groups/{group_id}/managers/{member_id}")
 def set_manager(group_id: str, member_id: str, form: ManagerUpdate, user=Depends(get_admin_user)):
     with get_db() as db:
-        if db.query(Group.id).filter_by(id=group_id).first() is None:
-            raise HTTPException(404, "Group not found")
-        group = db.get(Group, group_id)
+        group = _research_group(db, group_id, enabled=False)
         if groups.library_enabled(group) and form.manager:
             # The site administrator appoints only the main manager; co-managers are appointed in the Library.
             groups.set_main_manager(db, group_id, member_id, str(user.id))
@@ -1013,7 +1080,7 @@ def save_user_research_group(member_id: str, form: ResearchGroupAssignment, user
             group = Groups.stage_new_group(db, str(user.id), GroupForm(
                 name=form.details.name,
                 description=form.details.description.strip(),
-                data={"library": {"enabled": True, "section": form.details.section.strip()}},
+                data={"kind": RESEARCH_GROUP_KIND, "library": {"enabled": True, "section": form.details.section.strip()}},
             ), group_id=group_id)
             db.flush()
         elif group is None or not groups.library_enabled(group):
@@ -1082,9 +1149,8 @@ class ResearchGroupUpdate(BaseModel):
 
 
 def _research_group(db, group_id: str, *, enabled=True):
-    group = db.query(Group).filter_by(id=group_id).with_for_update().first()
-    library = ((group.data or {}).get("library") or {}) if group else {}
-    if group is None or "enabled" not in library or (enabled and not library["enabled"]):
+    group = db.query(Group).filter(Group.id == group_id, research_group_condition()).with_for_update().first()
+    if group is None or (enabled and not groups.library_enabled(group)):
         raise HTTPException(404, "Research group not found")
     return group
 
@@ -1115,7 +1181,7 @@ def create_research_group(form: ResearchGroupCreate, user=Depends(get_admin_user
         member_ids = list(dict.fromkeys([form.pi_id, *form.user_ids]))
         group = Groups.stage_new_group(db, str(user.id), GroupForm(
             name=form.name, description=form.description.strip(),
-            data={"library": {"enabled": True, "section": form.section.strip()}}))
+            data={"kind": RESEARCH_GROUP_KIND, "library": {"enabled": True, "section": form.section.strip()}}))
         db.flush()
         groups.add_members(db, group.id, member_ids, action="joined", by_admin=str(user.id))
         db.flush()
@@ -1130,9 +1196,7 @@ def create_research_group(form: ResearchGroupCreate, user=Depends(get_admin_user
 @router.get("/admin/research-groups/options")
 def research_group_options(user=Depends(get_admin_user)):
     with get_db() as db:
-        rows = db.query(Group.id, Group.name).filter(
-            Group.data["library"]["enabled"].as_boolean().is_not(None)
-        ).order_by(Group.name, Group.id)
+        rows = db.query(Group.id, Group.name).filter(research_group_condition()).order_by(Group.name, Group.id)
         return {"items": [{"value": row.id, "label": row.name} for row in rows]}
 
 
@@ -1155,14 +1219,12 @@ def update_research_group(group_id: str, form: ResearchGroupUpdate, user=Depends
         if form.description is not None:
             group.description = form.description.strip()
         data = group.data or {}
-        library = dict(data.get("library") or {})
+        library = {"enabled": False, **(data.get("library") or {})}
         if form.enabled is not None:
             library["enabled"] = form.enabled
         if form.section is not None:
             library["section"] = form.section.strip()
-        if "enabled" not in library:
-            raise HTTPException(404, "Research group not found")
-        group.data = {**data, "library": library}
+        group.data = {**data, "kind": RESEARCH_GROUP_KIND, "library": library}
         group.updated_at = int(time.time())
         db.flush()
         if library["enabled"] and form.pi_id:

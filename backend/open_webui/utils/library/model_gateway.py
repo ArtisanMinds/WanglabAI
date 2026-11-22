@@ -7,7 +7,6 @@ task owns request state, so it cannot inherit another conversation's bill payer.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import json
 import re
@@ -19,7 +18,6 @@ from open_webui.utils.user_memory.text import estimate_tokens
 
 Complete = Callable[..., Awaitable[dict]]
 _LATE_COMPLETION_GRACE = 90
-_LATE_COMPLETIONS: set[asyncio.Task] = set()
 TRANSLATION_VERSION = "paragraph-structure-v2"
 LIBRARY_MAX_OUTPUT_TOKENS = 30_000
 TRANSLATION_SEGMENT_TOKENS = 3500
@@ -54,7 +52,7 @@ TRANSLATION_PROMPT = (
     "Do not expand prose, omit evidence or change the author's qualifications. "
     "For a table, preserve every row, cell boundary and all numeric values; translate cell text only. "
     "Use plain translated text for a standalone heading. Within prose, preserve only emphasis "
-    "present in the source. Keep the punctuation separating citation numbers and ranges. "
+    "present in the source. Keep each citation at its source claim, preserving superscripts and the printed delimiters in lists and ranges. "
     "Write named coordinate planes in a single math span, e.g. $x\\text{–}y$. Use literal currency signs in amounts."
 )
 GUIDANCE_RULE = (" The guidance field holds the reader's and research group's style and terminology preferences; "
@@ -97,6 +95,9 @@ def output_budget(purpose: str, prompt: str) -> int:
     if purpose == "guide":
         return LIBRARY_MAX_OUTPUT_TOKENS
     if purpose in {"recognize", "index"}:
+        return 16384
+    if purpose == "tex":
+        # Whole-file rewrites and reasoning tokens both count against this limit.
         return 16384
     return 4096
 
@@ -186,10 +187,16 @@ def library_reasoning_effort(model: dict, model_id: str | None, requested: str |
 
 
 def guide_reasoning_levels(model: dict, model_id: str) -> tuple[str, ...]:
+    if _vision_capability(model, model_id) is False:
+        return ()
+    return text_reasoning_levels(model, model_id)
+
+
+def text_reasoning_levels(model: dict, model_id: str) -> tuple[str, ...]:
     from open_webui.utils.agent_runtime import is_image_model
     from open_webui.utils.harness_runtime import _catalog_model_id, _catalog_provider_for_model
 
-    if is_image_model(model) or _vision_capability(model, model_id) is False:
+    if is_image_model(model):
         return ()
     native_id = _catalog_model_id(model, model_id)
     provider = _catalog_provider_for_model(model)
@@ -232,6 +239,20 @@ def guide_reasoning_levels(model: dict, model_id: str) -> tuple[str, ...]:
     return ()
 
 
+def writing_reasoning_effort(model: dict, model_id: str, user) -> str | None:
+    from open_webui.routers.dsh_web import _reasoning_effort_preferences
+
+    levels = text_reasoning_levels(model, model_id)
+    params = (model.get("info") or {}).get("params") or {}
+    for effort in (_reasoning_effort_preferences(user).get(model_id), params.get("reasoning_effort")):
+        if effort in ("none", "instant", "chat"):
+            effort = "off"
+        if effort in levels:
+            return effort
+    deepseek_default = library_reasoning_effort(model, model_id)
+    return deepseek_default if deepseek_default in levels else None
+
+
 def guide_reasoning_selection(catalog: dict, settings: dict, model_id: str, requested: str | None = None,
                               *, inherit_saved: bool = True) -> tuple[str | None, str | None]:
     """Return the provider setting and the explicit Library cache variant."""
@@ -257,26 +278,14 @@ async def _wait_for_completion(response, timeout_seconds: int, *, settle_late: b
         return await asyncio.wait_for(response, timeout_seconds)
     task = asyncio.create_task(response)
     try:
-        return await asyncio.wait_for(asyncio.shield(task), timeout_seconds)
-    except asyncio.TimeoutError:
-        if not task.done():
-            # The adapter can still receive the original New API request ID
-            # and settle its exact receipt using the original payer.
-            timer = asyncio.get_running_loop().call_later(_LATE_COMPLETION_GRACE, task.cancel)
-            _LATE_COMPLETIONS.add(task)
-
-            def finished(completion):
-                timer.cancel()
-                _LATE_COMPLETIONS.discard(completion)
-                if not completion.cancelled():
-                    completion.exception()
-
-            task.add_done_callback(finished)
-        raise
+        done, _ = await asyncio.wait({task}, timeout=timeout_seconds)
+        if done:
+            return task.result()
+        # Allow the same New API call to settle its receipt and return usable evidence.
+        return await asyncio.wait_for(task, _LATE_COMPLETION_GRACE)
     except asyncio.CancelledError:
         task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+        await asyncio.gather(task, return_exceptions=True)
         raise
 
 
@@ -284,6 +293,7 @@ def openwebui_complete(request, user, *, job_id: str, purpose: str,
                       reasoning_effort: str | None = None,
                       timeout_seconds: int = 180) -> Complete:
     async def complete(model_id: str, system: str, prompt: str, *, images: list[str] | None = None) -> dict:
+        from fastapi import HTTPException
         from starlette.requests import Request
         from open_webui.routers.openai import generate_chat_completion
         from open_webui.utils.agent_runtime import is_image_model
@@ -318,7 +328,7 @@ def openwebui_complete(request, user, *, job_id: str, purpose: str,
                     native_id in {"deepseek-v4-flash", "deepseek-v4-pro"} and reasoning_effort == "low"
                 ) else reasoning_effort
                 budget = max(budget, 16384)
-        elif purpose == "guide" and reasoning_effort is not None:
+        elif purpose in {"guide", "tex"} and reasoning_effort is not None:
             from open_webui.utils.harness_runtime import _catalog_model_id, _catalog_provider_for_model
             from open_webui.utils.provider_models import connection_api_type
 
@@ -355,6 +365,11 @@ def openwebui_complete(request, user, *, job_id: str, purpose: str,
             user, bypass_system_prompt=True, bypass_model_params=True,
         ), timeout_seconds, settle_late=purpose == "guide")
         data = response_data(response)
+        if purpose == "guide" and (status := getattr(response, "status_code", 200)) >= 400:
+            error = data.get("error") or {}
+            if isinstance(error, dict) and error.get("code") == "insufficient_quota":
+                status = 402
+            raise HTTPException(status, "library_provider_http_error")
         require_complete_response(data)
         return {"text": response_text(response), "usage": data.get("usage") or {},
                 "provider_response_id": data.get("id"), "model_id": model_id}
@@ -384,7 +399,8 @@ def protect_formulas(block: dict) -> tuple[str, dict[str, str]]:
 
 
 async def translate_block(block: dict, *, model_id: str, target_language: str,
-                          glossary: dict, complete: Complete, instructions: str = "") -> dict:
+                          glossary: dict, complete: Complete, instructions: str = "",
+                          citation_styles: tuple[str, ...] = ()) -> dict:
     if not target_language.strip() or len(target_language) > 80:
         raise ValueError("invalid_target_language")
     text, formulas = protect_formulas(block)
@@ -401,9 +417,15 @@ async def translate_block(block: dict, *, model_id: str, target_language: str,
             glossary=glossary, complete=complete, instructions=instructions, kind=block.get("kind", "paragraph"))
     if not isinstance(value, str) or not value.strip():
         raise ValueError("invalid_translation")
-    for token, original in formulas.items():
+    for token in formulas:
         if value.count(token) != text.count(token):
             raise ValueError("translation_formula_changed")
+    if citation_styles and block.get("kind") not in {"table", "formula"}:
+        from open_webui.utils.library.citation_style import citation_sequence
+
+        if citation_sequence(text, citation_styles) != citation_sequence(value, citation_styles):
+            raise ValueError("translation_citations_changed")
+    for token, original in formulas.items():
         value = value.replace(token, original)
     return {"block_id": block["id"], "page_index": block["page_index"],
             "bbox": block.get("bbox"), "source": block["text"],

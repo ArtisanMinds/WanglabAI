@@ -385,6 +385,28 @@ def store(paper, document, bib: dict):
     refresh_search(paper)
 
 
+def store_parsed_title(db, paper, document, blocks):
+    from open_webui.models.library import LibraryGroupShare
+
+    title = " ".join(str((document.meta or {}).get("title") or "").split())
+    placeholders = {document.filename, Path(document.filename).stem}
+    if not title or title in placeholders or paper.title not in placeholders:
+        return
+    if not title_matches(title, page_text(blocks, 1)):
+        return
+    bib = merge((paper.metadata_json or {}).get("bib") or {}, {"title": title}, source="pdf", fill_only=True)
+    store(paper, document, bib)
+    if paper.title in placeholders or not (group := (paper.metadata_json or {}).get("group_upload")):
+        return
+    shares = db.query(LibraryGroupShare).filter_by(group_id=group, paper_id=paper.id, document_id=document.id,
+                                                   sha256=document.sha256, revoked_at=None).filter(
+        LibraryGroupShare.title.in_(placeholders)).with_for_update()
+    for share in shares:
+        share.title = paper.title
+        data = share.data or {}
+        share.data = {**data, "bib": {**{"title": paper.title}, **(data.get("bib") or {})}}
+
+
 def _apply(job, update, result):
     def apply(db, current):
         from open_webui.models.library import LibraryDocument

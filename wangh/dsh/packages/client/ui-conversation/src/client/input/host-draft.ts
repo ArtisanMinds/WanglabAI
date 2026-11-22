@@ -25,6 +25,7 @@ export interface HostDraftInsertion {
   /** One PNG or JPEG the host attaches like a pasted image, e.g. a Library region capture. */
   readonly image?: { readonly name: string; readonly dataUrl: string }
   readonly passage?: HostLibraryPassage
+  readonly file?: File
 }
 
 const IMAGE_DATA_URL = /^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/]+=*$/
@@ -77,13 +78,17 @@ export function hostDraftInsertion(value: unknown): HostDraftInsertion | undefin
   const data = value as Record<string, unknown>
   const image = hostImage(data.image)
   const passage = hostPassage(data.passage)
+  const file = data.file
   if (data.type !== 'wangh:dsh:insert-draft' || typeof data.sessionId !== 'string'
     || typeof data.requestId !== 'string' || data.requestId.length > 128
     || typeof data.text !== 'string' || data.text.length > 32_000 || image === null || passage === null
+    || (file !== undefined && (!(file instanceof File) || file.type !== 'text/plain' || file.size > 2 * 1024 * 1024
+      || !file.name.trim() || file.name.length > 255 || /[\r\n]/u.test(file.name) || data.text !== '' || image !== undefined || passage !== undefined))
     || (passage !== undefined && (data.text.trim() !== '' || (!passage.text.trim() && image === undefined)))
-    || (data.text.trim() === '' && image === undefined && passage === undefined)) return undefined
+    || (data.text.trim() === '' && image === undefined && passage === undefined && file === undefined)) return undefined
   return { type: data.type, sessionId: data.sessionId, requestId: data.requestId, text: data.text,
-    ...(image === undefined ? {} : { image }), ...(passage === undefined ? {} : { passage }) }
+    ...(image === undefined ? {} : { image }), ...(passage === undefined ? {} : { passage }),
+    ...(file === undefined ? {} : { file }) }
 }
 
 /** @param image - validated host image. @returns the image as an attachable browser file. */

@@ -1,11 +1,15 @@
 """Page-image extraction keeps reading order, bilingual pairs and original PDF evidence."""
 
+import asyncio
 import base64
+import json
 from copy import deepcopy
 
 import pymupdf
+import pytest
 
 from open_webui.utils.library import guide, layout
+from open_webui.utils.library.model_gateway import OutputTruncated, cache_key
 
 
 def region(kind, text, bbox, **extra):
@@ -50,6 +54,71 @@ def test_crop_coordinates_and_missing_boxes_are_distinguished_without_losing_bil
     assert regions[1]["bbox"] == [.5, .1, 1, .9] and regions[1]["bbox_source"] == "page"
     assert [item["translation"] for item in regions] == ["译文：A small source paragraph", "未提供位置"]
     assert "_position" not in regions[0]
+
+
+@pytest.mark.parametrize("legacy_split", [False, True], ids=["tiled-page", "legacy-page-split"])
+def test_only_truncated_crop_is_subdivided_and_replayed_after_interruption(monkeypatch, legacy_split):
+    page = {"page_index": 0, "width": 1400, "height": 700}
+    left, right = ([[0, 0, .53, 1], [.47, 0, 1, 1]] if legacy_split else layout.page_crops(page))
+    x = right[0]
+    top, bottom = [x, 0, 1, .53], [x, .47, 1, 1]
+    middle, end = [x, .47, 1, .7509], [x, .7191, 1, 1]
+    steps = {"split": {"bounds": [left, right]}} if legacy_split else {}
+    renders, requests = [], []
+
+    def render(_path, _index, bounds):
+        renders.append(bounds)
+        return {"image": json.dumps(bounds)}
+
+    async def load_step(key):
+        return steps.get(key)
+
+    async def save_step(key, value):
+        steps[key] = value
+
+    async def complete(_model, _system, _payload, *, images):
+        bounds = json.loads(images[0])
+        requests.append(bounds)
+        if bounds in [right, bottom]:
+            raise OutputTruncated({"total_cost": .01, "prompt_tokens": 7, "completion_tokens": 3})
+        if bounds == end and requests.count(end) == 1:
+            raise TimeoutError
+        name = {tuple(left): "Left", tuple(top): "Right top", tuple(middle): "Right middle", tuple(end): "Right end"}
+        payload = {"regions": [region("paragraph", name[tuple(bounds)], [100, 100, 900, 900])]}
+        return {"text": json.dumps(payload), "usage": {"total_cost": .01, "prompt_tokens": 7, "completion_tokens": 3}}
+
+    monkeypatch.setattr(layout, "vision_crop", render)
+    monkeypatch.setattr(guide, "calibrate_page_regions", lambda _path, _page, regions: regions)
+    options = dict(model_id="test", system="test", complete=complete, load_step=load_step, save_step=save_step)
+    with pytest.raises(TimeoutError):
+        asyncio.run(guide.read_page("x.pdf", page, **options))
+    assert requests == [left, right, top, bottom, middle, end]
+    assert steps[cache_key("crop", right)] == {"bounds": [top, bottom]}
+    assert steps[cache_key("crop", bottom)] == {"bounds": [middle, end]}
+
+    completed = asyncio.run(guide.read_page("x.pdf", page, **options))
+    assert requests == renders == [left, right, top, bottom, middle, end, end]
+    assert completed["cost"] == .01 and completed["tokens"] == 10
+    assert [item["text"] for item in completed["regions"]] == ["Left", "Right top", "Right middle", "Right end"]
+    replayed = asyncio.run(guide.read_page("x.pdf", page, **options))
+    assert len(requests) == len(renders) == 7
+    assert replayed == {**completed, "cost": 0, "tokens": 0}
+
+
+def test_repeatedly_truncated_crop_stops_at_depth_limit(monkeypatch):
+    page = {"page_index": 0, "width": 612, "height": 792}
+    requests = []
+
+    async def complete(_model, _system, _payload, *, images):
+        requests.append(json.loads(images[0]))
+        raise OutputTruncated({})
+
+    monkeypatch.setattr(layout, "vision_crop", lambda _path, _index, bounds: {"image": json.dumps(bounds)})
+    monkeypatch.setattr(guide, "pdf_two_columns", lambda _path, _index: False)
+    with pytest.raises(OutputTruncated):
+        asyncio.run(guide.read_page("x.pdf", page, model_id="test", system="test", complete=complete))
+    assert len(requests) == 4
+    assert [bounds[3] for bounds in requests] == [1, .53, .2809, .148877]
 
 
 def test_overlap_merge_never_drops_the_second_translation_or_merges_different_figure_labels():
@@ -255,11 +324,42 @@ def test_complete_metadata_requires_the_guide_as_well_as_the_bibliography():
     from open_webui.utils.library import guide
 
     bib = {"title": "Paper", "summary": "Summary"}
-    sections = [{"title": title, "content": title} for title in guide.GUIDE_TITLES]
-    assert guide.metadata_stage(bib, sections, "zh-CN")["status"] == "ready"
-    assert guide.metadata_stage(bib, sections[:-1], "zh-CN")["status"] == "partial"
-    assert guide.metadata_stage(bib, [*sections[1:], sections[0]], "zh-CN")["status"] == "partial"
-    assert guide.metadata_stage({"title": "Paper"}, sections, "zh-CN")["status"] == "partial"
+    sections = [{"title": title, "content": title + "（第 1 页）"} for title in guide.GUIDE_TITLES]
+    assert guide.metadata_stage(bib, sections, "zh-CN", pages=[0])["status"] == "ready"
+    assert guide.metadata_stage(bib, sections[:-1], "zh-CN", pages=[0])["missing_sections"] == [guide.GUIDE_TITLES[-1]]
+    assert guide.metadata_stage(bib, [*sections[1:], sections[0]], "zh-CN", pages=[0])["status"] == "partial"
+    assert guide.metadata_stage({"title": "Paper"}, sections, "zh-CN", pages=[0])["missing_fields"] == ["summary"]
+    sections[0]["content"] = "Unlinked conclusion."
+    sections[1]["content"] = "A range (pp. 1–3), then (p. 0)."
+    result = guide.metadata_stage(bib, sections, "zh-CN", pages=[0, 2])
+    assert result["status"] == "partial"
+    assert [issue["reason"] for issue in result["invalid_section_pages"]] == [
+        "missing_page_citation", "invalid_page_range", "invalid_page_range"]
+
+
+def test_prepared_guide_requires_all_seven_outputs_for_one_revision():
+    stages = {name: {"status": "ready", "source_version": "pdf:v2"} for name in guide.PIPELINE_STAGES}
+    assert guide.pipeline_status(stages) == "ready"
+    assert guide.pipeline_status({key: value for key, value in stages.items() if key != "references"}) == "partial"
+    assert guide.pipeline_status({**stages, "embedding": {"status": "ready", "source_version": "pdf:v1"}}) == "partial"
+
+
+def test_material_stage_pairs_caption_inventory_and_requires_verified_crops():
+    from open_webui.utils.library import guide
+
+    items = [{"label": "Figure 1", "page_index": 0, "geometry_status": "verified"},
+             {"label": "Extended Data Fig. 2", "page_index": 1, "geometry_status": "verified"}]
+    captions = [{"kind": "caption", "label": label, "region_id": str(index)}
+                for index, label in enumerate(("Fig. 1", "Extended Data Fig. 2", "Table III"))]
+    pages = [{"page_index": 1, "regions": captions}]
+    result = guide.material_stage(items, range(2), covered=True, pages=pages)
+    assert result["status"] == "partial"
+    assert result["missing_materials"] == [{"label": "Table III", "page_index": 1, "region_id": "2"}]
+    table = {"label": "Table III", "page_index": 1, "crop_available": True}
+    result = guide.material_stage([*items, table], range(2), covered=True, pages=pages)
+    assert result["status"] == "partial" and result["unverified_locations"] == 1 and not result["missing_materials"]
+    table["geometry_status"] = "verified"
+    assert guide.material_stage([*items, table], range(2), covered=True, pages=pages)["status"] == "ready"
 
 
 def test_guide_sections_are_not_repeated_and_author_year_labels_are_not_numbers():
@@ -296,6 +396,41 @@ def test_references_fill_printed_gaps_only_on_recognized_pages(tmp_path):
     assert complete[-1]["text"] == "Published third article"
     status = guide.reference_stage(complete, path=path, recognition_complete=True)
     assert (status["status"], status["missing_numbers"], status["missing_abstracts"]) == ("ready", [], 3)
+
+
+def test_printed_bibliography_corrects_shifted_labels_and_cross_page_duplicates(tmp_path):
+    import pymupdf
+
+    from open_webui.utils.library.references import keep_known
+
+    path = tmp_path / "numbered.pdf"
+    second = "B. Example, The overlooked article (2020)."
+    third = "C. Example, The misnumbered article (2021)."
+    continuation = "a complete citation continues across the page (2022)."
+    fourth = f"D. Example, The long article where {continuation}"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((72, 650), f"References\n1. A. Example, The first article (2019).\n2. {second}\n"
+                                    f"3. {third}\n4. D. Example, The long article where")
+        page = pdf.new_page()
+        page.insert_text((72, 90), f"{continuation}\n5. E. Example, The final article (2023).")
+        pdf.save(path)
+
+    pages = {
+        0: {"regions": [{"kind": "reference", "label": "2.", "text": third},
+                        {"kind": "reference", "label": "4.", "text": f"4. {fourth}"}]},
+        1: {"regions": [{"kind": "reference", "label": "4.", "text": continuation}]},
+    }
+    entries = guide.references(pages, path=path)
+    assert [(item["number"], item["text"]) for item in entries[1:4]] == [(2, second), (3, third), (4, f"4. {fourth}")]
+    assert guide.reference_stage(entries, path=path, recognition_complete=True)["status"] == "ready"
+    known = {"number": 2, "page_index": 0, "text": third, "abstract": "Previously fetched abstract"}
+    carried = keep_known(entries, [known])
+    assert not carried[1].get("abstract") and carried[2]["abstract"] == known["abstract"]
+
+    pages[1]["regions"][0]["text"] = "4. F. Example, A different citation (2010)."
+    ambiguous = guide.references(pages, path=path)
+    assert guide.reference_stage(ambiguous, path=path, recognition_complete=True)["duplicate_numbers"] == [4]
 
 
 def test_reference_stage_distinguishes_absent_unreadable_and_unnumbered_bibliographies(tmp_path):

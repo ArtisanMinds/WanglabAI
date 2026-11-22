@@ -3,7 +3,7 @@
 
 	import { basicSetup, EditorView } from 'codemirror';
 	import { keymap, placeholder } from '@codemirror/view';
-	import { Compartment, EditorState } from '@codemirror/state';
+	import { Annotation, Compartment, EditorSelection, EditorState, Transaction, type ChangeSpec, type Extension, type StateEffect } from '@codemirror/state';
 
 	import { acceptCompletion } from '@codemirror/autocomplete';
 	import { indentWithTab } from '@codemirror/commands';
@@ -71,26 +71,36 @@
 	export let value = '';
 	export let wrapCode = false;
 	export let readOnly = false;
+	export let ariaLabel = '';
+	export let onCompositionStart = () => {};
+	export let onCompositionEnd: (value: string) => void = () => {};
+	export let extraExtensions: Extension = [];
+	export let caretColor: string | undefined = undefined;
+	export let caretWidth: number | undefined = undefined;
+	export let onCursorPosition: (position: { line: number; column: number }) => void = () => {};
 
-	export let onSave: () => void | Promise<void> = () => {};
+	export let onSave: (() => void | Promise<void>) | undefined = undefined;
 	export let onChange: (value: string) => void = () => {};
 
 	let _value = '';
 
-	$: if (value) {
-		updateValue();
-	}
+	const externalEdit = Annotation.define<boolean>();
+	$: updateValue(value);
 
-	const updateValue = () => {
-		if (_value !== value) {
-			const changes = findChanges(_value, value);
-			_value = value;
-
-			if (codeEditor && changes.length > 0) {
-				codeEditor.dispatch({ changes });
-			}
+	function updateValue(next: string, selection?: { start: number; end: number; direction?: 'forward' | 'backward' | 'none' },
+		exactChanges?: ChangeSpec[]) {
+		const normalized = next.replace(/\r\n?/g, '\n');
+		const changes = exactChanges ?? findChanges(_value, normalized);
+		_value = normalized;
+		if (codeEditor && (changes.length || selection)) {
+			const position = (offset: number) => next.slice(0, offset).replace(/\r\n?/g, '\n').length;
+			codeEditor.dispatch({ changes,
+				selection: selection && EditorSelection.single(position(selection.direction === 'backward' ? selection.end : selection.start),
+					position(selection.direction === 'backward' ? selection.start : selection.end)),
+				annotations: [externalEdit.of(true), Transaction.addToHistory.of(false)]
+			});
 		}
-	};
+	}
 
 	/**
 	 * Finds multiple diffs in two strings and generates minimal change edits.
@@ -127,6 +137,38 @@
 	export const focus = () => {
 		codeEditor?.focus();
 	};
+	export const hasFocus = () => codeEditor?.hasFocus ?? false;
+	export const getSelection = () => {
+		const range = codeEditor?.state.selection.main;
+		return range ? { start: range.from, end: range.to, direction: range.anchor > range.head ? 'backward' as const : 'forward' as const } : undefined;
+	};
+	export function focusRange(start: number, end: number) {
+		if (!codeEditor) return;
+		const length = codeEditor.state.doc.length;
+		codeEditor.dispatch({ selection: EditorSelection.single(Math.min(start, length), Math.min(end, length)), scrollIntoView: true });
+		codeEditor.focus();
+	}
+	export function replaceRange(text: string, start: number, end: number) {
+		if (!codeEditor) return;
+		const normalized = text.replace(/\r\n?/g, '\n');
+		codeEditor.dispatch({ changes: { from: start, to: end, insert: normalized },
+			selection: EditorSelection.single(start + normalized.length), scrollIntoView: true });
+	}
+
+	export const replaceExternalDocument = updateValue;
+	export const dispatchEffect = (effect: StateEffect<unknown>) => codeEditor?.dispatch({ effects: effect });
+	export const runCommand = (command: (view: EditorView) => boolean) => codeEditor ? command(codeEditor) : false;
+	export function focusPosition(line: number, column: number) {
+		if (!codeEditor) return;
+		const row = codeEditor.state.doc.line(Math.min(codeEditor.state.doc.lines, Math.max(1, line)));
+		const offset = row.from + Math.min(row.length, Math.max(0, column));
+		focusRange(offset, offset);
+	}
+	function reportCursor(state: EditorState) {
+		const head = state.selection.main.head;
+		const line = state.doc.lineAt(head);
+		onCursorPosition({ line: line.number, column: head - line.from });
+	}
 
 	let isDarkMode = false;
 	let editorChromeTheme = new Compartment();
@@ -134,9 +176,11 @@
 	let editorLanguage = new Compartment();
 	let editorLineWrapping = new Compartment();
 	let editorReadOnly = new Compartment();
+	let editorExtraExtensions = new Compartment();
 	let themeApplyRequestId = 0;
 
 	const getLang = async () => {
+		if (lang === 'tex' || lang === 'latex') return (await import('$lib/utils/codemirrorTex')).texLanguage;
 		const language = languages.find((l) => l.alias.includes(lang));
 		return await language?.load();
 	};
@@ -149,12 +193,21 @@
 		EditorView.updateListener.of((e) => {
 			if (e.docChanged) {
 				_value = e.state.doc.toString();
-				onChange(_value);
+				if (e.transactions.some(transaction => transaction.docChanged && !transaction.annotation(externalEdit))) onChange(_value);
 			}
+			if (e.docChanged || e.selectionSet) reportCursor(e.state);
 		}),
+		EditorView.domEventHandlers({
+			compositionstart: () => onCompositionStart(),
+			compositionend: (_event, view) => { requestAnimationFrame(() => {
+				if (codeEditor === view) onCompositionEnd(view.state.doc.toString());
+			}); }
+		}),
+		EditorView.contentAttributes.of({ 'aria-label': ariaLabel || $i18n.t('Enter your code here...'), spellcheck: 'false' }),
 		editorChromeTheme.of([]),
 		editorSyntaxTheme.of([]),
 		editorLanguage.of([]),
+		editorExtraExtensions.of(extraExtensions),
 		editorLineWrapping.of(wrapCode ? EditorView.lineWrapping : []),
 		editorReadOnly.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)])
 	];
@@ -173,6 +226,7 @@
 			])
 		});
 	}
+	$: if (codeEditor) codeEditor.dispatch({ effects: editorExtraExtensions.reconfigure(extraExtensions) });
 
 	$: if (lang) {
 		setLanguage();
@@ -185,10 +239,11 @@
 	}
 
 	const setLanguage = async () => {
+		const requested = lang;
 		const language = await getLang();
-		if (language && codeEditor) {
+		if (lang === requested && codeEditor) {
 			codeEditor.dispatch({
-				effects: editorLanguage.reconfigure(language)
+				effects: editorLanguage.reconfigure(language ?? [])
 			});
 		}
 	};
@@ -209,13 +264,16 @@
 					color: chromeTheme.surface.foreground
 				},
 				'.cm-content': {
-					caretColor: chromeTheme.caret,
+					caretColor: `var(--code-editor-caret-color, ${chromeTheme.caret})`,
 					fontFamily: chromeTheme.fontFamily,
 					minHeight: '100%',
 					padding: '12px 14px'
 				},
 				'.cm-cursor, .cm-dropCursor': {
-					borderLeftColor: chromeTheme.caret
+					borderLeftColor: `var(--code-editor-caret-color, ${chromeTheme.caret})`
+				},
+				'.cm-cursor': {
+					borderLeftWidth: 'var(--code-editor-caret-width, 1.2px)'
 				},
 				'.cm-focused .cm-selectionBackground, .cm-line::selection, .cm-selectionLayer .cm-selectionBackground':
 					{
@@ -298,7 +356,7 @@
 			value = boilerplate;
 		}
 
-		_value = value;
+		_value = value.replace(/\r\n?/g, '\n');
 
 		// Check if html class has dark mode
 		isDarkMode = document.documentElement.classList.contains('dark');
@@ -311,8 +369,10 @@
 			}),
 			parent: document.getElementById(`code-textarea-${id}`)
 		});
+		reportCursor(codeEditor.state);
 
 		void applyHighlighterTheme();
+		void setLanguage();
 
 		// listen to html class changes this should fire only when dark mode is toggled
 		const observer = new MutationObserver((mutations) => {
@@ -333,11 +393,10 @@
 			attributeFilter: ['class']
 		});
 
-		const keydownHandler = async (e) => {
-			if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+		const keydownHandler = (e: KeyboardEvent) => {
+			if (onSave && !e.defaultPrevented && (e.ctrlKey || e.metaKey) && e.key === 's') {
 				e.preventDefault();
-
-				onSave();
+				void onSave();
 			}
 		};
 
@@ -355,4 +414,5 @@
 	});
 </script>
 
-<div id="code-textarea-{id}" class="h-full w-full text-sm"></div>
+<div id="code-textarea-{id}" class="h-full w-full text-sm" style:--code-editor-caret-color={caretColor}
+	style:--code-editor-caret-width={caretWidth ? `${caretWidth}px` : undefined}></div>

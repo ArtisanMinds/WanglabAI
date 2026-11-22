@@ -426,7 +426,7 @@
 	};
 
 	type DraftImage = { name: string; dataUrl: string };
-	let pendingDraftInsertion: { chatId: string; requestId: string; text: string; image?: DraftImage; passage?: LibraryPassage;
+	let pendingDraftInsertion: { chatId: string; requestId: string; text: string; image?: DraftImage; passage?: LibraryPassage; file?: File;
 		sent: boolean; attempts: number; resolve: (ok: boolean) => void; timer: ReturnType<typeof setTimeout>;
 		resend: ReturnType<typeof setTimeout> | null } | null = null;
 	// The frame answers at once; an unanswered or refused insertion (editor still mounting,
@@ -464,7 +464,7 @@
 		pending.attempts += 1;
 		frame.contentWindow.postMessage({ type: 'wangh:dsh:insert-draft', sessionId: frameSessionId,
 			requestId: pending.requestId, text: pending.text, ...(pending.image ? { image: pending.image } : {}),
-			...(pending.passage ? { passage: pending.passage } : {}) },
+			...(pending.passage ? { passage: pending.passage } : {}), ...(pending.file ? { file: pending.file } : {}) },
 			window.origin);
 		resendDraftInsertion(DRAFT_RESEND_MS);
 	};
@@ -479,10 +479,10 @@
 	 * @param image - optional PNG or JPEG data URL attached like a pasted image.
 	 * @returns whether the composer accepted the text and image.
 	 */
-	const insertInDraft = (text: string, image?: DraftImage, passage?: LibraryPassage): Promise<boolean> => {
+	const insertInDraft = (text: string, image?: DraftImage, passage?: LibraryPassage, file?: File): Promise<boolean> => {
 		finishDraftInsertion(false);
 		return new Promise((resolve) => {
-			pendingDraftInsertion = { chatId, text, image, passage, requestId: uuidv4(), sent: false, attempts: 0, resolve,
+			pendingDraftInsertion = { chatId, text, image, passage, file, requestId: uuidv4(), sent: false, attempts: 0, resolve,
 				timer: setTimeout(() => finishDraftInsertion(false), 60_000), resend: null };
 			flushDraftInsertion();
 		});
@@ -491,6 +491,7 @@
 		((!text.trim() && !image) || text.length > 32_000) ? Promise.resolve(false) : insertInDraft(text, image);
 	export const insertPassageInDraft = (passage: LibraryPassage, image?: DraftImage): Promise<boolean> =>
 		passage.text.trim() || image ? insertInDraft('', image, passage) : Promise.resolve(false);
+	export const insertFileInDraft = (file: File): Promise<boolean> => insertInDraft('', undefined, undefined, file);
 
 	// Opening the market reads the Session's skill catalog in the background, so
 	// a skill chosen after a long idle does not wait for a cold catalog.

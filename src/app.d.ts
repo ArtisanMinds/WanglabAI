@@ -12,6 +12,7 @@ declare global {
 	const APP_BUILD_HASH: string;
 
 	namespace App {
+		interface PageState { writingHistoryId?: string; writingHistoryFromEditor?: boolean }
 		// interface Error {}
 		// interface Locals {}
 		// interface PageData {}

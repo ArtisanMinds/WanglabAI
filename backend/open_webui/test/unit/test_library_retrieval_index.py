@@ -4,11 +4,12 @@ from contextlib import contextmanager
 
 import numpy as np
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from open_webui.models import library as models
 from open_webui.utils.library import semantic, service
+from open_webui.utils.library.embedding_profiles import validate_vector
 
 
 @pytest.fixture()
@@ -19,6 +20,7 @@ def db(tmp_path, monkeypatch):
         table.__table__.create(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setattr(semantic, "_vector_cache", type(semantic._vector_cache)())
+    monkeypatch.setattr(semantic, "_coverage_cache", type(semantic._coverage_cache)())
     monkeypatch.setattr(semantic, "_vector_cache_bytes", 0)
     monkeypatch.setattr(service, "_graph_name_cache", type(service._graph_name_cache)())
     with sessions() as session:
@@ -51,12 +53,94 @@ def unit(*indices):
     return vector / np.linalg.norm(vector)
 
 
+@pytest.mark.parametrize("vector", [[1], [0, 0], [float("nan"), 1], [float("inf"), 1],
+                                  ["1", 0], [True, 0], [10 ** 1000, 0]])
+def test_embedding_validator_rejects_unusable_json(vector):
+    with pytest.raises(ValueError, match="embedding_vector"):
+        validate_vector(vector, 2)
+
+
+@pytest.mark.asyncio
+async def test_unusable_vectors_are_excluded_from_readiness_and_repaired_on_retry(db, monkeypatch):
+    monkeypatch.setenv("LIBRARY_SEMANTIC_URL", "http://worker")
+    monkeypatch.setenv("LIBRARY_SEMANTIC_TOKEN", "token")
+    monkeypatch.setattr(semantic, "get_db", lambda: single_session(db))
+    monkeypatch.setattr(semantic.time, "time", lambda: 4)
+    requests = []
+
+    def request(_path, body, **_options):
+        requests.append(body["texts"])
+        return {"model_id": semantic.EMBED_MODEL, "revision": semantic.EMBED_REVISION,
+                "dimension": semantic.DIMENSION, "vectors": [unit(0).tolist() for _ in body["texts"]]}
+
+    monkeypatch.setattr(semantic, "_request", request)
+    add_paper(db, "a", {"a1": "valid passage", "a2": "zero vector", "a3": "malformed vector",
+                        "a4": "\n\t\u00a0", "a5": "wrong vector length"})
+    for block, vector, created_at in [("a1", unit(1), 9), ("a2", np.zeros(semantic.DIMENSION), 4),
+                                     ("a3", unit(0), 4), ("a4", unit(0), 4), ("a5", [1.], 4)]:
+        embed(db, "a", block, vector, created_at=created_at)
+    db.flush()
+    db.get(models.LibraryEmbedding, "vec-a3").vector = ["unusable", *([0.] * (semantic.DIMENSION - 1))]
+    db.commit()
+
+    initial = semantic.readiness(db, "owner", paper_ids=["a"])
+    assert initial["status"] == "partial"
+    assert (initial["indexed_blocks"], initial["total_blocks"]) == (1, 4)
+    assert semantic.recall(db, "owner", "q") == [("a1", 0.)]
+    assert not semantic.recall(db, "owner", "q", paper_ids=[])
+
+    result = await semantic.index_document("owner", "a")
+    assert result["status"] == "ready"
+    assert result["indexed_blocks"] == result["total_blocks"] == 4
+    assert requests == [["q"], ["zero vector", "malformed vector", "wrong vector length"]]
+    assert {identity for identity, _ in semantic.recall(db, "owner", "q")} == {"a1", "a2", "a3", "a5"}
+    assert semantic.readiness(db, "owner", paper_ids=["a"])["status"] == "ready"
+    semantic._coverage_cache.clear()
+    semantic._vector_cache.clear()
+    statements = []
+
+    def capture_sql(_connection, _cursor, sql, *_args):
+        statements.append(sql)
+
+    event.listen(db.bind, "before_cursor_execute", capture_sql)
+    try:
+        assert semantic.readiness(db, "owner", paper_ids=["a"])["indexed_blocks"] == 4
+        assert not any("library_embedding.vector" in sql for sql in statements)
+    finally:
+        event.remove(db.bind, "before_cursor_execute", capture_sql)
+
+
+@contextmanager
+def single_session(db):
+    yield db
+
+
+def test_published_readiness_uses_owned_frozen_version_and_batches_vector_checks(db, monkeypatch):
+    from types import SimpleNamespace
+
+    from open_webui.utils.library.graph_analysis import _published_readiness
+
+    monkeypatch.setattr(semantic, "configured", lambda: True)
+    add_paper(db, "a", {"a1": "First passage", "a2": "Second passage"},
+              vectors={"a1": unit(0), "a2": np.zeros(semantic.DIMENSION)})
+    add_paper(db, "b", {"b1": "Third passage"}, user="another", vectors={"b1": unit(0)})
+    db.get(models.LibraryDocument, "doc-a").parse_version = "updated"
+    db.get(models.LibraryEmbedding, "vec-b1").user_id = "wrong-owner"
+    db.commit()
+    frozen = [SimpleNamespace(id="doc-a", user_id="owner", sha256="sha-a", parse_version="v1"),
+              SimpleNamespace(id="doc-b", user_id="another", sha256="sha-b", parse_version="v1")]
+    assert _published_readiness(db, frozen)["indexed_blocks"] == 1
+    status = _published_readiness(db, frozen)
+    assert status["status"] == "partial" and status["total_blocks"] == 3
+    assert not semantic._vector_cache
+
+
 def test_vector_recall_is_cached_scoped_and_refreshed_when_rows_change(db, monkeypatch):
     monkeypatch.setenv("LIBRARY_SEMANTIC_URL", "http://worker")
     monkeypatch.setenv("LIBRARY_SEMANTIC_TOKEN", "token")
     monkeypatch.setattr(semantic, "_request", lambda *_args, **_kwargs: {
         "model_id": semantic.EMBED_MODEL, "revision": semantic.EMBED_REVISION, "dimension": semantic.DIMENSION,
-        "vectors": [list(unit(0))]})
+        "vectors": [unit(0).tolist()]})
     add_paper(db, "a", {"a1": "one", "a2": "two"}, vectors={"a1": unit(0), "a2": unit(0, 1)})
     add_paper(db, "b", {"b1": "three"}, vectors={"b1": 3 * unit(0, 1, 2)})
     add_paper(db, "x", {"x1": "foreign"}, user="other", vectors={"x1": unit(0)})

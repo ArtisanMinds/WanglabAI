@@ -24,12 +24,15 @@ export function libraryTaskError(code: string | null | undefined): string {
 		translation_table_values_changed: 'The translated table changed a value. Saved translations are available.',
 		translation_incomplete: 'Some passages could not be translated. Retry to complete them; saved translations will be reused.',
 		translation_formula_changed: 'The translation changed a formula. Try another model.',
+		translation_citations_changed: 'The translation changed a citation. Try another model.',
 		invalid_translation: 'The model returned an unusable translation. Try again or choose another model.',
 		invalid_model_result: 'The model response could not be read. Try again or choose another model.',
 		translation_settings_mismatch: 'Translate a page using the current settings before exporting.',
 		group_payer_unavailable: 'The group PI who pays for this AI guide is no longer available.',
 		guide_summary_timeout: 'The paper summary timed out. Completed pages are saved.',
-		guide_page_timeout: 'Page reading timed out. Completed pages are saved.'
+		guide_page_timeout: 'Page reading timed out. Completed pages are saved.',
+		guide_page_disconnected: 'The model connection was interrupted. Completed pages are saved.',
+		guide_page_unavailable: 'The model was temporarily unavailable. Completed pages are saved.'
 	};
 	return messages[code ?? ''] ?? 'The task could not finish. Saved results are available.';
 }

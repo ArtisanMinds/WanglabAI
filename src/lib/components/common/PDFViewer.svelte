@@ -42,6 +42,8 @@
 	export let selectedHighlightId = '';
 	export let readingMode: 'continuous' | 'page' = 'continuous';
 	export let onPositionChange: ((position: PdfReadingPosition) => void) | undefined = undefined;
+	export let onPdfPoint: ((point: { page: number; x: number; y: number }) => void) | undefined = undefined;
+	export let pickPdfPoint = false;
 	export let citationNumbers: number[] = [];
 	export let citationReferences: LibraryReference[] = [];
 	export let citationStyles: LibraryCitationStyle[] = [];
@@ -345,6 +347,56 @@
 	export const resetView = () => {
 		if (viewer) { viewer.currentScaleValue = 'page-width'; fitScale = viewer.currentScale; }
 	};
+	let lastPicked: { node: HTMLElement; x: number; y: number } | undefined;
+	function pdfPointAt(node: HTMLElement, horizontal: number, vertical: number) {
+		const page = Number(node.dataset.pageNumber);
+		const pageView = viewer?.getPageView(page - 1);
+		if (!pageView?.pdfPage) return;
+		const viewport = pageView.viewport;
+		const [x, y] = viewport.convertToPdfPoint(horizontal * viewport.width, vertical * viewport.height);
+		const [left, , , top] = pageView.pdfPage.view;
+		return {page, x: x - left, y: top - y};
+	}
+	function selectPdfPoint(event: MouseEvent) {
+		if (!onPdfPoint || !(event.target instanceof Element) || event.target.closest('a')) return;
+		const node = event.target.closest<HTMLElement>('.page[data-page-number]');
+		if (!node) return;
+		const bounds = node.getBoundingClientRect();
+		lastPicked = {node, x:(event.clientX - bounds.left) / bounds.width, y:(event.clientY - bounds.top) / bounds.height};
+		if (event.type === 'dblclick' || pickPdfPoint) {
+			const position = pdfPointAt(node, lastPicked.x, lastPicked.y);
+			if (position) onPdfPoint(position);
+		}
+	}
+	export function currentPdfPoint() {
+		if (!viewer || !container) return;
+		const visible = container.getBoundingClientRect();
+		if (lastPicked && canvasHost.contains(lastPicked.node)) {
+			const box = lastPicked.node.getBoundingClientRect();
+			const y = box.top + lastPicked.y * box.height, x = box.left + lastPicked.x * box.width;
+			if (y >= visible.top && y <= visible.bottom && x >= visible.left && x <= visible.right) return pdfPointAt(lastPicked.node, lastPicked.x, lastPicked.y);
+		}
+		const node = viewer.getPageView(viewer.currentPageNumber - 1)?.div;
+		if (!node) return;
+		const box = node.getBoundingClientRect();
+		if (!box.width || !box.height) return;
+		return pdfPointAt(node,
+			(Math.max(box.left,visible.left) + Math.min(box.right,visible.right) - 2 * box.left) / (2 * box.width),
+			(Math.max(box.top,visible.top) + Math.min(box.bottom,visible.bottom) - 2 * box.top) / (2 * box.height));
+	}
+	export async function pagePointRect(
+		page: number, left: number, top: number, width: number, height: number
+	): Promise<PdfSelectionRect | undefined> {
+		const currentPdf = pdf;
+		if (!currentPdf || page < 1 || page > currentPdf.numPages) return;
+		const pdfPage = await currentPdf.getPage(page);
+		if (pdf !== currentPdf) return;
+		const [x1, y1, x2, y2] = pdfPage.view;
+		return {
+			page, x: left / (x2 - x1), y: top / (y2 - y1),
+			width: width / (x2 - x1), height: height / (y2 - y1), coordinateSpace: 'pdf'
+		};
+	}
 	/** Scroll a bilingual partner position without publishing it back to the partner. */
 	export const syncPosition = async (position: PdfReadingPosition): Promise<void> => {
 		const request = ++positionRequest;
@@ -823,7 +875,7 @@
 		<div class="pdf-pages-wrapper">
 			<!-- Selection stays native at every zoom level. -->
 			<!-- svelte-ignore a11y-no-static-element-interactions -->
-			<div class="pdf-scrollport" bind:this={container} on:pointermove={citationHovered} on:pointerleave={() => { citationCheck++; }} on:scroll={() => { citationCheck++; onCitationHover?.(null); activeSource = null; sourceAnchor = null; clearMaterial(); }} on:pointerdown={(event) => { citationCheck++; pointerStart = { x: event.clientX, y: event.clientY }; closeActions(); }} on:pointerup={onPointerUp} on:pointercancel={() => { pointerStart = null; }} on:keyup={(event) => { if (event.key !== 'Escape') readSelection(); }}>
+			<div class="pdf-scrollport" class:pdf-point-picker={pickPdfPoint} bind:this={container} on:click={selectPdfPoint} on:dblclick={selectPdfPoint} on:pointermove={citationHovered} on:pointerleave={() => { citationCheck++; }} on:scroll={() => { citationCheck++; onCitationHover?.(null); activeSource = null; sourceAnchor = null; clearMaterial(); }} on:pointerdown={(event) => { citationCheck++; pointerStart = { x: event.clientX, y: event.clientY }; closeActions(); }} on:pointerup={onPointerUp} on:pointercancel={() => { pointerStart = null; }} on:keyup={(event) => { if (event.key !== 'Escape') readSelection(); }}>
 				<div class="pdfViewer" bind:this={canvasHost}></div>
 			</div>
 			{#if textSelection && $$slots.selectionActions}
@@ -872,6 +924,7 @@
 	.pdf-pages-wrapper { position: relative; flex: 1; min-width: 0; }
 	.pdf-scrollport { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; }
 	.pdf-scrollport :global(.pdfViewer) { --page-margin: 4px auto; --page-border: 0; --spreadHorizontalWrapped-margin-LR: 0; }
+	.pdf-point-picker :global(.page), .pdf-point-picker :global(.textLayer span) { cursor: crosshair; }
 	.pdf-scrollport :global([data-library-ocr]) { position: absolute; top: 0; left: 0; z-index: 2; overflow: clip; transform-origin: 0 0; pointer-events: none; user-select: text; line-height: 1; text-size-adjust: none; }
 	.pdf-scrollport :global([data-library-ocr] > span) { position: absolute; color: transparent; white-space: pre; font-family: sans-serif; line-height: 1; transform-origin: 0 0; cursor: text; pointer-events: auto; }
 	.pdf-scrollport :global([data-library-ocr] > span::selection) { background: Highlight; }

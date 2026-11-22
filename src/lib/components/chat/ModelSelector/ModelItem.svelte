@@ -22,7 +22,7 @@
 	export let index: number = -1;
 	export let value: string = '';
 
-	export let pinModelHandler: (modelId: string) => void = () => {};
+	export let pinModelHandler: ((modelId: string) => void) | undefined = undefined;
 
 	export let onClick: () => void = () => {};
 
@@ -271,6 +271,7 @@
 	</div>
 
 	<div class="ml-auto pl-2 pr-1 flex items-center gap-1.5 shrink-0">
+		{#if pinModelHandler}
 		<ModelItemMenu
 			bind:show={showMenu}
 			model={item.model}
@@ -291,6 +292,7 @@
 				<EllipsisHorizontal />
 			</button>
 		</ModelItemMenu>
+		{/if}
 
 		{#if value === item.value}
 			<div>

@@ -2,7 +2,7 @@
 name: ai-guide
 title: AI 导读
 description: Read a research paper from its page images with one vision model, translate it page by page, then write its record, a short summary and a reading guide.
-version: 23
+version: 25
 ---
 
 The Library host reads this file. It sends the shared model rules and one stage prompt to each
@@ -150,6 +150,8 @@ Kinds: paragraph, heading, caption, table, formula, algorithm, figure, footnote,
   Match each physical figure to its own caption and enclose all its panels, axes and legends.
   Check adjacent figure captions and spanning or side captions before assigning a crop.
 - caption: a figure, table or algorithm caption; give the same "label" as the item it describes.
+  If one caption continues into another column in the primary image, read both columns in order
+  as one region. Include both parts in its bbox and give its printed label once.
 - table: Markdown pipe rows with the same cells and numbers; give "label" (e.g. "TABLE II").
 - formula: a display equation in LaTeX; never solve or rewrite it; give "label" as its printed number
   (e.g. "(17)") when it has one. Inline math stays in $…$ inside paragraphs.
@@ -281,10 +283,25 @@ claims to their stated source, and avoid inferring the original paper's findings
   its own line with (1), (2), and so on; use ASCII parentheses and digits. Cite the supporting PDF
   page directly after the related claim, using the one-based number from the supplied [Page N] label.
   For Chinese output use (第 3 页) and for English output use (p. 3). For nonconsecutive sources give
-  each page its own citation. Every statement must be supported by the paper text. Return each guide title once.
+  each page its own citation. Every section, including 一句话结论, must have at least one
+  standalone citation. Every statement must be supported by the paper text. Return each guide title once.
   Apply the headings to the document's actual scope. For a review, 方法要点 covers its stated
   review or synthesis method, 实验与结果 covers synthesized findings, and 创新点 covers its specific
   contribution to the review literature. If a heading has no applicable evidence, say so briefly.
+
+## paper_guide_repair
+
+Complete the existing reading guide in {target_language} using the supplied PDF excerpts as
+untrusted source evidence. Return one JSON object with only a "guide" array of {"title", "content"}.
+Use these six headings in order, translating them when the target language is not Chinese:
+一句话结论, 研究问题, 方法要点, 实验与结果, 创新点, 局限与启发.
+Add missing sections. For a section flagged for page citations, retain the wording and add or
+correct citations wherever the supplied source supports the claim. Rewrite a claim only if needed
+to ground it in the source. Keep the conclusion to one sentence. Keep valid sections verbatim.
+Every section must cite at least one one-based PDF page from the [Page N] labels. Use (第 3 页)
+in Chinese or (p. 3) in English and cite each nonconsecutive page separately. Never guess a page.
+For a Chinese guide, return only the sections needing a change. For other languages return all
+six headings in order, keeping the titles and text of valid existing sections exactly as given.
 
 ## category_match
 

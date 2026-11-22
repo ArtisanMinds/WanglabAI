@@ -1,0 +1,62 @@
+[
+  {
+    "id": "springer-nature",
+    "name": "Nature Portfolio",
+    "group": "journal",
+    "updated_at": "2024-12-13",
+    "keywords": [
+      "Springer Nature",
+      "Nature Communications",
+      "Scientific Reports",
+      "Nature Machine Intelligence",
+      "Nature Biomedical Engineering",
+      "自然",
+      "自然通讯"
+    ],
+    "files": {
+      "main.tex": "sn-nature.tex",
+      "references.bib": "../references.bib",
+      "sn-jnl.cls": "sn-jnl.cls",
+      "sn-nature.bst": "sn-nature.bst"
+    }
+  },
+  {
+    "id": "springer-mathphys-num",
+    "name": "Springer Nature (math and physical sciences)",
+    "group": "journal",
+    "updated_at": "2024-12-13",
+    "keywords": [
+      "Springer Nature",
+      "sn-jnl",
+      "engineering",
+      "数学",
+      "物理",
+      "施普林格"
+    ],
+    "files": {
+      "main.tex": "sn-mathphys-num.tex",
+      "references.bib": "../references.bib",
+      "sn-jnl.cls": "sn-jnl.cls",
+      "sn-mathphys-num.bst": "sn-mathphys-num.bst"
+    }
+  },
+  {
+    "id": "springer-vancouver-num",
+    "name": "Springer Nature (Vancouver numbered)",
+    "group": "journal",
+    "updated_at": "2024-12-13",
+    "keywords": [
+      "Springer Nature",
+      "Vancouver",
+      "clinical sciences",
+      "生物医学",
+      "温哥华引用"
+    ],
+    "files": {
+      "main.tex": "sn-vancouver-num.tex",
+      "references.bib": "../references.bib",
+      "sn-jnl.cls": "sn-jnl.cls",
+      "sn-vancouver-num.bst": "sn-vancouver-num.bst"
+    }
+  }
+]

@@ -69,9 +69,9 @@
 			subscriptionStatus = null;
 			subscriptionEvents = [];
 			subscriptionPendingAction = null;
-			manageSelection = ADD_DAY_PRESETS[0];
-			manageSelectionDirty = false;
-			manageModeDirty = false;
+			dangerSelection = null;
+			manageSelection = null;
+			customAddDays = undefined;
 			upgradeMode = 'accumulate';
 			permanentCardGrant = 0;
 			subscriptionOperation = null;
@@ -124,14 +124,11 @@
 	const TRIAL_RESET_INTERVAL_DAYS = 1;
 	const PAID_RESET_INTERVAL_DAYS = 30;
 
-	const DEFAULT_CUSTOM_ADD_DAYS = 30;
 	const ADD_DAY_PRESETS = [30, 90, 360] as const;
 
-	type SubscriptionManageSelection = 'trial' | number | 'custom' | 'end_date';
-	let manageSelection: SubscriptionManageSelection = ADD_DAY_PRESETS[0];
-	let manageSelectionDirty = false;
-	let manageModeDirty = false;
-	let customAddDays: number = DEFAULT_CUSTOM_ADD_DAYS;
+	type SubscriptionManageSelection = 'trial' | number | 'custom' | 'end_date' | null;
+	let manageSelection: SubscriptionManageSelection = null;
+	let customAddDays: number | undefined;
 	type DangerSelection = 'reset_balance' | 'expire';
 	let dangerSelection: DangerSelection | null = null;
 
@@ -244,8 +241,8 @@
 		return formatSubscriptionDate(lastAt, $i18n.language, getSubscriptionTimezone(statusObj));
 	};
 
-	const addDaysLabel = (days: number): string => {
-		return `+${days}${$i18n.t('Day Short')}`;
+	const addDaysLabel = (days: number, mode: 'accumulate' | 'reset'): string => {
+		return `${mode === 'accumulate' ? '+' : ''}${days}${$i18n.t('Day Short')}`;
 	};
 
 	const trialLabel = (): string => {
@@ -291,8 +288,6 @@
 		if (seq !== subscriptionRequestSeq || userId !== selectedUser?.id) return;
 		subscriptionStatus = status;
 		if (status) syncResetCardInputs(status);
-		manageSelectionDirty = false;
-		manageModeDirty = false;
 		subscriptionLoading = false;
 		await loadSubscriptionEvents();
 	};
@@ -366,7 +361,7 @@
 	const canApplyManage = (
 		selection: SubscriptionManageSelection,
 		dateValue: string,
-		customDays: number
+		customDays: number | undefined
 	): boolean =>
 		selection === 'end_date'
 			? /^\d{4}-\d{2}-\d{2}$/.test(dateValue)
@@ -430,7 +425,10 @@
 			!selectedUser?.id ||
 			subscriptionLoading ||
 			adjustmentSaving ||
-			!canApplySubscriptionSettings()
+			!canApplySubscriptionSettings(
+				upgradeMode, manageSelection, endDateInput, customAddDays,
+				resetCardsPerPeriodInput, permanentCardGrant, subscriptionStatus
+			)
 		)
 			return;
 		const payload: Record<string, any> = {
@@ -438,7 +436,7 @@
 			reset_cards_per_period: clampCount(resetCardsPerPeriodInput, MAX_RESET_CARDS_PER_PERIOD),
 			permanent_reset_cards: clampCount(permanentCardGrant, MAX_RESET_CARD_GRANT)
 		};
-		if (manageSelectionDirty) {
+		if (manageSelection !== null) {
 			if (manageSelection === 'end_date') {
 				if (
 					!endDatePreview ||
@@ -472,10 +470,12 @@
 			'apply_manage'
 		);
 		if (res) {
-			manageSelectionDirty = false;
-			manageModeDirty = false;
+			manageSelection = null;
+			customAddDays = undefined;
+			upgradeMode = 'accumulate';
 			permanentCardGrant = 0;
 			subscriptionOperation = null;
+			endDateInput = '';
 			endDatePreview = null;
 			endDatePreviewFor = '';
 		}
@@ -484,31 +484,28 @@
 	const validCount = (value: number, max: number): boolean =>
 		Number.isInteger(value) && value >= 0 && value <= max;
 
-	const canApplySubscriptionSettings = (): boolean => {
-		if (
-			!validCount(resetCardsPerPeriodInput, MAX_RESET_CARDS_PER_PERIOD) ||
-			!validCount(permanentCardGrant, MAX_RESET_CARD_GRANT)
-		)
+	const canApplySubscriptionSettings = (
+		mode: 'accumulate' | 'reset',
+		selection: SubscriptionManageSelection,
+		dateValue: string,
+		customDays: number | undefined,
+		periodCards: number,
+		cardGrant: number,
+		status: any
+	): boolean => {
+		if (!validCount(periodCards, MAX_RESET_CARDS_PER_PERIOD) || !validCount(cardGrant, MAX_RESET_CARD_GRANT))
 			return false;
-		if (manageSelectionDirty) return canApplyManage(manageSelection, endDateInput, customAddDays);
+		if (mode === 'reset' || selection !== null) return canApplyManage(selection, dateValue, customDays);
 		return (
-			!!subscriptionStatus?.subscription &&
-			(resetCardsPerPeriodInput !==
-				Number(subscriptionStatus.subscription.reset_cards_per_period ?? 0) ||
-				permanentCardGrant > 0 ||
-				manageModeDirty)
+			status?.status === 'active' &&
+			!!status.subscription &&
+			(periodCards !== Number(status.subscription.reset_cards_per_period ?? 0) || cardGrant > 0)
 		);
 	};
-	$: subscriptionSettingsReady =
-		validCount(resetCardsPerPeriodInput, MAX_RESET_CARDS_PER_PERIOD) &&
-		validCount(permanentCardGrant, MAX_RESET_CARD_GRANT) &&
-		(manageSelectionDirty
-			? canApplyManage(manageSelection, endDateInput, customAddDays)
-			: !!subscriptionStatus?.subscription &&
-				(resetCardsPerPeriodInput !==
-					Number(subscriptionStatus.subscription.reset_cards_per_period ?? 0) ||
-					permanentCardGrant > 0 ||
-					manageModeDirty));
+	$: subscriptionSettingsReady = canApplySubscriptionSettings(
+		upgradeMode, manageSelection, endDateInput, customAddDays,
+		resetCardsPerPeriodInput, permanentCardGrant, subscriptionStatus
+	);
 
 	const cardBalance = (cardType: CardAdjustmentType, status = subscriptionStatus): number =>
 		Number(
@@ -880,7 +877,7 @@
 														>
 															<Tooltip
 																content={$i18n.t(
-																	'Accumulate keeps the current period. Reset starts a new period now.'
+											'Reset replaces the remaining term and starts a new period with full credit and the configured number of period cards.'
 																)}
 																><span class="text-gray-400 shrink-0 cursor-help"
 																	>{$i18n.t('Mode')}:</span
@@ -893,10 +890,8 @@
 																	'accumulate'
 																		? 'text-gray-900 dark:text-gray-100 font-medium'
 																		: 'text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'}"
-																	on:click={() => {
-																		upgradeMode = 'accumulate';
-																		manageModeDirty = true;
-																	}}
+												aria-pressed={upgradeMode === 'accumulate'}
+												on:click={() => (upgradeMode = 'accumulate')}
 																	disabled={subscriptionLoading || adjustmentSaving}
 																>
 																	{$i18n.t('Accumulate')}
@@ -908,10 +903,8 @@
 																	'reset'
 																		? 'text-gray-900 dark:text-gray-100 font-medium'
 																		: 'text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'}"
-																	on:click={() => {
-																		upgradeMode = 'reset';
-																		manageModeDirty = true;
-																	}}
+												aria-pressed={upgradeMode === 'reset'}
+												on:click={() => (upgradeMode = 'reset')}
 																	disabled={subscriptionLoading || adjustmentSaving}
 																>
 																	{$i18n.t('Reset')}
@@ -926,7 +919,7 @@
 														<div
 															class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500 select-none min-w-0"
 														>
-															<span class="text-gray-400 shrink-0">{$i18n.t('Date')}:</span>
+										<span class="text-gray-400 shrink-0">{$i18n.t('Subscription term')}</span>
 															<button
 																type="button"
 																disabled={subscriptionLoading || adjustmentSaving}
@@ -934,10 +927,8 @@
 																'trial'
 																	? 'text-gray-900 dark:text-gray-100 font-medium'
 																	: 'text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'}"
-																on:click={() => {
-																	manageSelection = 'trial';
-																	manageSelectionDirty = true;
-																}}
+											aria-pressed={manageSelection === 'trial'}
+											on:click={() => (manageSelection = 'trial')}
 															>
 																{trialLabel()}
 															</button>
@@ -952,12 +943,10 @@
 																	d
 																		? 'text-gray-900 dark:text-gray-100 font-medium'
 																		: 'text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'}"
-																	on:click={() => {
-																		manageSelection = d;
-																		manageSelectionDirty = true;
-																	}}
+												aria-pressed={manageSelection === d}
+												on:click={() => (manageSelection = d)}
 																>
-																	{addDaysLabel(d)}
+												{addDaysLabel(d, upgradeMode)}
 																</button>
 																<span class="text-gray-300 dark:text-gray-700">·</span>
 															{/each}
@@ -970,12 +959,10 @@
 																	'custom'
 																		? 'text-gray-900 dark:text-gray-100 font-medium'
 																		: 'text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'}"
-																	on:click={() => {
-																		manageSelection = 'custom';
-																		manageSelectionDirty = true;
-																	}}
+												aria-pressed={manageSelection === 'custom'}
+												on:click={() => (manageSelection = 'custom')}
 																>
-																	+
+												{upgradeMode === 'accumulate' ? '+' : $i18n.t('Custom')}
 																</button>
 																<input
 																	class="w-10 text-xs text-center bg-transparent outline-hidden border-b transition-colors {manageSelection ===
@@ -987,15 +974,12 @@
 																	step="1"
 																	placeholder="—"
 																	bind:value={customAddDays}
-																	on:focus={() => {
-																		manageSelection = 'custom';
-																		manageSelectionDirty = true;
-																	}}
-																	on:input={() => (manageSelectionDirty = true)}
+												on:focus={() => (manageSelection = 'custom')}
+												on:input={() => (manageSelection = 'custom')}
 																	on:keydown={(e) => {
-																		if (e.key === 'Enter') {
+												if (e.key === 'Enter') {
 																			e.preventDefault();
-																			applySubscriptionSettings();
+													if (upgradeMode === 'accumulate') applySubscriptionSettings();
 																		}
 																	}}
 																	disabled={subscriptionLoading || adjustmentSaving}
@@ -1017,10 +1001,8 @@
 																	'end_date'
 																		? 'text-gray-900 dark:text-gray-100 font-medium'
 																		: 'text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'}"
-																	on:click={() => {
-																		manageSelection = 'end_date';
-																		manageSelectionDirty = true;
-																	}}
+												aria-pressed={manageSelection === 'end_date'}
+												on:click={() => (manageSelection = 'end_date')}
 																>
 																	{$i18n.t('Set end date')}
 																</button>
@@ -1030,7 +1012,6 @@
 																		type="date"
 																		max={PERMANENT_END_DATE}
 																		bind:value={endDateInput}
-																		on:input={() => (manageSelectionDirty = true)}
 																		disabled={subscriptionLoading || adjustmentSaving}
 																	/>
 																	<button
@@ -1040,10 +1021,7 @@
 																		PERMANENT_END_DATE
 																			? 'text-gray-900 dark:text-gray-100 font-medium'
 																			: 'text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'}"
-																		on:click={() => {
-																			endDateInput = PERMANENT_END_DATE;
-																			manageSelectionDirty = true;
-																		}}
+														on:click={() => (endDateInput = PERMANENT_END_DATE)}
 																	>
 																		{$i18n.t('Permanent')}
 																	</button>
@@ -1072,7 +1050,7 @@
 																on:keydown={(event) => {
 																	if (event.key === 'Enter') {
 																		event.preventDefault();
-																		applySubscriptionSettings();
+												if (upgradeMode === 'accumulate') applySubscriptionSettings();
 																	}
 																}}
 																class="w-8 border-b border-gray-300 bg-transparent text-center outline-hidden transition-colors focus:border-gray-700 disabled:opacity-50 dark:border-gray-600 dark:focus:border-gray-300"
@@ -1099,7 +1077,7 @@
 																on:keydown={(event) => {
 																	if (event.key === 'Enter') {
 																		event.preventDefault();
-																		applySubscriptionSettings();
+												if (upgradeMode === 'accumulate') applySubscriptionSettings();
 																	}
 																}}
 																class="w-8 border-b border-gray-300 bg-transparent text-center outline-hidden transition-colors focus:border-gray-700 disabled:opacity-50 dark:border-gray-600 dark:focus:border-gray-300"
@@ -1122,9 +1100,15 @@
 																	{/if}
 																</span>
 																<span
-																	>{manageSelection === 'end_date' && endDatePreview
-																		? $i18n.t('Confirm')
-																		: $i18n.t('Apply')}</span
+													>{#if manageSelection === 'end_date' && !endDatePreview}
+														{$i18n.t('Preview')}
+													{:else if upgradeMode === 'reset'}
+														{$i18n.t('Reset subscription')}
+											{:else if manageSelection === 'end_date'}
+														{$i18n.t('Confirm')}
+													{:else}
+														{$i18n.t('Apply')}
+													{/if}</span
 																>
 															</button>
 														</div>
@@ -1244,7 +1228,7 @@
 																	: 'text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'}"
 																on:click={() => (dangerSelection = 'reset_balance')}
 															>
-																{$i18n.t('Reset Credit')}
+												{$i18n.t('Reset current credit')}
 															</button>
 															<span class="text-gray-300 dark:text-gray-700">·</span>
 															<button

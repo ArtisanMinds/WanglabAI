@@ -55,6 +55,7 @@
 	let savingKeywords = false;
 	let outputsVisible = false;
 	let relationVisible = false;
+	let analysisVisible = false;
 
 	function whenNear(node: HTMLElement, loadSection: () => void) {
 		if (typeof IntersectionObserver === 'undefined') {
@@ -176,13 +177,13 @@
 {/snippet}
 
 <!-- Ranked horizontal bars: one series on a shared scale, the count and share at the tip. -->
-{#snippet bars(title: string, items: { name: string; count: number; share?: number }[], color: string, scale: number, empty: string)}
+{#snippet bars(title: string, items: { name: string; count: number; share?: number; rank?: number }[], color: string, scale: number, empty: string)}
 	<div class="overview-card rounded-xl border border-gray-100 p-3 dark:border-gray-850">
 		<h4 class="text-xs font-medium text-gray-500">{title}</h4>
 		<ol class="mt-3 min-h-0 flex-1 space-y-2 overflow-y-auto">
 			{#each items as item, index (index)}
 				<li class="grid h-4 grid-cols-[minmax(0,2fr)_minmax(0,3fr)_4.5rem] items-center gap-2 text-xs">
-					<span class="truncate text-gray-800 dark:text-gray-200" title={item.name}>{item.name}</span>
+					<span class="truncate text-gray-800 dark:text-gray-200" title={item.name}>{#if item.rank}<span class="mr-2 inline-block min-w-4 text-right tabular-nums text-gray-500">{item.rank}</span>{/if}{item.name || $i18n.t('Unknown user')}</span>
 					<span class="h-2" aria-hidden="true"><span class="block h-full rounded-r" style:background-color={color} style:width={`${(item.count / scale) * 100}%`}></span></span>
 					<span class="text-right tabular-nums text-gray-700 dark:text-gray-300">{item.count}{#if item.share !== undefined}<span class="ml-1.5 inline-block w-8 text-gray-400">{percent(item.share)}</span>{/if}</span>
 				</li>
@@ -269,8 +270,6 @@
 {/snippet}
 
 <div class="overview w-full space-y-10 text-sm">
-	<LibraryGroupAnalysis {groupId} {manager} />
-
 	<section class="space-y-4" aria-labelledby="group-sharing">
 		<div class="flex flex-wrap items-center gap-x-3 gap-y-2">
 			<h3 id="group-sharing" class="text-base font-semibold">{$i18n.t('Sharing')}</h3>
@@ -290,7 +289,7 @@
 			</div>
 		{:else}
 			<div class="space-y-4 transition-opacity" class:opacity-60={loading}>
-				<div class="grid gap-4 lg:grid-cols-2">
+				<div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
 					<div class="overview-card overflow-y-auto rounded-xl border border-gray-100 p-3 dark:border-gray-850">
 						<div class="flex items-baseline gap-4">
 							<div><span class="text-2xl font-semibold tabular-nums">{stats.shares}</span><span class="ml-1 text-xs text-gray-500">{$i18n.t('papers shared')}</span></div>
@@ -300,6 +299,7 @@
 						{@render split(stats.types, $i18n.t('Venue type'), false)}
 						{@render typeLegend(stats.types)}
 					</div>
+					{@render bars($i18n.t('Sharing leaderboard'), stats.sharing_members, 'var(--papers)', stats.sharing_members[0]?.count || 1, $i18n.t('No shares in this period'))}
 					<div class="overview-card rounded-xl border border-gray-100 p-3 dark:border-gray-850">
 						<h4 class="text-xs font-medium text-gray-500">{$i18n.t(weekly ? 'Shares per week' : 'Shares per day')}</h4>
 						<ol class="mt-3 flex min-h-0 flex-1 items-end gap-[2px]" aria-label={$i18n.t(weekly ? 'Shares per week' : 'Shares per day')}>
@@ -507,6 +507,9 @@
 			</div>
 		{/if}
 	</section>
+	<div use:whenNear={() => (analysisVisible = true)} class="border-t border-gray-100 pt-6 dark:border-gray-850">
+		{#if analysisVisible}<LibraryGroupAnalysis {groupId} {manager} />{/if}
+	</div>
 </div>
 
 <style>

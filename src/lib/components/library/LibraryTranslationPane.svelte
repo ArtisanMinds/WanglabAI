@@ -7,7 +7,6 @@
 	import Check from '$lib/components/icons/Check.svelte';
 	import X from '$lib/components/icons/XMark.svelte';
 	import Languages from '$lib/components/icons/Language.svelte';
-	import Sparkles from '$lib/components/icons/Sparkles.svelte';
 	import MessageSquare from '$lib/components/icons/ChatBubbleOval.svelte';
 	import NotebookPen from '$lib/components/icons/BookOpen.svelte';
 	import { normalizeMath } from '$lib/utils/libraryMath';
@@ -31,7 +30,6 @@
 	export let blocks: LibraryBlock[] = [];
 	export let translations: LibraryArtifact[] = [];
 	export let loading = false;
-	export let busy = false;
 	export let dirty = false;
 	export let readingMode: 'continuous' | 'page' = 'continuous';
 	export let pages: Record<number, { blocks: LibraryBlock[]; pageNotes?: LibraryPageNote[]; translations: LibraryArtifact[] }> = {};
@@ -163,7 +161,6 @@
 		window.getSelection()?.removeAllRanges(); selectionBar = null;
 	}
 	export let onPageChange: (page: number) => void;
-	export let onTranslate: () => void;
 	export let onSaved: (artifact: LibraryArtifact) => void;
 	// Hover and keyboard focus share the same metadata/abstract card as original PDF citations.
 	export let onReferencesResolved: (items: LibraryReference[]) => void = () => {};
@@ -285,9 +282,6 @@
 			{/if}
 			{#if !content.body.length && !content.footnotes.length && !content.metadata.length && !placement.rest.length}
 				<p class="py-8 text-center text-sm text-gray-500">{$i18n.t('Text becomes available after PDF processing')}</p>
-			{/if}
-			{#if number === page && (content.body.some(block => block.kind !== 'reference' && !translationByBlock.has(block.id)) || !pageData.blocks.length && !content.footnotes.length && !content.metadata.length)}
-				<div class="flex justify-center py-4"><button class="pane-action gap-2 bg-gray-100 px-4 text-xs dark:bg-gray-850" disabled={busy} on:click={onTranslate}><Sparkles className="w-[14px] h-[14px]" />{$i18n.t('AI guide')}</button></div>
 			{/if}
 			{/if}
 			</div>

@@ -1,0 +1,16 @@
+{
+  "id": "ras-mnras",
+  "name": "Monthly Notices of the Royal Astronomical Society",
+  "updated_at": "2023-07-20",
+  "group": "journal",
+  "keywords": [
+    "MNRAS",
+    "Royal Astronomical Society",
+    "Oxford University Press",
+    "英国皇家天文学会月刊"
+  ],
+  "files": {
+    "main.tex": "main.tex",
+    "references.bib": "../references.bib"
+  }
+}

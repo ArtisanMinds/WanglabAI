@@ -10,7 +10,7 @@ import unicodedata
 import uuid
 
 from fastapi import HTTPException
-from sqlalchemy import Text, and_, case, cast, func, or_, select
+from sqlalchemy import Text, and_, case, cast, func, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError
 
 from open_webui.internal.db import get_db
@@ -23,8 +23,13 @@ from open_webui.utils.library.bibliography import MONTH_NAMES, normalize_type_an
 from open_webui.utils.library.metadata import keyword_condition, with_metrics
 from open_webui.utils.library.search import canonical, entity_keys, mentions, search_term, stem
 from open_webui.utils.library.storage import StoredPDF, discard_staged_pdf, get_document_path, link_pdf
+from open_webui.utils.library.translation_source import TRANSLATION_WHITESPACE
 
 GUIDE_RETRY_KEY = "guide-retry:"
+GUIDE_RETRY_DELAY = 5
+GUIDE_RETRY_LIMIT = 5
+GUIDE_TRANSIENT_PAGE_ERRORS = {"guide_page_timeout", "guide_page_disconnected", "guide_page_unavailable"}
+GUIDE_TRANSIENT_SUMMARY_ERRORS = {"guide_summary_timeout", "guide_summary_disconnected", "guide_summary_unavailable"}
 LEGACY_GUIDE_RETRY_KEY = "wanglab-0917-paper-retry:"
 
 
@@ -49,6 +54,63 @@ def current_artifact(db, paper_id, user_id, document, kind):
     return db.query(LibraryArtifact).filter_by(user_id=user_id, paper_id=paper_id,
         document_id=document.id, kind=kind, source_version=f"{document.sha256}:{document.parse_version}"
     ).order_by(LibraryArtifact.created_at.desc(), LibraryArtifact.id.desc()).first()
+
+
+def _translation_block_scope():
+    data = LibraryArtifact.data
+    return and_(LibraryArtifact.user_id == LibraryBlock.user_id,
+                LibraryArtifact.document_id == LibraryBlock.document_id,
+                data["block_id"].as_string() == LibraryBlock.id,
+                data["translation_stale"].as_boolean().is_not(True),
+                func.length(func.trim(data["translation"].as_string(), TRANSLATION_WHITESPACE)) > 0)
+
+
+def translation_block_match(legacy_ids=()):
+    data = LibraryArtifact.data
+    source = func.coalesce(data["source_block_text"].as_string(), data["source"].as_string())
+    matched = source == LibraryBlock.text
+    if legacy_ids:
+        matched = or_(matched, LibraryArtifact.id.in_(legacy_ids))
+    return and_(_translation_block_scope(), matched)
+
+
+def legacy_translation_ids(db, pairs, language=None):
+    """Validate older printed-source receipts only for the requested paper revisions."""
+    from open_webui.utils.library.model_gateway import TRANSLATION_VERSION
+    from open_webui.utils.library.translation_source import matches_printed_source
+
+    scopes = {(paper.user_id, paper.id, document.id, f"{document.sha256}:{document.parse_version}"): document
+              for paper, document in pairs}
+    if not scopes:
+        return ()
+    data = LibraryArtifact.data
+    candidates = db.query(LibraryArtifact, LibraryBlock).join(LibraryBlock, _translation_block_scope()).filter(
+        tuple_(LibraryArtifact.user_id, LibraryArtifact.paper_id, LibraryArtifact.document_id,
+               LibraryArtifact.source_version).in_(scopes),
+        LibraryArtifact.kind == "translation", data["version"].as_string() == TRANSLATION_VERSION,
+        data["source_block_text"].as_string().is_(None), data["source"].as_string() != LibraryBlock.text,
+        tuple_(LibraryArtifact.paper_id, LibraryBlock.parse_version).in_(
+            [(paper_id, document.parse_version) for (_, paper_id, _, _), document in scopes.items()]))
+    if language is not None:
+        candidates = candidates.filter(data["target_language"].as_string() == language)
+    pages = {}
+    return {row.id: block.text for row, block in candidates if matches_printed_source(
+        row.data, block, scopes[(row.user_id, row.paper_id, row.document_id, row.source_version)], pages)}
+
+
+def guide_translation_stage(db, paper, document, language, *, covered, citation_issues=0):
+    version = f"{document.sha256}:{document.parse_version}"
+    translated = db.query(LibraryArtifact.id).filter(translation_block_match(legacy_translation_ids(db, [(paper, document)], language)),
+        LibraryArtifact.paper_id == paper.id, LibraryArtifact.source_version == version,
+        LibraryArtifact.kind == "translation", LibraryArtifact.data["target_language"].as_string() == language).exists()
+    rows = db.query(LibraryBlock.id, LibraryBlock.page_index, translated).filter_by(
+        user_id=paper.user_id, document_id=document.id, parse_version=document.parse_version
+    ).filter(LibraryBlock.kind != "reference").order_by(LibraryBlock.page_index, LibraryBlock.block_index).all()
+    missing = [(block_id, page) for block_id, page, found in rows if not found]
+    return {"status": "ready" if covered and not missing and not citation_issues else "partial",
+            "translated_blocks": len(rows) - len(missing), "total_blocks": len(rows),
+            "missing_block_ids": [block for block, _ in missing],
+            "missing_pages": sorted({page for _, page in missing}), "citation_issues": citation_issues}
 
 
 def read_material_items(paper_id: str, user_id: str, index: int | None = None):
@@ -741,6 +803,19 @@ def require_guide_retry_payer(db, paper, document, options):
         raise HTTPException(403, "The original group payer is unavailable")
 
 
+def _guide_retry_attempt(db, job):
+    options = job.options or {}
+    if "_guide_auto_retry_attempt" in options:
+        return options["_guide_auto_retry_attempt"]
+    key = job.idempotency_key or ""
+    stages = options.get("_guide_timeout_retries")
+    if stages and key.startswith(GUIDE_RETRY_KEY):
+        previous = db.get(LibraryJob, key.removeprefix(GUIDE_RETRY_KEY))
+        if previous is not None and (previous.result or {}).get("automatic_retry_id") == job.id:
+            return len(stages)
+    return 0
+
+
 def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
     from open_webui.models.storage import _begin_sqlite_write
     from open_webui.utils.library import guide
@@ -767,6 +842,10 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
     if previous is not None:
         return previous, False
 
+    attempt = _guide_retry_attempt(db, original) if automatic else 0
+    if attempt >= GUIDE_RETRY_LIMIT:
+        raise HTTPException(409, "This guide has used all automatic retries")
+
     expected_version = result.get("parse_version") or options.get("_parse_version")
     if document.parse_version != expected_version:
         raise HTTPException(409, "The original guide's parsed source has changed")
@@ -782,34 +861,33 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
     if requested is not None and (not isinstance(requested, list) or not requested
             or any(type(index) is not int or index not in pages for index in requested)):
         raise HTTPException(409, "The original guide's page range is unavailable")
-    requested = pages if requested is None else set(requested)
+    inherited_errors = options.get("_guide_retry_previous_errors") or {}
+    requested = pages if requested is None else set(requested).union(int(index) for index in inherited_errors)
     done = {index for index in result.get("done", []) if type(index) is int and index in pages}
 
     split_retry = (original.error in guide.PAPER_SPLIT_RETRY_ERRORS
                    and result.get("paper_output_policy") != guide.PAPER_OUTPUT_POLICY)
     summary = (original.status == "failed" and result.get("stage") == "paper"
-               and (split_retry or original.error in {"guide_summary_timeout", "library_task_failed", "task_failed"})
+               and (split_retry or original.error in GUIDE_TRANSIENT_SUMMARY_ERRORS | {"library_task_failed", "task_failed"})
                and done == pages and not result.get("failed") and not result.get("failed_pages"))
     errors = result.get("errors") or {}
-    timed_out = {index for index in requested - done if errors.get(str(index)) == "guide_page_timeout"}
-    if not summary and (result.get("stage") not in {None, "pages", "references", "saving_pages"} or not timed_out
+    retryable = GUIDE_TRANSIENT_PAGE_ERRORS if automatic else GUIDE_TRANSIENT_PAGE_ERRORS | {"recognition_failed"}
+    retry_pages = {index for index in requested - done if errors.get(str(index)) in retryable}
+    if not summary and (result.get("stage") not in {None, "pages", "references", "saving_pages"} or not retry_pages
                         or (original.status == "completed" and result.get("status") != "partial")):
         raise HTTPException(409, "This guide has no eligible saved work to retry")
 
-    timeout_stage = "paper" if original.error == "guide_summary_timeout" else "pages" if not summary else None
+    timeout_stage = "paper" if original.error in GUIDE_TRANSIENT_SUMMARY_ERRORS else "pages" if not summary else None
     timeout_retries = options.get("_guide_timeout_retries") or []
-    if timeout_stage in timeout_retries:
-        raise HTTPException(409, "This guide already used its timeout retry for this stage")
-    if automatic and (timeout_stage is None or (timeout_stage == "pages"
-            and set(errors.values()) != {"guide_page_timeout"})):
-        raise HTTPException(409, "This guide has no eligible automatic timeout retry")
+    if automatic and timeout_stage is None:
+        raise HTTPException(409, "This guide has no eligible automatic retry")
 
     language = str(options.get("target_language") or "zh-CN")[:80]
     glossary = options.get("glossary") or {}
     instructions = str(options.get("instructions") or "").strip()[:8000]
     keys = {guide.page_key(document.sha256, original.model_id, language, glossary, index, instructions,
                            reasoning_effort=options.get("_guide_cache_effort")): index
-            for index in sorted(pages if summary else timed_out)}
+            for index in sorted(pages if summary else retry_pages)}
     cached = set()
     identities = list(keys)
     for offset in range(0, len(identities), 500):
@@ -822,7 +900,7 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
     if summary:
         if cached != pages:
             raise HTTPException(409, "Some saved guide pages are unavailable for a summary retry")
-    elif missing := sorted(timed_out - cached):
+    elif missing := sorted(retry_pages - cached):
         copied["page_indices"] = missing
     else:
         raise HTTPException(409, "The timed-out pages are already saved")
@@ -831,14 +909,26 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
                       reasoning_effort=options.get("_reasoning_effort"), payer_id=options.get("_payer_id"),
                       guide_cache_effort=options.get("_guide_cache_effort"), guide_group_id=options.get("_guide_group_id"),
                       guide_cache_only=summary)
-    segmented = (split_retry or timeout_stage == "paper" or options.get("_guide_segmented")
+    segmented = (split_retry or (timeout_stage == "paper" and not automatic) or options.get("_guide_segmented")
                  or result.get("paper_output_policy") == guide.PAPER_OUTPUT_POLICY)
     if segmented:
         job.options = {**job.options, "_guide_segmented": True}
-    if timeout_stage:
-        timeout_retries = [*timeout_retries, timeout_stage]
-    if timeout_retries:
+    if automatic:
+        job.options = {**job.options, "_guide_auto_retry_attempt": attempt + 1}
+        # A queued job uses the indexed lease column as its earliest claim time.
+        job.lease_until = math.ceil(time.time() + GUIDE_RETRY_DELAY)
+        job.result = {"stage": "paper" if summary else "pages", "total": count, "done": sorted(done),
+                      "automatic_retry_attempt": attempt + 1, "automatic_retry_limit": GUIDE_RETRY_LIMIT,
+                      "automatic_retry_at": job.lease_until}
+    elif timeout_stage or timeout_retries:
+        if timeout_stage and timeout_stage not in timeout_retries:
+            timeout_retries = [*timeout_retries, timeout_stage]
         job.options = {**job.options, "_guide_timeout_retries": timeout_retries}
+    if not summary:
+        previous_errors = {str(index): errors[str(index)] for index in requested - done - retry_pages
+                           if str(index) in errors}
+        if previous_errors:
+            job.options = {**job.options, "_guide_retry_previous_errors": previous_errors}
     return job, True
 
 
@@ -888,7 +978,8 @@ def eligible_job_slots(db, now):
     return db.query(LibraryJob.id.label("id"), func.coalesce(owners.c.load, 0).label("load")).join(
         LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).outerjoin(
         owners, owners.c.user_id == LibraryJob.user_id).filter(
-        LibraryJob.status == "queued", LibraryPaper.deleted_at.is_(None), LibraryPaper.user_id == LibraryJob.user_id,
+        LibraryJob.status == "queued", LibraryJob.lease_until <= now,
+        LibraryPaper.deleted_at.is_(None), LibraryPaper.user_id == LibraryJob.user_id,
         or_(owners.c.load.is_(None), and_(LibraryJob.kind == "guide", owners.c.load == 1,
                                           owners.c.exclusive == 0, ~same_document,
                                           ~LibraryJob.user_id.in_(waiting_exclusive))))
@@ -913,7 +1004,9 @@ def claim_job(job_id: str, user_id: str, lease_seconds: int = 300):
             "lease_until": now + lease_seconds, "updated_at": now,
         }
         if job.kind == "guide":
-            fields["result"] = {**(job.result or {}), "timing": {"started_at": now}}
+            result = dict(job.result or {})
+            result.pop("automatic_retry_at", None)
+            fields["result"] = {**result, "timing": {"started_at": now}}
         changed = db.query(LibraryJob).filter_by(id=job_id, user_id=user_id, status="queued").update(
             fields, synchronize_session=False)
         db.commit()
@@ -940,23 +1033,25 @@ def checkpoint_job(job_id: str, user_id: str, lease_token: str, apply, *, lease_
 
 
 def finish_job(job_id: str, user_id: str, lease_token: str, status: str,
-               result=None, error=None, apply=None, retry_guide_timeout=False) -> bool:
+               result=None, error=None, apply=None, retry_guide=False) -> bool:
     if status not in {"completed", "failed", "cancelled"}:
         raise ValueError("Invalid completed task status")
     return _write_job(job_id, user_id, lease_token, status=status, result=result,
-                      error=error, apply=apply, retry_guide_timeout=retry_guide_timeout)
+                      error=error, apply=apply, retry_guide=retry_guide)
 
 
 def _write_job(job_id, user_id, lease_token, *, status=None, result=None,
-               error=None, apply=None, lease_seconds=300, retry_guide_timeout=False):
-    now = int(time.time())
+               error=None, apply=None, lease_seconds=300, retry_guide=False):
+    from open_webui.models.storage import _begin_sqlite_write
+
     with get_db() as db:
+        _begin_sqlite_write(db)
         job = db.query(LibraryJob).filter(
             LibraryJob.id == job_id, LibraryJob.user_id == user_id,
             LibraryJob.status == "running", LibraryJob.lease_token == lease_token,
-            LibraryJob.lease_until >= now,
         ).with_for_update().first()
-        if job is None:
+        now = int(time.time())
+        if job is None or job.lease_until < now:
             return False
         paper = require_paper(db, user_id, job.paper_id)
         group_id = None
@@ -984,14 +1079,17 @@ def _write_job(job_id, user_id, lease_token, *, status=None, result=None,
             if stage:
                 timing.setdefault(stage, now)
             job.result = {**(job.result or {}), "timing": timing}
-        if retry_guide_timeout:
-            retry_stages = (job.options or {}).get("_guide_timeout_retries")
-            if retry_stages:
-                job.result = {**(job.result or {}), "timeout_retry_stages": retry_stages}
+        if job.kind == "guide" and (attempt := _guide_retry_attempt(db, job)):
+            job.result = {**(job.result or {}), "automatic_retry_attempt": attempt,
+                          "automatic_retry_limit": GUIDE_RETRY_LIMIT}
+        if retry_guide:
             try:
                 with db.begin_nested():
-                    retry, _ = retry_guide_job(db, user_id, job.id, automatic=True)
-                    job.result = {**(job.result or {}), "automatic_retry_id": retry.id}
+                    retry, created = retry_guide_job(db, user_id, job.id, automatic=True)
+                    if created:
+                        job.result = {**(job.result or {}), "automatic_retry_id": retry.id,
+                                      "automatic_retry_at": retry.lease_until,
+                                      "automatic_retry_limit": GUIDE_RETRY_LIMIT}
             except HTTPException:
                 # Preserve the original failure when its saved work or authority changed.
                 pass

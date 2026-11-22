@@ -716,6 +716,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     if (target === undefined || insertion.sessionId !== target) return false
     const shell = inputHub.shell(target)
     if (shell.snapshot.phase === 'adjudicating' || shell.snapshot.phase === 'submitting') return false
+    if (insertion.file !== undefined) return addComposerFiles(target, [insertion.file]) === null
     if (insertion.passage !== undefined) {
       const references = [hostPassageReference(insertion.passage)]
       return insertion.image === undefined ? shell.addFiles(references, [])

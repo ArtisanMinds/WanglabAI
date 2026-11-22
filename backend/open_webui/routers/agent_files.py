@@ -24,6 +24,7 @@ from open_webui.models.agents import AgentSession
 from open_webui.models.chats import Chat, ChatFile
 from open_webui.models.files import File as FileRecord, FileMeta
 from open_webui.models.folders import Folders, folder_workspace_bindings
+from open_webui.models.library_writing import personal_quota, personal_writing_bytes
 from open_webui.models.projects import ProjectModel, ProjectsTable
 from open_webui.models.storage import StorageLedger, StorageLedgerTable, StorageObject, storage_object_id
 from open_webui.storage.provider import Storage, LocalStorageProvider
@@ -777,21 +778,46 @@ def _overview_sources(user_id: str) -> tuple[list[dict], list[str], dict]:
     return workspaces, list(personal), _file_availability(files)
 
 
+def workspace_writing_bytes(user_id: str) -> int:
+    with get_db() as db:
+        return personal_writing_bytes(db, user_id)
+
+
+async def workspace_storage_batch(request: Request, user, roots: list[str], *, service_auth=False) -> dict:
+    if service_auth:
+        connection = get_agent_terminal_connection(request, user)
+        if str(connection.get("auth_type") or "bearer").strip().lower() != "bearer":
+            raise HTTPException(503, "Wanglab Harness workspace is unavailable")
+    proxied = _request_with(request, method="POST", body=json.dumps({"roots": roots}).encode())
+    physical, _ = await _proxy_json(proxied, user, "workspace/storage/batch")
+    return physical
+
+
+async def read_workspace_storage(request: Request, user, roots: list[str]) -> tuple[dict, dict, int]:
+    physical, writing_bytes = await asyncio.gather(
+        workspace_storage_batch(request, user, roots),
+        asyncio.to_thread(workspace_writing_bytes, str(user.id)),
+    )
+    return physical, personal_quota(physical, writing_bytes), writing_bytes
+
+
 @router.get("/overview")
 async def workspace_overview(request: Request, user=Depends(get_verified_user)):
-    workspaces, personal, native = await asyncio.to_thread(_overview_sources, str(user.id))
-    present = await _existing_chat_roots(request, user)
-    general = general_workspace_path(str(user.id))
+    user_id = str(user.id)
+    (workspaces, personal, native), present = await asyncio.gather(
+        asyncio.to_thread(_overview_sources, user_id),
+        _existing_chat_roots(request, user),
+    )
+    general = general_workspace_path(user_id)
     personal = [root for root in personal if root == general or root in present]
-    proxied = _request_with(request, method="POST", body=json.dumps({
-        "roots": list(dict.fromkeys([*personal, *(item["root"] for item in workspaces)])),
-    }).encode("utf-8"))
-    physical, _ = await _proxy_json(proxied, user, "workspace/storage/batch")
+    roots = list(dict.fromkeys([*personal, *(item["root"] for item in workspaces)]))
+    physical, quota, _ = await read_workspace_storage(request, user, roots)
     scopes = physical.pop("scopes")
     root_set = set(personal)
     personal_roots = [root for root in personal if not any(str(parent) in root_set for parent in PurePosixPath(root).parents)]
     return {
         **physical,
+        **quota,
         "personal_bytes": native["stored_bytes"] + sum(scopes[root]["used_bytes"] for root in personal_roots),
         "personal_deleted_bytes": sum(scopes[root]["deleted_bytes"] for root in personal_roots),
         "personal_files": native,
@@ -1115,10 +1141,13 @@ async def upload_to_workspace(
     if request.url.path.endswith("/create"):
         payload = await _create_empty_workspace_file(request, user, directory, scope, session_id=session_id)
     else:
+        headers = {"X-Session-Id": session_id} if session_id else {}
+        if scope.metered:
+            headers["X-Writing-Storage-Bytes"] = str(await asyncio.to_thread(workspace_writing_bytes, scope.user_id))
         proxied = _request_with(
             request,
             query={"directory": scope.terminal_path(directory)},
-            headers={"X-Session-Id": session_id} if session_id else None,
+            headers=headers,
         )
         payload, _ = await _proxy_json(proxied, user, "files/upload")
     path = scope.relative_path(payload.get("path"))
@@ -1496,6 +1525,15 @@ async def write_workspace_file(request: Request, user=Depends(get_verified_user)
         raise HTTPException(status_code=response.status_code if response.status_code >= 400 else 502,
                             detail="Workspace file could not be opened for saving")
     _validate_workspace_text(original)
+    growth = len(encoded) - len(original)
+    if growth > 0 and scope.metered:
+        writing_bytes = await asyncio.to_thread(workspace_writing_bytes, scope.user_id)
+        if writing_bytes:
+            physical = await workspace_storage_batch(request, user, [scope.root])
+            if not any(PurePosixPath(scope.root).is_relative_to(root) for root in physical["exempt_roots"]):
+                quota = personal_quota(physical, writing_bytes)
+                if quota["quota_bytes"] and growth > quota["available_bytes"]:
+                    raise HTTPException(413, "Harness workspace quota exceeded")
     proxied = _request_with(
         request,
         body=json.dumps({"path": scope.terminal_path(path), "content": content}).encode("utf-8"),
@@ -1535,8 +1573,10 @@ async def move_workspace_entry(
     if payload.get("file_id"):
         return await _move_stored_file(request, user, target, str(payload["file_id"]), destination)
     await _ensure_workspace_root(request, user, target)
+    headers = {"X-Writing-Storage-Bytes": str(await asyncio.to_thread(workspace_writing_bytes, target.user_id))} if target.metered else None
     proxied = _request_with(
         request,
+        headers=headers,
         body=json.dumps(
             {
                 "source": scope.terminal_path(source),
@@ -1896,14 +1936,14 @@ def _trash_source_scope(scope: WorkspaceScope, body: dict) -> WorkspaceScope:
 async def _storage(request: Request, user, scope: WorkspaceScope, *, directory: str = ".") -> dict:
     proxied = _request_with(request, method="GET", query={"root": scope.root, "directory": scope.terminal_path(directory)})
     physical, _ = await _proxy_json(proxied, user, "workspace/storage")
-    quota = physical["quota_bytes"]
+    metered = physical["quota_bytes"] > 0
+    writing_bytes = await asyncio.to_thread(workspace_writing_bytes, scope.user_id) if metered else 0
     return {
         **physical,
+        **personal_quota(physical, writing_bytes),
         "user_id": scope.user_id,
         "workspace_id": scope.storage_id,
-        "quota_bytes": quota,
-        "available_bytes": max(0, quota - physical["quota_used_bytes"]) if quota else 0,
-        "metered": quota > 0,
+        "metered": metered,
     }
 
 

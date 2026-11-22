@@ -2266,8 +2266,10 @@ class ChatTable:
             or_(Chat.id.in_(chat_ids), Chat.user_id.in_([f"shared-{id}" for id in chat_ids]))
         ).order_by(Chat.id).with_for_update(of=Chat).all()
         from open_webui.models.library import detach_paper_chats
+        from open_webui.models.users import detach_writing_chats
 
         detach_paper_chats(db, rows)
+        detach_writing_chats(db, rows)
         enqueue_conversation_workspaces(db, rows)
         ids = list({row.id for row in rows})
         retained = db.query(ChatFile.file_id, ChatFile.user_id, FileRecord.user_id.label("file_owner")).join(

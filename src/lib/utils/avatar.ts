@@ -1,0 +1,1 @@
+export const INITIALS_AVATAR_COLOR = '#F39C12';

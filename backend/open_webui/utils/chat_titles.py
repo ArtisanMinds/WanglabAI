@@ -14,6 +14,10 @@ def next_branch_title(
     # A branch of an unnamed chat stays unnamed, so its first answer names it.
     if source_title.strip() in PLACEHOLDER_CHAT_TITLES:
         return "New Chat"
+    return numbered_branch_title(source_title, existing_titles, source_is_branch=source_is_branch)
+
+
+def numbered_branch_title(source_title: str, existing_titles: Iterable[str], *, source_is_branch: bool) -> str:
     base_title = source_title.strip()
     if source_is_branch:
         base_title = re.sub(

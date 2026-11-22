@@ -14,6 +14,7 @@
 
 	export let paperId: string;
 	export let paperTitle = '';
+	export let initialNoteId: string | null = null;
 	export let notes: LibraryNote[] = [];
 	export let annotations: LibraryAnnotation[] = [];
 	/** Quotes to append, e.g. from 添加到笔记; consumed and cleared here. */
@@ -23,7 +24,7 @@
 	export let onSaved: (note: LibraryNote) => void = () => {};
 	const i18n = getContext<Writable<I18n>>('i18n');
 
-	let selected: LibraryNote | null = notes[0] ?? null;
+	let selected: LibraryNote | null = notes.find((note) => note.id === initialNoteId) ?? notes[0] ?? null;
 	let title = selected?.title ?? '';
 	let content = selected?.content ?? '';
 	let saved = { title, content };
@@ -55,20 +56,24 @@
 	function schedule(delay = 1200) { clearTimeout(saveTimer); saveTimer = setTimeout(save, delay); }
 	async function save() {
 		clearTimeout(saveTimer);
-		if (saving) { again = true; return; }
-		if (!dirty || (!selected && !title.trim() && !content.trim())) return;
+		if (saving) { again = true; return false; }
+		if (!dirty || (!selected && !title.trim() && !content.trim())) return true;
 		saving = true;
 		const snapshot = { title, content };
 		try {
 			const result = await saveNote(localStorage.token, paperId, { ...selected, title: snapshot.title.trim() || paperTitle, content: snapshot.content });
 			selected = result; notes = [result, ...notes.filter((note) => note.id !== result.id)];
 			saved = snapshot; onSaved(result);
-		} catch (reason) { toast.error($i18n.t(reason instanceof Error ? reason.message : String(reason))); }
+			return title === snapshot.title && content === snapshot.content;
+		} catch (reason) {
+			toast.error($i18n.t(reason instanceof Error ? reason.message : String(reason)));
+			return false;
+		}
 		finally { saving = false; if (again) { again = false; schedule(0); } }
 	}
 	async function choose(note: LibraryNote | null) {
-		if (saving || deleting) return;
-		if (dirty) await save();
+		if (saving || deleting || (note && selected?.id === note.id)) return;
+		if (dirty && !await save()) return;
 		selected = note; title = note?.title ?? ''; content = note?.content ?? ''; saved = { title, content }; editorKey++;
 	}
 	function append(items: { text: string; page: number }[]) {

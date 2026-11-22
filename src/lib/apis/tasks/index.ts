@@ -1,7 +1,7 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
 
 export type TaskConfig = {
-	TASK_MODEL: string;
+	TITLE_GENERATION_MODEL: string;
 	ENABLE_TITLE_GENERATION: boolean;
 	TITLE_GENERATION_PROMPT_TEMPLATE: string;
 };

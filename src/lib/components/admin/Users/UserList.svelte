@@ -14,7 +14,8 @@
 	import { toast } from 'svelte-sonner';
 
 	import { getUsers, deleteUserById } from '$lib/apis/users';
-	import { getGroups, isResearchGroup } from '$lib/apis/groups';
+	import { getPermissionGroups } from '$lib/apis/groups';
+	import { getResearchGroupOptions } from '$lib/apis/library';
 
 	import Pagination from '$lib/components/common/Pagination.svelte';
 	import ChatBubbles from '$lib/components/icons/ChatBubbles.svelte';
@@ -60,11 +61,10 @@
 	let direction = 'asc'; // default sort order
 
 	let selectedUser = null;
-	let groupMap = {};
-	function groupNames(ids, groups, research) {
-		return (ids ?? []).map((id) => groups[id])
-			.filter((group) => group && isResearchGroup(group) === research)
-			.map((group) => group.name).join(', ');
+	let permissionGroupNames = new Map();
+	let researchGroupNames = new Map();
+	function groupNames(ids, names) {
+		return (ids ?? []).map((id) => names.get(id)).filter(Boolean).join(', ');
 	}
 
 	let showDeleteConfirmDialog = false;
@@ -355,16 +355,20 @@
 
 	onMount(async () => {
 		loadColumnSettings();
-		try {
-			const groups = await getGroups(localStorage.token);
-			if (groups) {
-				groupMap = {};
-				for (const g of groups) {
-					groupMap[g.id] = g;
-				}
-			}
-		} catch (e) {
-			console.error('Failed to load groups', e);
+		const token = localStorage.token;
+		const [permissions, research] = await Promise.allSettled([
+			getPermissionGroups(token),
+			getResearchGroupOptions(token)
+		]);
+		if (permissions.status === 'fulfilled') {
+			permissionGroupNames = new Map(permissions.value?.map(({ id, name }) => [id, name]));
+		} else {
+			console.error('Failed to load permission groups', permissions.reason);
+		}
+		if (research.status === 'fulfilled') {
+			researchGroupNames = new Map(research.value.items.map(({ value, label }) => [value, label]));
+		} else {
+			console.error('Failed to load research groups', research.reason);
 		}
 	});
 
@@ -559,7 +563,10 @@
 								{:else if col.id === 'email'}
 									<td class=" px-3 py-1"> {user.email} </td>
 								{:else if col.id === 'permission_group' || col.id === 'research_groups'}
-									{@const names = groupNames(user.group_ids, groupMap, col.id === 'research_groups')}
+									{@const names = groupNames(
+										col.id === 'research_groups' ? user.research_group_ids : user.group_ids,
+										col.id === 'research_groups' ? researchGroupNames : permissionGroupNames
+									)}
 									<td class="px-3 py-1 max-w-48">
 										<span class="block truncate text-gray-600 dark:text-gray-400" title={names}>{names || '-'}</span>
 									</td>

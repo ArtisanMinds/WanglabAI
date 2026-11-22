@@ -243,6 +243,11 @@ if [[ "$ROLE" == "control-plane" ]]; then
     pids+=("$!")
 fi
 
+if [[ -n "${LIBRARY_TEX_BROKER_SOCKET:-}" ]]; then
+    python3 /usr/local/libexec/wanglab-library-tex-broker.py &
+    pids+=("$!")
+fi
+
 start_webui
 
 wait -n "${pids[@]}"

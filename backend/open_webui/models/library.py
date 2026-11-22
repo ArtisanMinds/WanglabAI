@@ -10,6 +10,8 @@ from sqlalchemy.orm import deferred
 
 from open_webui.internal.db import Base
 
+WRITING_DICTIONARY_KEY = "writing_dictionary"
+
 
 class LibraryDocument(Base):
     __tablename__ = "library_document"

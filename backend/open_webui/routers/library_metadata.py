@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
+from sqlalchemy import case
 
 from open_webui.internal.db import get_db
 from open_webui.models.library import LibraryArtifact, LibraryPaper
@@ -149,19 +150,12 @@ def export_citations(form: ExportForm, user=Depends(get_verified_user)):
 
 # ---------------------------------------------------------------- AI 导读
 
-def _estimate(db, paper, document, model_id: str | None, target_language: str, pages: int | None = None,
-              *, terms=None, page_indices=None, reasoning_effort=None, group_id: str | None = None) -> dict:
-    """Price from what this model actually cost per page before (all libraries, anonymous)."""
+def _guide_cost_estimates(db, model_id: str, work: list[tuple[int, int, bool]]) -> list[dict]:
+    """Price (pages, new pages, needs paper summary) using prior runs or the model's published rates."""
     from open_webui.models.library import LibraryJob
-    from open_webui.utils.library import guide
 
-    pages = pages or document.page_count or 0
-    selected = set(range(pages) if page_indices is None else page_indices)
-    if any(index < 0 or index >= pages for index in selected):
-        raise HTTPException(422, "Invalid page selection")
-    base = {"pages": len(selected), "available": False}
-    if not model_id or not pages:
-        return base
+    if not work:
+        return []
     jobs = db.query(LibraryJob.result).filter(LibraryJob.kind == "guide", LibraryJob.model_id == model_id,
                                               LibraryJob.status == "completed").order_by(
         LibraryJob.updated_at.desc()).limit(200).all()
@@ -175,8 +169,56 @@ def _estimate(db, paper, document, model_id: str | None, target_language: str, p
         if result.get("graph_mode") == "guide" and (result.get("paper_cost") or 0) > 0:
             papers.append(result["paper_cost"])
     page_cost = sum(cost for _, cost in page_samples) / sum(n for n, _ in page_samples) if page_samples else None
+    paper_cost = sum(papers) / len(papers) if papers else None
+    paper_rate = None
+    if page_cost is None or (paper_cost is None and any(needs_record for _, _, needs_record in work)):
+        # No finished run for this model yet: price typical token counts with the published rates
+        # (per million tokens). A page image is about 3k input tokens and 5k output tokens.
+        from open_webui.utils.model_prices import published_price
+
+        price = published_price(model_id)
+        if price.get("mode") == "tokens":
+            from open_webui.utils.billing_policy import billing_model_metadata, model_cost_multiplier
+            from open_webui.utils.billing_settings import load_billing_settings
+
+            settings, revision = load_billing_settings()
+            multiplier = float(model_cost_multiplier(model_id, billing_model_metadata(model_id, revision=revision), settings=settings))
+            def rate(prompt, output):
+                return multiplier * (prompt * price["input"] + output * price["output"]) / 1_000_000
+            page_cost = page_cost if page_cost is not None else rate(3000, 5000)
+            if paper_cost is None:
+                paper_rate = rate
+        elif page_cost is not None and paper_cost is None:
+            paper_cost = page_cost * 2
+    estimates = []
+    for pages, new_pages, needs_record in work:
+        record_cost = paper_cost
+        if needs_record and paper_rate is not None:
+            record_cost = paper_rate(1500 * pages + 3000, 6000)
+        if (new_pages and page_cost is None) or (needs_record and record_cost is None):
+            estimates.append({"available": False})
+            continue
+        record_cost = record_cost if needs_record else 0
+        total = (page_cost or 0) * new_pages + record_cost
+        estimates.append({"available": True, "page_cost": round(page_cost or 0, 6),
+                          "paper_cost": round(record_cost, 6), "graph_cost": 0,
+                          "total": round(total, 6), "low": round(total * 0.8, 6), "high": round(total * 1.3, 6),
+                          "samples": len(page_samples)})
+    return estimates
+
+
+def _estimate(db, paper, document, model_id: str | None, target_language: str, pages: int | None = None,
+              *, terms=None, page_indices=None, reasoning_effort=None, group_id: str | None = None) -> dict:
+    from open_webui.utils.library import guide
     from open_webui.utils.library.groups import effective_translation, guide_vocabulary
 
+    pages = pages or document.page_count or 0
+    selected = set(range(pages) if page_indices is None else page_indices)
+    if any(index < 0 or index >= pages for index in selected):
+        raise HTTPException(422, "Invalid page selection")
+    base = {"pages": len(selected), "available": False}
+    if not model_id or not pages:
+        return base
     # The same terms the job will use, so the reuse count matches what the run reuses.
     if terms is None:
         terms = effective_translation(db, paper.user_id, paper.id)
@@ -193,34 +235,8 @@ def _estimate(db, paper, document, model_id: str | None, target_language: str, p
         record_key = guide.paper_key(document.sha256, model_id, target_language, fingerprints,
                                      reasoning_effort=reasoning_effort, vocabulary=vocabulary)
         needs_record = db.query(LibraryArtifact.id).filter_by(kind="guide_paper", cache_key=record_key).first() is None
-    base.update(reusable=len(selected) - new_pages)
-    paper_cost = sum(papers) / len(papers) if papers else None
-    if page_cost is None or (needs_record and paper_cost is None):
-        # No finished run for this model yet: price typical token counts with the published rates
-        # (per million tokens). A page image is about 3k input tokens and 5k output tokens.
-        from open_webui.utils.model_prices import published_price
-
-        price = published_price(model_id)
-        if price.get("mode") == "tokens":
-            from open_webui.utils.billing_policy import billing_model_metadata, model_cost_multiplier
-            from open_webui.utils.billing_settings import load_billing_settings
-
-            settings, revision = load_billing_settings()
-            multiplier = float(model_cost_multiplier(model_id, billing_model_metadata(model_id, revision=revision), settings=settings))
-            def rate(prompt, output):
-                return multiplier * (prompt * price["input"] + output * price["output"]) / 1_000_000
-            page_cost = page_cost if page_cost is not None else rate(3000, 5000)
-            paper_cost = paper_cost if paper_cost is not None else rate(1500 * pages + 3000, 6000)
-        elif page_cost is not None and paper_cost is None:
-            paper_cost = page_cost * 2
-    if (new_pages and page_cost is None) or (needs_record and paper_cost is None):
-        return base
-    paper_cost = paper_cost if needs_record else 0
-    total = (page_cost or 0) * new_pages + paper_cost
-    return {**base, "available": True, "page_cost": round(page_cost or 0, 6),
-            "paper_cost": round(paper_cost, 6), "graph_cost": 0,
-            "total": round(total, 6), "low": round(total * 0.8, 6), "high": round(total * 1.3, 6),
-            "samples": len(page_samples)}
+    return {**base, "reusable": len(selected) - new_pages,
+            **_guide_cost_estimates(db, model_id, [(pages, new_pages, needs_record)])[0]}
 
 
 class GuideEstimateOptions(BaseModel):
@@ -268,7 +284,9 @@ def guide_status(paper_id: str, model_id: str | None = None, user=Depends(get_ve
         latest = {}
         for kind in ("guide", "index"):
             row = db.query(LibraryJob).filter_by(user_id=str(user.id), paper_id=paper_id, kind=kind).order_by(
-                LibraryJob.created_at.desc()).first()
+                LibraryJob.created_at.desc(), LibraryJob.updated_at.desc(),
+                case((LibraryJob.result["automatic_retry_id"].as_string().is_not(None), 1), else_=0),
+                LibraryJob.id.desc()).first()
             latest[kind] = {key: getattr(row, key) for key in ("id", "status", "result", "error", "model_id",
                                                                 "created_at", "updated_at")} if row else None
         from open_webui.models.credits import Credits

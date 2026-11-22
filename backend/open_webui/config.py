@@ -1161,9 +1161,7 @@ DEFAULT_MODEL_PARAMS = PersistentConfig(
     {},
 )
 
-TASK_MODEL = PersistentConfig(
-    "TASK_MODEL", "task.model.default", os.environ.get("TASK_MODEL", "")
-)
+TITLE_GENERATION_MODEL = USER_MEMORY_MODEL = "doubao-seed-2.1-lite"
 
 ENABLE_TITLE_GENERATION = PersistentConfig(
     "ENABLE_TITLE_GENERATION",

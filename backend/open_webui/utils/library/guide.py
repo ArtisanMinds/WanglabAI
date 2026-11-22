@@ -18,6 +18,7 @@ from open_webui.utils.library.metadata import typed_keywords
 from open_webui.utils.library.model_gateway import cache_key, json_response
 
 GUIDE_VERSION = "ai-guide-v8"
+CROP_SPLIT_DEPTH = 3
 PAPER_VERSION = "paper-record-v12"
 PAPER_OUTPUT_POLICY = "segmented-30000-v1"
 SINGLE_PAPER_OUTPUT_POLICY = "compact-30000-v1"
@@ -52,24 +53,94 @@ GUIDE_TITLES = ("一句话结论", "研究问题", "方法要点", "实验与结
 CHINESE_CATEGORY = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]{2,8}")
 
 
-def metadata_stage(bib: dict, sections: list, language: str) -> dict:
-    """Check the six delivered guide sections after deduplication and the saved record."""
-    titles = [section.get("title", "").strip() for section in sections if section.get("content", "").strip()]
+GUIDE_PAGE_CITATION = re.compile(r"[(（](?:第\s*(\d+)(?:\s*[-–—至]\s*(\d+))?\s*页|pp?\.\s*(\d+)(?:\s*[-–—]\s*(\d+))?)[)）]", re.I)
+GUIDE_PAGE_GROUP = re.compile(r"[(（]([^()（）\r\n]+)[)）]")
+GUIDE_PAGE_SEPARATOR = re.compile(r"[,，、;；]")
+CHINESE_PAGE_IN_GROUP = re.compile(r"(?:第\s*)?([0-9]+)(?:\s*[-–—至]\s*([0-9]+))?(?:\s*页)?")
+ENGLISH_PAGE_IN_GROUP = re.compile(r"(?:pp?\.\s*)?([0-9]+)(?:\s*[-–—]\s*([0-9]+))?", re.I)
+PIPELINE_STAGES = ("recognition", "metadata", "materials", "references", "translations", "graph", "embedding")
+
+
+def normalize_page_citations(content: str) -> str:
+    """Split explicit page lists into the citations the reader can open."""
+    def split_group(match):
+        parts = [part.strip() for part in GUIDE_PAGE_SEPARATOR.split(match[1])]
+        if len(parts) < 2:
+            return match[0]
+        chinese = parts[0].startswith("第") and parts[-1].endswith("页")
+        english = re.match(r"pp?\.", parts[0], re.I)
+        if not chinese and not english:
+            return match[0]
+        pattern = CHINESE_PAGE_IN_GROUP if chinese else ENGLISH_PAGE_IN_GROUP
+        citations = []
+        for part in parts:
+            page = pattern.fullmatch(part)
+            if not page or not int(page[1]) or (page[2] and int(page[2]) < int(page[1])):
+                return match[0]
+            interval = f"{page[1]}–{page[2]}" if page[2] else page[1]
+            citations.append(f"(第 {interval} 页)" if chinese else f"({'pp.' if page[2] else 'p.'} {interval})")
+        return " ".join(citations)
+
+    return GUIDE_PAGE_GROUP.sub(split_group, content)
+
+
+def metadata_stage(bib: dict, sections: list, language: str, *, pages=None) -> dict:
+    """Check saved sections and their one-based reader links against the recognized PDF pages."""
+    nonempty = [section for section in sections if section.get("content", "").strip()]
+    titles = [section.get("title", "").strip() for section in nonempty]
     complete = (tuple(titles) == GUIDE_TITLES if language.lower().startswith("zh") else
                 len(titles) == len(GUIDE_TITLES) and all(titles) and len(set(titles)) == len(titles))
-    has_record = all(isinstance(bib.get(field), str) and bib[field].strip() for field in ("title", "summary"))
-    return {"status": "ready" if complete and has_record else "partial", "sections": len(titles)}
+    missing_fields = [field for field in ("title", "summary") if not isinstance(bib.get(field), str) or not bib[field].strip()]
+    available = None if pages is None else {index + 1 for index in pages}
+    invalid_pages = []
+    for section, title in zip(nonempty, titles):
+        citations = list(GUIDE_PAGE_CITATION.finditer(section["content"]))
+        if not citations:
+            invalid_pages.append({"section": title, "reason": "missing_page_citation"})
+        for citation in citations:
+            start = int(citation[1] or citation[3])
+            end = int(citation[2] or citation[4] or start)
+            if (start < 1 or end < start or (available is not None and
+                    (end - start + 1 > len(available) or any(page not in available for page in range(start, end + 1))))):
+                invalid_pages.append({"section": title, "citation": citation[0], "reason": "invalid_page_range"})
+    return {"status": "ready" if complete and not missing_fields and not invalid_pages and available is not None else "partial",
+            "sections": len(titles), "missing_fields": missing_fields,
+            "missing_sections": [title for title in GUIDE_TITLES if title not in titles] if language.lower().startswith("zh") else [],
+            "invalid_section_pages": invalid_pages}
+
+
+def normalize_guide_sections(sections: list[dict], language: str) -> list[dict]:
+    sections = [{**section, "content": normalize_page_citations(section["content"])} for section in sections]
+    order = {title: index for index, title in enumerate(GUIDE_TITLES)}
+    if language.lower().startswith("zh") and {section["title"] for section in sections} <= order.keys():
+        sections.sort(key=lambda section: order[section["title"]])
+    return sections
+
+
+def merge_guide_repair(sections: list[dict], repaired, issues: list[dict], language: str) -> list[dict]:
+    invalid = {issue["section"] for issue in issues}
+    preserved = {section["title"]: section for section in sections
+                 if section["title"] and section["title"] not in invalid}
+    proposals = {section["title"]: section for section in paper_guide_sections(repaired)}
+    if language.lower().startswith("zh"):
+        merged = {**proposals, **preserved}
+        sections = [merged[title] for title in GUIDE_TITLES if title in merged]
+    else:
+        if not preserved.keys() <= proposals.keys():
+            return []
+        sections = [preserved.get(title, section) for title, section in proposals.items()]
+    return normalize_guide_sections(sections, language)
 
 
 def pipeline_status(stages: dict) -> str:
     """A completed request is separate from a fully prepared current source."""
-    states = [stages.get(name, {}).get("status", "partial") for name in
-              ("recognition", "metadata", "materials", "translations", "graph", "embedding")]
-    if "references" in stages:  # Older saved guides predate bibliography coverage measurements.
-        states.append(stages["references"]["status"])
+    states = [stages.get(name, {}).get("status", "partial") for name in PIPELINE_STAGES]
     if "failed" in states:
         return "failed"
     if any(state not in {"ready", "pending"} for state in states):
+        return "partial"
+    versions = {stages[name].get("source_version") for name in PIPELINE_STAGES}
+    if len(versions) != 1 or not all(versions):
         return "partial"
     return "pending" if "pending" in states else "ready"
 
@@ -280,6 +351,9 @@ def _label_key(label: str) -> str:
     return re.sub(r"[^a-z0-9]", "", label.lower().replace("figure", "fig").replace("tab.", "table"))
 
 
+_MATERIAL_LABEL = re.compile(r"^(?:(?:Extended Data|Supplementary)\s+)?(?:Fig(?:ure)?\.?|Tab\.|Table|Algorithm)\s*(?:[A-Z]?\d+[a-z]?|[IVXLCDM]+)\b", re.I)
+
+
 def _anchor_regions(regions: list[dict], page_index: int) -> list[dict]:
     """IDs describe source evidence and are independent of its translated wording or owner."""
     page_id, anchored, heading_id = f"page-{page_index + 1}", [], None
@@ -307,7 +381,7 @@ def _caption_for(region: dict, index: int, pages: dict[int, list[dict]]) -> tupl
                 continue
             caption_label = caption.get("label", "")
             if not caption_label:
-                printed = re.match(r"(?:Fig(?:ure)?\.?|Table|Algorithm)\s+[A-Za-z0-9]+", caption["text"], re.I)
+                printed = _MATERIAL_LABEL.match(caption["text"])
                 caption_label = printed.group(0) if printed else ""
             caption_kind = next((kind for prefix, kind in (("fig", "figure"), ("table", "table"), ("algorithm", "algorithm"))
                                  if _label_key(caption_label).startswith(prefix)), None)
@@ -357,9 +431,43 @@ def materials(pages: dict[int, dict]) -> list[dict]:
     return items
 
 
+def material_locations(items, page_indices):
+    unlocated, unverified = [], []
+    for item in items:
+        if (item.get("geometry_status") == "page_only" or item.get("crop_available") is False
+                or item.get("page_index") not in page_indices):
+            unlocated.append(item)
+        elif item.get("geometry_status") != "verified":
+            unverified.append(item)
+    return unlocated, unverified
+
+
+def unmatched_material_captions(items, pages):
+    anchored = {item["caption_region_id"] for item in items if item.get("caption_region_id")}
+    labels = {(_label_key(item.get("label") or ""), item.get("page_index")) for item in items}
+    missing = []
+    for page in pages:
+        index = page["page_index"]
+        for region in page.get("regions") or []:
+            if region.get("kind") != "caption" or region.get("region_id") in anchored:
+                continue
+            printed = _MATERIAL_LABEL.match(region.get("label") or region.get("text") or "")
+            if printed and not any((_label_key(printed[0]), near) in labels for near in (index - 1, index, index + 1)):
+                missing.append({"page_index": index, "label": printed[0], "region_id": region.get("region_id")})
+    return missing
+
+
+def material_stage(items, page_indices, *, covered, pages=()):
+    unlocated, unverified = material_locations(items, page_indices)
+    missing = unmatched_material_captions(items, pages)
+    return {"status": "ready" if covered and not unlocated and not unverified and not missing else "partial",
+            "items": len(items), "unlocated": len(unlocated), "unverified_locations": len(unverified),
+            "missing_materials": missing}
+
+
 def references(pages: dict[int, dict], *, path=None, sha256: str = "") -> list[dict]:
     from open_webui.utils.library.bibliography import clean_doi, find_identifiers
-    from open_webui.utils.library.references import bibliography_indices, printed_references
+    from open_webui.utils.library.references import bibliography_indices, printed_references, reconcile_printed_numbers
 
     items = []
     for index in sorted(pages):
@@ -373,7 +481,7 @@ def references(pages: dict[int, dict], *, path=None, sha256: str = "") -> list[d
             items.append({**reference, "label": region.get("label", ""), "number": int(number.group(1)) if number else None,
                           "text": region["text"], "page_index": index})
     native = printed_references(str(path), sha256) if path else ()
-    items = [items[index] for index in bibliography_indices(items, native)]
+    items = reconcile_printed_numbers([items[index] for index in bibliography_indices(items, native)], native)
     numbered = {item["number"] for item in items}
     additions = [item for item in native if item["page_index"] in pages and item["number"] not in numbered]
     for item in additions:
@@ -413,13 +521,29 @@ def reference_stage(items: list[dict], *, path=None, sha256: str = "", recogniti
 
 
 async def _read(path, page, crops, *, model_id: str, system: str, complete, receipts: list,
-                context: str = "") -> list[dict]:
+                columns: bool = False, context: str = "", load_step=None, save_step=None) -> list[dict]:
     from open_webui.utils.library.layout import vision_crop, merge_crop_regions
     from open_webui.utils.library.model_gateway import OutputTruncated
 
     regions = []
-    for bounds in crops:
+    has_columns = True if columns else None
+
+    async def read_crop(bounds, depth):
+        nonlocal has_columns
+        step = cache_key("crop", bounds)
+        saved = await load_step(step) if load_step else None
+        if saved is not None and "regions" in saved:
+            regions.extend(saved["regions"])
+            return
+        if saved is not None:
+            for half in saved["bounds"]:
+                await read_crop(half, depth + 1)
+            return
         crop = await asyncio.to_thread(vision_crop, path, page["page_index"], bounds)
+        if crop.get("blank"):
+            if save_step:
+                await save_step(step, {"regions": []})
+            return
         details = await asyncio.to_thread(page_formula_details, path, page, bounds)
         for attempt in range(2):
             try:
@@ -430,15 +554,36 @@ async def _read(path, page, crops, *, model_id: str, system: str, complete, rece
                     ensure_ascii=False), images=[crop["image"], *[detail["image"] for detail in details]])
             except OutputTruncated as error:
                 receipts.append({"usage": error.usage})
-                raise
+                if depth >= CROP_SPLIT_DEPTH:
+                    raise
+                full_width = bounds[0] == 0 and bounds[2] == 1
+                if full_width and has_columns is None:
+                    has_columns = await asyncio.to_thread(pdf_two_columns, path, page["page_index"])
+                axis = 0 if full_width and has_columns else 1
+                start, stop = bounds[axis], bounds[axis + 2]
+                first, second = list(bounds), list(bounds)
+                first[axis + 2] = round(start + .53 * (stop - start), 6)
+                second[axis] = round(start + .47 * (stop - start), 6)
+                if save_step:
+                    await save_step(step, {"bounds": [first, second]})
+                await read_crop(first, depth + 1)
+                await read_crop(second, depth + 1)
+                return
             receipts.append({key: value for key, value in receipt.items() if key != "text"})
             try:
-                regions.extend(page_regions(json_response(receipt["text"]), bounds, ordered=False, require_translation=True))
-                break
+                recognized = page_regions(json_response(receipt["text"]), bounds, ordered=False, require_translation=True)
             except ValueError:
                 if attempt:
                     raise
-    # Halves overlap: merge duplicates by where they sit on the page, then order the whole page at once.
+                continue
+            if save_step:
+                await save_step(step, {"regions": recognized})
+            regions.extend(recognized)
+            return
+
+    for bounds in crops:
+        await read_crop(bounds, 0)
+    # Merge overlaps and establish the reading order after all crops have finished.
     merged = merge_crop_regions(regions, ordered=False)
     for region in merged:
         if region.get("_position"):
@@ -514,24 +659,16 @@ def two_columns(blocks: list[dict], page_index: int) -> bool:
 
 
 async def read_page(path, page: dict, *, model_id: str, system: str, complete, columns: bool = False,
-                    context: str = "") -> dict:
-    """One page: recognized regions with translations plus their cost.
-
-    A page whose answer is cut off is read again in halves: columns for a two-column page,
-    otherwise top and bottom, so dense formula pages still fit the output limit.
-    """
+                    context: str = "", load_step=None, save_step=None) -> dict:
+    """Read a page and reuse each completed crop, subdividing only answers cut off by the model."""
     from open_webui.utils.library.layout import page_crops
-    from open_webui.utils.library.model_gateway import OutputTruncated
 
     receipts = []
-    try:
-        regions = await _read(path, page, page_crops(page), model_id=model_id, system=system,
-                              complete=complete, receipts=receipts, context=context)
-    except OutputTruncated:
-        columns = columns or await asyncio.to_thread(pdf_two_columns, path, page["page_index"])
-        halves = ([[0, 0, 0.53, 1], [0.47, 0, 1, 1]] if columns else [[0, 0, 1, 0.53], [0, 0.47, 1, 1]])
-        regions = await _read(path, page, halves, model_id=model_id, system=system,
-                              complete=complete, receipts=receipts, context=context)
+    # Old checkpoints split the complete page. Their crop receipts still use the same keys.
+    split = await load_step("split") if load_step else None
+    bounds = split["bounds"] if split is not None else page_crops(page)
+    regions = await _read(path, page, bounds, model_id=model_id, system=system, complete=complete, receipts=receipts,
+                          columns=columns, context=context, load_step=load_step, save_step=save_step)
     regions = await asyncio.to_thread(calibrate_page_regions, path, page, regions)
     return {"regions": regions, "cost": sum(map(cost_of, receipts)),
             "tokens": sum(map(tokens_of, receipts)), "status": "ready"}
@@ -539,6 +676,8 @@ async def read_page(path, page: dict, *, model_id: str, system: str, complete, c
 
 def calibrate_page_regions(path, page: dict, regions: list[dict]) -> list[dict]:
     """Local geometry verification also applied to reused, already billed AI page results."""
+    if not regions:
+        return []
     from open_webui.utils.library.geometry import calibrate_regions
 
     # Paid paper evidence was anchored using the original recognition coordinates.
@@ -550,32 +689,45 @@ def calibrate_page_regions(path, page: dict, regions: list[dict]) -> list[dict]:
     return _anchor_regions(reading_order(positioned), page["page_index"])
 
 
-def check_page_citations(regions: list[dict], styles: tuple[str, ...], previous_issues=()):
+def check_page_citations(regions: list[dict], styles: tuple[str, ...], previous_issues=(), *, printed_lines=()):
     """Check translated passages after native geometry has aligned their source lines."""
-    from open_webui.utils.library.citation_style import correct_printed_citations, numeric_citations
+    from open_webui.utils.library.citation_style import (
+        citation_sequence, correct_printed_citations, native_citation_text, printed_citation_line,
+    )
     from open_webui.utils.library.paragraphs import join_lines
 
     previous = {issue["region_id"]: issue for issue in previous_issues}
     issues = []
     checked = []
     for region in regions:
+        region = dict(region)
+        draft = region.pop("citation_draft", "")
+        prior_issue = previous.get(region.get("region_id"))
         if region["kind"] not in {"paragraph", "heading", "caption", "footnote"} or not styles:
+            if prior_issue:
+                issues.append(prior_issue)
             checked.append(region)
             continue
         text, translation = region["text"], region["translation"]
         lines = region.get("source_lines") if region.get("bbox_source") == "text_layer" else None
-        native = join_lines([line["text"] for line in lines]) if lines else ""
+        native = join_lines([printed_citation_line(line, printed_lines) for line in lines]) if lines else ""
+        if not translation:
+            if not draft or not native:
+                if prior_issue:
+                    issues.append(prior_issue)
+                checked.append(region)
+                continue
+            translation = draft
         if native:
+            native = native_citation_text(text, native)
             text, translation = correct_printed_citations(text, translation, native, styles)
-        expected = numeric_citations(text, styles)
-        if native and numeric_citations(native, styles) != expected:
+        expected = citation_sequence(text, styles)
+        if native and citation_sequence(native, styles) != expected:
             issues.append({"region_id": region["region_id"], "status": "source_unconfirmed"})
             translation = ""
-        elif numeric_citations(translation, styles) != expected:
+        elif citation_sequence(translation, styles) != expected:
             issues.append({"region_id": region["region_id"], "status": "translation_mismatch"})
             translation = ""
-        elif not translation and region["region_id"] in previous:
-            issues.append(previous[region["region_id"]])
         checked.append({**region, "text": text, "translation": translation})
     return checked, {"citation_issues": issues}
 
@@ -593,15 +745,62 @@ def prepare_page_materials(path, page, regions):
     return [{**region, **crops.get(region["region_id"], {})} for region in regions]
 
 
-def find_shared(key: str):
+def _restore_page_drafts(db, saved, value, page):
+    from open_webui.models.library import LibraryArtifact
+    from open_webui.utils.library.layout import merge_crop_regions, page_crops
+
+    missing = {issue["region_id"] for issue in value.get("quality", {}).get("citation_issues", [])}
+    if not missing:
+        return
+    receipts = db.query(LibraryArtifact.data).filter_by(user_id=saved.user_id, paper_id=saved.paper_id,
+        document_id=saved.document_id, source_version=saved.source_version, model_id=saved.model_id, kind="guide_page_step")
+    parse_version = saved.source_version.partition(":")[2]
+
+    def step_key(step):
+        return cache_key(saved.cache_key, parse_version, "recognition_step", step)
+
+    split = receipts.filter_by(cache_key=step_key("split")).scalar()
+    bounds = split["bounds"] if split is not None else page_crops(page)
+    keys = [step_key(cache_key("crop", box)) for box in bounds]
+    crops = {}
+    while True:
+        if pending := set(keys).difference(crops):
+            crops.update({row.cache_key: row.data
+                          for row in receipts.with_entities(LibraryArtifact.cache_key, LibraryArtifact.data)
+                          .filter(LibraryArtifact.cache_key.in_(pending))})
+            if pending.difference(crops):
+                return
+        expanded = [child for key in keys for child in (
+            [step_key(cache_key("crop", box)) for box in crops[key]["bounds"]] if "bounds" in crops[key] else [key])]
+        if expanded == keys:
+            break
+        keys = expanded
+    originals = _anchor_regions(merge_crop_regions([region for key in keys for region in crops[key]["regions"]],
+                                                  ordered=False), page["page_index"])
+    drafts = {region["region_id"]: region for region in originals}
+    # The pre-check draft may supply text only for the exact original region. The
+    # same PDF citation checks still have to pass before saving it as a translation.
+    for region in value["regions"]:
+        identity = region.get("region_id")
+        if identity in missing and not region["translation"] and identity in drafts and drafts[identity]["text"] == region["text"]:
+            region["citation_draft"] = drafts[identity]["translation"]
+
+
+def find_shared(key: str, *, page=None):
     """A finished page or paper result for the same PDF bytes, from any library, without its owner."""
     from open_webui.internal.db import get_db
     from open_webui.models.library import LibraryArtifact
 
     with get_db() as db:
-        row = db.query(LibraryArtifact.data).filter(LibraryArtifact.cache_key == key,
-                                                    LibraryArtifact.kind.in_(("guide_page", "guide_paper", "guide_paper_section"))).first()
-        return dict(row[0]) if row else None
+        row = db.query(LibraryArtifact).filter(LibraryArtifact.cache_key == key,
+                                              LibraryArtifact.kind.in_(("guide_page", "guide_paper", "guide_paper_section"))).first()
+        if row is None:
+            return None
+        value = dict(row.data)
+        if page is not None and row.kind == "guide_page":
+            value["regions"] = [dict(region) for region in value["regions"]]
+            _restore_page_drafts(db, row, value, page)
+        return value
 
 
 def recognized(document: dict, pages: dict[int, dict], model_id: str) -> dict:
@@ -640,7 +839,8 @@ def recognized(document: dict, pages: dict[int, dict], model_id: str) -> dict:
                                        if region["region_id"] in material_captions else {}),
                                     "formulas": [{"text": region["text"], "bbox": region["bbox"]}]
                                     if region["kind"] == "formula" else []}})
-        page_meta.append({**meta_pages.get(index, {"page_index": index}), "extraction": "vision",
+        page_meta.append({**meta_pages.get(index, {"page_index": index}),
+                          "extraction": "vision" if all_regions else "blank",
                           "page_id": f"page-{index + 1}", "block_count": len(regions),
                           "regions": [{key: region[key] for key in ("id", "region_id", "page_id", "kind", "bbox", "bbox_source", "label", "role", "metadata_type")
                                        if key in region} for region in all_regions],
@@ -738,6 +938,20 @@ def evidence_roles(author: dict) -> dict[str, bool]:
     return result
 
 
+def paper_guide_sections(value) -> list[dict]:
+    sections, seen_titles, seen_content = [], set(), set()
+    for section in value if isinstance(value, list) else []:
+        if isinstance(section, dict) and isinstance(section.get("content"), str) and section["content"].strip():
+            title, content = str(section.get("title") or "").strip()[:40], section["content"].strip()[:4000]
+            identity = re.sub(r"\s+", "", content)
+            if title in seen_titles or identity in seen_content:
+                continue
+            seen_titles.add(title)
+            seen_content.add(identity)
+            sections.append({"title": title, "content": content})
+    return sections[:8]
+
+
 def paper_record(value: dict, *, pages: dict[int, dict] | None = None) -> dict:
     """Model output → bib fields, guide sections and keywords in both languages."""
     regions = {(index, region["region_id"]): region
@@ -799,17 +1013,8 @@ def paper_record(value: dict, *, pages: dict[int, dict] | None = None) -> dict:
         if field in value:
             bib[field] = _strings(value[field])
     bib["keywords_typed"] = typed_keywords(bib, value.get("keywords_typed"))
-    guide, seen_titles, seen_content = [], set(), set()
-    for section in value.get("guide") or []:
-        if isinstance(section, dict) and isinstance(section.get("content"), str) and section["content"].strip():
-            title, content = str(section.get("title") or "").strip()[:40], section["content"].strip()[:4000]
-            identity = re.sub(r"\s+", "", content)
-            if title in seen_titles or identity in seen_content:
-                continue
-            seen_titles.add(title)
-            seen_content.add(identity)
-            guide.append({"title": title, "content": content})
-    result = {"bib": {key: item for key, item in bib.items() if item not in (None, "", [])}, "guide": guide[:8]}
+    result = {"bib": {key: item for key, item in bib.items() if item not in (None, "", [])},
+              "guide": paper_guide_sections(value.get("guide"))}
     if isinstance(value.get("categories"), list):
         result["bib"]["categories"] = category_candidates(value["categories"])
         evidence = {}

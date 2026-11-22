@@ -1,0 +1,26 @@
+{
+  "id": "acm-journals",
+  "name": "ACM journals (acmsmall)",
+  "group": "journal",
+  "updated_at": "2026-11-01",
+  "keywords": [
+    "ACM Transactions on Human-Robot Interaction",
+    "THRI",
+    "ACM Computing Surveys",
+    "CSUR",
+    "Journal of the ACM",
+    "JACM",
+    "ACM Transactions on Intelligent Systems and Technology",
+    "TIST",
+    "ACM Transactions on Information Systems",
+    "TOIS",
+    "ACM期刊",
+    "人机交互"
+  ],
+  "files": {
+    "main.tex": "main.tex",
+    "references.bib": "../references.bib",
+    "acmart.cls": "../acm-sigconf/acmart.cls",
+    "ACM-Reference-Format.bst": "../acm-sigconf/ACM-Reference-Format.bst"
+  }
+}

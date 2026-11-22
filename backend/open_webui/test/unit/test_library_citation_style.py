@@ -4,6 +4,7 @@ import pytest
 from open_webui.utils.library import guide
 from open_webui.utils.library.citation_style import (
     anchored_citation_source,
+    citation_sequence,
     citation_styles,
     correct_printed_citations,
     numeric_citations,
@@ -82,3 +83,65 @@ def test_source_correction_cannot_guess_where_to_restore_a_missing_adjacent_tran
     native = "Prior evidence (18)(28) supports this conclusion."
     translation = "既有证据（28）支持这一结论。"
     assert correct_printed_citations(source, translation, native, ("parenthesized",)) == (native, translation)
+
+
+@pytest.mark.parametrize("citation", [False, True])
+def test_page_ignores_native_math_exponents_and_keeps_neighboring_citations(citation):
+    box = [0, 0, 1, .1]
+    region = {"region_id": "paragraph", "kind": "paragraph", "bbox_source": "text_layer",
+              "text": "The Reynolds number $Re^{2}$" + ("²" if citation else "") + " matters.",
+              "translation": "雷诺数 $Re^{2}$" + ("<sup>2</sup>" if citation else "") + " 很重要。",
+              "source_lines": [{"bbox": box, "text": "The Reynolds number Re" + ("22" if citation else "2") + " matters."}]}
+    printed = [(box, region["source_lines"][0]["text"],
+                "The Reynolds number Re" + ("²²" if citation else "²") + " matters.")]
+    checked, quality = guide.check_page_citations([region], ("superscript",), printed_lines=printed)
+    assert checked == [region]
+    assert quality == {"citation_issues": []}
+
+    if citation:
+        bad = {**region, "translation": "雷诺数 $Re^{2}$ 很重要。"}
+        checked, quality = guide.check_page_citations([bad], ("superscript",), printed_lines=printed)
+        assert checked[0]["translation"] == ""
+        assert quality["citation_issues"] == [{"region_id": "paragraph", "status": "translation_mismatch"}]
+
+
+@pytest.mark.parametrize("translation", [
+    "结果见²，现场见¹，补充说明见¹。",
+    "结果见¹，现场见²，补充说明。",
+    "结果见［1］，现场见²，补充说明见¹。",
+    "结果见¹，现场见²，补充说明见¹²。",
+])
+def test_page_rejects_changed_citation_order_count_and_style(translation):
+    region = {"region_id": "paragraph", "kind": "paragraph",
+              "text": "The result¹, the field observation², and the additional detail¹.",
+              "translation": translation}
+    checked, quality = guide.check_page_citations([region], ("bracketed", "superscript"))
+    assert checked[0]["translation"] == ""
+    assert quality["citation_issues"] == [{"region_id": "paragraph", "status": "translation_mismatch"}]
+
+
+def test_citations_keep_delimiters_and_accept_equivalent_typography():
+    styles = ("bracketed", "parenthesized", "superscript", "author-year")
+    source = "Evidence [12–14] and reports¹,³ (Smith et al., 2020; Jones & Ng, 2021a)."
+    faithful = "证据［12—14］及报告<sup>1、3</sup>（Smith et al.，2020；Jones & Ng，2021a）。"
+    expected = (("bracketed", "12-14"), ("superscript", "1,3"),
+                ("author-year", "(smithetal.,2020;jones&ng,2021a)"))
+    assert citation_sequence(source, styles) == citation_sequence(faithful, styles) == expected
+    assert citation_sequence(faithful.replace("［12—14］", "（12—14）"), styles) != expected
+    assert citation_sequence(faithful.replace("12—14", "12，14"), styles) != expected
+    assert citation_sequence(faithful.replace("2021a", "2021b"), styles) != expected
+    assert citation_sequence("模型见图（12），公式（3），$x=(5)$。", styles) == ()
+    assert citation_sequence("Evidence<sup>3</sup>^{3}.", styles) == (("superscript", "3"),) * 2
+
+
+def test_page_preserves_latex_wrapped_superscript_citations_and_inline_math():
+    box = [0, 0, 1, .1]
+    plain = "Prior work35 reports the Reynolds number Re2. Other studies28,37 confirm it."
+    printed = "Prior work³⁵ reports the Reynolds number Re². Other studies²⁸,³⁷ confirm it."
+    region = {"region_id": "paragraph", "kind": "paragraph", "bbox_source": "text_layer",
+              "text": r"Prior work$^{35}$ reports the Reynolds number $Re^{2}$. Other studies\({}^{28,37}\) confirm it.",
+              "translation": "既有研究³⁵报告了雷诺数 $Re^{2}$。其他研究$^{28,37}$证实了这一结果。",
+              "source_lines": [{"bbox": box, "text": plain}]}
+    checked, quality = guide.check_page_citations([region], ("superscript",), printed_lines=[(box, plain, printed)])
+    assert checked == [region]
+    assert quality == {"citation_issues": []}

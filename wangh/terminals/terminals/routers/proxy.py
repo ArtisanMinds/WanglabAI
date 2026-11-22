@@ -135,6 +135,8 @@ async def _resolve_instance(
 ) -> InstanceInfo:
     """Return a running instance, auto-provisioning if needed."""
     backend = request.app.state.backend
+    if spec is None and settings.max_cpu:
+        spec = {"cpu_limit": settings.max_cpu}
     try:
         info = await backend.ensure_terminal(
             user_id, policy_id=policy_id, context_id=context_id, spec=spec

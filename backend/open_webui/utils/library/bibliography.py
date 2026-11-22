@@ -182,7 +182,7 @@ def _evidence(value):
             continue
         entry = {"page_index": _int(item.get("page_index"), 0, 100000),
                  "region_id": _text(item.get("region_id"), 200), "text": _text(item.get("text"), 1000),
-                 "role": item.get("role") if item.get("role") in {"co_first", "corresponding", "affiliation"} else None}
+                 "role": item.get("role") if item.get("role") in ("co_first", "corresponding", "affiliation") else None}
         entry = {key: value for key, value in entry.items() if value is not None}
         if entry.get("text"):
             out.append(entry)

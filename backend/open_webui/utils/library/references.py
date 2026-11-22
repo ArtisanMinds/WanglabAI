@@ -117,7 +117,7 @@ class RateLimiter:
         return 0.0
 import unicodedata
 import xml.etree.ElementTree as ET
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -315,6 +315,47 @@ def normalize_title(value) -> str:
     return " ".join(re.findall(r"[^\W_]+", value))
 
 
+def reconcile_printed_numbers(items: list[dict], native: tuple[dict, ...]) -> list[dict]:
+    """Correct numbering only where the printed entry identifies an exact match."""
+    if not native:
+        return items
+
+    def text_key(item):
+        text = " ".join(item["text"].split())
+        match = _ENTRY.fullmatch(text)
+        if match and int(match[1] or match[2]) == item["number"]:
+            text = match[3]
+        return normalize_title(text)
+
+    printed = {item["number"]: (item["page_index"], text_key(item), item) for item in native}
+    counts = Counter(item["number"] for item in items)
+    result, preceding = [], {}
+    for item in items:
+        number = item["number"]
+        if number not in printed or item.get("edited") or item.get("manually_edited"):
+            result.append(item)
+            continue
+        page, original, _ = printed[number]
+        text = text_key(item)
+        if (counts[number] == 1 and counts[number + 1] == 0 and number + 1 in printed
+                and text and text != original):
+            next_page, next_text, next_item = printed[number + 1]
+            if item["page_index"] == page == next_page and text == next_text:
+                label = _ENTRY.fullmatch(" ".join(item["text"].split()))
+                item = {**item, "number": number + 1, "label": next_item["label"],
+                        "text": next_item["text"] if label else item["text"]}
+                counts[number + 1] += 1
+
+        prior = preceding.get(number)
+        if (prior is not None and prior["page_index"] == page == item["page_index"] - 1
+                and len(text.split()) >= 5 and original.endswith(" " + text) and text_key(prior).endswith(" " + text)
+                and not _ENTRY.fullmatch(" ".join(item["text"].split()))):
+            continue
+        result.append(item)
+        preceding[number] = item
+    return result
+
+
 def same_title(a, b) -> bool:
     """Normalized titles agree, allowing a few changed characters or a subtitle after ":", "—", "(" or "."."""
     left, right = normalize_title(a), normalize_title(b)
@@ -450,7 +491,10 @@ def keep_known(items: list[dict], known: list[dict]) -> list[dict]:
     neither empties filled cards nor asks again for entries that are waiting out a miss."""
     def identities(item):
         prefix = item.get("number") or item.get("label"), item.get("page_index")
-        return [(prefix, field, item[field]) for field in ("text", "title") if item.get(field)]
+        keys = [(prefix, field, item[field]) for field in ("text", "title") if item.get(field)]
+        if item.get("text"):
+            keys.append((item.get("page_index"), "text", item["text"]))
+        return keys
 
     found = {key: entry for entry in sorted(known, key=lambda r: (bool(r.get("abstract")), r.get("abstract_checked_at") or 0))
              if entry.get("abstract") or entry.get("abstract_checked_at") or entry.get("abstract_ai_retry_at")

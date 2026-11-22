@@ -10,8 +10,12 @@ import unicodedata
 
 _NUMBERS = r"[1-9]\d{0,2}(?:\s*[,;–—−-]\s*[1-9]\d{0,2})*"
 _MARKER = re.compile(rf"\[\s*(?P<bracketed>{_NUMBERS})\s*\]|\(\s*(?P<parenthesized>{_NUMBERS})\s*\)")
-_YEAR = re.compile(r"\([A-Z][\w’'-]+(?:\s+et al\.|\s+(?:and|&)\s+[A-Z][\w’'-]+)?[,]?\s+(?:19|20)\d{2}[a-z]?\)"
-                   r"|\b[A-Z][\w’'-]+(?: et al\.| and [A-Z][\w’'-]+)\s*\((?:19|20)\d{2}[a-z]?\)")
+_SURNAME = r"[A-ZÀ-ÖØ-Þ][^\W\d_]*(?:['’-][^\W\d_]+)*"
+_COAUTHORS = rf"(?:\s+et\s+al\.|\s+(?:and|&)\s+{_SURNAME})"
+_PUBLICATION_YEAR = r"(?:19|20)\d{2}[a-z]?"
+_YEAR_ENTRY = rf"{_SURNAME}{_COAUTHORS}?(?:\s*,\s*|\s+){_PUBLICATION_YEAR}"
+_YEAR = re.compile(rf"\(\s*{_YEAR_ENTRY}(?:\s*;\s*{_YEAR_ENTRY})*\s*\)"
+                   rf"|(?<![A-Za-zÀ-ÖØ-öø-ÿ]){_SURNAME}{_COAUTHORS}\s*\(\s*{_PUBLICATION_YEAR}\s*\)")
 _LOCAL = re.compile(r"\b(?:eqs?|equations?|figs?|figures?|tables?|steps?|points?|cases?|theorems?|algorithms?|sections?)\.?\s*$", re.I)
 _BIB_ENTRY = re.compile(r"^\s*(?:\[\d+\]|\d+\.)\s+[A-Z]")
 _WORDS = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
@@ -19,112 +23,197 @@ _PERSON = re.compile(r"[\s,*†‡]*(?:[A-ZÀ-Þ][^\W\d_]+[ -]+){1,3}[A-ZÀ-Þ][
 _UNIT = re.compile(r"\b(?:[mcnkµμ]?m|s|Hz|Pa|V|W|A)$")
 _STRUCTURAL = re.compile(r"(?:公式|方程|图|表|步骤|算法|第|情形|定理|节)\s*$")
 _DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
+_RAISE = str.maketrans("0123456789", _DIGITS)
+_LOWER = str.maketrans(_DIGITS, "0123456789")
 _RAISED = re.compile(rf"(?P<unicode>[{_DIGITS}]+(?:\s*[,，;；–—−-]\s*[{_DIGITS}]+)*)"
                      rf"|\^\{{(?P<tex>{_NUMBERS})\}}|<sup>(?P<html>{_NUMBERS})</sup>", re.I)
 _MATH = re.compile(r"\$\$[\s\S]*?\$\$|(?<!\\)\$(?:\\.|[^$\n])+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]")
+_BARE_SUPERSCRIPT = re.compile(rf"\s*(?:\{{\}})?\^\{{{_NUMBERS}\}}\s*")
 _ID_SEPARATORS = str.maketrans("，；、–—−", ",;,---")
 _PRINTED_CHARS = str.maketrans("（）［］０１２３４５６７８９", "()[]0123456789")
 
 
-def _printed_markers(text, styles):
+def _printed_span_text(spans):
+    """Preserve raised numeric glyphs that the PDF text layer stores as plain digits."""
+    return "".join(span["text"].translate(_RAISE) if span.get("flags", 0) & 1
+                   and re.fullmatch(r"[\d\s,;–—−-]+", span["text"]) else span["text"] for span in spans)
+
+
+def printed_superscript_lines(path, page_index):
+    """Pair native line bounds and plain text with their printed superscripts."""
+    import pymupdf
+
+    result = []
+    with pymupdf.open(path) as pdf:
+        page = pdf[page_index]
+        page.set_rotation(0)
+        width, height = page.cropbox.width, page.cropbox.height
+        for block in page.get_text("dict", flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)["blocks"]:
+            for line in block.get("lines", []):
+                text = "".join(span["text"] for span in line["spans"])
+                printed = _printed_span_text(line["spans"])
+                if text != printed:
+                    box = [value / (width if axis % 2 == 0 else height) for axis, value in enumerate(line["bbox"])]
+                    result.append((box, " ".join(text.split()), " ".join(printed.split())))
+    return result
+
+
+def printed_citation_line(line, printed_lines):
+    """Reapply glyph typography to an already matched PDF line or line fragment."""
+    text = " ".join(line["text"].split())
+    if not text or not line.get("bbox"):
+        return line["text"]
+    x0, y0, x1, y1 = line["bbox"]
+    matches = set()
+    for (left, top, right, bottom), plain, marked in printed_lines:
+        if min(x1, right) <= max(x0, left) or min(y1, bottom) - max(y0, top) < .7 * min(y1 - y0, bottom - top):
+            continue
+        start = plain.find(text)
+        if start >= 0 and plain.find(text, start + 1) < 0:
+            matches.add(marked[start:start + len(text)])
+    return matches.pop() if len(matches) == 1 else line["text"]
+
+
+def _usable_marker(prefix, suffix):
+    prefix, suffix = prefix.rstrip("*_ \t\n"), suffix.lstrip()
+    return (prefix and not (_LOCAL.search(prefix) or _STRUCTURAL.search(prefix) or _UNIT.search(prefix))
+            and re.search(r"(?:[^\W\d_]\w+|[\u3400-\u9fff]|[)\]”’$⟫])$", prefix)
+            and not re.match(r"^(?:[+*/=<>]|(?:mm|cm|kg|Hz|kPa)\b)", suffix))
+
+
+def _bare_superscript(span):
+    contents = span[2:-2] if span.startswith("\\") else span.strip("$")
+    return _BARE_SUPERSCRIPT.fullmatch(contents.translate(_PRINTED_CHARS).translate(_ID_SEPARATORS))
+
+
+def _citation_markers(text, styles):
     normalized = text.translate(_PRINTED_CHARS).translate(_ID_SEPARATORS)
     math = list(_MATH.finditer(normalized))
-    for match in _MARKER.finditer(normalized):
-        if match.lastgroup not in styles or any(span.start() <= match.start() < span.end() for span in math):
+    matches = [(match, match.lastgroup) for match in _MARKER.finditer(normalized) if match.lastgroup in styles]
+    if "superscript" in styles:
+        matches.extend((match, "superscript") for match in _RAISED.finditer(normalized))
+    if "author-year" in styles:
+        matches.extend((match, "author-year") for match in _YEAR.finditer(normalized))
+    previous_end = None
+    for match, style in sorted(matches, key=lambda item: item[0].start()):
+        start, end = match.span()
+        enclosing = next((span for span in math if span.start() <= start < span.end()), None)
+        if enclosing:
+            if style != "superscript" or not _bare_superscript(enclosing[0]):
+                continue
+            start, end = enclosing.span()
+        if style == "author-year":
+            yield match, style, re.sub(r"\s+", "", match[0].replace("’", "'").casefold())
+        elif ((previous_end is not None and not normalized[previous_end:start].strip())
+              or _usable_marker(normalized[:start], normalized[end:])):
+            yield match, style, re.sub(r"\s+", "", match[match.lastgroup].translate(_LOWER))
+        else:
             continue
-        prefix = normalized[:match.start()].rstrip()
-        suffix = normalized[match.end():].lstrip()
-        if (_LOCAL.search(prefix) or _STRUCTURAL.search(prefix) or _UNIT.search(prefix)
-                or not re.search(r"(?:[^\W\d_]\w+|[\u3400-\u9fff]|[)\]”’])$", prefix)
-                or re.match(r"^(?:[+*/=<>]|(?:mm|cm|kg|Hz|kPa)\b)", suffix)):
-            continue
-        yield match, re.sub(r"\s+", "", match[match.lastgroup])
+        previous_end = end
+
+
+def citation_sequence(text: str, styles: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    """Return supported citations in order, including the printed notation and grouping."""
+    if not styles:
+        return ()
+    # Keep raised digits before NFKC, which would otherwise turn them into baseline digits.
+    text = _RAISED.sub(lambda match: "^{" + match[0].translate(_LOWER) + "}"
+                       if match["unicode"] else match[0], text)
+    text = unicodedata.normalize("NFKC", text)
+    text = re.sub(r"(?<=\d)[*_]+|[*_]+(?=\d)", "", text)
+    return tuple((style, identity) for _, style, identity in _citation_markers(text, styles))
+
+
+def numeric_citations(text: str, styles: tuple[str, ...]):
+    """Return citation identity counts for consumers that only need numeric markers."""
+    return Counter(identity for style, identity in citation_sequence(text, styles) if style != "author-year")
+
+
+def native_citation_text(source: str, native: str) -> str:
+    """Remove raised typography from native digits aligned to explicit source math."""
+    math = [span for span in _MATH.finditer(source) if not _bare_superscript(span[0])]
+    if not math or not any(character in native for character in _DIGITS):
+        return native
+    from open_webui.utils.library.geometry import _key
+
+    source_key, native_key = _key(source), _key(native)
+    aligned = SequenceMatcher(None, source_key, native_key, autojunk=False).get_matching_blocks()
+    native_math = []
+    for span in math:
+        start, end = len(_key(source[:span.start()])), len(_key(source[:span.end()]))
+        # Require some nearby prose to agree so an identical short number elsewhere
+        # in the region cannot make a native citation look like an exponent.
+        left, right = max(0, start - 8), min(len(source_key), end + 8)
+        for a, b, size in aligned:
+            if a <= left < right <= a + size:
+                native_math.append((start + b - a, end + b - a))
+                break
+    glyphs = list(native)
+    for match in re.finditer(rf"[{_DIGITS}]", native):
+        index = len(_key(native[:match.start()]))
+        if any(start <= index < end for start, end in native_math):
+            glyphs[match.start()] = match[0].translate(_LOWER)
+    return "".join(glyphs)
 
 
 def _replace_markers(text, markers, replacements):
-    for (match, number), replacement in reversed(list(zip(markers, replacements, strict=True))):
+    for (match, _, number), replacement in reversed(list(zip(markers, replacements, strict=True))):
         if number == replacement:
             continue
         lo, hi = match.span(match.lastgroup)
         printed = text[lo:hi]
-        digits = iter(re.findall(r"\d+", replacement))
+        raised = match.lastgroup == "unicode"
+        if raised:
+            replacement = replacement.translate(_RAISE)
+        digit_pattern = rf"[{_DIGITS}]+" if raised else r"\d+"
+        digits = iter(re.findall(digit_pattern, replacement))
         # Keep the translation's spaces, range punctuation and list separators when possible.
-        value = re.sub(r"\d+", lambda _: next(digits), printed) if (
-            re.sub(r"\d", "", number) == re.sub(r"\d", "", replacement)) else replacement
+        value = re.sub(digit_pattern, lambda _: next(digits), printed) if (
+            re.sub(r"\d", "", number) == re.sub(digit_pattern, "", replacement)) else replacement
         text = text[:lo] + value + text[hi:]
     return text
 
 
 def correct_printed_citations(source, translation, native, styles):
     """Apply an unambiguous OCR number replacement without changing surrounding words."""
-    original = list(_printed_markers(source, styles))
-    printed = list(_printed_markers(native, styles))
-    if not original or len(original) != len(printed):
+    numeric_styles = tuple(style for style in styles if style != "author-year")
+    original = list(_citation_markers(source, numeric_styles))
+    printed = list(_citation_markers(native, numeric_styles))
+    if not original or [style for _, style, _ in original] != [style for _, style, _ in printed]:
         return source, translation
-    orig_numbers = [number for _, number in original]
-    numbers = [number for _, number in printed]
+    orig_numbers = [number for _, _, number in original]
+    numbers = [number for _, _, number in printed]
     if orig_numbers == numbers:
         return source, translation
     from open_webui.utils.library.geometry import _key
 
     def segments(text, markers):
-        ends = [0] + [match.end() for match, _ in markers]
-        starts = [match.start() for match, _ in markers] + [len(text)]
+        ends = [0] + [match.end() for match, _, _ in markers]
+        starts = [match.start() for match, _, _ in markers] + [len(text)]
         return [_key(text[lo:hi]) for lo, hi in zip(ends, starts, strict=True)]
 
     if any(a != b and SequenceMatcher(None, a, b, autojunk=False).ratio() < .97
            for a, b in zip(segments(source, original), segments(native, printed), strict=True)):
         return source, translation
-    translated = list(_printed_markers(translation, styles))
-    if [number for _, number in translated] == orig_numbers:
+    translated = list(_citation_markers(translation, numeric_styles))
+    if [(style, number) for _, style, number in translated] == [(style, number) for _, style, number in original]:
         translation = _replace_markers(translation, translated, numbers)
     return _replace_markers(source, original, numbers), translation
 
 
-def numeric_citations(text: str, styles: tuple[str, ...]):
-    """Return citation identities while leaving ordinary numbers and math out."""
-    if not set(styles).intersection({"parenthesized", "bracketed", "superscript"}):
-        return Counter()
-    # Keep raised digits before NFKC, which would turn sub- and superscripts into baseline digits.
-    text = _RAISED.sub(lambda m: "^{"+ m[0].translate(str.maketrans(_DIGITS, "0123456789")) + "}"
-                       if m["unicode"] else m[0], text)
-    text = unicodedata.normalize("NFKC", text).translate(_ID_SEPARATORS)
-    text = re.sub(r"(?<=\d)[*_]+|[*_]+(?=\d)", "", text)
-    math = list(_MATH.finditer(text))
-    markers = Counter()
-
-    def usable(match, start=None):
-        prefix = text[:match.start() if start is None else start].rstrip()
-        suffix = text[match.end():].lstrip()
-        return (prefix and not (_LOCAL.search(prefix) or _STRUCTURAL.search(prefix) or _UNIT.search(prefix))
-                and re.search(r"(?:[^\W\d_]\w+|[\u3400-\u9fff]|[)\]”’])$", prefix)
-                and not re.match(r"^(?:[+*/=<>]|(?:mm|cm|kg|Hz|kPa)\b)", suffix))
-
-    for match in _MARKER.finditer(text):
-        if match.lastgroup in styles and not any(m.start() <= match.start() < m.end() for m in math) and usable(match):
-            markers[re.sub(r"\s+", "", match[match.lastgroup])] += 1
-    if "superscript" in styles:
-        for match in _RAISED.finditer(text):
-            enclosing = next((m for m in math if m.start() <= match.start() < m.end()), None)
-            if enclosing:
-                continue
-            if usable(match, enclosing.start() if enclosing else None):
-                markers[re.sub(r"\s+", "", match["tex"] or match["html"])] += 1
-    return markers
-
-
-def anchored_citation_source(region: dict, styles: tuple[str, ...]) -> str:
+def anchored_citation_source(region: dict, styles: tuple[str, ...], *, printed_lines=()) -> str:
     """Use matched native lines when they confirm different printed citation numbers."""
     text = region["text"]
-    native_styles = tuple(style for style in styles if style in {"parenthesized", "bracketed"})
     lines = (region.get("meta") or region).get("source_lines") or []
-    if not native_styles or not lines:
+    if not lines or not styles:
         return text
     from difflib import SequenceMatcher
     from open_webui.utils.library.geometry import _key
     from open_webui.utils.library.paragraphs import join_lines
 
-    native = join_lines([line["text"] for line in lines])
+    native = join_lines([printed_citation_line(line, printed_lines) for line in lines])
+    text, _ = correct_printed_citations(text, "", native_citation_text(text, native), styles)
+    native_styles = tuple(style for style in styles if style in {"parenthesized", "bracketed"})
     if numeric_citations(text, native_styles) == numeric_citations(native, native_styles):
         return text
     if SequenceMatcher(None, _key(_MARKER.sub("", text)), _key(_MARKER.sub("", native)), autojunk=False).ratio() >= .97:

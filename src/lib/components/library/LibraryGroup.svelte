@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
 	import { getContext, onDestroy } from 'svelte';
@@ -33,6 +34,7 @@
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
 	import LibraryShareDialog from './LibraryShareDialog.svelte';
 	import LibraryListToolbar from './LibraryListToolbar.svelte';
+	import LibraryWorkspaceHeading from './LibraryWorkspaceHeading.svelte';
 	import LibraryTagFilter from './LibraryTagFilter.svelte';
 	import MultiSelect from '$lib/components/common/MultiSelect.svelte';
 	import LibraryStatusDot from './LibraryStatusDot.svelte';
@@ -56,7 +58,7 @@
 	import { formatFileSize } from '$lib/utils';
 	import {
 		addGroupMembers, getResearchGroup, listGroupMembers,
-		listGroupShares, listPapers, memberIdentities, openGroupShare, removeGroupMember,
+		listGroupShares, listPapers, memberIdentities, openGroupShare, removeGroupMember, retryGroupShareGuide,
 		revokeGroupShare, searchGroupCandidates, updateGroupMember, updateGroupMemberRole, updateGroupShare,
 		updateShareVersion, listShareRequests, submitShareRequest, decideShareRequest, listJoinRequests, decideJoinRequest,
 		type LibraryGroup, type LibraryGroupMember, type LibraryJoinRequest, type LibraryRequestDecision, type LibraryRequestReply,
@@ -84,6 +86,11 @@
 	let shares: LibraryGroupShare[] = [];
 	let members: LibraryGroupMember[] = [];
 	let query = '';
+	let appliedQuery = '';
+	type SharePage = Awaited<ReturnType<typeof listGroupShares>>;
+	let browsingPage: { scope: string; page: SharePage } | undefined;
+	let displayedScope = '';
+	let searchController: AbortController | undefined;
 	let busy = true;
 	let opening = '';
 	let showShare = false;
@@ -164,28 +171,52 @@
 		? [selectedVersionPaper, ...ownPapers] : ownPapers;
 	let loadedTab = '';
 	export let active = true;
-	let infoId = '';
 	let showInfo = false;
+	let infoShareId = '';
+	let activity: LibraryActivity;
+	let retryingShare = '';
 	$: if (!active) { showGraph = false; showSupplements = false; showHistory = false; showProfile = false; showInfo = false; }
 	export function supplementSummary(id: string) { return shares.find(s => s.id === id)?.supplement_summary; }
-	export function refreshPapers() { return searchShares(false, shareStart); }
+	export function refreshPapers(offset = shareStart, quiet = false) {
+		browsingPage = undefined;
+		return searchShares(false, offset, quiet);
+	}
 	function updateActivity(jobs: LibraryWork, changed: boolean) {
-		shares = shares.map(share => share.translation ? { ...share, translation: { ...share.translation, active_job: jobs[share.id] ?? null } } : share);
-		if (changed) void searchShares(false, shareStart, true);
+		updateRows(share => ({ ...share, processing_job: jobs[share.id] ?? null }));
+		if (changed) void refreshPapers(shareStart, true);
+	}
+	async function retryShare(share: LibraryGroupShare, jobId: string) {
+		if (retryingShare) return;
+		retryingShare = share.id;
+		try {
+			await retryGroupShareGuide(localStorage.token, share.id, jobId);
+			await refreshPapers(shareStart, true);
+			activity?.refreshNow();
+		} catch (reason) { toast.error($i18n.t(message(reason))); }
+		finally { retryingShare = ''; }
 	}
 	let shareRequest = 0;
 	let loadRequest = 0;
-	let memberSort = 'identity';
+	const sortFields = [['name', 'Name'], ['identity', 'Identity'], ['shares', 'Shared paper count'], ['topics', 'Top topics'], ['last', 'Last share']] as const;
+	type MemberSort = typeof sortFields[number][0];
+	let memberSort: MemberSort = 'identity', memberDescending = false;
+	function sortMembers(field: MemberSort) {
+		memberDescending = memberSort === field ? !memberDescending : field === 'shares' || field === 'last';
+		memberSort = field;
+	}
 	let memberPeriod: import('$lib/apis/library').WeekPeriod = '1w';
 	let memberStart = '', memberEnd = '', rosterRequest = 0;
-	const sortFields = [['identity', 'Identity'], ['name', 'Name'], ['shares', 'Shared paper count'], ['joined', 'Date joined']] as const;
 	const rank = (member: LibraryGroupMember) => {
 		const i = memberIdentities.indexOf(member.profile.identity as typeof memberIdentities[number]);
 		return i < 0 ? memberIdentities.length : i;
 	};
-	$: sortedMembers = [...members].sort((a, b) => (memberSort === 'shares' ? b.contributions.shares - a.contributions.shares
-		: memberSort === 'joined' ? (b.joined_at ?? 0) - (a.joined_at ?? 0)
-		: memberSort === 'identity' ? rank(a) - rank(b) : 0) || a.name.localeCompare(b.name, $i18n.language));
+	$: sortedMembers = [...members].sort((a, b) => {
+		const order = memberSort === 'shares' ? a.contributions.shares - b.contributions.shares
+			: memberSort === 'last' ? (a.contributions.last_shared_at ?? 0) - (b.contributions.last_shared_at ?? 0)
+			: memberSort === 'topics' ? (a.contributions.topics[0]?.name ?? '').localeCompare(b.contributions.topics[0]?.name ?? '', $i18n.language)
+			: memberSort === 'identity' ? rank(a) - rank(b) : a.name.localeCompare(b.name, $i18n.language);
+		return (memberDescending ? -order : order) || a.name.localeCompare(b.name, $i18n.language);
+	});
 	$: memberWindow = memberPeriod === 'custom_weeks' ? [memberPeriod, memberStart, memberEnd].join(':') : memberPeriod;
 	$: managerCount = members.filter((item) => item.role === 'manager').length;
 	// With a main manager the group always keeps a manager; older groups keep their last one.
@@ -233,27 +264,67 @@
 		++requestsLoad; shareRequests = []; requestsBusy = false; requestsError = ''; requestDecision = '';
 		joinRequests = []; joinDecision = ''; replies = {};
 		shareDayCounts = {}; shareTotal = 0; shareOffset = 0; shareStart = 0; sharesBusy = false; sharesRefreshing = false;
-		query = ''; selectedTags = []; days = null; shareSort = 'newest';
+		searchController?.abort(); browsingPage = undefined; displayedScope = '';
+		query = ''; appliedQuery = ''; selectedTags = []; days = null; shareSort = 'newest';
 		author = ''; sharers = []; collection = ''; role = ''; authorOptions = [];
+		const scope = searchScope(), initialList = shareRequest;
 		try {
 			const [detail, shareList] = await Promise.all([getResearchGroup(localStorage.token, id), listGroupShares(localStorage.token, id)]);
 			if (request !== loadRequest || id !== groupId) return;
-			group = detail; shares = shareList.items; tagOptions = shareList.tags ?? [];
-			authorOptions = shareList.authors ?? []; sharerOptions = shareList.sharers ?? [];
-			shareDayCounts = shareList.day_counts ?? {};
-			shareTotal = shareList.total ?? shares.length;
-			shareOffset = shares.length;
+			group = detail;
+			if (initialList === shareRequest) showPage(shareList, 0, false, scope, '');
 			glossaries = detail.settings?.glossaries ?? [];
 		} catch (reason) { if (request === loadRequest) toast.error(message(reason)); }
 		finally { if (request === loadRequest) busy = false; }
+	}
+	function searchScope() {
+		return JSON.stringify([groupId, selectedTags, days, author, sharers, collection, role, shareSort]);
+	}
+	function updateRows(update: (share: LibraryGroupShare) => LibraryGroupShare) {
+		const visible = shares;
+		shares = visible.map(update);
+		if (browsingPage) {
+			const page = browsingPage.page;
+			browsingPage = {...browsingPage, page: {...page, items: page.items === visible ? shares : page.items.map(update)}};
+		}
+	}
+	function showPage(result: SharePage, offset: number, append: boolean, scope: string, keyword: string) {
+		if (append) {
+			const loaded = new Set(shares.map(share => share.id));
+			shares = [...shares, ...result.items.filter(share => !loaded.has(share.id))];
+		} else {
+			shares = result.items; shareStart = offset;
+		}
+		tagOptions = result.tags ?? []; authorOptions = result.authors ?? []; sharerOptions = result.sharers ?? [];
+		shareDayCounts = result.day_counts ?? {}; shareTotal = result.total ?? shares.length;
+		shareOffset = shareStart + shares.length;
+		displayedScope = scope;
+		if (!keyword && !shareStart) browsingPage = {scope, page: {...result, items: shares}};
+	}
+	function submitSearch(value: string) {
+		const scope = searchScope();
+		if (value === appliedQuery && (sharesBusy || displayedScope === scope)) return;
+		appliedQuery = value;
+		if (!value && browsingPage?.scope === scope) {
+			++shareRequest;
+			searchController?.abort();
+			sharesBusy = false; sharesRefreshing = false;
+			showPage(browsingPage.page, 0, false, scope, '');
+		} else {
+			void searchShares();
+		}
 	}
 	async function searchShares(append = false, seekOffset = 0, quiet = false) {
 		if ((append || quiet) && sharesBusy) return;
 		const request = ++shareRequest, id = groupId;
 		const offset = append ? shareOffset : seekOffset;
+		const scope = searchScope(), keyword = appliedQuery;
+		searchController?.abort();
+		const controller = new AbortController();
+		searchController = controller;
 		sharesBusy = true; sharesRefreshing = !append && !quiet;
 		try {
-			const fetchWindow = (offset: number) => listGroupShares(localStorage.token, id, query, undefined, {
+			const fetchWindow = (offset: number) => listGroupShares(localStorage.token, id, keyword, controller.signal, {
 				tags: selectedTags, days, ...(author ? { author } : {}), ...(sharers.length ? { sharer: sharers } : {}), ...(collection ? { collection } : {}), ...(collection === 'output' && role ? { role } : {}), sort: shareSort, ...(offset ? { offset } : {})
 			});
 			const result = await fetchWindow(offset);
@@ -264,16 +335,8 @@
 				result.items.push(...page.items);
 			}
 			if (request !== shareRequest || id !== groupId || (seekOffset && shareView !== 'timeline')) return;
-			const loadedIds = new Set(append ? shares.map((share) => share.id) : []);
-			const added = result.items.filter((share) => !loadedIds.has(share.id));
-			shares = append ? [...shares, ...added] : added;
-			tagOptions = result.tags ?? [];
-			authorOptions = result.authors ?? []; sharerOptions = result.sharers ?? [];
-			shareDayCounts = result.day_counts ?? {};
-			shareTotal = result.total ?? shares.length;
-			if (!append) shareStart = offset;
-			shareOffset = shareStart + shares.length;
-		} catch (reason) { if (request === shareRequest) toast.error(message(reason)); }
+			showPage(result, offset, append, scope, keyword);
+		} catch (reason) { if (!controller.signal.aborted && request === shareRequest) { displayedScope = ''; toast.error(message(reason)); } }
 		finally { if (request === shareRequest) { sharesBusy = false; sharesRefreshing = false; } }
 	}
 	async function seekShareDay(day: string, offset: number) {
@@ -378,7 +441,7 @@
 			if (!Object.keys(changes).length) { showEdit = false; return; }
 			if (manager) {
 				await updateGroupShare(localStorage.token, editingShare.id, changes);
-				await searchShares(false, changes.created_at || changes.published ? 0 : shareStart);
+				await refreshPapers(changes.created_at || changes.published ? 0 : shareStart);
 				if (changes.created_at) onChanged();
 			} else {
 				await submitShareRequest(localStorage.token, editingShare.id, { kind: 'metadata', changes });
@@ -399,12 +462,15 @@
 		return changes;
 	}
 	async function open(share: Pick<LibraryGroupShare, 'id'>, panel = '', supplement?: { id: string; page?: number }) {
+		if (panel === 'info') {
+			if (active) { infoShareId = share.id; showInfo = true; }
+			return;
+		}
 		if (opening) return;
 		opening = share.id;
 		try {
 			const paperId = (await openGroupShare(localStorage.token, share.id)).id;
-			shares = shares.map((item) => item.id === share.id ? { ...item, is_new: false } : item);
-			if (panel === 'info') { if (active) { infoId = paperId; showInfo = true; } return; }
+			updateRows(item => item.id === share.id ? { ...item, is_new: false } : item);
 			const params = new URLSearchParams({ group: groupId, share: share.id, ...(panel ? { panel } : {}) });
 			if (supplement) {
 				params.set('supplement', supplement.id);
@@ -416,21 +482,21 @@
 	}
 	function openGraph(share: LibraryGroupShare | null = null) {
 		graphShare = share; graphTags = [...selectedTags]; graphAuthor = author; graphSharers = [...sharers];
-		graphQuery = query.trim(); graphDays = days; showGraph = true;
+		graphQuery = appliedQuery; graphDays = days; showGraph = true;
 		graphCollection = collection || 'all'; graphRole = role;
 	}
 	function countSupplements(id: string, items: LibrarySupplement[]) {
 		const kinds = [...new Set(items.map((item) => item.kind))].sort();
-		shares = shares.map((share) => share.id === id ? { ...share, supplement_count: items.length, supplement_kinds: kinds, supplement_summary: summarize(items) } : share);
+		updateRows(share => share.id === id ? { ...share, supplement_count: items.length, supplement_kinds: kinds, supplement_summary: summarize(items) } : share);
 	}
 	function markSaved(id: string | undefined) {
-		shares = shares.map((share) => share.id === id ? { ...share, in_library: true } : share);
+		updateRows(share => share.id === id ? { ...share, in_library: true } : share);
 	}
 	async function removeShare() {
 		if (!removing || !manager) return;
 		try {
 			await revokeGroupShare(localStorage.token, removing.id);
-			await searchShares(false, shareOffset >= shareTotal && shares.length <= 1 ? 0 : shareStart);
+			await refreshPapers(shareOffset >= shareTotal && shares.length <= 1 ? 0 : shareStart);
 			onChanged();
 		}
 		catch (reason) { toast.error(message(reason)); }
@@ -468,7 +534,7 @@
 		try {
 			if (manager) {
 				const saved = await updateShareVersion(localStorage.token, updating.id, versionPaperId);
-				shares = shares.map((item) => item.id === saved.id ? saved : item);
+				updateRows(item => item.id === saved.id ? saved : item);
 				onChanged();
 				toast.success($i18n.t('Members will read the new version next time they open it'));
 			} else {
@@ -502,7 +568,7 @@
 			if (id !== groupId) return;
 			shareRequests = shareRequests.map(item => item.id === result.id ? result : item);
 			replies[proposal.id] = '';
-			if (result.status === 'approved') await searchShares(false, shareStart);
+			if (result.status === 'approved') await refreshPapers();
 			onChanged();
 		} catch (reason) { toast.error(message(reason)); }
 		finally { if (id === groupId) requestDecision = ''; }
@@ -558,10 +624,10 @@
 		catch (reason) { toast.error(message(reason)); }
 		finally { removingMember = null; }
 	}
-	onDestroy(() => { if (candidateTimer) clearTimeout(candidateTimer); candidateRequest?.abort(); versionSearch?.abort(); });
+	onDestroy(() => { ++shareRequest; ++loadRequest; searchController?.abort(); if (candidateTimer) clearTimeout(candidateTimer); candidateRequest?.abort(); versionSearch?.abort(); });
 </script>
 
-{#if active && tab === 'papers'}<LibraryActivity {groupId} update={updateActivity} />{/if}
+{#if active && tab === 'papers'}<LibraryActivity bind:this={activity} {groupId} update={updateActivity} />{/if}
 
 {#snippet approvalDiff(before: string, after: string)}
 	<dl class="grid gap-2 sm:grid-cols-2">
@@ -592,7 +658,7 @@
 	</div>
 {/snippet}
 
-<LibraryPaperInfoDialog bind:show={showInfo} paperId={infoId} />
+<LibraryPaperInfoDialog bind:show={showInfo} shareId={infoShareId} onShareSaved={() => { void refreshPapers(); onChanged(); }} />
 <ConfirmDialog bind:show={confirmRemove} title={$i18n.t('Remove from group')} message={$i18n.t('Remove "{{title}}" from the group? Its discussion is kept in the records.', { title: removing?.title ?? '' })} confirmLabel={$i18n.t('Remove')} onConfirm={removeShare} />
 <ConfirmDialog bind:show={confirmRemoveMember} title={$i18n.t('Remove member')} message={$i18n.t('Remove {{name}} from this research group? Papers in their own library are kept.', { name: removingMember?.name ?? '' })} confirmLabel={$i18n.t('Remove')} onConfirm={removeMember} />
 <Modal bind:show={showGraph} size="xl"><div class="flex h-[min(86dvh,820px)] flex-col">
@@ -627,7 +693,7 @@
 		summary={shares.find(share => share.id === id)?.supplement_summary} onChange={(items) => countSupplements(id, items)} />
 {/if}
 <Modal bind:show={showSave} size="sm">{#if showSave && savingShare}<LibrarySaveShareDialog shareId={savingShare.id} title={savingShare.title} onClose={() => showSave = false} onSaved={() => markSaved(savingShare?.id)} />{/if}</Modal>
-{#if showShare}<LibraryShareDialog bind:show={showShare} groups={groups.filter((item) => item.can_share !== false)} {groupId} onClose={() => showShare = false} onShared={() => { void searchShares(); onChanged(); }} />{/if}
+{#if showShare}<LibraryShareDialog bind:show={showShare} groups={groups.filter((item) => item.can_share !== false)} {groupId} onClose={() => showShare = false} onShared={() => { void refreshPapers(0).then(() => activity?.refreshNow()); onChanged(); }} />{/if}
 <Modal bind:show={showEdit} size="sm">
 	<form class="space-y-4 p-5 text-sm" on:submit|preventDefault={saveShare}>
 		<div class="flex items-center justify-between gap-3"><h2 class="text-base font-medium">{$i18n.t('Edit details')}</h2><button type="button" class="rounded-lg p-1 hover:bg-gray-100 dark:hover:bg-gray-850" aria-label={$i18n.t('Close')} on:click={() => showEdit = false}><X className="size-4" /></button></div>
@@ -688,11 +754,11 @@
 
 {#snippet heading()}
 	{@const about = [group?.section, group?.description].filter(Boolean).join(' · ')}
-	<div class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400"><UserGroup className="size-[18px]" /></div>
-	<div class="min-w-0">
-		<div class="flex h-5 min-w-0 items-center gap-1.5"><h2 class="truncate text-sm font-semibold" title={group?.name}>{group?.name ?? ''}</h2>{#if manager}<Badge type="info" content={$i18n.t('Manager')} />{/if}</div>
-		<p class="h-4 truncate text-xs leading-4 text-gray-500" title={about || undefined}>{about || $i18n.t('Research group')}</p>
-	</div>
+	<LibraryWorkspaceHeading title={group?.name ?? ''} titleTooltip={group?.name} subtitle={about || $i18n.t('Research group')}
+		subtitleTooltip={about || undefined} group>
+		<UserGroup slot="icon" className="size-[18px]" />
+		<svelte:fragment slot="badge">{#if manager}<Badge type="info" content={$i18n.t('Manager')} />{/if}</svelte:fragment>
+	</LibraryWorkspaceHeading>
 {/snippet}
 
 <div class="flex h-full min-h-0 flex-col">
@@ -702,7 +768,7 @@
 	{#if tab === 'papers'}
 		<LibraryListToolbar bind:query placeholder={$i18n.t('Search shared papers')} tags={tagOptions} {selectedTags} tagLabel="Group tags" sidebarTags={sidebar}
 			sortLabel={$i18n.t('Shared date')} ascending={shareSort === 'oldest'} view={shareView} total={shareTotal}
-			onSearch={() => searchShares()} onTags={(next) => { selectedTags = next; void searchShares(); }} onSort={toggleShareSort} onView={(value) => shareView = value}>
+			onSearch={submitSearch} onTags={(next) => { selectedTags = next; void searchShares(); }} onSort={toggleShareSort} onView={(value) => shareView = value}>
 			<svelte:fragment slot="heading">{#if sidebar}{@render heading()}{/if}</svelte:fragment>
 			<svelte:fragment slot="actions">
 				<Tooltip content={$i18n.t('Graph')}><button aria-label={$i18n.t('Graph')} disabled={busy} on:click={() => openGraph()} class="library-action hover:bg-gray-100 disabled:opacity-40 dark:hover:bg-gray-850"><GraphIcon className="size-3.5" /><span class="hidden md:inline">{$i18n.t('Graph')}</span></button></Tooltip>
@@ -733,9 +799,9 @@
 				{/if}
 				<div class="flex items-start gap-3 border-b border-gray-100 py-3 dark:border-gray-850">
 					<div class="relative min-w-0 flex-1 pl-3.5">
-						<LibraryStatusDot state={share.translation?.active_job ? 'running' : share.processing} jobStatus={share.translation?.active_job?.status} />
+						<LibraryStatusDot state={share.processing_job?.status === 'failed' ? 'failed' : share.processing_job ? 'running' : share.processing} jobStatus={share.processing_job?.status} />
 						<button class="block w-full text-left text-sm font-medium leading-snug hover:text-blue-600 dark:hover:text-blue-400" disabled={Boolean(opening)} on:click={() => open(share)}><span class="line-clamp-2">{share.title}{#if share.is_new}<span class="ml-1.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">{$i18n.t('Newly shared')}</span>{/if}</span></button>
-						<LibraryTranslationProgress progress={share.translation} activeOnly />
+						<LibraryTranslationProgress work={share.processing_job} pageCount={share.page_count} activeOnly retrying={retryingShare === share.id} onRetry={(jobId) => retryShare(share, jobId)} />
 						<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs leading-5 text-gray-500">
 							{#if share.collection === 'output'}<LibraryOutputTag role={share.role} authors={share.member_authors} />{/if}
 							<span class="inline-flex items-start gap-1">
@@ -834,7 +900,6 @@
 		{:else if tab === 'members'}
 			<div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-gray-500">
 				<LibraryWeekPeriod bind:period={memberPeriod} bind:customStart={memberStart} bind:customEnd={memberEnd} />
-				<span>{$i18n.t('Sort by')}</span><div class="w-28"><Selector bind:value={memberSort} searchEnabled={false} triggerClassName={compactSelector} contentClassName={compactMenu} items={sortFields.map(([value, label]) => ({value, label: $i18n.t(label)}))} ariaLabel={$i18n.t('Sort members')} /></div>
 				{#if manager}<span class="ml-auto"><button type="button" class="flex items-center gap-1 rounded-lg bg-gray-100 px-2 py-1.5 text-xs font-medium dark:bg-gray-850" aria-pressed={showAdd}
 						on:click={() => { showAdd = !showAdd; candidateQuery = ''; candidates = []; }}><Plus className="size-3" strokeWidth="2.5" />{$i18n.t('Add members')}</button></span>{/if}
 			</div>
@@ -866,7 +931,16 @@
 				</div>
 			{/if}
 			<div class="overflow-x-auto"><table class="w-full min-w-[44rem] text-left text-sm">
-				<thead class="text-xs text-gray-500"><tr class="border-b border-gray-100 dark:border-gray-850"><th class="py-2 pr-3 font-medium">{$i18n.t('Name')}</th><th class="py-2 pr-3 font-medium">{$i18n.t('Identity')}</th><th class="py-2 pr-3 text-right font-medium">{$i18n.t('Shared paper count')}</th><th class="py-2 pr-3 font-medium">{$i18n.t('Top topics')}</th><th class="py-2 pr-3 font-medium">{$i18n.t('Last share')}</th>{#if manager}<th class="w-40"></th>{/if}</tr></thead>
+				<thead class="text-xs text-gray-600 dark:text-gray-400"><tr class="border-b border-gray-100 dark:border-gray-850">
+					{#each sortFields as [key, label]}
+						<th class="py-2 pr-3 font-medium" class:text-right={key === 'shares'} aria-sort={memberSort === key ? (memberDescending ? 'descending' : 'ascending') : 'none'}>
+							<button type="button" class="inline-flex items-center gap-1 hover:text-gray-900 dark:hover:text-white" on:click={() => sortMembers(key)}>
+								{$i18n.t(label)}{#if memberSort === key}<ChevronDown className={'size-3 ' + (memberDescending ? '' : 'rotate-180')} />{/if}
+							</button>
+						</th>
+					{/each}
+					{#if manager}<th class="w-40"></th>{/if}
+				</tr></thead>
 				<tbody>
 					{#each sortedMembers as member (member.user_id)}
 						<tr class="border-b border-gray-50 dark:border-gray-850/60">

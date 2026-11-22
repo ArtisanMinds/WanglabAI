@@ -20,7 +20,7 @@ const mocks = {
  '$lib/apis/folders': `import {get} from 'svelte/store';import {folders} from '$lib/stores';export const getFolders=async()=>get(folders),createNewFolder=async()=>null,deleteFolderById=async()=>null,updateFolderIsExpandedById=async()=>null,updateFolderById=async()=>null,getFolderById=async()=>null;`,
  '$lib/apis/configs': 'export const getBanners=async()=>[],hasLoadedBanners=()=>false,markBannersLoaded=()=>{};',
  '$app/stores': `import {writable} from 'svelte/store'; export const page=writable({url:new URL('https://surface.invalid/')});`,
- '$app/navigation': `import {page} from '$app/stores'; export const goto=async url=>{(window.routeChanges??=[]).push(url);const next=new URL(url,window.origin);if(window.chatComponent)window.chatComponent.$set({chatIdProp:next.pathname.startsWith('/c/')?decodeURIComponent(next.pathname.slice(3)):''});page.set({url:next});};`,
+ '$app/navigation': `import {page} from '$app/stores'; export const goto=async url=>{(window.routeChanges??=[]).push(url);const next=new URL(url,window.origin);if(window.chatComponent)window.chatComponent.$set({chatIdProp:next.pathname.startsWith('/c/')?decodeURIComponent(next.pathname.slice(3)):''});page.set({url:next});}; export const replaceState=(url,state)=>page.set({url:new URL(url,window.origin),state});`,
  'svelte-sonner': 'export const toast={error(){},custom(_component,options){window.lastActionToast=options;},dismiss(){}};'
 };
 mocks['$lib/apis/chats'] += 'export {OpenNativeChatError} from "./src/lib/apis/chats/index.ts";export const archiveChatById=async()=>true,deleteChatById=async(_token,id)=>{(window.deletedChats??=[]).push(id);return true;},deleteAllChats=async()=>window.bulkDeleteFixture();';

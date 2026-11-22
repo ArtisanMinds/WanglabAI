@@ -1,6 +1,7 @@
 from typing import Optional, Set, Union, List, Dict, Any
-from open_webui.models.users import Users, UserModel
-from open_webui.models.groups import Groups
+from open_webui.internal.db import get_db_context
+from open_webui.models.users import UserModel
+from open_webui.models.groups import Group, Groups, permission_group_ids_for_user
 
 
 from open_webui.config import DEFAULT_USER_PERMISSIONS
@@ -128,10 +129,7 @@ def has_access(
     if not access_grants:
         return False
 
-    if user_group_ids is None:
-        user_groups = Groups.get_groups_by_member_id(user_id, db=db)
-        user_group_ids = {group.id for group in user_groups}
-
+    granted_groups = set()
     for grant in access_grants:
         if not isinstance(grant, dict):
             continue
@@ -143,14 +141,17 @@ def has_access(
             principal_id == "*" or principal_id == user_id
         ):
             return True
-        if (
-            principal_type == "group"
-            and user_group_ids
-            and principal_id in user_group_ids
+        if principal_type == "group" and isinstance(principal_id, str) and (
+            user_group_ids is None or principal_id in user_group_ids
         ):
-            return True
+            granted_groups.add(principal_id)
 
-    return False
+    if not granted_groups:
+        return False
+    with get_db_context(db) as session:
+        return session.scalar(
+            permission_group_ids_for_user(user_id).where(Group.id.in_(granted_groups)).limit(1)
+        ) is not None
 
 
 def has_connection_access(
@@ -174,9 +175,6 @@ def has_connection_access(
     access_grants = (connection.get("config") or {}).get("access_grants", [])
     if not access_grants:
         return user.role == "admin"
-
-    if user_group_ids is None:
-        user_group_ids = {group.id for group in Groups.get_groups_by_member_id(user.id)}
 
     return has_access(user.id, "read", access_grants, user_group_ids)
 

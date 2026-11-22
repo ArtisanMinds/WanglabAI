@@ -1,14 +1,13 @@
 <script lang="ts">
 	import { createEventDispatcher, getContext, onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { saveAs } from 'file-saver';
 	import { DropdownMenu } from 'bits-ui';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { formatFileSize } from '$lib/utils';
 	import { pendingChatActions, queueChatAction } from '$lib/utils/chatActions';
 	import { uploadItemsFromFiles, uploadItemsFromDrop, type UploadItem } from '$lib/utils/workspaceUploadItems';
 	import FolderIcon from '$lib/components/icons/Folder.svelte';
-	import { deleteFileById } from '$lib/apis/files';
+	import { deleteFileById, saveDownload } from '$lib/apis/files';
 	import { importLibraryWorkspaceFile, type LibraryDuplicatePolicy, type LibraryPaper } from '$lib/apis/library';
 	import {
 		emptyWorkspaceTrash,
@@ -39,7 +38,7 @@
 	import ArrowPath from '$lib/components/icons/ArrowPath.svelte';
 	import ArrowLeft from '$lib/components/icons/ArrowLeft.svelte';
 	import ArrowDownTray from '$lib/components/icons/ArrowDownTray.svelte';
-	import ArrowUpTray from '$lib/components/icons/ArrowUpTray.svelte';
+	import UploadDropHint from '$lib/components/common/UploadDropHint.svelte';
 	import AttachmentUploadMenu from '$lib/components/common/AttachmentUploadMenu.svelte';
 	import ArrowUturnLeft from '$lib/components/icons/ArrowUturnLeft.svelte';
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
@@ -387,8 +386,7 @@
 			const response = await fetch(fileUrl(entry, archive), {
 				headers: { Authorization: `Bearer ${localStorage.token}` }
 			});
-			if (!response.ok) throw new Error($i18n.t('Download failed'));
-			saveAs(await response.blob(), `${entry.name}${archive ? '.zip' : ''}`);
+			await saveDownload(response, `${entry.name}${archive ? '.zip' : ''}`);
 		} catch (reason) {
 			toast.error(`${entry.name}: ${errorMessage(reason)}`);
 		} finally {
@@ -1202,13 +1200,7 @@
 			/>{/if}
 	</footer>
 	{#if dragDepth > 0 && tab === 'files'}
-		<div
-			class="pointer-events-none absolute inset-2 z-20 rounded-lg border-2 border-dashed border-blue-400"
-		>
-			<div class="absolute inset-x-3 bottom-3 flex items-center justify-center gap-2 rounded-lg bg-white/95 p-3 text-gray-700 shadow-sm dark:bg-gray-900/95 dark:text-gray-200" role="status">
-				<ArrowUpTray className="size-4 shrink-0" /><span>{$i18n.t('Drop to upload to {{name}}', { name: dropEntry?.name ?? crumbs.at(-1)?.name ?? name })}</span>
-			</div>
-		</div>
+		<UploadDropHint name={dropEntry?.name ?? crumbs.at(-1)?.name ?? name} />
 	{/if}
 </section>
 

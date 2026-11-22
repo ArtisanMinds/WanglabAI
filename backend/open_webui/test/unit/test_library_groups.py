@@ -53,11 +53,20 @@ def client(lab):
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=lab.app), base_url="http://library")
 
 
-async def parsed_paper(lab, http, *, translated=True):
-    paper = await upload(http)
+def seed_published_guide(paper, document):
+    paper.metadata_json = {**(paper.metadata_json or {}), "guide": {
+        "source_version": f"{document.sha256}:{document.parse_version}", "status": "ready",
+        "sections": [{"title": "Overview", "content": "Findings about attention."}],
+    }}
+
+
+async def parsed_paper(lab, http, *, translated=True, guided=False, **upload_options):
+    paper = await upload(http, **upload_options)
     with lab.db() as db:
         document = db.get(models.LibraryDocument, paper["document_id"])
         document.status, document.parse_version, document.page_count = "ready", "v1", 2
+        if guided:
+            seed_published_guide(db.get(models.LibraryPaper, paper["id"]), document)
         for index, text in enumerate(["Attention and workload", "Situation awareness"]):
             db.add(models.LibraryBlock(id=f"b{index}", document_id=document.id, user_id=document.user_id,
                                        page_index=index, block_index=0, text=text, kind="text", meta={}, parse_version="v1"))
@@ -987,7 +996,7 @@ async def test_large_group_tag_search_keeps_options_and_exact_tag_values(lab):
 async def test_paper_discussions_stay_and_group_chat_is_gone(lab):
     async with client(lab) as http:
         act(lab, "alice")
-        paper = await parsed_paper(lab, http, translated=False)
+        paper = await parsed_paper(lab, http, translated=False, guided=True)
         share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"]})).json()
         with lab.db() as db:
             db.get(models.LibraryGroupShare, share["id"]).created_at = int(time.time()) - 20 * 86400
@@ -1031,12 +1040,46 @@ async def test_group_without_manager_or_partner_cannot_share(setup, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_inbox_limits_dates_and_visible_read_receipts(lab, monkeypatch):
+    now = int(time.time())
+    monkeypatch.setattr(groups.time, "time", lambda: now)
+    week = 7 * 86400
+    with lab.db() as db:
+        def notice(name, age, user_id="bob"):
+            db.add(models.LibraryGroupNotification(id=name, user_id=user_id, group_id="lab", actor_id="alice",
+                kind="proposal", created_at=now - age))
+        notice("previous-week", week + 1)
+        notice("week-boundary", week)
+        notice("other-account", 0, "alice")
+        db.commit()
+    act(lab, "bob")
+    async with client(lab) as http:
+        async def inbox():
+            return (await http.get("/library/notifications")).json()
+        assert [item["id"] for item in (await inbox())["items"]] == ["week-boundary"]
+        with lab.db() as db:
+            for i in range(12):
+                notice(f"new-{i}", i)
+            db.commit()
+        result = await inbox()
+        ids = [item["id"] for item in result["items"]]
+        assert ids == [f"new-{i}" for i in range(10)] and result["unread"] == 10
+        assert (await http.post("/library/notifications/read", json={"ids": []})).json()["updated"] == 0
+        assert (await http.post("/library/notifications/read", json={"ids": ids})).json()["updated"] == 10
+        assert (await inbox())["unread"] == 0
+        assert (await http.get("/library/notifications?unread=true")).json()["items"] == []
+        with lab.db() as db:
+            assert db.get(models.LibraryGroupNotification, "new-10").read_at is None
+            assert db.get(models.LibraryGroupNotification, "other-account").read_at is None
+
+
+@pytest.mark.asyncio
 async def test_categories_mentions_and_notifications(lab):
     async with client(lab) as http:
         act(lab, "root", "admin")
         await http.put("/library/groups/lab/settings", json={"categories": ["方法", "综述"]})
         act(lab, "alice")
-        paper = await parsed_paper(lab, http, translated=False)
+        paper = await parsed_paper(lab, http, translated=False, guided=True)
         assert (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"], "category": "其他"})).status_code == 422
         share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"], "category": "方法"})).json()
         assert [item["id"] for item in (await http.get("/library/groups/lab/shares?category=方法")).json()["items"]] == [share["id"]]
@@ -1133,7 +1176,7 @@ async def test_managers_appoint_co_managers_update_versions_and_review_records(l
 async def test_members_request_share_time_and_everyone_is_notified(lab):
     async with client(lab) as http:
         act(lab, "bob")
-        paper = await parsed_paper(lab, http, translated=False)
+        paper = await parsed_paper(lab, http, translated=False, guided=True)
         share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"], "note": "关于注意力的综述"})).json()
         assert share["sharer_name"] == "Bob"
         url = f"/library/groups/shares/{share['id']}"
@@ -1233,6 +1276,73 @@ async def test_share_requests_are_private_to_requester_and_pi_and_cannot_overwri
 
 
 @pytest.mark.asyncio
+async def test_shared_bibliography_is_edited_and_reviewed_in_the_group(lab):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await upload(http)
+        private_bib = {"title": "Personal title", "doi": "10.1000/private", "venue": "Original journal",
+                       "authors": [{"name": "Alice"}, {"name": "Bob"}]}
+        with lab.db() as db:
+            source = db.get(models.LibraryPaper, paper["id"])
+            source.title = private_bib["title"]
+            source.metadata_json = {**source.metadata_json, "bib": private_bib}
+            db.commit()
+        publication = await http.post("/library/groups/lab/outputs", json={
+            "paper_id": paper["id"], "member_authors": [0], "published": "2025-11",
+        })
+        assert publication.status_code == 200, publication.text
+        url = f"/library/groups/shares/{publication.json()['id']}"
+
+        act(lab, "root", "admin")
+        shared = (await http.get(url)).json()
+        assert shared["can_edit"] is True
+        alice, bob = shared["bib"]["authors"]
+        edited = await http.patch(url, json={"bib": {"title": "PI title", "doi": "https://doi.org/10.1000/SHARED",
+            "authors": [bob, {**alice, "name": "Alice Alice", "corresponding": True}]}})
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["title"] == "PI title"
+        assert edited.json()["bib"]["doi"] == "10.1000/shared"
+        assert edited.json()["bib"]["venue"] == "Original journal"
+        assert edited.json()["member_authors"] == [{"index": 1, "name": "Alice Alice", "first": False,
+                                                    "co_first": False, "corresponding": True}]
+
+        act(lab, "bob")
+        shared = (await http.get(url)).json()
+        assert shared["can_edit"] is False and shared["title"] == "PI title"
+        assert (await http.patch(url, json={"bib": {"title": "Member title"}})).status_code == 403
+        proposal = await http.post(url + "/requests", json={"kind": "metadata", "changes": {"bib": {
+            "doi": None, "title": "Reviewed title", "url": " https://example.org/paper "}}})
+        assert proposal.status_code == 200, proposal.text
+        pending = proposal.json()
+        assert pending["status"] == "pending"
+        assert pending["before"]["bib"] == {"doi": "10.1000/shared", "title": "PI title", "url": None}
+        assert pending["changes"]["bib"]["url"] == "https://example.org/paper"
+        assert (await http.get(url)).json()["title"] == "PI title"
+        citation = await http.get(url + "/citation")
+        assert "PI title" in citation.json()["formats"]["bibtex"]
+        assert "Personal title" not in citation.text
+
+        act(lab, "carol")
+        assert (await http.get(url)).status_code == 404
+        assert (await http.get(url + "/citation")).status_code == 404
+        assert (await http.patch(url, json={"bib": {"title": "Outsider"}})).status_code == 404
+
+        act(lab, "root", "admin")
+        decision = await http.post(f"/library/groups/lab/share-requests/{pending['id']}", json={"approve": True})
+        assert decision.json()["status"] == "approved"
+        shared = (await http.get(url)).json()
+        assert shared["title"] == "Reviewed title" and "doi" not in shared["bib"]
+        downloaded = await http.get(url + "/citation", params={"format": "bibtex"})
+        assert downloaded.status_code == 200 and "Reviewed title" in downloaded.text
+        assert downloaded.headers["Content-Disposition"].endswith('.bib"')
+
+        act(lab, "alice")
+        own = await http.get(f"/library/papers/{paper['id']}")
+        assert own.json()["title"] == "Personal title"
+        assert own.json()["metadata"]["bib"] == private_bib
+
+
+@pytest.mark.asyncio
 async def test_only_deleted_source_or_removed_share_stales_requests(lab, monkeypatch):
     now = int(time.time())
     monkeypatch.setattr(groups.time, "time", lambda: now)
@@ -1281,9 +1391,12 @@ async def test_version_approval_rejects_changed_publication_content(lab, changed
             doc.parse_version = "v1"
             source.metadata_json = {"bib": {"summary": "Original summary"}, "guide": {"sections": [{"content": "Original guide"}]},
                                     "private_note": "Private candidate note"}
+            db.add(models.LibraryBlock(id="b0", user_id="bob", document_id=doc.id, parse_version="v1",
+                page_index=0, block_index=0, kind="paragraph", text="Original source passage"))
             db.add(models.LibraryArtifact(id="candidate-translation", user_id="bob", paper_id=source.id,
                 document_id=doc.id, kind="translation", cache_key="candidate", source_version=f"{doc.sha256}:v1",
-                created_at=1, data={"block_id": "b0", "translation": "Original translation", "manually_edited": True}))
+                created_at=1, data={"block_id": "b0", "source": "Original source passage", "target_language": "en",
+                                    "translation": "Original translation", "manually_edited": True}))
             db.commit()
         request_path = f"/library/groups/shares/{share['id']}/requests"
         request = (await http.post(request_path, json={"kind": "version", "paper_id": newer["id"]})).json()
@@ -1459,9 +1572,11 @@ async def test_group_papers_are_a_separate_collection_on_the_shared_timeline(lab
         act(lab, "alice")
         paper = await parsed_paper(lab, http, translated=False)
         with lab.db() as db:
-            db.get(models.LibraryPaper, paper["id"]).metadata_json = {"bib": {"year": 2025, "month": 3, "authors": [
+            row = db.get(models.LibraryPaper, paper["id"])
+            row.metadata_json = {"bib": {"year": 2025, "month": 3, "authors": [
                 {"name": "Ann", "affiliation": ["MIT"]}, {"name": "Wang", "affiliation": ["Wang Lab, Tsinghua University"]},
                 {"name": "Li", "affiliation": ["Wang Lab"], "corresponding": True}]}}
+            seed_published_guide(row, db.get(models.LibraryDocument, paper["document_id"]))
             db.commit()
         suggestion = f"/library/groups/lab/outputs/suggestion?paper_id={paper['id']}"
         result = (await http.get(suggestion)).json()
@@ -1551,7 +1666,7 @@ async def test_group_paper_without_authors_takes_a_chosen_role(lab):
 async def test_member_shares_on_behalf_of_another_member(lab):
     async with client(lab) as http:
         act(lab, "alice")
-        paper = await parsed_paper(lab, http, translated=False)
+        paper = await parsed_paper(lab, http, translated=False, guided=True)
         shares = "/library/groups/lab/shares"
         assert (await http.post(shares, json={"paper_id": paper["id"], "sharer_id": "carol"})).status_code == 422
         share = (await http.post(shares, json={"paper_id": paper["id"], "sharer_id": "bob", "note": "For Bob"})).json()
@@ -1885,7 +2000,8 @@ async def test_research_groups_are_isolated_from_each_other(lab, monkeypatch):
         act(lab, "alice")
         lab_share = (await http.post("/library/groups/lab/shares", json={"paper_id": (await upload(http))["id"]})).json()
         act(lab, "bob")
-        optics_paper = await upload(http, content=b"%PDF-1.4\n% optics\n%%EOF\n", filename="optics.pdf")
+        optics_paper = await parsed_paper(lab, http, translated=False, guided=True,
+                                         content=b"%PDF-1.4\n% optics\n%%EOF\n", filename="optics.pdf")
         optics_share = (await http.post("/library/groups/optics/shares", json={"paper_id": optics_paper["id"]})).json()
         await http.put("/library/groups/optics/members/carol/role", json={"role": "manager"})
         act(lab, "root", "admin")

@@ -1,0 +1,20 @@
+{
+  "id": "acm-sigconf",
+  "name": "ACM SIGCONF",
+  "group": "conference",
+  "updated_at": "2026-11-01",
+  "keywords": [
+    "Association for Computing Machinery",
+    "ACM proceedings",
+    "SIGCONF",
+    "ACM conference",
+    "计算机协会",
+    "计算机会议"
+  ],
+  "files": {
+    "main.tex": "main.tex",
+    "references.bib": "../references.bib",
+    "acmart.cls": "acmart.cls",
+    "ACM-Reference-Format.bst": "ACM-Reference-Format.bst"
+  }
+}

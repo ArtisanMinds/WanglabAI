@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 import asyncio
 import hashlib
+import json
 from importlib.util import module_from_spec, spec_from_file_location
 from io import BytesIO
 from pathlib import Path
@@ -16,6 +17,10 @@ from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import Session
 
 from open_webui.models import library as models
+from open_webui.models.access_grants import AccessGrant
+from open_webui.models.library_writing import (
+    WritingAnnotation, WritingBlob, WritingBlobChunk, WritingChange, WritingFile, WritingMember, WritingProject, WritingRevision,
+)
 from open_webui.models.folders import Folder
 from open_webui.models.chats import Chat
 from open_webui.models.groups import Group, GroupMember
@@ -29,7 +34,8 @@ PDF = b"%PDF-1.7\n" + b"0123456789" * 50 + b"\n%%EOF"
 TABLES = (models.LibraryDocument, models.LibraryPaper, models.LibraryBlock, models.LibraryArtifact,
           models.LibraryNote, models.LibraryAnnotation, models.LibraryJob, models.LibrarySetting, models.LibraryEmbedding,
           models.LibraryGroupMember, models.LibraryGroupShare, models.LibraryGroupComment, models.LibraryGroupSetting,
-          models.LibraryGroupNotification)
+          models.LibraryGroupNotification, AccessGrant, WritingProject, WritingMember, WritingBlob, WritingBlobChunk,
+          WritingFile, WritingRevision, WritingAnnotation, WritingChange)
 
 
 @pytest.fixture
@@ -712,17 +718,21 @@ def test_migration_matches_models_and_is_additive(tmp_path):
     migrations = []
     for name in ("c5e6f7a8b9d0_add_personal_library.py", "d7e8f9a0b1c2_add_library_research_groups.py",
                  "e8f9a0b1c2d3_add_library_search_text_and_mentions.py",
-                 "f9a0b1c2d3e4_split_library_share_publication.py"):
+                 "f9a0b1c2d3e4_split_library_share_publication.py", "73af104ce120_library_writing.py",
+                 "9ca46d85ab30_library_writing_history.py", "6fb30472e195_library_writing_annotations.py",
+                 "aba47a33ed21_library_writing_timeline.py"):
         spec = spec_from_file_location(name[:-3], Path(__file__).parents[2] / "migrations/versions" / name)
         migrations.append(module_from_spec(spec))
         spec.loader.exec_module(migrations[-1])
     assert [m.down_revision for m in migrations[1:]] == [m.revision for m in migrations[:-1]]
     engine = create_engine(f"sqlite:///{tmp_path / 'migration.db'}")
     with engine.begin() as connection:
+        AccessGrant.__table__.create(connection)
         connection.exec_driver_sql("CREATE TABLE preserved (value TEXT)")
         connection.exec_driver_sql("INSERT INTO preserved VALUES ('unchanged')")
+        baseline_tables = inspect(connection).get_table_names()
         with Operations.context(MigrationContext.configure(connection)):
-            for migration in migrations * 2:
+            for migration in migrations[:-2] * 2 + migrations[-2:]:
                 migration.upgrade()
             inspector = inspect(connection)
             for model in TABLES:
@@ -731,7 +741,7 @@ def test_migration_matches_models_and_is_additive(tmp_path):
             for migration in reversed(migrations):
                 migration.downgrade()
         assert connection.exec_driver_sql("SELECT value FROM preserved").scalar() == "unchanged"
-        assert inspect(connection).get_table_names() == ["preserved"]
+        assert inspect(connection).get_table_names() == baseline_tables
     engine.dispose()
 
 
@@ -1126,6 +1136,122 @@ def test_saved_glossary_and_export_payload_match_worker_supported_limits():
     ids = [f"00000000-0000-0000-0000-{index:012d}" for index in range(20_000)]
     form = library.JobCreate(kind="render", options={"translation_artifact_ids": ids})
     assert len(form.options["translation_artifact_ids"]) == 20_000
+
+
+@pytest.mark.asyncio
+async def test_reader_and_progress_match_verified_citation_corrections_and_current_translations(setup, monkeypatch):
+    import pymupdf
+    from open_webui.internal import db as internal
+    from open_webui.utils.library import groups, jobs, model_gateway
+
+    monkeypatch.setattr(internal, "get_db", setup.db)
+    printed = "The model agrees with earlier work (18)."
+    ocr = printed.replace("(18)", "(28)")
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((50, 50), printed)
+        page.insert_text((50, 80), "Further studies support this conclusion (21).")
+        content = pdf.tobytes()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        paper = await upload(client, content=content)
+        with setup.db() as db:
+            document = db.get(models.LibraryDocument, paper["document_id"])
+            document.status, document.parse_version, document.page_count = "ready", "current", 1
+            version = f"{document.sha256}:current"
+            labels = ("legacy", "corrected", "new", "old", "blank", "wrong-language", "manual", "stale")
+            for index, label in enumerate(labels):
+                text = ocr if label in {"legacy", "corrected", "new", "old"} else f"Original passage for {label}."
+                meta = {"source_lines": [{"text": printed}]} if text == ocr else {}
+                db.add(models.LibraryBlock(id=label, document_id=document.id, user_id="alice", page_index=0,
+                    block_index=index, kind="paragraph", text=text, meta=meta, parse_version="current"))
+                if label == "new":
+                    continue
+                data = {"block_id": label, "page_index": 0, "source": text, "translation": f"译文 {label}",
+                        "target_language": "zh-CN", "model_id": "text-model", "glossary_hash": model_gateway.cache_key({}),
+                        "version": model_gateway.TRANSLATION_VERSION, "revision": 1}
+                if label in {"legacy", "corrected"}:
+                    data.update(source=printed)
+                if label == "corrected":
+                    data.update(source_block_text=ocr)
+                if label == "old":
+                    data.update(source=printed.replace("(18)", "(97)"), manually_edited=True)
+                if label == "blank":
+                    data.update(translation="\n\u2009\t\u3000")
+                if label == "wrong-language":
+                    data.update(target_language="en")
+                if label == "manual":
+                    data.update(manually_edited=True)
+                if label == "stale":
+                    data.update(translation_stale=True)
+                block = {"id": label, "parse_version": "current", "text": data["source"]}
+                key = model_gateway.translation_key(block, user_id="alice", revision=document.sha256,
+                    model_id="text-model", target_language="zh-CN", glossary={})
+                db.add(models.LibraryArtifact(id=f"translation-{label}", document_id=document.id, user_id="alice",
+                    paper_id=paper["id"], kind="translation", cache_key=key, source_version=version,
+                    model_id="text-model", data=data, created_at=1))
+            db.commit()
+            saved = db.get(models.LibraryPaper, paper["id"])
+            stage = service.guide_translation_stage(db, saved, document, "zh-CN", covered=True)
+            assert stage["translated_blocks"] == 3 and stage["total_blocks"] == 8
+            assert set(stage["missing_block_ids"]) == {"new", "old", "blank", "wrong-language", "stale"}
+            published = {item["data"]["block_id"]: item["data"] for item in groups._publication_artifacts(
+                db, saved, document, include_translations=True)}
+            assert set(published) == {"legacy", "corrected", "wrong-language", "manual"}
+            assert published["legacy"]["source_block_text"] == ocr
+        base = f"/library/papers/{paper['id']}"
+        path = base + "/artifacts?kind=translation&reading=true"
+        def ids(value):
+            return [row["data"]["block_id"] for row in value["items"]]
+
+        result = (await client.get(path)).json()
+        assert result["total"] == 3
+        assert ids(result)[0] == "manual" and set(ids(result)) == {"legacy", "corrected", "manual"}
+        result = (await client.get("/library/papers")).json()
+        summary = next(item["translation"] for item in result["items"] if item["id"] == paper["id"])
+        assert (summary["completed"], summary["total"]) == (3, 8)
+
+        result = await client.patch(base + "/artifacts/translation-legacy",
+                                    json={"translation": "人工更正（18）。", "revision": 1})
+        assert result.status_code == 200
+        def forbidden(*args, **kwargs):
+            raise AssertionError("An already saved corrected translation must not call the model")
+
+        monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: forbidden)
+        with setup.db() as db:
+            job = service.enqueue_job(db, "alice", paper["id"], "translate", "text-model",
+                                      {"block_ids": ["legacy", "corrected"], "target_language": "zh-CN"})
+            job_id = job.id
+            db.commit()
+        await jobs.run_job(None, setup.user, job_id)
+        with setup.db() as db:
+            assert db.get(models.LibraryJob, job_id).status == "completed"
+            edited = db.get(models.LibraryArtifact, "translation-legacy").data
+            assert edited["source"] == printed and edited["source_block_text"] == ocr
+            assert edited["translation"] == "人工更正（18）。" and edited["revision"] == 2
+        assert ids((await client.get(path)).json())[0] == "legacy"
+
+        calls = []
+        async def complete(_model, _system, payload):
+            source = json.loads(payload)["paragraph"]
+            calls.append(source)
+            return {"text": json.dumps({"translation": "与早期研究一致（18）。" if source == printed else "已有正文。"})}
+
+        monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+        with setup.db() as db:
+            job = service.enqueue_job(db, "alice", paper["id"], "translate", "text-model",
+                                      {"block_ids": ["new", "blank"], "target_language": "zh-CN"})
+            job_id = job.id
+            db.commit()
+        await jobs.run_job(None, setup.user, job_id)
+        assert calls == [printed, "Original passage for blank."]
+        with setup.db() as db:
+            assert db.get(models.LibraryJob, job_id).status == "completed"
+            fresh = db.query(models.LibraryArtifact).filter(
+                models.LibraryArtifact.data["block_id"].as_string() == "new").one().data
+            assert fresh["source"] == printed and fresh["source_block_text"] == ocr
+            assert db.get(models.LibraryArtifact, "translation-blank").data["revision"] == 2
+        result = (await client.get(path)).json()
+        assert result["total"] == 5 and set(ids(result)) == {"legacy", "corrected", "manual", "new", "blank"}
 
 
 @pytest.mark.asyncio

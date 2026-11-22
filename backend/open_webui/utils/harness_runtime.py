@@ -68,7 +68,7 @@ from open_webui.utils.provider_models import (
     connection_model_source,
     resolve_connection_model,
 )
-from open_webui.utils.model_reasoning import model_reasoning_efforts
+from open_webui.utils.model_reasoning import DOUBAO_SEED_21_IDS, model_reasoning_efforts
 from open_webui.utils.auth import create_token
 
 log = logging.getLogger(__name__)
@@ -1621,7 +1621,7 @@ def _dsh_profile_overrides(
             if provider != "zai":
                 compat.setdefault("thinkingFormat", "openai")
                 compat.setdefault("requiresReasoningContentOnAssistantMessages", True)
-        if (provider, native_id) == ("doubao", "doubao-seed-2.1-pro") and protocol_for_model(model) == "openai-completions":
+        if provider == "doubao" and native_id in DOUBAO_SEED_21_IDS and protocol_for_model(model) == "openai-completions":
             compat = model_fields.setdefault("compat", {})
             compat.setdefault("supportsReasoningEffort", True)
             compat.setdefault("thinkingFormat", "deepseek")
@@ -2323,7 +2323,8 @@ class HarnessRunExecutor:
             name_text = str(name or "").strip()
             if not name_text:
                 return
-            if name_text in {"generate_image", "web_research", "library_search", "library_paper", "library_update_paper"}:
+            if name_text in {"generate_image", "web_research", "library_search", "library_paper", "library_update_paper",
+                             "writing_files", "writing_read", "writing_edit"}:
                 # This built-in is selected in DSH and cannot be replaced by
                 # a caller schema or a persisted Python tool with the same name.
                 return
@@ -2368,7 +2369,10 @@ class HarnessRunExecutor:
         if library_enabled and _as_dict(getattr(self, "metadata", {})).get("dsh_native") is True:
             from open_webui.utils.library.tools import dsh_library_tools
 
-            for definition in dsh_library_tools(capability):
+            from open_webui.utils.library.writing_tools import dsh_writing_tools, writing_scope_for_chat
+
+            writing = await asyncio.to_thread(writing_scope_for_chat, str(self.user.id), self.run.chat_id)
+            for definition in [*dsh_library_tools(capability), *(dsh_writing_tools(capability) if writing else [])]:
                 definitions.append(definition)
                 seen.add(definition["name"])
                 server_tool_names.add(definition["name"])
@@ -4922,8 +4926,10 @@ class HarnessRunExecutor:
                              if name in {"generate_image", "web_research"}]
             if not preserve_session_binding:
                 from open_webui.utils.library.tools import LIBRARY_TOOL_NAMES
+                from open_webui.utils.library.writing_tools import WRITING_TOOL_NAMES
 
-                builtin_tools.extend(name for name in LIBRARY_TOOL_NAMES if name in self.server_tool_names)
+                builtin_tools.extend(name for name in (*LIBRARY_TOOL_NAMES, *WRITING_TOOL_NAMES)
+                                     if name in self.server_tool_names)
             if builtin_tools:
                 await self._append_event(
                     "tool.executor.authorization",

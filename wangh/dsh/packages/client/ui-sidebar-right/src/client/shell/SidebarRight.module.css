@@ -45,7 +45,8 @@
    unclipped and without a stacking context, so fixed floating children escape. */
 .panel :global([data-dockkit-host='dock']),
 .panel :global([data-dockkit-empty]),
-.panel :global([data-dockkit-divider]) {
+.panel :global([data-dockkit-divider]),
+.panel .returnBar {
   transform: translateX(var(--dsh-sidebar-width));
   visibility: hidden;
   transition:
@@ -55,7 +56,8 @@
 
 .panel[data-sidebar-right-open] :global([data-dockkit-host='dock']),
 .panel[data-sidebar-right-open] :global([data-dockkit-empty]),
-.panel[data-sidebar-right-open] :global([data-dockkit-divider]) {
+.panel[data-sidebar-right-open] :global([data-dockkit-divider]),
+.panel[data-sidebar-right-open] .returnBar {
   transform: none;
   visibility: visible;
   transition: transform var(--ds-transition-duration-slow) var(--ds-ease-in-out);
@@ -113,9 +115,11 @@
   .panel :global([data-dockkit-host='dock']),
   .panel :global([data-dockkit-empty]),
   .panel :global([data-dockkit-divider]),
+  .panel .returnBar,
   .panel[data-sidebar-right-open] :global([data-dockkit-host='dock']),
   .panel[data-sidebar-right-open] :global([data-dockkit-empty]),
-  .panel[data-sidebar-right-open] :global([data-dockkit-divider]) {
+  .panel[data-sidebar-right-open] :global([data-dockkit-divider]),
+  .panel[data-sidebar-right-open] .returnBar {
     transition: none;
   }
 }
@@ -167,12 +171,24 @@
   min-height: 0;
 }
 
-/* The embedding host measures its overlaid controls; floating strips stay independent. */
-.panel :global([data-dockkit-host='dock'] [data-dockkit-strip]:has([data-dockkit-strip-chrome])) {
+/* The return action spans both panes and clears the host's overlaid controls. */
+.returnBar {
+  z-index: var(--dsh-dockkit-dock-layer);
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-height: 42px;
+  padding-inline: calc(var(--wangh-host-controls-start-inset, 0px) + 8px) calc(var(--wangh-host-controls-inset, 0px) + 8px);
+  background: var(--dsw-alias-bg-base);
+  pointer-events: auto;
+}
+
+/* Outside fullscreen, the host overlays the top dock strip itself. */
+.panel:not(:has(.returnBar)) :global([data-dockkit-host='dock'] [data-dockkit-strip]:has([data-dockkit-strip-chrome])) {
   --dsh-dockkit-strip-inline-end: calc(var(--wangh-host-controls-inset, 0px) + 8px);
 }
 
-.panel[data-sidebar-right-panel='fullscreen'] :global([data-dockkit-host='dock'][data-dockkit-column='0'] [data-dockkit-strip]) {
+.panel[data-sidebar-right-panel='fullscreen']:not(:has(.returnBar)) :global([data-dockkit-host='dock'][data-dockkit-column='0'] [data-dockkit-strip]) {
   padding-inline-start: max(var(--dsh-dockkit-strip-inline-start, 10px), calc(var(--wangh-host-controls-start-inset, 0px) + 8px));
 }
 

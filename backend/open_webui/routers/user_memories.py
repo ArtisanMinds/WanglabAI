@@ -58,9 +58,12 @@ class RatingForm(BaseModel):
 
 class MemoryConfigForm(BaseModel):
     ENABLE_USER_MEMORY: bool
-    USER_MEMORY_MODEL: str = ""
     USER_MEMORY_RECALL_TOP_K: int = Field(default=5, ge=1, le=10)
     USER_MEMORY_RECALL_TOKEN_BUDGET: int = Field(default=1200, ge=200, le=4000)
+
+
+class MemoryConfigResponse(MemoryConfigForm):
+    USER_MEMORY_MODEL: str
 
 
 def _chat_titles(user_id: str, chat_ids: set[str]) -> dict[str, str]:
@@ -194,12 +197,12 @@ async def list_chat_recalls(chat_id: str, user=Depends(get_verified_user)):
 
 
 # --------------------------------------------------------------------- admin
-@router.get("/config", response_model=MemoryConfigForm)
+@router.get("/config", response_model=MemoryConfigResponse)
 async def get_memory_config(request: Request, user=Depends(get_admin_user)):
     return memory_config.read(request.app.state.config)
 
 
-@router.post("/config", response_model=MemoryConfigForm)
+@router.post("/config", response_model=MemoryConfigResponse)
 async def update_memory_config(request: Request, form: MemoryConfigForm, user=Depends(get_admin_user)):
     return memory_config.write(request.app.state.config, form.model_dump())
 

@@ -545,8 +545,21 @@ async def workspace_storage_batch(request: Request) -> dict[str, object]:
     for directory in directories:
         active_bytes, count = sizes.get(directory, (0, 0))
         deleted_bytes = sum(entry["size"] for path, entry in deleted if path.is_relative_to(directory))
+        counted_bytes = 0
+        if not _exempt(directory, exempt):
+            counted_bytes = sum(
+                sizes.get(directory if directory.is_relative_to(root) else root, (0, 0))[0]
+                for root in quota_roots if directory.is_relative_to(root) or root.is_relative_to(directory)
+            ) - sum(sizes.get(root, (0, 0))[0] for root in exempt if root.is_relative_to(directory))
+            if _workspace_quota_scope() == "projects":
+                counted_bytes += sum(
+                    entry["size"] for path, entry in deleted
+                    if path.is_relative_to(directory) and any(path.is_relative_to(root) for root in quota_roots)
+                    and not _exempt(path, exempt)
+                )
         scopes[str(directory)] = {
             "used_bytes": active_bytes + deleted_bytes,
+            "quota_used_bytes": counted_bytes,
             "active_bytes": active_bytes,
             "deleted_bytes": deleted_bytes,
             "object_count": count,
@@ -3146,6 +3159,7 @@ async def resolve_imported_workspace_file(request: Request, root: str, path: str
 async def _store_upload(
     directory: str,
     file: UploadFile,
+    writing_bytes: int = 0,
 ) -> dict[str, str | int]:
     destination_directory, destination = _upload_destination(
         directory,
@@ -3157,11 +3171,12 @@ async def _store_upload(
     quota_bytes = _workspace_quota_bytes()
     soft_quota = (
         quota_bytes > 0
-        and not _workspace_has_hard_quota()
+        and (writing_bytes > 0 or not _workspace_has_hard_quota())
         and any(destination_directory.resolve().is_relative_to(root) for root in _quota_accounting_roots())
+        and not _exempt(destination_directory.resolve(), _quota_exempt_roots())
     )
     used_bytes = (
-        await asyncio.to_thread(_quota_used_bytes)
+        await asyncio.to_thread(_quota_used_bytes) + writing_bytes
         if soft_quota
         else 0
     )
@@ -3296,7 +3311,14 @@ async def upload_file(
     # Serialize gateway uploads so two concurrent streams cannot both pass the
     # same logical quota snapshot on hosts where XFS project quota is absent.
     async with _workspace_upload_lock:
-        return await _store_upload(directory, file)
+        return await _store_upload(directory, file, _writing_storage_bytes(request))
+
+
+def _writing_storage_bytes(request: Request) -> int:
+    try:
+        return max(0, int(request.headers.get("x-writing-storage-bytes", "0")))
+    except ValueError as error:
+        raise HTTPException(400, "Invalid writing storage usage") from error
 
 
 @app.post("/files/trash")
@@ -3346,6 +3368,7 @@ async def move_workspace_entry(request: Request) -> dict[str, str]:
     body = await request.json()
     if not isinstance(body, dict) or not all(isinstance(body.get(key), str) for key in ("source", "destination")):
         raise HTTPException(status_code=400, detail="Source and destination are required")
+    writing_bytes = _writing_storage_bytes(request)
 
     def move() -> dict[str, str]:
         source, _ = _workspace_entry(body["source"], body.get("workspace_root"))
@@ -3357,12 +3380,13 @@ async def move_workspace_entry(request: Request) -> dict[str, str]:
         if not destination.parent.is_dir():
             raise HTTPException(status_code=400, detail="Destination parent directory not found")
         roots = _quota_accounting_roots()
-        source_metered = any(source.resolve().is_relative_to(root) for root in roots)
-        destination_metered = any(destination.parent.resolve().is_relative_to(root) for root in roots)
+        exempt = _quota_exempt_roots()
+        source_metered = any(source.resolve().is_relative_to(root) for root in roots) and not _exempt(source.resolve(), exempt)
+        destination_metered = any(destination.parent.resolve().is_relative_to(root) for root in roots) and not _exempt(destination.resolve(), exempt)
         quota = _workspace_quota_bytes()
         if quota > 0 and destination_metered and not source_metered:
             size = _directory_sizes([source])[source][0] if source.is_dir() else source.stat().st_size
-            if _quota_used_bytes() + size > quota:
+            if _quota_used_bytes() + writing_bytes + size > quota:
                 raise HTTPException(status_code=413, detail="Harness workspace quota exceeded")
         _move_workspace_path(source, destination)
         return {"source": str(source), "destination": str(destination)}

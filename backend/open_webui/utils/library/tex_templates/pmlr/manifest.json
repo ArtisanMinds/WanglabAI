@@ -1,0 +1,18 @@
+{
+  "id": "pmlr",
+  "name": "Proceedings of Machine Learning Research (PMLR)",
+  "group": "conference",
+  "updated_at": "2022-02-09",
+  "keywords": [
+    "PMLR",
+    "JMLR Workshop and Conference Proceedings",
+    "Proceedings of Machine Learning Research",
+    "机器学习研究论文集"
+  ],
+  "files": {
+    "main.tex": "main.tex",
+    "references.bib": "../references.bib",
+    "jmlr.cls": "jmlr.cls",
+    "jmlrutils.sty": "jmlrutils.sty"
+  }
+}

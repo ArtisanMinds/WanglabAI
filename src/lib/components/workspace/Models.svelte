@@ -20,7 +20,6 @@
 	} from '$lib/apis/models';
 
 	import { getModels } from '$lib/apis';
-	import { getGroups } from '$lib/apis/groups';
 	import { updateUserSettings } from '$lib/apis/users';
 
 	import { capitalizeFirstLetter, copyToClipboard } from '$lib/utils';
@@ -51,8 +50,6 @@
 	let showModelDeleteConfirm = false;
 
 	let selectedModel = null;
-
-	let groupIds = [];
 
 	let tags = [];
 	let selectedTag = '';
@@ -183,18 +180,10 @@
 		});
 	};
 
-	// onMount ignores cleanup returned by an async callback, so loading runs beside the listeners.
 	onMount(() => {
 		viewOption = localStorage.workspaceViewOption ?? '';
 		page = 1;
-
-		void (async () => {
-			let groups = await getGroups(localStorage.token);
-			groupIds = groups.map((group) => group.id);
-
-			await tick();
-			loaded = true;
-		})();
+		loaded = true;
 
 		const onKeyDown = (event) => {
 			if (event.key === 'Shift') {

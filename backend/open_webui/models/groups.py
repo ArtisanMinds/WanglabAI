@@ -130,6 +130,40 @@ class GroupListResponse(BaseModel):
     total: int = 0
 
 
+RESEARCH_GROUP_KIND = "research"
+
+
+def research_group_condition():
+    return or_(
+        Group.data["kind"].as_string() == RESEARCH_GROUP_KIND,
+        Group.data["library"]["enabled"].as_boolean().is_not(None),
+    )
+
+
+def permission_group_condition():
+    """Existing research groups retain their identity while disabled."""
+    return and_(
+        func.coalesce(Group.data["kind"].as_string(), "permission") == "permission",
+        Group.data["library"]["enabled"].as_boolean().is_(None),
+    )
+
+
+def permission_group_ids_for_user(user_id):
+    return (
+        select(GroupMember.group_id)
+        .join(Group, Group.id == GroupMember.group_id)
+        .where(GroupMember.user_id == user_id, permission_group_condition())
+    )
+
+
+def _is_permission_group_data(data: Optional[dict]) -> bool:
+    data = data or {}
+    library = data.get("library")
+    return data.get("kind") in (None, "permission") and (
+        not isinstance(library, dict) or library.get("enabled") is None
+    )
+
+
 class GroupTable:
     def _ensure_default_share_config(self, group_data: dict) -> dict:
         """Ensure the group data dict has a default share config if not already set."""
@@ -158,6 +192,8 @@ class GroupTable:
     def insert_new_group(
         self, user_id: str, form_data: GroupForm, db: Optional[Session] = None
     ) -> Optional[GroupModel]:
+        if not _is_permission_group_data(form_data.data):
+            return None
         with get_db_context(db) as db:
             try:
                 result = self.stage_new_group(db, user_id, form_data)
@@ -173,7 +209,7 @@ class GroupTable:
 
     def get_all_groups(self, db: Optional[Session] = None) -> list[GroupModel]:
         with get_db_context(db) as db:
-            groups = db.query(Group).order_by(Group.updated_at.desc()).all()
+            groups = db.query(Group).filter(permission_group_condition()).order_by(Group.updated_at.desc()).all()
             return [GroupModel.model_validate(group) for group in groups]
 
     def get_groups(self, filter, db: Optional[Session] = None) -> list[GroupResponse]:
@@ -185,7 +221,7 @@ class GroupTable:
                 .scalar_subquery()
                 .label("member_count")
             )
-            query = db.query(Group, member_count)
+            query = db.query(Group, member_count).filter(permission_group_condition())
 
             if filter:
                 if "query" in filter:
@@ -256,7 +292,7 @@ class GroupTable:
         db: Optional[Session] = None,
     ) -> GroupListResponse:
         with get_db_context(db) as db:
-            query = db.query(Group)
+            query = db.query(Group).filter(permission_group_condition())
 
             if filter:
                 if "query" in filter:
@@ -314,21 +350,24 @@ class GroupTable:
                 GroupModel.model_validate(group)
                 for group in db.query(Group)
                 .join(GroupMember, GroupMember.group_id == Group.id)
-                .filter(GroupMember.user_id == user_id)
+                .filter(GroupMember.user_id == user_id, permission_group_condition())
                 .order_by(Group.updated_at.desc())
                 .all()
             ]
 
     def get_groups_by_member_ids(
-        self, user_ids: list[str], db: Optional[Session] = None
+        self, user_ids: list[str], db: Optional[Session] = None, *, research: bool = False
     ) -> dict[str, list[GroupModel]]:
         """Fetch groups for multiple users in a single query to avoid N+1."""
+        if not user_ids:
+            return {}
+        group_condition = research_group_condition() if research else permission_group_condition()
         with get_db_context(db) as db:
             # Query GroupMember joined with Group, filtering by user_ids
             results = (
                 db.query(GroupMember.user_id, Group)
                 .join(Group, Group.id == GroupMember.group_id)
-                .filter(GroupMember.user_id.in_(user_ids))
+                .filter(GroupMember.user_id.in_(user_ids), group_condition)
                 .order_by(Group.updated_at.desc())
                 .all()
             )
@@ -345,7 +384,7 @@ class GroupTable:
     ) -> Optional[GroupModel]:
         try:
             with get_db_context(db) as db:
-                group = db.query(Group).filter_by(id=id).first()
+                group = db.query(Group).filter(Group.id == id, permission_group_condition()).first()
                 return GroupModel.model_validate(group) if group else None
         except Exception:
             return None
@@ -355,7 +394,10 @@ class GroupTable:
     ) -> list[str]:
         with get_db_context(db) as db:
             members = (
-                db.query(GroupMember.user_id).filter(GroupMember.group_id == id).all()
+                db.query(GroupMember.user_id)
+                .join(Group, Group.id == GroupMember.group_id)
+                .filter(Group.id == id, permission_group_condition())
+                .all()
             )
 
             if not members:
@@ -369,7 +411,8 @@ class GroupTable:
         with get_db_context(db) as db:
             members = (
                 db.query(GroupMember.group_id, GroupMember.user_id)
-                .filter(GroupMember.group_id.in_(group_ids))
+                .join(Group, Group.id == GroupMember.group_id)
+                .filter(Group.id.in_(group_ids), permission_group_condition())
                 .all()
             )
 
@@ -386,6 +429,8 @@ class GroupTable:
         self, group_id: str, user_ids: list[str], db: Optional[Session] = None
     ) -> None:
         with get_db_context(db) as db:
+            if db.query(Group.id).filter(Group.id == group_id, permission_group_condition()).scalar() is None:
+                return
             # Delete existing members
             db.query(GroupMember).filter(GroupMember.group_id == group_id).delete()
 
@@ -411,7 +456,8 @@ class GroupTable:
         with get_db_context(db) as db:
             count = (
                 db.query(func.count(GroupMember.user_id))
-                .filter(GroupMember.group_id == id)
+                .join(Group, Group.id == GroupMember.group_id)
+                .filter(Group.id == id, permission_group_condition())
                 .scalar()
             )
             return count if count else 0
@@ -424,7 +470,8 @@ class GroupTable:
         with get_db_context(db) as db:
             rows = (
                 db.query(GroupMember.group_id, func.count(GroupMember.user_id))
-                .filter(GroupMember.group_id.in_(ids))
+                .join(Group, Group.id == GroupMember.group_id)
+                .filter(Group.id.in_(ids), permission_group_condition())
                 .group_by(GroupMember.group_id)
                 .all()
             )
@@ -437,16 +484,19 @@ class GroupTable:
         overwrite: bool = False,
         db: Optional[Session] = None,
     ) -> Optional[GroupModel]:
+        if not _is_permission_group_data(form_data.data):
+            return None
         try:
             with get_db_context(db) as db:
-                db.query(Group).filter_by(id=id).update(
+                updated = db.query(Group).filter(Group.id == id, permission_group_condition()).update(
                     {
                         **form_data.model_dump(exclude_none=True),
                         "updated_at": int(time.time()),
-                    }
+                    },
+                    synchronize_session=False,
                 )
                 db.commit()
-                return self.get_group_by_id(id=id, db=db)
+                return self.get_group_by_id(id=id, db=db) if updated else None
         except Exception as e:
             log.exception(e)
             return None
@@ -454,16 +504,18 @@ class GroupTable:
     def delete_group_by_id(self, id: str, db: Optional[Session] = None) -> bool:
         try:
             with get_db_context(db) as db:
-                db.query(Group).filter_by(id=id).delete()
+                deleted = db.query(Group).filter(Group.id == id, permission_group_condition()).delete(
+                    synchronize_session=False
+                )
                 db.commit()
-                return True
+                return bool(deleted)
         except Exception:
             return False
 
     def delete_all_groups(self, db: Optional[Session] = None) -> bool:
         with get_db_context(db) as db:
             try:
-                db.query(Group).delete()
+                db.query(Group).filter(permission_group_condition()).delete(synchronize_session=False)
                 db.commit()
 
                 return True
@@ -546,18 +598,12 @@ class GroupTable:
 
                 # 1. Groups that SHOULD contain the user
                 target_groups = (
-                    db.query(Group).filter(Group.name.in_(group_names)).all()
+                    db.query(Group).filter(Group.name.in_(group_names), permission_group_condition()).all()
                 )
                 target_group_ids = {g.id for g in target_groups}
 
                 # 2. Groups the user is CURRENTLY in
-                existing_group_ids = {
-                    g.id
-                    for g in db.query(Group)
-                    .join(GroupMember, GroupMember.group_id == Group.id)
-                    .filter(GroupMember.user_id == user_id)
-                    .all()
-                }
+                existing_group_ids = set(db.scalars(permission_group_ids_for_user(user_id)))
 
                 # 3. Determine adds + removals
                 groups_to_add = target_group_ids - existing_group_ids
@@ -607,7 +653,7 @@ class GroupTable:
     ) -> Optional[GroupModel]:
         try:
             with get_db_context(db) as db:
-                group = db.query(Group).filter_by(id=id).first()
+                group = db.query(Group).filter(Group.id == id, permission_group_condition()).first()
                 if not group:
                     return None
 
@@ -648,7 +694,7 @@ class GroupTable:
     ) -> Optional[GroupModel]:
         try:
             with get_db_context(db) as db:
-                group = db.query(Group).filter_by(id=id).first()
+                group = db.query(Group).filter(Group.id == id, permission_group_condition()).first()
                 if not group:
                     return None
 

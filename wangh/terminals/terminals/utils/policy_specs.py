@@ -2,10 +2,27 @@
 
 from terminals.config import settings
 from terminals.db.session import async_session
+from terminals.utils.parsing import parse_cpu_nanos
 
 
 class PolicyNotFoundError(Exception):
     """Raised when a named policy does not exist."""
+
+
+def effective_cpu_limit(value: str | None) -> str | None:
+    """Apply the process-wide maximum to a policy's requested CPU quota."""
+    maximum = settings.max_cpu
+    if not value:
+        return maximum or None
+    try:
+        requested = parse_cpu_nanos(value)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("Invalid cpu_limit") from exc
+    if requested < 0:
+        raise ValueError("Invalid cpu_limit")
+    if maximum and (requested == 0 or requested > parse_cpu_nanos(maximum)):
+        return maximum
+    return value
 
 
 def merge_policy_defaults(policy_data: dict) -> dict:
@@ -16,7 +33,11 @@ def merge_policy_defaults(policy_data: dict) -> dict:
         image = settings.effective_kubernetes_image
     if image:
         defaults["image"] = image
-    return {**defaults, **{k: v for k, v in policy_data.items() if v is not None}}
+    result = {**defaults, **{k: v for k, v in policy_data.items() if v is not None}}
+    cpu = effective_cpu_limit(result.get("cpu_limit"))
+    if cpu is not None:
+        result["cpu_limit"] = cpu
+    return result
 
 
 async def resolve_policy_spec(policy_id: str) -> tuple[str, dict | None]:

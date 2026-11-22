@@ -44,6 +44,7 @@
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import Document from '$lib/components/icons/Document.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+	import StatusDot from '$lib/components/common/StatusDot.svelte';
 	import { pendingChatActions, queueChatAction } from '$lib/utils/chatActions';
 	import { applyChatTitle, chatIndicator, displayChatTitle } from '$lib/utils/chatState';
 
@@ -396,14 +397,7 @@
 				</div>
 			{:else if indicator}
 				<div class="shrink-0 self-center pr-2">
-					<span class="flex size-3 items-center justify-center">
-						<span
-							class="inline-flex rounded-full size-2 {indicator === 'failed' ? 'bg-red-500' : 'bg-blue-500'}"
-							role="img"
-							aria-label={$i18n.t(indicator === 'failed' ? 'Response failed' : 'Response complete')}
-							title={$i18n.t(indicator === 'failed' ? 'Response failed' : 'Response complete')}
-						></span>
-					</span>
+					<StatusDot failed={indicator === 'failed'} label={$i18n.t(indicator === 'failed' ? 'Response failed' : 'Response complete')} />
 				</div>
 			{/if}
 

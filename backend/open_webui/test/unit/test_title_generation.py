@@ -1,5 +1,4 @@
 import asyncio
-import importlib
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -11,6 +10,9 @@ from fastapi.testclient import TestClient
 from open_webui.models.models import ModelModel
 from open_webui.routers import openai, tasks
 from open_webui.utils.task import parse_generated_title
+
+
+TITLE_MODEL = "doubao-seed-2.1-lite"
 
 
 def _request(models):
@@ -35,30 +37,40 @@ def test_task_config_reads_application_configuration():
     }
     request.app.state.config = SimpleNamespace(**values)
 
-    assert asyncio.run(tasks.get_task_config(request)) == values
+    assert asyncio.run(tasks.get_task_config(request)) == {
+        "TITLE_GENERATION_MODEL": TITLE_MODEL,
+        "ENABLE_TITLE_GENERATION": False,
+        "TITLE_GENERATION_PROMPT_TEMPLATE": "Title: {{MESSAGES}}",
+    }
 
 
-def test_task_config_update_is_admin_only_and_uses_persistent_application_settings():
+def test_task_config_update_ignores_legacy_and_current_model_fields():
     app = FastAPI()
     app.include_router(tasks.router)
     app.state.config = _request({}).app.state.config
+    app.state.config.TASK_MODEL = "legacy-title-model"
     app.dependency_overrides[tasks.get_verified_user] = lambda: SimpleNamespace(role="user")
     form = {
         "TASK_MODEL": "gpt-title",
+        "TITLE_GENERATION_MODEL": "untrusted-override",
         "ENABLE_TITLE_GENERATION": False,
         "TITLE_GENERATION_PROMPT_TEMPLATE": "Title: {{MESSAGES}}",
     }
     with TestClient(app) as client:
         response = client.post("/config/update", json=form)
         assert response.status_code == 401
-        assert app.state.config.TASK_MODEL == ""
+        assert app.state.config.TASK_MODEL == "legacy-title-model"
 
         app.dependency_overrides[tasks.get_admin_user] = lambda: SimpleNamespace(role="admin")
         response = client.post("/config/update", json=form)
 
     assert response.status_code == 200
-    assert response.json() == form
-    assert app.state.config.TASK_MODEL == "gpt-title"
+    assert response.json() == {
+        "TITLE_GENERATION_MODEL": TITLE_MODEL,
+        "ENABLE_TITLE_GENERATION": False,
+        "TITLE_GENERATION_PROMPT_TEMPLATE": "Title: {{MESSAGES}}",
+    }
+    assert app.state.config.TASK_MODEL == "legacy-title-model"
 
 
 def test_generated_title_extracts_openwebui_json_without_prompt_fallback():
@@ -185,10 +197,10 @@ def test_invalid_title_retries_once_and_only_persists_the_structured_result():
     emit.assert_awaited_once_with({"type": "chat:title", "data": "Image editing"})
 
 
-def test_image_title_retry_uses_text_task_model_and_corrects_output_format():
+def test_image_title_retry_uses_doubao_and_corrects_output_format():
     request = _request({
         "image": {"id": "image", "info": {"meta": {"capabilities": {"is_image_model": True}}}},
-        "title-model": {"id": "title-model", "owned_by": "openai"},
+        TITLE_MODEL: {"id": TITLE_MODEL, "owned_by": "openai"},
     })
     request.app.state.config.TASK_MODEL = "title-model"
     completion = AsyncMock(return_value={"choices": [{"message": {"content": '{"title":"画猫图片创作"}'}}]})
@@ -199,7 +211,8 @@ def test_image_title_retry_uses_text_task_model_and_corrects_output_format():
             SimpleNamespace(id="owner"),
         ))
     payload = completion.await_args.args[1]
-    assert payload["model"] == "title-model"
+    assert payload["model"] == TITLE_MODEL
+    assert payload["thinking"] == {"type": "disabled"}
     assert payload["stream"] is False
     assert payload["response_format"] == {"type": "json_object"}
     assert "name the subject" in payload["messages"][0]["content"]
@@ -208,26 +221,20 @@ def test_image_title_retry_uses_text_task_model_and_corrects_output_format():
     assert tasks._title_from_response(result) == "画猫图片创作"
 
 
-def test_image_title_uses_accessible_text_model_when_task_model_is_unset():
-    request = _request({
-        "image": {"id": "image", "info": {"meta": {"capabilities": {"is_image_model": True}}}},
-        "visible-mini": {"id": "visible-mini", "owned_by": "openai"},
-        "hidden-default": {"id": "hidden-default", "owned_by": "openai"},
-    })
-    request.app.state.config.DEFAULT_MODELS = "hidden-default"
-    completion = AsyncMock(return_value={"choices": [{"message": {"content": '{"title":"画猫图片创作"}'}}]})
-    with (
-        patch("open_webui.utils.models.get_filtered_models", return_value=[
-            request.app.state.MODELS["image"], request.app.state.MODELS["visible-mini"],
-        ]),
-        patch.object(openai, "generate_chat_completion", completion),
-    ):
-        result = asyncio.run(tasks.generate_title(
-            request, {"model": "image", "messages": [{"role": "user", "content": "画一只猫"}]},
-            SimpleNamespace(id="owner", role="user"),
-        ))
-    assert completion.await_args.args[1]["model"] == "visible-mini"
-    assert tasks._title_from_response(result) == "画猫图片创作"
+@pytest.mark.parametrize("chat_model", [None, "unregistered-client-model", "image"])
+def test_manual_title_endpoint_does_not_depend_on_the_chat_catalog(chat_model):
+    app = FastAPI()
+    app.include_router(tasks.router)
+    app.state.config = _request({}).app.state.config
+    app.dependency_overrides[tasks.get_verified_user] = lambda: SimpleNamespace(id="owner", role="user")
+    completion = AsyncMock(return_value={"choices": [{"message": {"content": '{"title":"Gardening notes"}'}}]})
+    with patch.object(openai, "generate_chat_completion", completion), TestClient(app) as client:
+        response = client.post("/title/completions", json={
+            "model": chat_model, "messages": [{"role": "user", "content": "How do I grow tomatoes?"}]
+        })
+    assert response.status_code == 200
+    assert tasks._title_from_response(response.json()) == "Gardening notes"
+    assert completion.await_args.args[1]["model"] == TITLE_MODEL
 
 
 @pytest.mark.parametrize("failure", [TimeoutError(), HTTPException(status_code=503, detail="unavailable")])
@@ -245,11 +252,11 @@ def test_transient_title_failure_retries_before_persisting(failure):
     assert generate.await_count == 2
 
 
-def test_external_title_uses_external_task_model_and_max_tokens():
+def test_title_model_retains_its_output_budget_and_disables_thinking():
     models = {
         "chat-model": {"id": "chat-model", "owned_by": "openai"},
-        "title-model": {
-            "id": "title-model",
+        TITLE_MODEL: {
+            "id": TITLE_MODEL,
             "owned_by": "openai",
             "info": {"params": {"max_tokens": 77}},
         },
@@ -274,8 +281,10 @@ def test_external_title_uses_external_task_model_and_max_tokens():
         )
 
     payload = completion.await_args.args[1]
-    assert payload["model"] == "title-model"
-    assert payload["max_tokens"] == 77
+    assert payload["model"] == TITLE_MODEL
+    assert payload["max_tokens"] == 128
+    assert payload["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in payload
     assert "max_completion_tokens" not in payload
 
 
@@ -288,7 +297,7 @@ def test_title_model_is_shared_across_connection_types(connection_type):
             "connection_type": connection_type,
             "info": {"params": {"max_tokens": 64}},
         },
-        "title-model": {"id": "title-model", "owned_by": "openai"},
+        TITLE_MODEL: {"id": TITLE_MODEL, "owned_by": "openai"},
     }
     request = _request(models)
     request.app.state.config.TASK_MODEL = "title-model"
@@ -310,18 +319,13 @@ def test_title_model_is_shared_across_connection_types(connection_type):
         )
 
     payload = completion.await_args.args[1]
-    assert payload["model"] == "title-model"
-    assert payload["max_tokens"] == 1000
+    assert payload["model"] == TITLE_MODEL
+    assert payload["max_tokens"] == 128
     assert "max_completion_tokens" not in payload
 
 
-def _managed_title_provider(
-    monkeypatch,
-    *,
-    api_type="openai",
-    managed_id="ChatGPT 4o mini",
-    native_id="gpt-4o-mini",
-):
+def _managed_title_provider(monkeypatch):
+    managed_id = native_id = TITLE_MODEL
     user = SimpleNamespace(id="title-user", role="user")
     model = ModelModel(
         id=managed_id,
@@ -354,7 +358,7 @@ def _managed_title_provider(
         OPENAI_API_CONFIGS={
             "0": {
                 "enable": True,
-                "api_type": api_type,
+                "api_type": "openai",
                 "models": {native_id: {"name": managed_id}},
             }
         },
@@ -369,19 +373,19 @@ def _managed_title_provider(
     return request, user, model
 
 
-@pytest.mark.parametrize("provider_name", ["ChatGPT 4o mini", "Upstream title model"])
+@pytest.mark.parametrize("provider_name", ["Doubao Lite", "Upstream title model"])
 @pytest.mark.parametrize("hidden", [False, True])
-def test_native_title_resolves_managed_alias_and_persists_provider_output(
+def test_native_title_uses_managed_doubao_route_and_persists_provider_output(
     monkeypatch, provider_name, hidden
 ):
     request, user, model = _managed_title_provider(monkeypatch)
     model.meta.hidden = hidden
     request.app.state.MODELS[model.id]["info"]["meta"]["hidden"] = hidden
-    request.app.state.config.OPENAI_API_CONFIGS["0"]["models"]["gpt-4o-mini"][
+    request.app.state.config.OPENAI_API_CONFIGS["0"]["models"][TITLE_MODEL][
         "name"
     ] = provider_name
     provider_response = {
-        "model": "gpt-4o-mini",
+        "model": "doubao-seed-2-1-lite-260915",
         "choices": [{"message": {"content": '{"title":"Invoice totals"}'}}],
     }
     response = SimpleNamespace(
@@ -420,11 +424,12 @@ def test_native_title_resolves_managed_alias_and_persists_provider_output(
     assert title_payload["messages"][0]["role"] == "system"
     assert "never answer or carry out" in title_payload["messages"][0]["content"]
     assert title_payload["response_format"] == {"type": "json_object"}
+    assert title_payload["thinking"] == {"type": "disabled"}
     assert title_payload["stream"] is False
     assert send.await_args.kwargs["url"] == "https://provider.test/v1/chat/completions"
-    assert json.loads(send.await_args.kwargs["data"])["model"] == "gpt-4o-mini"
+    assert title_payload["model"] == TITLE_MODEL
     assert credit.call_args.kwargs["model_id"] == model.id
-    assert provider_response["model"] == "gpt-4o-mini"
+    assert provider_response["model"] == "doubao-seed-2-1-lite-260915"
     assert persist.call_args.args[:2] == ("title-chat", "Invoice totals")
     emit.assert_awaited_once_with({"type": "chat:title", "data": "Invoice totals"})
     openai.get_all_models.assert_not_awaited()
@@ -463,33 +468,7 @@ def test_title_task_keeps_json_output_separate_from_ordinary_model_parameters(mo
     assert tasks._title_from_response(result) == "Image editing"
 
 
-@pytest.mark.parametrize(
-    "api_type,router_name,managed_id,native_id",
-    [
-        ("openai-responses", "response", "ChatGPT 5.5", "gpt-5.5"),
-        ("anthropic-messages", "anthropic", "Claude sonnet 5", "claude-sonnet-5"),
-        ("google-generative-ai", "gemini", "Gemini Argon", "gemini-4-argon"),
-    ],
-)
-def test_native_title_alias_uses_its_configured_interface(
-    monkeypatch, api_type, router_name, managed_id, native_id
-):
-    request, user, _model = _managed_title_provider(
-        monkeypatch, api_type=api_type, managed_id=managed_id, native_id=native_id
-    )
-    provider = importlib.import_module(f"open_webui.routers.{router_name}")
-    completion = AsyncMock(return_value={"choices": []})
-    monkeypatch.setattr(provider, "generate_chat_completion", completion)
-
-    asyncio.run(tasks.generate_title(request, {"model": "chat-model"}, user))
-
-    assert completion.await_args.args[1]["model"] == native_id
-    assert completion.await_args.kwargs["model_id"] == managed_id
-    assert completion.await_args.kwargs["api_config"]["api_type"] == api_type
-    openai.get_all_models.assert_not_awaited()
-
-
-def test_native_title_alias_keeps_model_access_checks(monkeypatch):
+def test_native_title_keeps_model_access_checks(monkeypatch):
     request, user, model = _managed_title_provider(monkeypatch)
     model.user_id = "another-user"
 
@@ -523,23 +502,24 @@ def test_native_title_rejects_an_inactive_cached_model(monkeypatch):
 
 
 def test_native_title_loads_the_directory_before_the_first_model_request(monkeypatch):
-    request = _request({})
-    user = SimpleNamespace(id="title-user", role="user")
+    request, user, _model = _managed_title_provider(monkeypatch)
+    request.app.state.MODELS = {}
+    request.app.state.OPENAI_MODELS = {}
+    request.app.state.config.OPENAI_API_CONFIGS["0"]["enable"] = False
 
     async def load_models(request, *, user):
-        request.app.state.MODELS = {
-            "chat-model": {"id": "chat-model", "owned_by": "openai"}
-        }
+        request.app.state.OPENAI_MODELS = {TITLE_MODEL: {"id": TITLE_MODEL, "urlIdx": 0}}
 
     load = AsyncMock(side_effect=load_models)
-    monkeypatch.setattr("open_webui.utils.models.get_all_models", load)
-    completion = AsyncMock(return_value={"choices": []})
-    monkeypatch.setattr(openai, "generate_chat_completion", completion)
+    monkeypatch.setattr(openai, "get_all_models", load)
 
-    asyncio.run(tasks.generate_title(request, {"model": "chat-model"}, user))
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(tasks.generate_title(request, {"model": "chat-model"}, user))
 
-    load.assert_awaited_once_with(request, user=user)
-    assert completion.await_args.args[1]["model"] == "chat-model"
+    assert raised.value.status_code == 404
+    load.assert_awaited_once()
+    assert load.await_args.args[0].app is request.app
+    assert load.await_args.kwargs == {"user": user}
 
 
 def test_title_provider_state_is_separate_from_the_active_chat(monkeypatch):
@@ -657,26 +637,21 @@ def test_title_billing_persists_pending_receipt_without_estimated_cost():
     assert wakes == [True]
 
 
-def test_image_title_skips_a_removed_default_and_uses_the_next_listed_one():
-    request = _request({
-        "image": {"id": "image", "info": {"meta": {"capabilities": {"is_image_model": True}}}},
-        "visible-mini": {"id": "visible-mini", "owned_by": "openai"},
-        "listed-second": {"id": "listed-second", "owned_by": "openai"},
-    })
-    # DEFAULT_MODELS is comma-separated; the first entry names a removed model.
-    request.app.state.config.DEFAULT_MODELS = "removed-model,listed-second"
-    completion = AsyncMock(return_value={"choices": [{"message": {"content": '{"title":"画猫图片创作"}'}}]})
-    with (
-        patch("open_webui.utils.models.get_filtered_models", return_value=[
-            request.app.state.MODELS["visible-mini"], request.app.state.MODELS["listed-second"],
-        ]),
-        patch.object(openai, "generate_chat_completion", completion),
-    ):
-        asyncio.run(tasks.generate_title(
-            request, {"model": "image", "messages": [{"role": "user", "content": "画一只猫"}]},
-            SimpleNamespace(id="owner", role="user"),
-        ))
-    assert completion.await_args.args[1]["model"] == "listed-second"
+def test_title_never_falls_back_to_the_chat_or_legacy_configured_model(monkeypatch):
+    request, user, model = _managed_title_provider(monkeypatch)
+    request.app.state.config.TASK_MODEL = "chat-model"
+    request.app.state.OPENAI_MODELS.pop(TITLE_MODEL)
+    request.app.state.MODELS.pop(TITLE_MODEL)
+    request.app.state.OPENAI_MODELS["chat-model"] = {"id": "chat-model", "urlIdx": 0}
+    monkeypatch.setattr(openai.Models, "get_model_by_id", lambda model_id: model if model_id == TITLE_MODEL else None)
+    send = MagicMock()
+    monkeypatch.setattr(openai.aiohttp, "ClientSession", send)
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(tasks.generate_title(request, {"model": "chat-model"}, user))
+
+    assert raised.value.status_code == 404
+    send.assert_not_called()
 
 
 def test_branch_of_an_unnamed_chat_stays_unnamed_for_auto_titling():

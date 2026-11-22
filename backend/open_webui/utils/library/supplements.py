@@ -25,7 +25,7 @@ from pathlib import Path
 from fastapi import HTTPException, Request
 from sqlalchemy import Text, cast, func
 
-from open_webui.models.library import LibraryArtifact, LibraryBlock, LibraryDocument, LibraryEmbedding, LibraryGroupShare, LibraryJob, LibraryPaper
+from open_webui.models.library import LibraryArtifact, LibraryBlock, LibraryDocument, LibraryGroupShare, LibraryJob, LibraryPaper
 from open_webui.models.users import User
 from open_webui.utils.library import service, storage
 from open_webui.utils.upload_limits import MAX_SUPPLEMENT_BYTES, SUPPLEMENT_TOO_LARGE
@@ -292,24 +292,22 @@ def processing_states(db, user_id: str, sha256s, *, processor_id: str | None = N
         LibraryJob.paper_id.in_(list(rows)), LibraryJob.status.in_(("queued", "running")))
         if rows[paper_id].user_id == owner] if rows else []
     indexing = {paper_id for paper_id, kind in jobs if kind in {"parse", "embed"}}
-    graphs = db.query(LibraryArtifact.paper_id).join(
+    graphs = db.query(LibraryArtifact.paper_id, LibraryDocument.id.label("id"), LibraryDocument.user_id,
+        LibraryDocument.sha256, LibraryDocument.parse_version).join(
         LibraryDocument, LibraryDocument.id == LibraryArtifact.document_id,
     ).filter(LibraryArtifact.paper_id.in_(rows), LibraryArtifact.kind == "graph",
+        LibraryArtifact.user_id == LibraryDocument.user_id,
         LibraryArtifact.source_version == LibraryDocument.sha256 + ":" + LibraryDocument.parse_version)
-    if rows and semantic.configured():
-        current_vectors = db.query(LibraryEmbedding.id).filter(
-            LibraryEmbedding.block_id == LibraryBlock.id,
-            LibraryEmbedding.user_id == LibraryBlock.user_id,
-            LibraryEmbedding.document_id == LibraryBlock.document_id,
-            LibraryEmbedding.source_version == LibraryArtifact.source_version,
-            LibraryEmbedding.model_id == semantic.EMBED_MODEL, LibraryEmbedding.model_revision == semantic.EMBED_REVISION,
-            LibraryEmbedding.dimension == semantic.DIMENSION).correlate(LibraryBlock, LibraryArtifact)
-        missing = db.query(LibraryBlock.id).filter(
-            LibraryBlock.document_id == LibraryDocument.id, LibraryBlock.user_id == LibraryDocument.user_id,
-            LibraryBlock.parse_version == LibraryDocument.parse_version, func.length(func.trim(LibraryBlock.text)) > 0,
-            ~current_vectors.exists()).correlate(LibraryDocument, LibraryArtifact)
-        graphs = graphs.filter(~missing.exists())
-    indexed_papers = {paper_id for paper_id, in graphs} if rows else set()
+    saved = {row.paper_id: row for row in graphs if rows and rows[row.paper_id].user_id == row.user_id}
+    indexed_papers = set(saved)
+    if saved and semantic.configured():
+        # Keep legacy supplement listings on the existing row coverage check.
+        counts = semantic.validated_document_counts(db, saved.values(), check_legacy=False)
+        for paper_id, document in saved.items():
+            current = (document.user_id, document.id, f"{document.sha256}:{document.parse_version}")
+            indexed, total = counts[current]
+            if indexed < total:
+                indexed_papers.discard(paper_id)
     result = {}
     for sha256 in sha256s:
         row = rows.get(processed.get(sha256))

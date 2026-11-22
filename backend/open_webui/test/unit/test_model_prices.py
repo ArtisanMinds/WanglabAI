@@ -21,6 +21,8 @@ def test_published_prices_preserve_upstream_snapshot():
     assert model_prices.published_price("doubao-seed-2.1-pro") == {
         "mode": "tokens", "input": 6, "output": 30,
     }
+    for lite in ("doubao-seed-2.1-lite", "doubao-seed-2-1-lite-260915"):
+        assert model_prices.published_price(lite) == {"mode": "tokens", "input": 0, "output": 0}
     assert model_prices.published_price("doubao-seedream-5.0-pro") == {
         "mode": "request", "request": 0.5,
     }

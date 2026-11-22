@@ -1,0 +1,22 @@
+{
+  "id": "plos-journal",
+  "name": "PLOS journals",
+  "group": "journal",
+  "updated_at": "2026-04-10",
+  "keywords": [
+    "PLOS ONE",
+    "PLOS Biology",
+    "PLOS Medicine",
+    "PLOS Genetics",
+    "PLOS Computational Biology",
+    "PLOS Pathogens",
+    "PLOS Digital Health",
+    "Vancouver",
+    "公共科学图书馆"
+  ],
+  "files": {
+    "main.tex": "main.tex",
+    "references.bib": "../references.bib",
+    "plos2025.bst": "plos2025.bst"
+  }
+}

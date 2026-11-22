@@ -10,16 +10,21 @@ from collections import OrderedDict
 
 import httpx
 import numpy as np
-from sqlalchemy import func
+from sqlalchemy import func, tuple_
 
 from open_webui.internal.db import get_db
 from open_webui.models.library import LibraryBlock, LibraryDocument, LibraryEmbedding, LibraryGroupShare, LibraryJob, LibraryPaper
-from open_webui.utils.library.embedding_profiles import EMBEDDING_PROFILES
+from open_webui.utils.library.embedding_profiles import EMBEDDING_PROFILES, is_valid_vector, validate_vector
 
 EMBED_MODEL, EMBED_REVISION, DIMENSION, QUERY_INSTRUCTION = EMBEDDING_PROFILES[
     os.environ.get("LIBRARY_EMBED_PROFILE", "bge-m3")]
 RERANK_MODEL = "BAAI/bge-reranker-v2-m3"
 RERANK_REVISION = "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e"
+_SOURCE_WHITESPACE = " \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+
+
+def has_source_text():
+    return func.length(func.trim(LibraryBlock.text, _SOURCE_WHITESPACE)) > 0
 
 
 def configured() -> bool:
@@ -37,13 +42,9 @@ def readiness(db, user_id: str, *, paper_ids=None) -> dict:
         LibraryDocument.id == LibraryBlock.document_id).filter(
         LibraryBlock.document_id.in_(documents), LibraryBlock.user_id == user_id,
         LibraryBlock.parse_version == LibraryDocument.parse_version,
-        func.length(func.trim(LibraryBlock.text)) > 0)
+        has_source_text())
     total = blocks.count()
-    indexed = blocks.join(LibraryEmbedding, LibraryEmbedding.block_id == LibraryBlock.id).filter(
-        LibraryEmbedding.user_id == user_id, LibraryEmbedding.document_id == LibraryDocument.id,
-        LibraryEmbedding.source_version == LibraryDocument.sha256 + ":" + LibraryDocument.parse_version,
-        LibraryEmbedding.model_id == EMBED_MODEL, LibraryEmbedding.model_revision == EMBED_REVISION,
-        LibraryEmbedding.dimension == DIMENSION).count()
+    indexed = sum(_embedding_counts(_current_embeddings(db, user_id, paper_ids)).values()) if total else 0
     pending = db.query(LibraryJob.id).join(LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).join(
         LibraryDocument, LibraryDocument.id == LibraryPaper.document_id).filter(
         LibraryJob.user_id == user_id, LibraryPaper.user_id == user_id,
@@ -99,19 +100,15 @@ def _vectors(value, count):
     vectors = value.get("vectors")
     if not isinstance(vectors, list) or len(vectors) != count:
         raise ValueError("embedding_count_mismatch")
-    normalized = []
-    for vector in vectors:
-        if (not isinstance(vector, list) or len(vector) != DIMENSION
-                or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in vector)):
-            raise ValueError("invalid_embedding_vector")
-        norm = math.sqrt(sum(float(value) ** 2 for value in vector))
-        if norm < 1e-9:
-            raise ValueError("empty_embedding_vector")
-        normalized.append([float(value) / norm for value in vector])
-    return normalized
+    return [_normalize_vector(vector) for vector in vectors]
 
 
-async def _index_document(user_id: str, paper_id: str, *, job_id=None, lease_token=None, block_ids=None) -> dict:
+def _normalize_vector(vector):
+    norm = validate_vector(vector, DIMENSION)
+    return [value / norm for value in vector]
+
+
+async def _index_document(user_id: str, paper_id: str, *, source, job_id=None, lease_token=None, block_ids=None) -> dict:
     """Checkpoint reusable vectors without a paid LLM call or a cross-user cache."""
     if not configured():
         return {"status": "unavailable", "blocks": 0}
@@ -119,7 +116,8 @@ async def _index_document(user_id: str, paper_id: str, *, job_id=None, lease_tok
     with get_db() as db:
         paper = service.require_paper(db, user_id, paper_id)
         document = service.require_document(db, paper)
-        source = f"{document.sha256}:{document.parse_version}"
+        if f"{document.sha256}:{document.parse_version}" != source:
+            raise ValueError("document_parser_changed")
         document_id, parser = document.id, document.parse_version
         scope = retrieval_scope(db, user_id, [paper_id])
         block_query = db.query(LibraryBlock).filter_by(user_id=user_id, document_id=document_id, parse_version=parser)
@@ -131,11 +129,12 @@ async def _index_document(user_id: str, paper_id: str, *, job_id=None, lease_tok
         blocks = [(identity, text) for identity, text in selected if text.strip()]
         if not blocks:
             return {"status": "no_text", "blocks": 0}
-        existing = {row[0] for row in db.query(LibraryEmbedding.block_id).filter_by(
+        rows = db.query(LibraryEmbedding.block_id, LibraryEmbedding.vector).filter_by(
             user_id=user_id, document_id=document_id, source_version=source,
-            model_id=EMBED_MODEL, model_revision=EMBED_REVISION, dimension=DIMENSION)}
-        existing.intersection_update(identity for identity, _ in blocks)
-    pending = [(identity, text) for identity, text in blocks if identity not in existing and text.strip()]
+            model_id=EMBED_MODEL, model_revision=EMBED_REVISION, dimension=DIMENSION).filter(
+                LibraryEmbedding.block_id.in_([identity for identity, _ in blocks])).yield_per(128)
+        existing = {identity for identity, vector in rows if is_valid_vector(vector, DIMENSION)}
+    pending = [(identity, text) for identity, text in blocks if identity not in existing]
     completed = len(existing)
     try:
         for start in range(0, len(pending), 32):
@@ -160,7 +159,8 @@ async def _index_document(user_id: str, paper_id: str, *, job_id=None, lease_tok
                                "dimension": DIMENSION, "vectors": pooled}, len(batch))
 
             def save(db, _job=None):
-                current = service.require_document(db, service.require_paper(db, user_id, paper_id))
+                paper = service.require_paper(db, user_id, paper_id)
+                current = db.query(LibraryDocument).filter_by(id=paper.document_id, user_id=user_id).with_for_update().one()
                 if current.id != document_id or f"{current.sha256}:{current.parse_version}" != source:
                     raise ValueError("document_parser_changed")
                 saved = {row.block_id: row for row in db.query(LibraryEmbedding).filter_by(
@@ -168,14 +168,15 @@ async def _index_document(user_id: str, paper_id: str, *, job_id=None, lease_tok
                     model_id=EMBED_MODEL, model_revision=EMBED_REVISION).filter(
                         LibraryEmbedding.block_id.in_([identity for identity, _ in batch]))}
                 for (block_id, _), vector in zip(batch, pooled):
-                    key = hashlib.sha256(f"{user_id}:{document_id}:{source}:{block_id}:{EMBED_REVISION}".encode()).hexdigest()
+                    key = hashlib.sha256(f"{user_id}:{document_id}:{source}:{block_id}:{EMBED_MODEL}:{EMBED_REVISION}".encode()).hexdigest()
                     row = saved.get(block_id)
                     if row is None:
                         row = LibraryEmbedding(id=key, user_id=user_id, document_id=document_id,
                             block_id=block_id, source_version=source, model_id=EMBED_MODEL,
                             model_revision=EMBED_REVISION)
                         db.add(row)
-                    row.dimension, row.vector, row.created_at = DIMENSION, vector, int(time.time())
+                    row.dimension, row.vector = DIMENSION, vector
+                    row.created_at = max(int(time.time()), (row.created_at or 0) + 1)
 
             if job_id and lease_token:
                 if not await asyncio.to_thread(service.checkpoint_job, job_id, user_id, lease_token, save):
@@ -200,18 +201,24 @@ async def index_document(user_id: str, paper_id: str, *, job_id=None, lease_toke
         document = service.require_document(db, paper)
         source = f"{document.sha256}:{document.parse_version}"
         query = db.query(LibraryBlock.id).filter_by(user_id=user_id, document_id=document.id,
-            parse_version=document.parse_version).filter(func.length(func.trim(LibraryBlock.text)) > 0)
+            parse_version=document.parse_version).filter(has_source_text())
         if block_ids is not None:
             query = query.filter(LibraryBlock.id.in_(block_ids))
         total = query.count()
-    value = await _index_document(user_id, paper_id, job_id=job_id, lease_token=lease_token, block_ids=block_ids)
+    value = await _index_document(user_id, paper_id, source=source, job_id=job_id,
+                                 lease_token=lease_token, block_ids=block_ids)
     value.update(source_version=source, total_blocks=total, indexed_blocks=value.get("blocks", 0))
 
     def publish(db, _job=None):
         paper = service.require_paper(db, user_id, paper_id, lock=True)
-        document = service.require_document(db, paper)
+        document = db.query(LibraryDocument).filter_by(id=paper.document_id, user_id=user_id).with_for_update().one()
         if f"{document.sha256}:{document.parse_version}" != source:
             raise ValueError("document_parser_changed")
+        if block_ids is None and value["status"] == "ready":
+            scope = (user_id, document.id, source)
+            signature = _embedding_signatures(_current_embeddings(db, user_id, [paper_id])).get(scope)
+            if signature is not None and signature[0] == total == value["indexed_blocks"]:
+                document.meta = {**(document.meta or {}), "embedding_coverage": _coverage_proof(scope, signature)}
         if _job is not None:
             _job.result = dict(value)
         state = dict((paper.metadata_json or {}).get("guide") or {})
@@ -244,11 +251,25 @@ async def index_document(user_id: str, paper_id: str, *, job_id=None, lease_toke
 
 
 # Per-worker matrices of each owned document's current vectors. A source/model change is a new
-# key; (row count, newest created_at) detects added or re-embedded rows within one source.
+# key. Individual row times increase on repair; the sum detects an update even
+# when that row does not hold the newest timestamp within the document.
 _VECTOR_CACHE_BYTES = int(os.environ.get("LIBRARY_VECTOR_CACHE_MB", "256")) * 1024 ** 2
 _vector_cache: OrderedDict = OrderedDict()
+_coverage_cache: OrderedDict = OrderedDict()
 _vector_cache_lock = threading.Lock()
 _vector_cache_bytes = 0
+_COVERAGE_CACHE_SIZE = 4096
+
+
+def _eligible_embeddings(db):
+    return db.query(LibraryEmbedding).join(LibraryDocument,
+        LibraryDocument.id == LibraryEmbedding.document_id).join(LibraryBlock,
+        LibraryBlock.id == LibraryEmbedding.block_id).filter(
+        LibraryEmbedding.user_id == LibraryDocument.user_id, LibraryBlock.user_id == LibraryDocument.user_id,
+        LibraryBlock.document_id == LibraryDocument.id, has_source_text(),
+        LibraryEmbedding.source_version == LibraryDocument.sha256 + ":" + LibraryBlock.parse_version,
+        LibraryEmbedding.model_id == EMBED_MODEL, LibraryEmbedding.model_revision == EMBED_REVISION,
+        LibraryEmbedding.dimension == DIMENSION)
 
 
 def _current_embeddings(db, user_id: str, paper_ids):
@@ -256,58 +277,126 @@ def _current_embeddings(db, user_id: str, paper_ids):
         LibraryPaper.document_id == LibraryDocument.id).filter(
         LibraryDocument.user_id == user_id, LibraryPaper.user_id == user_id,
         LibraryPaper.deleted_at.is_(None), LibraryDocument.status.in_(("ready", "partial")))
-    if paper_ids:
+    if paper_ids is not None:
         documents = documents.filter(LibraryPaper.id.in_(paper_ids))
-    return db.query(LibraryEmbedding).join(LibraryDocument,
-        LibraryDocument.id == LibraryEmbedding.document_id).join(LibraryBlock,
-        LibraryBlock.id == LibraryEmbedding.block_id).filter(
-        LibraryEmbedding.document_id.in_(documents), LibraryEmbedding.user_id == user_id,
-        LibraryBlock.user_id == user_id, LibraryBlock.document_id == LibraryDocument.id,
-        LibraryBlock.parse_version == LibraryDocument.parse_version,
-        LibraryEmbedding.source_version == LibraryDocument.sha256 + ":" + LibraryDocument.parse_version,
-        LibraryEmbedding.model_id == EMBED_MODEL, LibraryEmbedding.model_revision == EMBED_REVISION,
-        LibraryEmbedding.dimension == DIMENSION)
+    return _eligible_embeddings(db).filter(LibraryEmbedding.document_id.in_(documents),
+        LibraryBlock.parse_version == LibraryDocument.parse_version)
+
+
+def validated_document_counts(db, sources, *, check_legacy=True):
+    """Count indexable passages and usable vectors for explicit owned source revisions."""
+    sources = {(source.user_id, source.id, source.sha256, source.parse_version) for source in sources}
+    if not sources:
+        return {}
+    blocks = db.query(LibraryBlock.user_id, LibraryBlock.document_id, LibraryBlock.parse_version, func.count()).filter(
+        tuple_(LibraryBlock.user_id, LibraryBlock.document_id, LibraryBlock.parse_version).in_(
+            [(user, document, parse) for user, document, _, parse in sources]), has_source_text()).group_by(
+        LibraryBlock.user_id, LibraryBlock.document_id, LibraryBlock.parse_version)
+    indexed = _embedding_counts(_eligible_embeddings(db).filter(_SCOPE.in_(
+        [(user, document, f"{sha}:{parse}") for user, document, sha, parse in sources])),
+        check_legacy=check_legacy)
+    parse_counts = {(user, document, parse): count for user, document, parse, count in blocks}
+    return {(user, document, f"{sha}:{parse}"): (indexed.get((user, document, f"{sha}:{parse}"), 0),
+        parse_counts.get((user, document, parse), 0)) for user, document, sha, parse in sources}
+
+
+_SCOPE_COLUMNS = (LibraryEmbedding.user_id, LibraryEmbedding.document_id, LibraryEmbedding.source_version)
+_SCOPE = tuple_(*_SCOPE_COLUMNS)
+
+
+def _embedding_signatures(query, *, with_proof=False):
+    grouped = query.with_entities(*_SCOPE_COLUMNS, func.count(LibraryEmbedding.id).label("rows"),
+        func.sum(LibraryEmbedding.created_at).label("timestamps")).group_by(*_SCOPE_COLUMNS)
+    if not with_proof:
+        return {(user, document, source): (count, int(timestamps)) for user, document, source, count, timestamps in grouped}
+    rows = grouped.subquery()
+    evidence = query.session.query(rows, LibraryDocument.meta["embedding_coverage"]).join(
+        LibraryDocument, LibraryDocument.id == rows.c.document_id)
+    return {(user, document, source): ((count, int(timestamps)), proof)
+            for user, document, source, count, timestamps, proof in evidence}
+
+
+def _cache_key(scope):
+    return (*scope, EMBED_MODEL, EMBED_REVISION, DIMENSION)
+
+
+def _coverage_proof(scope, signature):
+    return dict(zip(("owner_id", "document_id", "source_version", "model_id", "revision", "dimension", "rows"),
+                    (*_cache_key(scope), list(signature)), strict=True))
+
+
+def _cache_coverage(key, signature, count):
+    _coverage_cache[key] = (signature, count)
+    _coverage_cache.move_to_end(key)
+    while len(_coverage_cache) > _COVERAGE_CACHE_SIZE:
+        _coverage_cache.popitem(last=False)
+
+
+def _embedding_counts(query, *, check_legacy=True):
+    signatures = _embedding_signatures(query, with_proof=True)
+    counts, missing = {}, []
+    with _vector_cache_lock:
+        for scope, (signature, proof) in signatures.items():
+            key = _cache_key(scope)
+            entry = _coverage_cache.get(key)
+            if entry is not None and entry[0] == signature:
+                _coverage_cache.move_to_end(key)
+                counts[scope] = entry[1]
+            elif proof == _coverage_proof(scope, signature):
+                counts[scope] = signature[0]
+            elif check_legacy:
+                missing.append(scope)
+                counts[scope] = 0
+            else:
+                counts[scope] = signature[0]
+    for offset in range(0, len(missing), 200):
+        for user, document, source, vector in query.filter(_SCOPE.in_(missing[offset:offset + 200])).with_entities(
+                *_SCOPE_COLUMNS, LibraryEmbedding.vector).yield_per(64):
+            if is_valid_vector(vector, DIMENSION):
+                counts[(user, document, source)] += 1
+    with _vector_cache_lock:
+        for scope in missing:
+            _cache_coverage(_cache_key(scope), signatures[scope][0], counts[scope])
+    return counts
 
 
 def _matrix(rows):
     ids, vectors = [], []
     for block_id, vector in rows:
-        if isinstance(vector, list) and len(vector) == DIMENSION:
-            ids.append(block_id)
-            vectors.append(vector)
-    matrix = np.asarray(vectors, dtype=np.float32).reshape(len(vectors), DIMENSION)
-    norms = np.linalg.norm(matrix, axis=1)
-    keep = np.isfinite(matrix).all(axis=1) & (norms > 1e-9)
-    return [identity for identity, kept in zip(ids, keep) if kept], matrix[keep] / norms[keep, None]
+        try:
+            vectors.append(_normalize_vector(vector))
+        except ValueError:
+            continue
+        ids.append(block_id)
+    return ids, np.asarray(vectors, dtype=np.float32).reshape(len(vectors), DIMENSION)
 
 
 def _document_matrices(db, user_id: str, paper_ids):
     query = _current_embeddings(db, user_id, paper_ids)
-    groups = query.with_entities(LibraryEmbedding.document_id, LibraryEmbedding.source_version,
-        func.count(LibraryEmbedding.id), func.max(LibraryEmbedding.created_at)).group_by(
-        LibraryEmbedding.document_id, LibraryEmbedding.source_version).all()
     found, stale = [], {}
+    signatures = _embedding_signatures(query)
     with _vector_cache_lock:
-        for document_id, source, count, newest in groups:
-            key = (user_id, document_id, source, EMBED_MODEL, EMBED_REVISION, DIMENSION)
+        for scope, signature in signatures.items():
+            key = _cache_key(scope)
             entry = _vector_cache.get(key)
-            if entry is not None and entry[0] == (count, newest):
+            if entry is not None and entry[0] == signature:
                 _vector_cache.move_to_end(key)
                 found.append(entry)
             else:
-                stale[document_id] = (key, (count, newest))
+                stale[scope] = (key, signature)
     loaded = {}
-    stale_ids = list(stale)
-    for offset in range(0, len(stale_ids), 200):
-        for document_id, block_id, vector in query.filter(
-                LibraryEmbedding.document_id.in_(stale_ids[offset:offset + 200])).with_entities(
-                LibraryEmbedding.document_id, LibraryEmbedding.block_id, LibraryEmbedding.vector):
-            loaded.setdefault(document_id, []).append((block_id, vector))
+    scopes = list(stale)
+    for offset in range(0, len(scopes), 200):
+        for user, document, source, block_id, vector in query.filter(
+                _SCOPE.in_(scopes[offset:offset + 200])).with_entities(
+                *_SCOPE_COLUMNS, LibraryEmbedding.block_id, LibraryEmbedding.vector):
+            loaded.setdefault((user, document, source), []).append((block_id, vector))
     global _vector_cache_bytes
     with _vector_cache_lock:
-        for document_id, (key, signature) in stale.items():
-            entry = (signature, *_matrix(loaded.get(document_id, [])))
+        for scope, (key, signature) in stale.items():
+            entry = (signature, *_matrix(loaded.get(scope, [])))
             found.append(entry)
+            _cache_coverage(key, signature, len(entry[1]))
             previous = _vector_cache.pop(key, None)
             _vector_cache_bytes -= previous[2].nbytes if previous else 0
             _vector_cache[key] = entry

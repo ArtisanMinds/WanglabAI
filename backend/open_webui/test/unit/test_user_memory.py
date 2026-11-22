@@ -71,7 +71,7 @@ def add_chat(chat_id, user_id, share_id=None):
 
 
 def request_with(**values):
-    config = SimpleNamespace(**{"ENABLE_USER_MEMORY": True, "USER_MEMORY_MODEL": "cheap", **values})
+    config = SimpleNamespace(**{"ENABLE_USER_MEMORY": True, **values})
     return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config=config, MODELS={})))
 
 
@@ -83,12 +83,8 @@ def llm_reply(payload):
     return {"choices": [{"message": {"content": json.dumps(payload, ensure_ascii=False)}}]}
 
 
-@pytest.fixture()
-def no_model_lookup(monkeypatch):
-    async def select_model(request, user, configured):
-        return configured or "cheap"
-
-    monkeypatch.setattr(service, "select_model", select_model)
+@pytest.fixture(name="no_model_lookup")
+def billed_usage(monkeypatch):
     billed = []
 
     async def record_billing(response, **kwargs):
@@ -204,6 +200,20 @@ def test_api_settings_default_off_and_global_switch_blocks_opt_in(store, monkeyp
         "available": False, "enabled": False, "count": 0, "pending": 0,
     }
     assert client.post("/api/v1/memories/settings", json={"enabled": True}).status_code == 403
+
+
+def test_memory_config_reports_doubao_and_ignores_old_model_settings(monkeypatch):
+    client = make_client(monkeypatch, {"user": SimpleNamespace(id="admin", role="admin")})
+    client.app.state.config.USER_MEMORY_MODEL = "ChatGPT 4o mini"
+    client.app.state.config.TASK_MODEL = "legacy-title-model"
+    path = "/api/v1/memories/config"
+
+    assert client.get(path).json()["USER_MEMORY_MODEL"] == "doubao-seed-2.1-lite"
+    saved = client.post(path, json={"ENABLE_USER_MEMORY": False, "USER_MEMORY_MODEL": "old-model"})
+    assert saved.status_code == 200
+    assert saved.json()["USER_MEMORY_MODEL"] == "doubao-seed-2.1-lite"
+    assert saved.json()["ENABLE_USER_MEMORY"] is False
+    assert client.app.state.config.USER_MEMORY_MODEL == "ChatGPT 4o mini"
 
 
 def test_recall_never_returns_another_users_memory(store):
@@ -343,10 +353,11 @@ def test_extraction_with_mocked_llm_creates_memory_once(store, no_model_lookup):
 
     turn = UserMemories.enqueue_turn("user-a", "um-chat-a", "req-1", "When is Falcon due?", "March 3", run_id="run-1")
     assert UserMemories.enqueue_turn("user-a", "um-chat-a", "req-1", "dup", "dup").id == turn.id
-    assert asyncio.run(service.process_turn(request_with(), user("user-a"), turn.id, complete=complete)) == TURN_DONE
+    request = request_with(USER_MEMORY_MODEL="ChatGPT 4o mini", TASK_MODEL="legacy-model")
+    assert asyncio.run(service.process_turn(request, user("user-a"), turn.id, complete=complete)) == TURN_DONE
     assert asyncio.run(service.process_turn(request_with(), user("user-a"), turn.id, complete=complete)) is None
-    assert len(calls) == 1 and calls[0][0] == "cheap"
-    assert no_model_lookup == [{"user_id": "user-a", "run_id": "run-1", "model_id": "cheap", "turn_id": turn.id}]
+    assert len(calls) == 1 and calls[0][0] == "doubao-seed-2.1-lite"
+    assert no_model_lookup == [{"user_id": "user-a", "run_id": "run-1", "model_id": "doubao-seed-2.1-lite", "turn_id": turn.id}]
     [memory] = UserMemories.list_memories("user-a")
     assert memory.content == "Falcon deadline is March 3."
     assert memory.source_chat_id == "um-chat-a" and memory.source_question == "When is Falcon due?"

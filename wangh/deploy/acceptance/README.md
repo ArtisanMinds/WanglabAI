@@ -19,6 +19,26 @@ running WebUI revision, so an unrelated release can proceed without a receipt.
 Use the updater for those cutovers because a standalone Compose invocation has
 no receipt check.
 
+## Audit a research-group batch
+
+Set `LIBRARY_BATCH_DATABASE_URL` to the PostgreSQL or SQLite database to inspect.
+Run from the repository root with the embedding profile used by the Library deployment.
+
+```bash
+.venv/bin/python wangh/deploy/acceptance/library-batch-audit.py \
+  --group-id "$GROUP_ID" --paper-id "$FIRST_PAPER_ID" --paper-id "$SECOND_PAPER_ID" \
+  --embedding-profile qwen3-4b --output /tmp/library-batch-audit.json
+```
+
+Omit `--paper-id` to inspect every active share in the group. Repeat it for each paper
+in a batch. The report keys results by paper, share and published `source_version`.
+It checks recognition, the paper record and guide, materials, references, translations,
+graph evidence and vectors using one read-only database snapshot. It records confirmed
+gaps and missing evidence in separate fields. Missing external abstracts are counted
+separately from missing bibliography entries. Exit status `1` means at least one
+paper or stage could not pass. The script reads saved results and writes a local JSON
+report without starting jobs or calling models.
+
 For the host components' startup/navigation regression, run
 `node wangh/deploy/acceptance/surface-lifecycle.mjs` from the repository root.
 It compiles the actual main-conversation and search-inspection Svelte components

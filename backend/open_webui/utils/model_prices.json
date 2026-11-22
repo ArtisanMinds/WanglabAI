@@ -126,6 +126,16 @@
     "input": 6,
     "output": 30
   },
+  "doubao-seed-2.1-lite": {
+    "mode": "tokens",
+    "input": 0,
+    "output": 0
+  },
+  "doubao-seed-2-1-lite-260915": {
+    "mode": "tokens",
+    "input": 0,
+    "output": 0
+  },
   "doubao-seedream-5.0-pro": {
     "mode": "request",
     "request": 0.5

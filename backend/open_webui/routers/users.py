@@ -147,9 +147,9 @@ async def get_users(
     users = result["users"]
     total = result["total"]
 
-    # Fetch groups for all users in a single query to avoid N+1
     user_ids = [user.id for user in users]
     user_groups = Groups.get_groups_by_member_ids(user_ids, db=db)
+    research_groups = Groups.get_groups_by_member_ids(user_ids, db=db, research=True)
 
     # Fetch subscriptions for all users in a single query
     subscription_rows = (
@@ -212,6 +212,7 @@ async def get_users(
                 **{
                     **user.model_dump(),
                     "group_ids": [group.id for group in user_groups.get(user.id, [])],
+                    "research_group_ids": [group.id for group in research_groups.get(user.id, [])],
                 }
             )
             for user in users

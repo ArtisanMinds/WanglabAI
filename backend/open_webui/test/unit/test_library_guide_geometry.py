@@ -21,6 +21,108 @@ def _align(path, regions, structure=None):
     return guide.calibrate_page_regions(path, {"page_index": 0, "structure_regions": structure or []}, regions)
 
 
+def test_two_column_caption_recovers_cached_figure_from_printed_lines(tmp_path):
+    from open_webui.utils.library.geometry import GEOMETRY_VERSION
+
+    path = tmp_path / "two-column-caption.pdf"
+    left = "Extended Data Fig. 5 | Comparison\nAll panels use a single baseline."
+    right = "Results show the original data,\nwith uncertainty bars on each panel."
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=500, height=500)
+        page.insert_text((35, 250), left, fontsize=10)
+        page.insert_text((260, 250), right, fontsize=10)
+        page.insert_text((35, 300), "Next printed paragraph.", fontsize=11)
+        pdf.save(path)
+    caption = _region("caption", (left + " " + right).replace("\n", " ").replace("original", "orginal"),
+                      label="Extended Data Fig. 5", bbox=[0, 0, 1, 1])
+    figure = _region("figure", "", label="Extended Data Fig. 5", bbox=[0, 0, 1, 1])
+    for region, hint in [(caption, [.07, .46, .93, .55]), (figure, [.1, .2, .9, .45])]:
+        region.update(model_bbox=hint, bbox_source="page", geometry_version="source-geometry-v5")
+    table = _region("table", "| Method | Score |", bbox=[.1, .65, .8, .8])
+    table.update(geometry_version="source-geometry-v5", geometry_status="verified", bbox_source="structure")
+    artwork = {"kind": "figure", "bbox": [.1, .2, .9, .45], "confidence": .9}
+    regions = _align(path, [figure, caption, table], [artwork])
+    aligned = next(item for item in regions if item["kind"] == "caption")
+    assert aligned["geometry_version"] == GEOMETRY_VERSION and aligned["bbox_source"] == "text_layer"
+    assert aligned["text"] == caption["text"] and aligned["translation"] == caption["translation"]
+    assert [line["text"] for line in aligned["source_lines"]] == (left + "\n" + right).splitlines()
+    assert [item["bbox"] for item in regions if item["kind"] == "table"] == [table["bbox"]]
+    material = next(item for item in guide.materials({0: {"regions": regions}}) if item["kind"] == "figure")
+    assert material["bbox"] == artwork["bbox"] and material["crop_available"]
+    assert material["caption_region_id"] == aligned["region_id"]
+
+
+@pytest.mark.parametrize("panels_in_both_columns", [False, True])
+def test_saved_figure_repair_verifies_old_caption_columns(tmp_path, panels_in_both_columns):
+    from open_webui.utils.library.geometry import FIGURE_CROP_VERSION, repair_material_crops
+
+    path = tmp_path / "split-caption.pdf"
+    left = "Fig. 5 | Signal measurements by acquisition time\nThe first two panels show the signals measured"
+    right = "under the same conditions over multiple trials\nwith uncertainty bars in the other panels."
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=500, height=500)
+        page.insert_text((35, 250), left, fontsize=9.5)
+        page.insert_text((260, 250), right, fontsize=9.5)
+        pdf.save(path)
+    label = "Fig. 5"
+    columns = _align(path, [_region("caption", left, label=label), _region("caption", right, label=label)])
+    assert len(columns) == 2 and all(item["bbox_source"] == "text_layer" for item in columns)
+    left_box, right_box = (column["bbox"] for column in columns)
+    if panels_in_both_columns:
+        layout_regions = [{"kind": "caption", "label": "figure_caption", "bbox": box}
+                          for box in (left_box, right_box)]
+        layout_regions.extend({"kind": "figure", "bbox": [box[0], .2, box[2], .46], "confidence": .9}
+                              for box in (left_box, right_box))
+        expected = [left_box[0], .2, right_box[2], .46]
+    else:
+        expected = [.35, .2, .65, .46]
+        layout_regions = [{"kind": "figure", "bbox": expected, "confidence": .9}]
+    item = {**_region("figure", "", label=label, bbox=[0, 0, 1, 1]), "page_index": 0,
+            "bbox_source": "page", "crop_available": False, "caption": left, "caption_bbox": columns[0]["bbox"],
+            "caption_region_id": columns[0]["region_id"], "caption_page_index": 0, "crop_repair": "figure-crops-v3"}
+    pages = [{"page_index": 0, "structure_regions": layout_regions, "regions": columns}]
+    assert repair_material_crops(path, pages, [item])
+    assert item["bbox"] == expected and item["crop_available"]
+    assert item["crop_repair"] == FIGURE_CROP_VERSION
+
+
+def test_saved_caption_label_and_neighbour_ownership_recover_the_right_figure(tmp_path):
+    from open_webui.utils.library.geometry import repair_material_crops
+
+    path = tmp_path / "neighbouring-figures.pdf"
+    printed = "Fig. 11. Experimental measurements collected across the entire workspace."
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=600, height=600)
+        page.insert_text((50, 200), printed, fontsize=11)
+        page.insert_text((50, 345), "Fig. 12. Estimated control error in the second trial.", fontsize=11)
+        pdf.save(path)
+    caption, lower_caption = _align(path, [
+        _region("caption", printed, label="Fig. 11"),
+        _region("caption", "Fig. 12. Estimated control error in the second trial.", label="Fig. 12"),
+    ])
+    first_box = [.08, .1, .9, caption["bbox"][1] - .01]
+    lower_box = [.08, caption["bbox"][3] + .009, .9, lower_caption["bbox"][1] - .01]
+    layout_regions = [{"kind": "figure", "bbox": box} for box in (first_box, lower_box)]
+    lower_figure = {**layout_regions[1], "label": "Fig. 12", "bbox_source": "structure"}
+    saved = {**_region("figure", "", label="Fig. 11", bbox=[0, 0, 1, 1]), "page_index": 0,
+             "bbox_source": "page", "caption": "Fig. 11. Degraded older caption transcription.",
+             "caption_bbox": caption["bbox"], "caption_region_id": caption["region_id"], "caption_page_index": 0}
+    page = {"page_index": 0, "structure_regions": layout_regions, "regions": [caption, lower_caption, lower_figure]}
+    assert repair_material_crops(path, [page], [saved])
+    assert saved["bbox"] == first_box and saved["crop_available"]
+
+
+def test_independent_artwork_keeps_axes_outside_a_native_bitmap(monkeypatch):
+    from open_webui.utils.library import geometry
+
+    inner = {"kind": "figure", "bbox": [.2, .17, .8, .49]}
+    outer = {"kind": "figure", "bbox": [.18, .12, .82, .495], "confidence": .51}
+    caption = {"bbox": [.1, .5, .9, .55], "bbox_source": "text_layer"}
+    monkeypatch.setattr(geometry, "_native_artwork", lambda *_: [inner])
+    matched = geometry._figure_match(None, {"label": "Fig. 5"}, caption, [outer], [inner], [])
+    assert matched["bbox"] == outer["bbox"]
+
+
 def test_scan_pages_serialize_mupdf_ocr(tmp_path, monkeypatch):
     monkeypatch.setenv("LIBRARY_OCR_TESSDATA", str(tmp_path))
     (tmp_path / "eng.traineddata").touch()

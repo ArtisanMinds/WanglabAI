@@ -606,7 +606,7 @@
 
 						<div
 							id="message-input-container"
-							class="flex-1 flex flex-col relative w-full shadow-lg rounded-3xl border border-gray-100/30 dark:border-gray-850/30 hover:border-gray-200 focus-within:border-gray-100 hover:dark:border-gray-800 focus-within:dark:border-gray-800 transition px-1 bg-white/5 dark:bg-gray-500/5 backdrop-blur-sm dark:text-gray-100"
+								class="chat-composer-surface relative flex w-full flex-1 flex-col px-1"
 							dir={$settings?.chatDirection ?? 'auto'}
 						>
 							{#if !inputExpanded}

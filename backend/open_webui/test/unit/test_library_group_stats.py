@@ -140,6 +140,7 @@ async def test_seven_days_of_sharing(activity):
     act(activity, "bob")
     stats = await stats_for(activity, "7d")
     assert stats["period"] == "7d" and (stats["shares"], stats["sharers"]) == (2, 2)
+    assert [(item["rank"], item["name"], item["count"]) for item in stats["sharing_members"]] == [(1, "Alice", 1), (1, "Bob", 1)]
     assert stats["range"] == {"start_date": "2026-02-26", "end_date": "2026-03-04", "days": 7}
     assert [day["date"] for day in stats["daily"]][::6] == ["2026-02-26", "2026-03-04"]
     assert [day["shares"] for day in stats["daily"]] == [1, 0, 0, 0, 0, 0, 1]
@@ -166,6 +167,8 @@ async def test_last_month(activity):
     assert stats["range"] == {"start_date": "2026-02-01", "end_date": "2026-02-28", "days": 28}
     assert len(stats["daily"]) == 28 and sum(day["shares"] for day in stats["daily"]) == 3
     assert (stats["shares"], stats["sharers"]) == (3, 2)
+    assert stats["sharing_members"] == [{"name": "Bob", "count": 2, "share": 0.6667, "rank": 1},
+                                        {"name": "Alice", "count": 1, "share": 0.3333, "rank": 2}]
     assert [(item["name"], item["count"]) for item in stats["keywords"]] == [
         ("Workload", 3), ("eye tracking", 2), ("Driving", 1), ("Situation awareness", 1)]
     assert [(item["type"], item["count"], item["share"]) for item in stats["types"]] == [

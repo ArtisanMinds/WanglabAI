@@ -568,13 +568,9 @@
 			document.documentElement.style.setProperty('--sidebar-width', `${w}px`);
 		});
 
-		showSidebar.set(!$mobile ? localStorage.sidebar === 'true' : false);
-
 		const unsubscribers = [
 			mobile.subscribe((value) => {
-				if ($showSidebar && value) {
-					showSidebar.set(false);
-				}
+				showSidebar.set(!value && localStorage.getItem('sidebar') !== 'false');
 
 				if ($showSidebar && !value) {
 					const navElement = document.getElementsByTagName('nav')[0];
@@ -584,7 +580,7 @@
 				}
 			}),
 			showSidebar.subscribe(async (value) => {
-				localStorage.sidebar = value;
+				if (!$mobile) localStorage.setItem('sidebar', String(value));
 
 				// nav element is not available on the first render
 				const navElement = document.getElementsByTagName('nav')[0];

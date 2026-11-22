@@ -150,7 +150,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.1-rc.1
+ARG BUILD_VERSION=0.10.1
 LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
       org.opencontainers.image.description="Shared native DSH worker and WangH gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -222,7 +222,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.1-rc.1
+ARG BUILD_VERSION=0.10.1
 LABEL org.opencontainers.image.title="WanglabAI Executor" \
       org.opencontainers.image.description="Per-user OpenTerminal and WangH execution gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -303,12 +303,13 @@ RUN python3 -m pip install --no-cache-dir /opt/terminals \
 COPY wangh/runtime/unified-entrypoint.sh /app/unified-entrypoint.sh
 COPY wangh/runtime/ensure-provider-config.py /app/ensure-provider-config.py
 COPY wangh/runtime/healthcheck.sh /app/healthcheck.sh
+COPY wangh/runtime/library-tex/broker.py /usr/local/libexec/wanglab-library-tex-broker.py
 RUN chmod 0755 /app/unified-entrypoint.sh /app/ensure-provider-config.py /app/healthcheck.sh \
     && chmod -R a+rX /app/backend /app/build /app/agent-runtime \
     && chown -R user:user /app/backend /app/build /app/agent-runtime /app/VERSION_NOTES.md /app/package.json
 
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.1-rc.1
+ARG BUILD_VERSION=0.10.1
 ENV PYTHONPATH=/app/backend \
     HOME=/home/user \
     PORT=8080 \

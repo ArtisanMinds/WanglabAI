@@ -3,10 +3,23 @@
 	/** `YYYY-MM-DD HH:mm` in Beijing time, independent of the browser time zone. */
 	export const beijingTime = (epoch: number) => new Date((epoch + 8 * 3600) * 1000).toISOString().replace('T', ' ').slice(0, 16);
 	export const logFieldLabels: Record<string, string> = { note: 'Summary', tags: 'Tags', category: 'Category', created_at: 'Share time',
-		member_authors: 'Group member authors', role: 'Group role', published: 'Published' };
+		member_authors: 'Group member authors', role: 'Group role', published: 'Published', bib: 'Publication information' };
 	export function logValue(field: string, value: unknown, translate: (key: string) => string = (key) => key) {
 		if (field === 'created_at' && typeof value === 'number') return beijingTime(value);
 		if (field === 'role') return value ? translate(outputRoleLabels[value as keyof typeof outputRoleLabels]) : '–';
+		if (field === 'bib' && value && typeof value === 'object') {
+			const labels: Record<string, string> = {
+				title: 'Title', title_translation: 'Translated title', item_type: 'Item type', doi: 'DOI',
+				venue: 'Journal or conference', venue_short: 'Abbreviation', year: 'Year', month: 'Month',
+				volume: 'Volume', issue: 'Issue', pages: 'Pages', authors: 'Authors', funding: 'Funding information',
+				abstract: 'Abstract', url: 'URL', keywords_zh: 'Chinese keywords', keywords_en: 'English keywords'
+			};
+			return Object.entries(value).map(([name, detail]) => {
+				const formatted = Array.isArray(detail) ? detail.map(item =>
+					typeof item === 'object' ? item?.name || item?.funder || item?.text || '' : item).filter(Boolean).join(', ') : detail;
+				return `${translate(labels[name] ?? name)} · ${formatted || '–'}`;
+			}).join('\n') || '–';
+		}
 		return (Array.isArray(value) ? value.join(', ') : String(value ?? '')) || '–';
 	}
 </script>

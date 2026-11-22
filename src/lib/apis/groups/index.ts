@@ -34,10 +34,10 @@ export const createNewGroup = async (token: string, group: object) => {
 	return res;
 };
 
-export const getGroups = async (token: string = '', share?: boolean) => {
+export const getPermissionGroups = async (token: string, share?: boolean) => {
 	let error = null;
 
-	const searchParams = new URLSearchParams();
+	const searchParams = new URLSearchParams({ permission_only: 'true' });
 	if (share !== undefined) {
 		searchParams.append('share', String(share));
 	}

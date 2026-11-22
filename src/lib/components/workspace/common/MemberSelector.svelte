@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { toast } from 'svelte-sonner';
 	import { getContext, onMount, onDestroy } from 'svelte';
 
 	const i18n = getContext('i18n');
@@ -12,77 +11,99 @@
 	import Pagination from '$lib/components/common/Pagination.svelte';
 	import ProfilePreview from '$lib/components/common/ProfilePreview.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import ChevronUp from '$lib/components/icons/ChevronUp.svelte';
-	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Checkbox from '$lib/components/common/Checkbox.svelte';
-	import { getGroups } from '$lib/apis/groups';
+	import { getPermissionGroups } from '$lib/apis/groups';
 
 	export let includeGroups = true;
 	export let includeUsers = true;
+	export let excludePending = false;
 
-	export let groupIds = [];
-	export let userIds = [];
+	type SelectableUser = {
+		id: string;
+		name: string;
+		email: string;
+		is_active?: boolean;
+		detail?: string;
+	};
+	type UserPage = { users: SelectableUser[]; total: number };
+
+	export let groupIds: string[] = [];
+	export let userIds: string[] = [];
+	export let initialUserPage: (UserPage & { selected: SelectableUser[] }) | undefined = undefined;
+	export let loadUsers: ((query: string, page: number, perPage: number) => Promise<UserPage>) | undefined = undefined;
 
 	let groups = null;
-	let filteredGroups = [];
 
 	$: filteredGroups = groups
 		? groups.filter((group) => group.name.toLowerCase().includes(query.toLowerCase()))
 		: [];
 
 	let selectedGroup = {};
-	let selectedUsers = {};
+	let selectedUsers: Record<string, SelectableUser> = Object.fromEntries(
+		(initialUserPage?.selected ?? []).map((user) => [user.id, user])
+	);
 
+	const perPage = 30;
 	let page = 1;
-	let users = null;
-	let total = null;
+	let users = initialUserPage?.users ?? [];
+	let total = initialUserPage?.total ?? 0;
+	let pending = false;
+	let error = '';
 
 	let query = '';
+	let search = '';
 	let searchDebounceTimer: ReturnType<typeof setTimeout>;
-	let orderBy = 'name'; // default sort key
-	let direction = 'asc'; // default sort order
+	let mounted = false;
+	let lastRequest = initialUserPage ? { query: '', page: 1 } : undefined;
+	let requestNumber = 0;
 
-	const getUserList = async () => {
+	async function getUserList(query: string, page: number) {
+		if (lastRequest?.query === query && lastRequest.page === page) return;
+		lastRequest = { query, page };
+		const number = ++requestNumber;
+		pending = true;
+		error = '';
 		try {
-			const res = await searchUsers(localStorage.token, query, orderBy, direction, page).catch(
-				(error) => {
-					toast.error(`${error}`);
-					return null;
-				}
-			);
-
-			if (res) {
-				users = res.users;
-				total = res.total;
-			}
-		} catch (err) {
-			console.error(err);
+			const result = loadUsers
+				? await loadUsers(query, page, perPage)
+				: await searchUsers(localStorage.token, query, 'name', 'asc', page, { exclude_pending: excludePending });
+			if (number !== requestNumber) return;
+			if (!result) throw new Error('Failed to load users');
+			users = result.users;
+			total = result.total;
+		} catch (reason) {
+			if (number === requestNumber) error = $i18n.t(reason instanceof Error ? reason.message : String(reason));
+		} finally {
+			if (number === requestNumber) pending = false;
 		}
-	};
+	}
 
-	$: if (query !== undefined) {
+	function scheduleSearch(value: string) {
 		clearTimeout(searchDebounceTimer);
 		searchDebounceTimer = setTimeout(() => {
-			getUserList();
+			const next = value.trim();
+			if (next === search) return;
+			page = 1;
+			search = next;
 		}, 300);
 	}
 
+	$: if (mounted && includeUsers) void getUserList(search, page);
+
 	onDestroy(() => {
 		clearTimeout(searchDebounceTimer);
+		requestNumber++;
 	});
 
-	$: if (page !== null && orderBy !== null && direction !== null) {
-		getUserList();
-	}
-
 	onMount(async () => {
-		groups = await getGroups(localStorage.token, true).catch((error) => {
+		mounted = true;
+		if (includeGroups) groups = await getPermissionGroups(localStorage.token, true).catch((error) => {
 			console.error(error);
 			return [];
 		});
 
-		if (userIds.length > 0) {
+		if (includeUsers && !initialUserPage) {
 			userIds.forEach(async (id) => {
 				const res = await getUserInfoById(localStorage.token, id).catch((error) => {
 					console.error(error);
@@ -94,14 +115,18 @@
 			});
 		}
 	});
+
+	function toggleUser(user: SelectableUser) {
+		if (userIds.includes(user.id)) {
+			userIds = userIds.filter((id) => id !== user.id);
+		} else {
+			selectedUsers[user.id] ??= user;
+			userIds = [...userIds, user.id];
+		}
+	}
 </script>
 
 <div class="">
-	{#if users === null || total === null}
-		<div class="my-10">
-			<Spinner className="size-5" />
-		</div>
-	{:else}
 		{#if groupIds.length > 0}
 			<div class="mx-1 mb-1.5">
 				<div class="text-xs text-gray-500 mx-0.5 mb-1">
@@ -148,11 +173,13 @@
 								class="inline-flex items-center space-x-1 px-2 py-1 bg-gray-100/50 dark:bg-gray-850 rounded-lg text-xs"
 								on:click={() => {
 									userIds = userIds.filter((uid) => uid !== id);
-									delete selectedUsers[id];
 								}}
 							>
 								<div>
 									{selectedUsers[id].name}
+										{#if selectedUsers[id].detail}
+											<span class="ml-1 text-gray-500">{selectedUsers[id].detail}</span>
+										{/if}
 								</div>
 
 								<div>
@@ -186,12 +213,19 @@
 						class=" w-full text-sm pr-4 py-1 rounded-r-xl outline-hidden bg-transparent"
 						bind:value={query}
 						placeholder={$i18n.t('Search')}
+						aria-label={$i18n.t('Search')}
+						on:input={(event) => scheduleSearch(event.currentTarget.value)}
+						on:keydown={(event) => { if (event.key === 'Enter') event.preventDefault(); }}
 					/>
 				</div>
 			</div>
 		</div>
 
-		{#if users.length > 0 || filteredGroups.length > 0}
+		{#if pending}
+			<div class="my-6" role="status" aria-label={$i18n.t('Loading')}><Spinner className="size-5" /></div>
+		{:else if error}
+			<p role="alert" class="px-2 py-4 text-xs text-red-600">{error}</p>
+		{:else if (includeUsers && users.length > 0) || (includeGroups && filteredGroups.length > 0)}
 			<div class="scrollbar-hidden relative whitespace-nowrap w-full max-w-full">
 				<div class=" text-sm text-left text-gray-500 dark:text-gray-400 w-full max-w-full">
 					<div class="w-full max-h-96 overflow-y-auto rounded-lg">
@@ -243,22 +277,10 @@
 							</div>
 
 							<div>
-								{#each users as user, userIdx (user.id)}
+									{#each users as user (user.id)}
 									{#if user?.id !== $_user?.id}
-										<button
-											class=" dark:border-gray-850 text-xs flex items-center justify-between w-full"
-											type="button"
-											on:click={() => {
-												if ((userIds ?? []).includes(user.id)) {
-													userIds = userIds.filter((id) => id !== user.id);
-													delete selectedUsers[user.id];
-												} else {
-													userIds = [...userIds, user.id];
-													selectedUsers[user.id] = user;
-												}
-											}}
-										>
-											<div class="px-3 py-1.5 font-medium text-gray-900 dark:text-white flex-1">
+											<div class="flex w-full items-center justify-between rounded-md text-xs hover:bg-gray-100 dark:hover:bg-gray-850">
+												<div class="min-w-0 flex-1 px-3 py-1.5 font-medium text-gray-900 dark:text-white">
 												<div class="flex items-center gap-2">
 													<ProfilePreview {user} side="right" align="center" sideOffset={6}>
 														<img
@@ -267,8 +289,8 @@
 															alt="user"
 														/>
 													</ProfilePreview>
-													<Tooltip content={user.email} placement="top-start">
-														<div class="font-medium truncate">{user.name}</div>
+														<Tooltip content={user.email} placement="top-start" className="flex min-w-0 flex-1">
+															<button type="button" class="w-full truncate text-left font-medium" on:click={() => toggleUser(user)}>{user.name}</button>
 													</Tooltip>
 
 													{#if user?.is_active}
@@ -289,11 +311,13 @@
 											<div class="px-3 py-1">
 												<div class=" translate-y-0.5">
 													<Checkbox
-														state={(userIds ?? []).includes(user.id) ? 'checked' : 'unchecked'}
+															ariaLabel={user.name}
+															state={userIds.includes(user.id) ? 'checked' : 'unchecked'}
+															on:change={() => toggleUser(user)}
 													/>
 												</div>
 											</div>
-										</button>
+											</div>
 									{/if}
 								{/each}
 							</div>
@@ -306,5 +330,7 @@
 				{$i18n.t('No users were found.')}
 			</div>
 		{/if}
-	{/if}
+		{#if includeUsers && total > perPage}
+			<Pagination bind:page count={total} {perPage} compact />
+		{/if}
 </div>

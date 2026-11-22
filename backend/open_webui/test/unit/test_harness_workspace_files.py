@@ -24,6 +24,7 @@ def isolated_upload_metadata(monkeypatch):
     # Route tests mock persistence; test_workspace_upload_metadata exercises the database.
     monkeypatch.setattr(agent_files, "_record_workspace_upload", MagicMock())
     monkeypatch.setattr(agent_files, "_workspace_upload_lifecycle", MagicMock())
+    monkeypatch.setattr(agent_files, "workspace_writing_bytes", lambda _user_id: 0)
 
 
 def _request(method="DELETE", body=None):
@@ -473,11 +474,13 @@ async def test_overview_skips_absent_history_and_counts_nested_roots_once(monkey
 
     monkeypatch.setattr(agent_files, "_existing_chat_roots", present)
     monkeypatch.setattr(agent_files, "_proxy_json", proxy)
+    monkeypatch.setattr(agent_files, "workspace_writing_bytes", lambda _: 11)
     result = await agent_files.workspace_overview(_request("GET"), user)
     assert result["personal_bytes"] == 47
     assert result["personal_deleted_bytes"] == 5
     assert result["workspaces"] == [{"key": "folder:work", "used_bytes": 30, "deleted_bytes": 0}]
-    assert result["available_bytes"] == 70
+    assert result["quota_used_bytes"] == 41
+    assert result["available_bytes"] == 59
 
 
 @pytest.mark.asyncio
@@ -921,12 +924,14 @@ async def test_project_storage_uses_the_executors_shared_quota_and_actual_bytes(
 
     monkeypatch.setattr(agent_files, "_proxy_json", proxy_json)
 
+    monkeypatch.setattr(agent_files, "workspace_writing_bytes", lambda _: 33)
     result = await agent_files.get_workspace_quota(
         _request("GET"), project_id=7, user=user
     )
     assert result["quota_bytes"] == 1024
     assert result["used_bytes"] == 128
-    assert result["available_bytes"] == 224
+    assert result["quota_used_bytes"] == 833
+    assert result["available_bytes"] == 191
     assert result["workspace_id"] == (
         f"{agent_files.workspace_key('user-a')}:project:7"
     )

@@ -24,7 +24,7 @@
 		type ModelGroupConfig
 	} from '$lib/utils/model-groups';
 	import { mergeManagedConnectionModels } from '$lib/utils/model-connections';
-	import { getGroups } from '$lib/apis/groups';
+	import { getPermissionGroups } from '$lib/apis/groups';
 	import Search from '$lib/components/icons/Search.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
@@ -94,13 +94,13 @@
 
 	const loadGroupNames = async () => {
 		try {
-			const groups = await getGroups(localStorage.token, true);
+			const groups = await getPermissionGroups(localStorage.token, true);
 			const entries = (groups ?? [])
 				.filter((g) => g && typeof g.id === 'string')
 				.map((g) => [g.id, g?.name ?? g?.title ?? g.id] as const);
 			groupNameById = Object.fromEntries(entries);
 		} catch (e) {
-			console.error('Failed to load groups', e);
+			console.error('Failed to load permission groups', e);
 			groupNameById = {};
 		}
 	};

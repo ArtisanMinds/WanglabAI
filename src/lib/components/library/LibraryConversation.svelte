@@ -18,7 +18,10 @@
 	import { chats, currentChatPage, settings, config } from '$lib/stores';
 	import type { LibraryPassage } from '$lib/utils/libraryConversation';
 
-	export let paperId: string;
+	export let paperId = '';
+	type Conversation = Awaited<ReturnType<typeof openPaperConversation>>;
+	export let open: (modelId?: string) => Promise<Conversation> =
+		(modelId) => openPaperConversation(localStorage.token, paperId, modelId);
 	export let title = '';
 	const i18n = getContext<Writable<I18n>>('i18n');
 	let Surface: typeof DshSurface | null = null;
@@ -42,7 +45,7 @@
 	async function linkConversation() {
 		for (let attempt = 0; ; attempt += 1) {
 			try {
-				return await openPaperConversation(localStorage.token, paperId, $settings?.models?.[0] || $config?.default_models?.split(',')[0]);
+				return await open($settings?.models?.[0] || $config?.default_models?.split(',')[0]);
 			} catch (reason) {
 				const status = (reason as { status?: number }).status;
 				const transient = status === undefined || status >= 500 || status === 408 || status === 429;
@@ -70,7 +73,7 @@
 	 * Resolves once the composer holds the text (waiting through startup), or false if it could not.
 	 */
 	export async function prepare() { await ensureOpen(); }
-	export async function open(text = ''): Promise<boolean> {
+	export async function openDraft(text = ''): Promise<boolean> {
 		await ensureOpen();
 		await tick();
 		if (disposed || !surface) return false;
@@ -100,7 +103,7 @@
 	{:else if loading}
 		<div class="m-auto flex items-center gap-2 text-sm text-gray-500"><Spinner className="size-4" />{$i18n.t('Loading conversation')}</div>
 	{:else if error}
-		<div class="m-auto space-y-3 p-4 text-center text-sm"><p role="alert">{$i18n.t(error)}</p><button class="rounded-lg bg-gray-100 px-3 py-1.5 dark:bg-gray-850" on:click={() => open()}>{$i18n.t('Retry')}</button></div>
+		<div class="m-auto space-y-3 p-4 text-center text-sm"><p role="alert">{$i18n.t(error)}</p><button class="rounded-lg bg-gray-100 px-3 py-1.5 dark:bg-gray-850" on:click={() => openDraft()}>{$i18n.t('Retry')}</button></div>
 	{/if}
 	</div>
 </div>

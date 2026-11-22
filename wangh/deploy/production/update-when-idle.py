@@ -161,6 +161,14 @@ def verify_compose_images(compose_path, release):
             raise ValueError(f'Canonical Compose image for {service} differs from the release record')
 
 
+def production_schema_revision():
+    result = subprocess.check_output([
+        'docker', 'exec', 'wanglabai-postgres', 'sh', '-c',
+        'exec psql -X -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "TABLE alembic_version"',
+    ], text=True, timeout=10)
+    return result.strip()
+
+
 def verify_deployment(release):
     for name in ['wanglabai-webui'] + [f'wanglabai-dsh-worker-{index}' for index in range(1, 5)]:
         info = command_json(['docker', 'inspect', name])[0]
@@ -211,6 +219,10 @@ def main():
             assert (directory / 'compose.previous.json').is_file(), 'Rollback Compose is missing'
             migration_timeout = migration.get('timeout_seconds', 600)
             assert type(migration_timeout) is int and 1 <= migration_timeout <= 1800, 'Invalid migration timeout'
+            previous_revision = migration.get('previous_revision')
+            target_revision = migration.get('target_revision')
+            for revision in (previous_revision, target_revision):
+                assert revision is None or re.fullmatch(r'[a-f0-9]{12}', revision), 'Invalid migration revision'
         verify_images(record)
         previous = None
         observations = 0
@@ -250,14 +262,22 @@ def main():
                 subprocess.run(compose + ['up', '-d', '--no-deps', '--wait', '--wait-timeout', '180'] + services,
                                stdout=output, stderr=subprocess.STDOUT, check=True, timeout=240)
                 version = verify_deployment(record)
+                if migration and target_revision:
+                    revision = production_schema_revision()
+                    assert revision == target_revision, f'Unexpected production schema revision: {revision}'
+                    record['verification']['production_schema_revision'] = revision
             except Exception as error:
                 rollback = 'not_requested'
                 if migration:
                     try:
-                        shutil.copyfile(directory / 'compose.previous.json', compose_path)
-                        subprocess.run(compose + ['up', '-d', '--no-deps', '--wait', '--wait-timeout', '180'] + services,
-                                       stdout=output, stderr=subprocess.STDOUT, check=True, timeout=240)
-                        rollback = 'healthy'
+                        # Old images cannot start against an Alembic revision they do not ship.
+                        if previous_revision and production_schema_revision() != previous_revision:
+                            rollback = 'schema_changed'
+                        else:
+                            shutil.copyfile(directory / 'compose.previous.json', compose_path)
+                            subprocess.run(compose + ['up', '-d', '--no-deps', '--wait', '--wait-timeout', '180'] + services,
+                                           stdout=output, stderr=subprocess.STDOUT, check=True, timeout=240)
+                            rollback = 'healthy'
                     except Exception as rollback_error:
                         rollback = type(rollback_error).__name__
                 write_json(directory / 'idle-update-status.json', {'state': 'deployment_failed', 'error': type(error).__name__,

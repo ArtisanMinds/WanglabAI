@@ -20,7 +20,7 @@
 	export let ariaLabel = placeholder;
 	export let onSelect: (value: string) => void = () => {};
 
-	export let items = [
+	export let items: {value: string; label: string; keywords?: string}[] = [
 		{ value: 'mango', label: 'Mango' },
 		{ value: 'watermelon', label: 'Watermelon' },
 		{ value: 'apple', label: 'Apple' },
@@ -40,7 +40,7 @@
 
 	$: filteredItems = searchValue
 		? items.filter((item) =>
-				`${item.label} ${item.value}`.toLowerCase().includes(searchValue.toLowerCase())
+				`${item.label} ${item.value} ${item.keywords ?? ''}`.toLowerCase().includes(searchValue.trim().toLowerCase())
 			)
 		: items;
 </script>

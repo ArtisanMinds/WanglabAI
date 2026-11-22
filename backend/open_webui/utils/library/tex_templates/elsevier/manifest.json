@@ -1,0 +1,28 @@
+[
+  {
+    "id": "elsevier-journal",
+    "name": "Elsevier journal (numbered)",
+    "group": "journal",
+    "updated_at": "2026-01-09",
+    "keywords": ["Elsevier", "elsarticle", "numbered references", "爱思唯尔", "数字编号引用"],
+    "files": {
+      "main.tex": "main.tex",
+      "references.bib": "references.bib",
+      "elsarticle.cls": "elsarticle.cls",
+      "elsarticle-num.bst": "elsarticle-num.bst"
+    }
+  },
+  {
+    "id": "elsevier-harvard",
+    "name": "Elsevier journal (author–year)",
+    "group": "journal",
+    "updated_at": "2026-01-09",
+    "keywords": ["Elsevier", "elsarticle", "Harvard", "author year", "爱思唯尔", "作者年份引用"],
+    "files": {
+      "main.tex": "harvard.tex",
+      "references.bib": "references.bib",
+      "elsarticle.cls": "elsarticle.cls",
+      "elsarticle-harv.bst": "elsarticle-harv.bst"
+    }
+  }
+]

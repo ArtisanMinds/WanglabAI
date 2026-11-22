@@ -29,6 +29,14 @@ describe('host draft context', () => {
     expect(file.type).toBe('image/png')
     expect(file.size).toBe(8)
   })
+  it('accepts one writing source as a plain-text draft attachment', () => {
+    const file = new File(['\\section{Methods}'], 'main.tex', { type: 'text/plain' })
+    const data = { type: 'wangh:dsh:insert-draft', sessionId: 'writing-chat', requestId: 'a', text: '', file }
+    expect(hostDraftInsertion(data)).toEqual(data)
+    expect(hostDraftInsertion({ ...data, text: 'conflicting text' })).toBeUndefined()
+    expect(hostDraftInsertion({ ...data, file: new File(['x'], 'main.tex') })).toBeUndefined()
+    expect(hostDraftInsertion({ ...data, file: new File([new Uint8Array(2 * 1024 * 1024 + 1)], 'main.tex', { type: 'text/plain' }) })).toBeUndefined()
+  })
   it('rejects a Library passage with an invalid source or conflicting text', () => {
     const passage = { paperId: 'paper-1', filename: 'paper.pdf', page: 5, endPage: 5, label: 'Selected text · p. 5',
       text: 'The selected evidence.', translated: false }

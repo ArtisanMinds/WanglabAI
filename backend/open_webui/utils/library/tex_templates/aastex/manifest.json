@@ -1,0 +1,25 @@
+{
+  "id": "aas-journals",
+  "name": "American Astronomical Society (AASTeX)",
+  "updated_at": "2026-06-01",
+  "group": "journal",
+  "keywords": [
+    "AAS",
+    "The Astrophysical Journal",
+    "ApJ",
+    "The Astrophysical Journal Letters",
+    "ApJL",
+    "The Astrophysical Journal Supplement Series",
+    "ApJS",
+    "The Astronomical Journal",
+    "AJ",
+    "The Planetary Science Journal",
+    "PSJ",
+    "美国天文学会",
+    "天体物理"
+  ],
+  "files": {
+    "main.tex": "main.tex",
+    "references.bib": "../references.bib"
+  }
+}

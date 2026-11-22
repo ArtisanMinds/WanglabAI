@@ -5,7 +5,7 @@ import pytest
 
 from open_webui.models import library as models
 from open_webui.test.unit.test_library_api import PDF, setup, upload  # noqa: F401  (fixture reuse)
-from open_webui.test.unit.test_library_groups import act, client, lab  # noqa: F401
+from open_webui.test.unit.test_library_groups import act, client, lab, parsed_paper  # noqa: F401
 from open_webui.utils.library import groups, supplements
 
 VIDEO = bytes(range(256)) * 40
@@ -159,7 +159,7 @@ async def test_supplement_upload_limits(lab, monkeypatch):
 async def test_share_publishes_selected_supplements_and_editors_change_them(lab):
     async with client(lab) as http:
         act(lab, "alice")
-        paper = await upload(http)
+        paper = await parsed_paper(lab, http, translated=False, guided=True)
         base = f"/library/papers/{paper['id']}/supplements"
         video = await attach(http, base, VIDEO, "clip.mp4", "video/mp4")
         private = await attach(http, base, b"draft notes", "draft.txt")
@@ -207,7 +207,11 @@ async def test_share_publishes_selected_supplements_and_editors_change_them(lab)
                           ("supplement_added", {"name": "document1.txt", "size": 3, "kind": "document"}, "Bob")]
         with lab.db() as db:
             assert not db.query(models.LibraryGroupNotification).filter_by(kind="supplement").count()
-            assert db.query(models.LibraryGroupNotification).count() == 2  # the share itself, for Bob and Root
+            notices = db.query(models.LibraryGroupNotification).all()
+            assert len(notices) == 2
+            assert {(notice.user_id, notice.kind, notice.share_id) for notice in notices} == {
+                ("bob", "share", share["id"]), ("root", "share", share["id"]),
+            }
 
         # Removing the private copy keeps the published file; revoking the share releases it.
         act(lab, "alice")

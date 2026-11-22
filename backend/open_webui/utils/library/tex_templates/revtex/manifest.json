@@ -1,0 +1,416 @@
+[
+  {
+    "id": "aps-prl",
+    "name": "Physical Review Letters",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "APS",
+      "American Physical Society",
+      "PRL",
+      "物理评论快报",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "prl.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aps-prx",
+    "name": "Physical Review X",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "APS",
+      "American Physical Society",
+      "PRX",
+      "物理评论X",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "prx.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aps-pra",
+    "name": "Physical Review A",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "APS",
+      "American Physical Society",
+      "PRA",
+      "原子分子与光物理",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "pra.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aps-prb",
+    "name": "Physical Review B",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "APS",
+      "American Physical Society",
+      "PRB",
+      "凝聚态物理",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "prb.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aps-prc",
+    "name": "Physical Review C",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "APS",
+      "American Physical Society",
+      "PRC",
+      "核物理",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "prc.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aps-prd",
+    "name": "Physical Review D",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "APS",
+      "American Physical Society",
+      "PRD",
+      "粒子物理",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "prd.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aps-pre",
+    "name": "Physical Review E",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "APS",
+      "American Physical Society",
+      "PRE",
+      "统计物理",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "pre.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aps-prapplied",
+    "name": "Physical Review Applied",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "APS",
+      "American Physical Society",
+      "PR Applied",
+      "应用物理",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "prapplied.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aps-prmaterials",
+    "name": "Physical Review Materials",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "APS",
+      "American Physical Society",
+      "PR Materials",
+      "材料物理",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "prmaterials.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aps-prfluids",
+    "name": "Physical Review Fluids",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "APS",
+      "American Physical Society",
+      "PR Fluids",
+      "流体物理",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "prfluids.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aps-rmp",
+    "name": "Reviews of Modern Physics",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "APS",
+      "American Physical Society",
+      "RMP",
+      "现代物理评论",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "rmp.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aip-pof",
+    "name": "Physics of Fluids",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "AIP",
+      "AIP Publishing",
+      "PoF",
+      "流体物理",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "pof.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aip-apl",
+    "name": "Applied Physics Letters",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "AIP",
+      "AIP Publishing",
+      "APL",
+      "应用物理快报",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "apl.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aip-apm",
+    "name": "APL Materials",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "AIP",
+      "AIP Publishing",
+      "APL Mater.",
+      "材料",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "apm.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aip-bmf",
+    "name": "Biomicrofluidics",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "AIP",
+      "AIP Publishing",
+      "BMF",
+      "生物微流控",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "bmf.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aip-jap",
+    "name": "Journal of Applied Physics",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "AIP",
+      "AIP Publishing",
+      "JAP",
+      "应用物理",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "jap.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aip-jcp",
+    "name": "The Journal of Chemical Physics",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "AIP",
+      "AIP Publishing",
+      "JCP",
+      "化学物理",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "jcp.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aip-rsi",
+    "name": "Review of Scientific Instruments",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "AIP",
+      "AIP Publishing",
+      "RSI",
+      "科学仪器",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "rsi.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aip-adv",
+    "name": "AIP Advances",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "AIP",
+      "AIP Publishing",
+      "AIP Adv.",
+      "物理学进展",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "adv.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aip-cha",
+    "name": "Chaos",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "AIP",
+      "AIP Publishing",
+      "Chaos",
+      "非线性科学",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "cha.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aip-pop",
+    "name": "Physics of Plasmas",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "AIP",
+      "AIP Publishing",
+      "PoP",
+      "等离子体物理",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "pop.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aip-jmp",
+    "name": "Journal of Mathematical Physics",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "AIP",
+      "AIP Publishing",
+      "JMP",
+      "数学物理",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "jmp.tex",
+      "references.bib": "../references.bib"
+    }
+  },
+  {
+    "id": "aip-sd",
+    "name": "Structural Dynamics",
+    "updated_at": "2022-06-05",
+    "group": "journal",
+    "keywords": [
+      "AIP",
+      "AIP Publishing",
+      "Struct. Dyn.",
+      "结构动力学",
+      "REVTeX"
+    ],
+    "files": {
+      "main.tex": "main.tex",
+      "journal.tex": "sd.tex",
+      "references.bib": "../references.bib"
+    }
+  }
+]

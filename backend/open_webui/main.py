@@ -159,7 +159,6 @@ from open_webui.config import (
     FRONTEND_BUILD_DIR,
     CORS_ALLOW_ORIGIN,
     DEFAULT_LOCALE,
-    TASK_MODEL,
     ENABLE_TITLE_GENERATION,
     TITLE_GENERATION_PROMPT_TEMPLATE,
     OAUTH_PROVIDERS,
@@ -543,7 +542,6 @@ save_billing_settings(initialize=True)
 
 app.state.config.DEFAULT_MODEL_METADATA = DEFAULT_MODEL_METADATA
 app.state.config.DEFAULT_MODEL_PARAMS = DEFAULT_MODEL_PARAMS
-app.state.config.TASK_MODEL = TASK_MODEL
 app.state.config.ENABLE_TITLE_GENERATION = ENABLE_TITLE_GENERATION
 app.state.config.TITLE_GENERATION_PROMPT_TEMPLATE = TITLE_GENERATION_PROMPT_TEMPLATE
 
@@ -725,7 +723,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Has-More"],
+    expose_headers=["X-Has-More", "X-Preview-Key"],
 )
 
 app.mount("/ws", socket_app)

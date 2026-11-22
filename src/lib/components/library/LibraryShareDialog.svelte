@@ -10,6 +10,7 @@
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
 	import LibraryTagEditor from './LibraryTagEditor.svelte';
+	import LibraryUploadGuideEstimate from './LibraryUploadGuideEstimate.svelte';
 	import LibrarySupplements from './LibrarySupplements.svelte';
 	import LibrarySupplementUpload from './LibrarySupplementUpload.svelte';
 	import LibrarySupplementTabs, { countTabs, isMediaFile, type SupplementTab } from './LibrarySupplementTabs.svelte';
@@ -342,6 +343,14 @@
 		</div>
 	</div>{/if}
 	{#if groups.length > 1}<div class="space-y-2"><span class="text-xs font-medium text-gray-600 dark:text-gray-300">{$i18n.t('Research group')}</span><Selector bind:value={groupId} searchEnabled={false} items={groups.map((group) => ({ value: group.id, label: group.name }))} ariaLabel={$i18n.t('Research group')} /></div>{/if}
+	<div class="space-y-2 text-xs">
+		<div class="flex h-7 items-center justify-between gap-3">
+			{#if source === 'library' && hasGuide}<span class="text-gray-400">{$i18n.t('AI guide ready; it is shared with the paper.')}</span>
+			{:else}<span id="share-auto-guide-label">{$i18n.t(source === 'upload' ? 'AI guide after the PDF is read' : 'Run AI guide on this paper')}</span><Switch bind:state={autoGuide} ariaLabelledbyId="share-auto-guide-label" />{/if}
+		</div>
+		{#if source === 'upload' && file && groupId}<LibraryUploadGuideEstimate files={[file]} {groupId} enabled={autoGuide} />{/if}
+		<p class="text-gray-400">{$i18n.t(source === 'upload' ? 'Title, authors, venue and date are read from the PDF by AI; edit them in the paper information.' : 'Uses the paper information from your bookshelf.')}{#if pi}{$i18n.t('Processing is paid by PI {{name}}.', { name: pi })}{/if}</p>
+	</div>
 	{#if source === 'library'}
 		<div class="space-y-2 text-xs">
 			<div class="flex items-center justify-between gap-3"><span>{$i18n.t('Include my saved translation')}</span><Switch bind:state={includeTranslations} /></div>
@@ -384,15 +393,6 @@
 		<label class="block space-y-2"><span class="text-xs font-medium text-gray-600 dark:text-gray-300">{$i18n.t('Summary')}</span><textarea bind:value={note} maxlength="4000" class="min-h-24 max-h-64 w-full resize-y rounded-xl bg-gray-50 p-3 outline-none dark:bg-gray-850" placeholder={$i18n.t('What the paper studies, how, and what it found')}></textarea></label>
 	</div>
 
-	<!-- What the AI reads and writes, last. -->
-	<div class="space-y-2 border-t border-gray-200 pt-4 text-xs dark:border-gray-800">
-		<h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100">{$i18n.t('AI guide')}</h3>
-		<div class="flex h-7 items-center justify-between gap-3">
-			{#if source === 'library' && hasGuide}<span class="text-gray-400">{$i18n.t('AI guide ready; it is shared with the paper.')}</span>
-			{:else}<span>{$i18n.t(source === 'upload' ? 'AI guide after the PDF is read' : 'Run AI guide on this paper')}</span><Switch bind:state={autoGuide} />{/if}
-		</div>
-		<p class="text-gray-400">{$i18n.t(source === 'upload' ? 'Title, authors, venue and date are read from the PDF by AI; edit them in the paper information.' : 'Uses the paper information from your bookshelf.')}{#if pi}{$i18n.t('Processing is paid by PI {{name}}.', { name: pi })}{/if}</p>
-	</div>
 	</fieldset>
 	</div>
 	<div class="shrink-0 space-y-2 border-t border-gray-100/80 px-5 py-4 dark:border-gray-800/80">

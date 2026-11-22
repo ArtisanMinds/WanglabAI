@@ -28,6 +28,7 @@
 	import { user } from '$lib/stores';
 	import { isTranslated, nextSort, paperBib, publicationDate, libraryPaperTags, libraryColumnPreferences, libraryColumnWidths, sortDirection } from '$lib/utils/library';
 	import type { LibraryPaper } from '$lib/apis/library';
+	import { resizeLibraryColumn } from '$lib/utils/libraryColumnResize';
 	const i18n = getContext<Writable<I18n>>('i18n');
 
 	export let papers: LibraryPaper[] = [];
@@ -89,13 +90,10 @@
 	const persist = () => localStorage.setItem(storageKey, JSON.stringify({ version: 2, visible: columnSettings.filter((column) => column.visible).map((column) => column.id), order: columnSettings.map((column) => column.id), widths }));
 	function applyColumns(event: CustomEvent<{ settings: typeof columnSettings; reset: boolean }>) { columnSettings = event.detail.settings; if (event.detail.reset) widths = {}; persist(); }
 	function resize(event: PointerEvent, column: Column) {
-		event.preventDefault(); event.stopPropagation();
 		endResize?.();
-		const start = event.clientX, base = event.currentTarget instanceof Element ? event.currentTarget.parentElement!.getBoundingClientRect().width : widths[column.key] ?? column.width;
-		const move = (next: PointerEvent) => { widths = { ...widths, [column.key]: Math.round(Math.min(480, Math.max(48, base + next.clientX - start))) }; };
-		const end = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end); endResize = undefined; persist(); };
-		endResize = end;
-		window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
+		endResize = resizeLibraryColumn(event, 48, 480,
+			(width) => widths = { ...widths, [column.key]: width },
+			() => { endResize = undefined; persist(); });
 	}
 	onDestroy(() => endResize?.());
 	// Shift-click selects or clears the whole range from the previously clicked row.

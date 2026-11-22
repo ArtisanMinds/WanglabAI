@@ -8,7 +8,7 @@ from open_webui.internal.db import Base, JSONField, get_db, get_db_context
 from open_webui.env import DATABASE_USER_ACTIVE_STATUS_UPDATE_INTERVAL
 
 from open_webui.models.chats import Chats
-from open_webui.models.groups import Groups, GroupMember
+from open_webui.models.groups import Groups, Group, GroupMember, permission_group_condition, permission_group_ids_for_user
 from open_webui.models.credits import Credit
 
 from open_webui.utils.misc import throttle
@@ -214,6 +214,7 @@ class UpdateProfileForm(BaseModel):
 
 class UserGroupIdsModel(UserModel):
     group_ids: list[str] = []
+    research_group_ids: list[str] = []
 
 
 class UserModelResponse(UserModel):
@@ -321,6 +322,25 @@ class UserCreditUpdateForm(BaseModel):
     amount: Optional[float] = None
     credit: Optional[float] = None
     remark: Optional[str] = None
+
+
+def detach_writing_chats(db, rows):
+    """Drop writing-project conversation links in the same transaction as chat deletion."""
+    deleted: dict[str, set] = {}
+    for row in rows:
+        if not row.user_id.startswith("shared-"):
+            deleted.setdefault(row.user_id, set()).add(row.id)
+    if not deleted:
+        return
+    for user in db.query(User).filter(User.id.in_(sorted(deleted))).order_by(User.id).with_for_update():
+        settings = dict(user.settings or {})
+        wangh = dict(settings.get("wangh") or {})
+        chats = wangh.get("writing_chats") or {}
+        kept = {project: chat for project, chat in chats.items() if chat not in deleted[user.id]}
+        if len(kept) != len(chats):
+            wangh["writing_chats"] = kept
+            settings["wangh"] = wangh
+            user.settings = settings
 
 
 class UsersTable:
@@ -478,10 +498,9 @@ class UsersTable:
                 if group_ids:
                     query = query.filter(
                         exists(
-                            select(GroupMember.id).where(
-                                GroupMember.user_id == User.id,
-                                GroupMember.group_id.in_(group_ids),
-                            )
+                            permission_group_ids_for_user(User.id)
+                            .where(GroupMember.group_id.in_(group_ids))
+                            .correlate(User)
                         )
                     )
 
@@ -547,10 +566,9 @@ class UsersTable:
                     group_id = order_by.split(":", 1)[1]
 
                     membership_exists = exists(
-                        select(GroupMember.id).where(
-                            GroupMember.user_id == User.id,
-                            GroupMember.group_id == group_id,
-                        )
+                        permission_group_ids_for_user(User.id)
+                        .where(GroupMember.group_id == group_id)
+                        .correlate(User)
                     )
 
                     group_sort = case((membership_exists, 1), else_=0)
@@ -688,7 +706,8 @@ class UsersTable:
                 db.query(User)
                 .options(defer(User.profile_image_url))
                 .join(GroupMember, User.id == GroupMember.user_id)
-                .filter(GroupMember.group_id == group_id)
+                .join(Group, Group.id == GroupMember.group_id)
+                .filter(Group.id == group_id, permission_group_condition())
                 .all()
             )
             return [UserModel.model_validate(user) for user in users]
@@ -964,6 +983,29 @@ class UsersTable:
                 db.commit()
                 db.refresh(user)
             return UserModel.model_validate(user)
+
+    def set_wangh_writing_chat_by_id(
+        self, id: str, project_id: str, chat_id: str, expected: Optional[str], db: Optional[Session] = None,
+    ) -> Optional[str]:
+        """Link a writing project to its conversation unless another request linked one first."""
+        with get_db_context(db) as db:
+            _begin_sqlite_write(db)
+            user = db.query(User).filter_by(id=id).with_for_update().first()
+            if user is None:
+                return None
+            settings = dict(user.settings or {})
+            wangh = dict(settings.get("wangh") or {})
+            chats = dict(wangh.get("writing_chats") or {})
+            if chats.get(project_id) != expected:
+                db.rollback()
+                return chats.get(project_id)
+            chats[project_id] = chat_id
+            wangh["writing_chats"] = chats
+            settings["wangh"] = wangh
+            user.settings = settings
+            user.updated_at = int(time.time())
+            db.commit()
+            return chat_id
 
     def update_wangh_subagent_model_by_id(
         self,

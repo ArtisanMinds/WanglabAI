@@ -1,0 +1,18 @@
+{
+  "id": "acm-tog",
+  "name": "ACM Transactions on Graphics (TOG)",
+  "group": "journal",
+  "updated_at": "2026-11-01",
+  "keywords": [
+    "ACM Transactions on Graphics",
+    "ACM TOG",
+    "SIGGRAPH Journal Track",
+    "计算机图形学"
+  ],
+  "files": {
+    "main.tex": "main.tex",
+    "references.bib": "../references.bib",
+    "acmart.cls": "../acm-sigconf/acmart.cls",
+    "ACM-Reference-Format.bst": "../acm-sigconf/ACM-Reference-Format.bst"
+  }
+}

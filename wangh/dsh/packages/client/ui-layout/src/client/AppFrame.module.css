@@ -4,7 +4,8 @@
   grid-template-rows: minmax(0, 1fr) auto;
   height: 100%;
   box-sizing: border-box;
-  overflow: hidden;
+  /* The frame clips offscreen panels without scrolling when the caret moves. */
+  overflow: clip;
   background: var(--dsw-alias-bg-base);
 }
 
@@ -297,7 +298,6 @@
 
 .frame[data-sidebar-drawer] {
   --dsh-frame-leading-clearance: 84px;
-  overflow: clip;
 }
 
 :global(html:not([data-platform])) .frame[data-sidebar-drawer] {

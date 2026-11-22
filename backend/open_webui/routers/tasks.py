@@ -8,8 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from open_webui.config import ENABLE_ADMIN_CHAT_ACCESS
-from open_webui.constants import ERROR_MESSAGES
+from open_webui.config import ENABLE_ADMIN_CHAT_ACCESS, TITLE_GENERATION_MODEL
 from open_webui.internal.db import get_session
 from open_webui.models.agents import Agents
 from open_webui.models.chats import Chats, PLACEHOLDER_CHAT_TITLES
@@ -52,42 +51,26 @@ async def check_active_chats(
     return {"active_chat_ids": active}
 
 
-def _models_for_request(request: Request) -> dict[str, dict]:
-    models = getattr(request.app.state, "MODELS", {}) or {}
-    if not (
-        getattr(request.state, "direct", False) and hasattr(request.state, "model")
-    ):
-        return models
-
-    direct_model = request.state.model
-    if not isinstance(direct_model, dict) or not direct_model.get("id"):
-        return models
-
-    # Direct provider requests carry a model that is not necessarily in the
-    # shared model cache. Keep the normal mapping (including RedisDict) and
-    # overlay only this request's model, matching OpenWebUI's task route.
-    merged = dict(models.items()) if hasattr(models, "items") else dict(models)
-    merged[direct_model["id"]] = direct_model
-    return merged
-
-
 class TaskConfigForm(BaseModel):
-    TASK_MODEL: str
     ENABLE_TITLE_GENERATION: bool
     TITLE_GENERATION_PROMPT_TEMPLATE: str
 
 
-@router.get("/config", response_model=TaskConfigForm)
+class TaskConfigResponse(TaskConfigForm):
+    TITLE_GENERATION_MODEL: str
+
+
+@router.get("/config", response_model=TaskConfigResponse)
 async def get_task_config(request: Request, user=Depends(get_verified_user)):
     config = request.app.state.config
     return {
-        "TASK_MODEL": config.TASK_MODEL,
+        "TITLE_GENERATION_MODEL": TITLE_GENERATION_MODEL,
         "ENABLE_TITLE_GENERATION": config.ENABLE_TITLE_GENERATION,
         "TITLE_GENERATION_PROMPT_TEMPLATE": config.TITLE_GENERATION_PROMPT_TEMPLATE,
     }
 
 
-@router.post("/config/update", response_model=TaskConfigForm)
+@router.post("/config/update", response_model=TaskConfigResponse)
 async def update_task_config(
     request: Request,
     form_data: TaskConfigForm,
@@ -250,7 +233,7 @@ async def generate_title(
     form_data: dict,
     user=Depends(get_verified_user),
 ):
-    """Generate a title through the selected OpenWebUI provider adapter."""
+    """Generate a conversation title through the OpenWebUI provider adapter."""
     config = request.app.state.config
     if not config.ENABLE_TITLE_GENERATION:
         return JSONResponse(
@@ -258,54 +241,12 @@ async def generate_title(
             content={"detail": "Title generation is disabled"},
         )
 
-    models = _models_for_request(request)
-    model_id = str(form_data.get("model") or "").strip()
-    configured_model = config.TASK_MODEL
-    if model_id and (model_id not in models or (configured_model and configured_model not in models)):
-        from open_webui.utils.models import get_all_models
-
-        await get_all_models(request, user=user)
-        models = _models_for_request(request)
-    if not model_id or model_id not in models:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=ERROR_MESSAGES.MODEL_NOT_FOUND(),
-        )
-
-    task_model_id = configured_model or model_id
-    from open_webui.utils.agent_runtime import is_image_model
-
-    if task_model_id not in models or is_image_model(models[task_model_id]):
-        # A drawing model cannot write a title. Prefer the configured text task
-        # model, otherwise choose from this user's visible text models. Never
-        # send the title request to an image-generation endpoint.
-        from open_webui.utils.models import get_filtered_models
-
-        available = await asyncio.to_thread(get_filtered_models, list(models.values()), user)
-        candidates = [candidate for candidate in available if not is_image_model(candidate)]
-        defaults = str(getattr(config, "DEFAULT_MODELS", "") or "").split(",")
-
-        def title_priority(candidate):
-            candidate_id = str(candidate.get("id") or "")
-            native = str(candidate.get("catalogModelId") or candidate_id).lower().replace(" ", "-")
-            return (
-                0 if candidate_id in defaults else 1,
-                0 if "deepseek" in native and "flash" in native else 1,
-                0 if "mini" in native else 1,
-                candidate_id,
-            )
-
-        if not candidates:
-            raise HTTPException(status_code=503, detail="No accessible text model is available for title generation")
-        task_model_id = min(candidates, key=title_priority)["id"]
     template = (
         config.TITLE_GENERATION_PROMPT_TEMPLATE or DEFAULT_TITLE_GENERATION_PROMPT_TEMPLATE
     )
     content = title_generation_template(template, form_data.get("messages"), user)
-    model = models[task_model_id]
-    max_tokens = ((model.get("info") or {}).get("params") or {}).get("max_tokens", 1000)
     payload = {
-        "model": task_model_id,
+        "model": TITLE_GENERATION_MODEL,
         "messages": [
             {
                 "role": "system",
@@ -318,10 +259,8 @@ async def generate_title(
         ],
         "stream": False,
         "response_format": {"type": "json_object"},
-        # OpenWebUI's provider adapters consume ``max_tokens``.  The generic
-        # OpenAI adapter translates it for reasoning models; Anthropic,
-        # Gemini, and mix-think use it directly.
-        "max_tokens": max_tokens,
+        "max_tokens": 128,
+        "thinking": {"type": "disabled"},
         "metadata": {
             "task": "title_generation",
             "task_body": form_data,
@@ -355,7 +294,7 @@ async def generate_title(
             response,
             user_id=str(user.id),
             chat_id=chat_id,
-            model_id=task_model_id,
+            model_id=TITLE_GENERATION_MODEL,
         )
     return response
 

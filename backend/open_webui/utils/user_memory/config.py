@@ -5,11 +5,11 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from open_webui.config import USER_MEMORY_MODEL
 from open_webui.utils.user_memory.recall import DEFAULT_TOKEN_BUDGET, DEFAULT_TOP_K
 
 _KEYS = (
     "ENABLE_USER_MEMORY",
-    "USER_MEMORY_MODEL",
     "USER_MEMORY_RECALL_TOP_K",
     "USER_MEMORY_RECALL_TOKEN_BUDGET",
 )
@@ -17,7 +17,6 @@ _KEYS = (
 DEFAULTS: dict[str, Any] = {
     # Available to every account; each user still opts in (default off).
     "ENABLE_USER_MEMORY": os.environ.get("ENABLE_USER_MEMORY", "True").lower() == "true",
-    "USER_MEMORY_MODEL": os.environ.get("USER_MEMORY_MODEL", ""),
     "USER_MEMORY_RECALL_TOP_K": int(os.environ.get("USER_MEMORY_RECALL_TOP_K", DEFAULT_TOP_K)),
     "USER_MEMORY_RECALL_TOKEN_BUDGET": int(
         os.environ.get("USER_MEMORY_RECALL_TOKEN_BUDGET", DEFAULT_TOKEN_BUDGET)
@@ -26,7 +25,6 @@ DEFAULTS: dict[str, Any] = {
 
 _PATHS = {
     "ENABLE_USER_MEMORY": "user_memory.enable",
-    "USER_MEMORY_MODEL": "user_memory.model",
     "USER_MEMORY_RECALL_TOP_K": "user_memory.recall.top_k",
     "USER_MEMORY_RECALL_TOKEN_BUDGET": "user_memory.recall.token_budget",
 }
@@ -53,7 +51,7 @@ def read(app_config) -> dict[str, Any]:
         200, min(4000, int(values["USER_MEMORY_RECALL_TOKEN_BUDGET"] or DEFAULT_TOKEN_BUDGET))
     )
     values["ENABLE_USER_MEMORY"] = bool(values["ENABLE_USER_MEMORY"])
-    values["USER_MEMORY_MODEL"] = str(values["USER_MEMORY_MODEL"] or "")
+    values["USER_MEMORY_MODEL"] = USER_MEMORY_MODEL
     return values
 
 

@@ -159,9 +159,12 @@ export type WorkspaceStorage = {
 	metered: boolean;
 	trash: WorkspaceTrashEntry[];
 };
-export type WorkspaceOverview = {
+export type WorkspaceQuota = {
 	quota_bytes: number;
 	quota_used_bytes: number;
+	available_bytes: number | null;
+};
+export type WorkspaceOverview = WorkspaceQuota & {
 	available_bytes: number;
 	personal_bytes: number;
 	personal_deleted_bytes: number;

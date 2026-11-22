@@ -25,6 +25,7 @@
 	export let baseActions = true;
 	export let triggerLabel = 'File actions for {{name}}';
 	export let actionLabels: Record<string, string> = {};
+	export let portal: string | HTMLElement | undefined = undefined;
 	const i18n = getContext('i18n');
 	const dispatch = createEventDispatcher();
 	let open = false;
@@ -49,10 +50,12 @@
 				];
 </script>
 
-<DropdownMenu.Root bind:open closeFocus={false}>
-	<Tooltip content={$i18n.t(triggerLabel === 'File actions for {{name}}' ? 'More' : triggerLabel, { name })}>
+<DropdownMenu.Root bind:open {portal} closeFocus={false}>
+	<Tooltip content={$i18n.t('More')}>
 		<DropdownMenu.Trigger
 			{disabled}
+			aria-disabled={disabled}
+			data-disabled={disabled ? '' : undefined}
 			aria-label={$i18n.t(triggerLabel, { name })}
 			class="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900 data-[state=open]:bg-gray-100 disabled:opacity-40 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100 dark:data-[state=open]:bg-gray-800"
 		>
@@ -63,7 +66,7 @@
 		class="z-[9999] min-w-44 rounded-lg border border-gray-100 bg-white p-1 shadow-lg dark:border-gray-800 dark:bg-gray-850 dark:text-white"
 		sideOffset={4}
 		align="end"
-		transition={flyAndScale}
+		transition={typeof portal === 'object' ? undefined : flyAndScale}
 	>
 		{#each actions as action}
 			{#if action.id === 'delete'}<DropdownMenu.Separator
@@ -76,7 +79,7 @@
 					: ''}"
 				on:click={() => dispatch('action', action.id)}
 			>
-				<svelte:component this={action.icon} className="size-4 shrink-0" />
+				<span aria-hidden="true" class="grid size-4 shrink-0 place-items-center [&>svg]:size-4"><svelte:component this={action.icon} className="size-4" /></span>
 				{$i18n.t(actionLabels[action.id] ?? action.label)}
 				{#if action.notice}
 					<TriangleAlert size={14} class="ml-auto shrink-0 text-amber-700 dark:text-amber-400" aria-hidden="true" />

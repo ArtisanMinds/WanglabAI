@@ -3,6 +3,7 @@
 	export const processingStyles: Record<LibraryProcessing, readonly [string, string]> = {
 		done: ['bg-emerald-500', 'AI guide ready'],
 		running: ['bg-orange-400', 'Processing'],
+		failed: ['bg-red-500', 'Processing failed'],
 		none: ['bg-gray-300 dark:bg-gray-600', 'Not processed yet']
 	};
 </script>

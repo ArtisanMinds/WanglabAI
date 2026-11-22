@@ -3,7 +3,7 @@
 
 	const i18n = getContext('i18n');
 
-	import { getGroups, getGroupById, getGroupInfoById } from '$lib/apis/groups';
+	import { getPermissionGroups, getGroupById, getGroupInfoById } from '$lib/apis/groups';
 	import { getUserInfoById } from '$lib/apis/users';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import XMark from '$lib/components/icons/XMark.svelte';
@@ -397,12 +397,12 @@
 
 	onMount(async () => {
 		console.log('AccessControl mounted', { accessGrants, accessControl });
-		const res = await getGroups(localStorage.token, true).catch((error) => {
+		const res = await getPermissionGroups(localStorage.token, true).catch((error) => {
 			console.error(error);
 			return [];
 		});
 
-		console.log('getGroups res', res);
+		console.log('getPermissionGroups res', res);
 
 		groups = [...groups, ...res].filter(
 			(g, index, self) => index === self.findIndex((t) => t.id === g.id)

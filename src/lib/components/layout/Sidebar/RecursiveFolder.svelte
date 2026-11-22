@@ -189,7 +189,7 @@
 									});
 								}
 
-								if (chat) {
+								if (chat && chat.folder_id !== folderId) {
 									// Move the chat
 									await updateChatFolderIdById(
 										localStorage.token,

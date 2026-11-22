@@ -11,10 +11,11 @@ from difflib import SequenceMatcher
 import re
 import unicodedata
 
-GEOMETRY_VERSION = "source-geometry-v5"
-FIGURE_CROP_VERSION = "figure-crops-v3"
+GEOMETRY_VERSION = "source-geometry-v6"
+FIGURE_CROP_VERSION = "figure-crops-v4"
 ALGORITHM_CROP_VERSION = "algorithm-crops-v1"
 MATERIAL_KINDS = {"figure", "table", "formula", "algorithm"}
+_FIGURE_CAPTION = re.compile(r"^(?:(?:Extended Data|Supplementary)\s+)?Fig(?:ure)?\.?\s*[A-Za-z]?\d+\s*[.:|]", re.I)
 
 
 def _key(text):
@@ -61,6 +62,23 @@ def _equation_numbers(page, label, width, height, *, textpage=None):
     return boxes
 
 
+def _caption_columns(candidates):
+    """A printed figure caption can run across two native text blocks on the same baseline."""
+    columns = [item for item in candidates if len(item["parts"]) >= 2
+               and item["bbox"][2] - item["bbox"][0] < .53]
+    for left in columns:
+        if left["bbox"][2] > .52 or not _FIGURE_CAPTION.match(left["text"]):
+            continue
+        for right in columns:
+            if (right["bbox"][0] < max(.48, left["bbox"][2] + .012)
+                    or abs(left["bbox"][1] - right["bbox"][1]) > .012
+                    or _FIGURE_CAPTION.match(right["text"])):
+                continue
+            boxes = [left["bbox"], right["bbox"]]
+            yield {"text": left["text"] + " " + right["text"], "parts": left["parts"] + right["parts"],
+                   "bbox": _union(boxes), "kind": "caption", "caption_columns": boxes}
+
+
 def _source_candidates(page, regions, *, textpage=None):
     from open_webui.utils.library.paragraphs import join_lines, reconstruct_paragraphs
     from open_webui.utils.library.parse import MAX_BLOCK_CHARS, _bbox, page_tables
@@ -76,6 +94,7 @@ def _source_candidates(page, regions, *, textpage=None):
         candidates.append({"text": join_lines([part["text"] for part in parts]), "parts": parts,
                            "bbox": _bbox(block["bbox"], width, height), "kind": block.get("layout_kind") or "paragraph",
                            "layout_region": block.get("layout_region")})
+    split_captions = list(_caption_columns(candidates))
     # A bold lead-in and the following normal-font prose may be separate native
     # blocks inside the very same detected paragraph. Match their actual lines
     # together, retaining the exact measured line/word rectangles.
@@ -93,6 +112,7 @@ def _source_candidates(page, regions, *, textpage=None):
     # or author fragments. This candidate is never accepted through fuzzy matching.
     page_parts = [part for block in prepared for part in [source_line(line, width, height) for line in block["lines"]]]
     candidates.append({"text": "", "parts": page_parts, "bbox": [0, 0, 1, 1], "kind": "paragraph", "exact_only": True})
+    candidates.extend(split_captions)
     candidates.extend({"text": table["text"], "bbox": _bbox(table["bbox"], width, height), "kind": "table", "parts": [],
                        "table_parts": [source_line(line, width, height) for block in raw for line in block.get("lines", [])
                                        if _area(_bbox(line["bbox"], width, height)) > 0 and
@@ -111,7 +131,11 @@ def _text_match(region, candidates):
     if len(key) < 3:
         return None
     matches = []
+    hint = region.get("model_bbox") or region["bbox"]
     for candidate in candidates:
+        if (columns := candidate.get("caption_columns")) and (region["kind"] != "caption"
+                or any(_intersection_fraction(box, hint) < .45 for box in columns)):
+            continue
         if ((region["kind"] == "table") != (candidate["kind"] == "table")
                 and not (region["kind"] == "caption" and candidate["kind"] == "table")):
             continue
@@ -146,7 +170,6 @@ def _text_match(region, candidates):
             selected = parts
             boxes = [candidate["bbox"]]
         box = _union(boxes)
-        hint = region.get("model_bbox") or region["bbox"]
         distance = abs(box[0] + box[2] - hint[0] - hint[2]) + abs(box[1] + box[3] - hint[1] - hint[3])
         matches.append((score, -distance, box, boxes, selected))
     if not matches:
@@ -254,18 +277,25 @@ def _figure_match(page, region, caption, structural, images, peers, sources=()):
             for candidate in structural)]
         return _structure_match(region, [*structural, *distinct_images], None, peers)
     box = caption["bbox"]
-    native_captions = [item for item in sources if re.match(
-        r"^(?:(?:Extended Data|Supplementary)\s+)?Fig(?:ure)?\.?\s*[A-Za-z]?\d+\s*[.:|]", item["text"], re.I)]
+    from open_webui.utils.library.guide import _label_key
+
+    label = _label_key(region.get("label", ""))
+    claimed = [peer["bbox"] for peer in peers if peer.get("bbox_source") == "structure"
+               and label and (other_label := _label_key(peer.get("label", ""))) and label != other_label]
+    native_captions = [item for item in sources if not item.get("caption_columns") and _FIGURE_CAPTION.match(item["text"])]
     caption_candidates = [item for item in structural if item.get("label") == "figure_caption"
                           and item.get("confidence", 1) >= .6] + native_captions
     other_captions = [item["bbox"] for item in caption_candidates
                       if _intersection_fraction(item["bbox"], box) < .6
                       and _intersection_fraction(box, item["bbox"]) < .6]
 
-    def rank(candidates):
+    def rank(candidates, min_confidence=.6):
         ranked = []
         for item in candidates:
-            if item["kind"] != "figure" or item.get("confidence", 1) < .6:
+            if item["kind"] != "figure" or item.get("confidence", 1) < min_confidence:
+                continue
+            if any(min(_intersection_fraction(item["bbox"], owned), _intersection_fraction(owned, item["bbox"])) > .8
+                   for owned in claimed):
                 continue
             distance = _figure_caption_distance(item["bbox"], box)
             if distance is None:
@@ -303,7 +333,16 @@ def _figure_match(page, region, caption, structural, images, peers, sources=()):
     native = _native_artwork(page, images, [box, *other_captions], prose)
     ranked = rank(native)
     if ranked and (len(ranked) == 1 or ranked[1][0] - ranked[0][0] > .025):
-        return ranked[0][1]
+        artwork = ranked[0][1]
+        # A verified bitmap may omit axes or labels drawn separately. Allow a
+        # slightly weaker layout box only when independent native artwork supports it.
+        extensions = [item for _, item in rank(structural, min_confidence=.5)
+                      if _intersection_fraction(artwork["bbox"], item["bbox"]) >= .95
+                      and _intersection_fraction(item["bbox"], artwork["bbox"]) >= .7
+                      and not any(_intersection_fraction(block, item["bbox"]) > .4 for block in prose)]
+        if len(extensions) == 1:
+            return {**extensions[0], "bbox": _union([artwork["bbox"], extensions[0]["bbox"]])}
+        return artwork
     return None
 
 
@@ -355,8 +394,12 @@ def saved_material_crops(db, row):
         return [], None
     # A partial guide can replace or reorder items on the same artifact row.
     key = f"material_crops:{cache_key(row.id, FIGURE_CROP_VERSION, saved)}"
-    repairs = (db.query(LibraryArtifact.data).filter_by(user_id=row.user_id, paper_id=row.paper_id, cache_key=key)
-               .scalar() or {}).get("items", {})
+    previous_key = f"material_crops:{cache_key(row.id, 'figure-crops-v3', saved)}"
+    records = {record.cache_key: record.data.get("items", {})
+               for record in db.query(LibraryArtifact.cache_key, LibraryArtifact.data)
+               .filter_by(user_id=row.user_id, paper_id=row.paper_id)
+               .filter(LibraryArtifact.cache_key.in_((key, previous_key)))}
+    repairs = {**records.get(previous_key, {}), **records.get(key, {})}
     return [{**item, **repairs.get(str(position), {})} for position, item in enumerate(saved)], key
 
 
@@ -414,6 +457,35 @@ def _algorithm_number(item):
     return match[1] if match else None
 
 
+def _saved_figure_caption(figure, sources, page_info):
+    from open_webui.utils.library.guide import _label_key
+
+    caption = _text_match({"kind": "caption", "text": figure["caption"], "bbox": figure["caption_bbox"]}, sources)
+    label = _label_key(figure.get("label", ""))
+    same_label = [region for region in page_info.get("regions", []) if region["kind"] == "caption"
+                  and region.get("bbox_source") in {"text_layer", "ocr"}
+                  and label and _label_key(region.get("label", "")) == label]
+    if caption is None:
+        native = [item for item in sources if not item.get("caption_columns")
+                  and (heading := _FIGURE_CAPTION.match(item["text"])) and _label_key(heading[0]) == label
+                  and any(region.get("region_id") == figure.get("caption_region_id")
+                          and min(_intersection_fraction(item["bbox"], region["bbox"]),
+                                  _intersection_fraction(region["bbox"], item["bbox"])) >= .8
+                          for region in same_label)]
+        if len(native) == 1:
+            caption = {"bbox": native[0]["bbox"], "bbox_source": "text_layer"}
+    if caption is None or len(same_label) != 2:
+        return caption
+
+    # Older readings sometimes labelled each column of one physical caption.
+    # Both columns must have separately verified saved regions and native text.
+    paired = [item for item in sources if (columns := item.get("caption_columns"))
+              and _intersection_fraction(caption["bbox"], columns[0]) >= .8
+              and all(any(_intersection_fraction(region["bbox"], column) >= .8 for region in same_label)
+                      for column in columns)]
+    return {**caption, "combined_bbox": paired[0]["bbox"]} if len(paired) == 1 else caption
+
+
 def repair_material_crops(path, pages, items) -> bool:
     """Recheck figures and previously unverified algorithms once per crop version."""
     from collections import defaultdict
@@ -426,6 +498,7 @@ def repair_material_crops(path, pages, items) -> bool:
             continue
         if (item.get("kind") == "figure" and item.get("caption")
                 and item.get("crop_repair") != FIGURE_CROP_VERSION
+                and (item.get("crop_repair") != "figure-crops-v3" or item.get("bbox_source") == "page")
                 and item.get("caption_page_index") == item["page_index"]
                 and item.get("caption_bbox")):
             missing[item["page_index"]].append(item)
@@ -459,9 +532,14 @@ def repair_material_crops(path, pages, items) -> bool:
             structural = page_info.get(index, {}).get("structure_regions", [])
             sources = _source_candidates(page, structural)
             images = _native_figure_regions(page)
+            peers = [item for item in page_info.get(index, {}).get("regions", []) if item["kind"] == "figure"]
             for figure in figures:
-                caption = _text_match({"kind": "caption", "text": figure["caption"], "bbox": figure["caption_bbox"]}, sources)
-                match = _figure_match(page, figure, caption, structural, images, [], sources) if caption else None
+                caption = _saved_figure_caption(figure, sources, page_info.get(index, {}))
+                match = _figure_match(page, figure, caption, structural, images, peers, sources) if caption else None
+                # The first column can already establish that two artwork boxes
+                # belong together. Widening the caption first can bypass that check.
+                if not match and caption and (combined := caption.get("combined_bbox")):
+                    match = _figure_match(page, figure, {**caption, "bbox": combined}, structural, images, peers, sources)
                 if match:
                     figure.update(bbox=list(match["bbox"]), bbox_source="structure", crop_available=True,
                                   geometry_status="verified", geometry_version=GEOMETRY_VERSION)
@@ -479,6 +557,12 @@ def calibrate_regions(path, page_index, regions, *, page_info=None):
     from open_webui.utils.library.source_text import ocr_textpage
 
     aligned = [{**region, "model_bbox": region.get("model_bbox") or list(region["bbox"])} for region in regions]
+    # V5 already verified the other geometry. Retry only page-level captions and figures from that version.
+    pending = [region for region in aligned if region.get("geometry_version") != GEOMETRY_VERSION
+               and (region.get("geometry_version") != "source-geometry-v5"
+                    or region["kind"] in {"caption", "figure"} and region.get("bbox_source") == "page")]
+    if not pending:
+        return [{**region, "geometry_version": GEOMETRY_VERSION} for region in regions]
     with pymupdf.open(path) as document:
         page = document[page_index]
         page.set_rotation(0)
@@ -493,7 +577,7 @@ def calibrate_regions(path, page_index, regions, *, page_info=None):
                     structural = []
         textpage = ocr_textpage(page)
         sources = _source_candidates(page, structural, textpage=textpage)
-        for region in aligned:
+        for region in pending:
             if region["kind"] == "figure":
                 continue
             match = _text_match(region, sources)
@@ -504,8 +588,8 @@ def calibrate_regions(path, page_index, regions, *, page_info=None):
                     region["bbox_source"] = "ocr"
         images = _native_figure_regions(page)
         algorithms = _ruled_algorithms(page) if any(
-            region["kind"] == "algorithm" and _algorithm_number(region) for region in aligned) else {}
-        for region in aligned:
+            region["kind"] == "algorithm" and _algorithm_number(region) for region in pending) else {}
+        for region in pending:
             if region["kind"] not in MATERIAL_KINDS:
                 continue
             caption_match = _caption_for(region, page_index, {page_index: aligned}) if region["kind"] != "formula" else None

@@ -162,40 +162,6 @@ def response_data(response: Any) -> dict:
     return {}
 
 
-async def select_model(request, user, configured: str) -> Optional[str]:
-    """Admin-chosen memory model, then TASK_MODEL, then a cheap visible text model."""
-    from open_webui.utils.agent_runtime import is_image_model
-
-    models = getattr(request.app.state, "MODELS", {}) or {}
-    task_model = str(getattr(request.app.state.config, "TASK_MODEL", "") or "")
-    wanted = [model_id for model_id in (configured, task_model) if model_id]
-    if any(model_id not in models for model_id in wanted) or not models:
-        from open_webui.utils.models import get_all_models
-
-        await get_all_models(request, user=user)
-        models = getattr(request.app.state, "MODELS", {}) or {}
-    for model_id in wanted:
-        if model_id in models and not is_image_model(models[model_id]):
-            return model_id
-    from open_webui.utils.models import get_filtered_models
-
-    available = await asyncio.to_thread(get_filtered_models, list(models.values()), user)
-    candidates = [candidate for candidate in available if not is_image_model(candidate)]
-    if not candidates:
-        return None
-
-    def priority(candidate):
-        candidate_id = str(candidate.get("id") or "")
-        native = str(candidate.get("catalogModelId") or candidate_id).lower().replace(" ", "-")
-        return (
-            0 if "deepseek" in native and "flash" in native else 1,
-            0 if "mini" in native or "flash" in native else 1,
-            candidate_id,
-        )
-
-    return min(candidates, key=priority)["id"]
-
-
 CompleteFn = Callable[[str, str, str], Awaitable[Any]]
 
 
@@ -214,6 +180,7 @@ def openwebui_complete(request, user) -> CompleteFn:
             "stream": False,
             "response_format": {"type": "json_object"},
             "max_tokens": EXTRACTION_MAX_TOKENS,
+            "thinking": {"type": "disabled"},
             "metadata": {"task": "user_memory_extraction"},
         }
         return await asyncio.wait_for(

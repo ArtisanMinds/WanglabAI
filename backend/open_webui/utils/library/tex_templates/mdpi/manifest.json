@@ -1,0 +1,82 @@
+[
+  {
+    "id": "mdpi-robotics",
+    "name": "Robotics (MDPI)",
+    "group": "journal",
+    "updated_at": "2025-06-18",
+    "keywords": [
+      "MDPI",
+      "Robotics",
+      "机器人"
+    ],
+    "files": {
+      "main.tex": "article.tex",
+      "journal.tex": "robotics.tex",
+      "references.bib": "../references.bib",
+      "Definitions/mdpi.cls": "Definitions/mdpi.cls",
+      "Definitions/mdpi.bst": "Definitions/mdpi.bst",
+      "Definitions/journalnames.tex": "Definitions/journalnames.tex",
+      "Definitions/logo-mdpi.pdf": "Definitions/logo-mdpi.pdf"
+    }
+  },
+  {
+    "id": "mdpi-sensors",
+    "name": "Sensors (MDPI)",
+    "group": "journal",
+    "updated_at": "2025-06-18",
+    "keywords": [
+      "MDPI",
+      "Sensors",
+      "传感器"
+    ],
+    "files": {
+      "main.tex": "article.tex",
+      "journal.tex": "sensors.tex",
+      "references.bib": "../references.bib",
+      "Definitions/mdpi.cls": "Definitions/mdpi.cls",
+      "Definitions/mdpi.bst": "Definitions/mdpi.bst",
+      "Definitions/journalnames.tex": "Definitions/journalnames.tex",
+      "Definitions/logo-mdpi.pdf": "Definitions/logo-mdpi.pdf"
+    }
+  },
+  {
+    "id": "mdpi-micromachines",
+    "name": "Micromachines (MDPI)",
+    "group": "journal",
+    "updated_at": "2025-06-18",
+    "keywords": [
+      "MDPI",
+      "Micromachines",
+      "微机械"
+    ],
+    "files": {
+      "main.tex": "article.tex",
+      "journal.tex": "micromachines.tex",
+      "references.bib": "../references.bib",
+      "Definitions/mdpi.cls": "Definitions/mdpi.cls",
+      "Definitions/mdpi.bst": "Definitions/mdpi.bst",
+      "Definitions/journalnames.tex": "Definitions/journalnames.tex",
+      "Definitions/logo-mdpi.pdf": "Definitions/logo-mdpi.pdf"
+    }
+  },
+  {
+    "id": "mdpi-actuators",
+    "name": "Actuators (MDPI)",
+    "group": "journal",
+    "updated_at": "2025-06-18",
+    "keywords": [
+      "MDPI",
+      "Actuators",
+      "执行器"
+    ],
+    "files": {
+      "main.tex": "article.tex",
+      "journal.tex": "actuators.tex",
+      "references.bib": "../references.bib",
+      "Definitions/mdpi.cls": "Definitions/mdpi.cls",
+      "Definitions/mdpi.bst": "Definitions/mdpi.bst",
+      "Definitions/journalnames.tex": "Definitions/journalnames.tex",
+      "Definitions/logo-mdpi.pdf": "Definitions/logo-mdpi.pdf"
+    }
+  }
+]

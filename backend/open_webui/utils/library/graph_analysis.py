@@ -9,10 +9,9 @@ from urllib.parse import quote
 
 import networkx as nx
 from fastapi import HTTPException
-from sqlalchemy import JSON, case, column, func, literal_column, select, true, tuple_, type_coerce
+from sqlalchemy import JSON, case, column, func, literal_column, select, true, type_coerce
 from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
-from open_webui.models.library import (LibraryArtifact, LibraryBlock, LibraryDocument, LibraryEmbedding,
-                                       LibraryGroupShare, LibraryPaper)
+from open_webui.models.library import LibraryArtifact, LibraryBlock, LibraryDocument, LibraryGroupShare, LibraryPaper
 from open_webui.utils.library import service, semantic
 from open_webui.utils.library.bibliography import clean_doi
 from open_webui.utils.library.graph_index import MAX_ALIASES, is_locator
@@ -288,18 +287,9 @@ def _published_revision(share, document):
 
 def _published_readiness(db, sources):
     """Semantic coverage of the published extraction, counted on the sharers' published revision."""
-    pairs = list({(source.id, source.parse_version) for source in sources})
-    versions = list({(source.id, f"{source.sha256}:{source.parse_version}") for source in sources})
-    total = indexed = 0
-    if pairs:
-        blocks = select(LibraryBlock.id).where(tuple_(LibraryBlock.document_id, LibraryBlock.parse_version).in_(pairs),
-            func.length(func.trim(LibraryBlock.text)) > 0)
-        total = db.query(func.count()).select_from(blocks.subquery()).scalar() or 0
-        indexed = db.query(func.count(func.distinct(LibraryEmbedding.block_id))).filter(
-            tuple_(LibraryEmbedding.document_id, LibraryEmbedding.source_version).in_(versions),
-            LibraryEmbedding.block_id.in_(blocks),
-            LibraryEmbedding.model_id == semantic.EMBED_MODEL, LibraryEmbedding.model_revision == semantic.EMBED_REVISION,
-            LibraryEmbedding.dimension == semantic.DIMENSION).scalar() or 0
+    counts = semantic.validated_document_counts(db, sources).values()
+    indexed = sum(count for count, _ in counts)
+    total = sum(count for _, count in counts)
     state = "ready" if total and indexed >= total else "partial" if indexed else "not_indexed"
     return {"status": state if semantic.configured() else "unavailable", "indexed_blocks": indexed,
             "total_blocks": total, "source_version": None, "model_id": semantic.EMBED_MODEL,

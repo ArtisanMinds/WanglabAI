@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 from open_webui.internal.db import get_db
 from open_webui.models.library import LibraryBlock, LibraryDocument, LibraryEmbedding, LibraryPaper
 from open_webui.utils.library import semantic
+from open_webui.utils.library.embedding_profiles import is_valid_vector
 
 
 def coverage(db):
@@ -25,7 +26,7 @@ def active_blocks():
     b, d, p = LibraryBlock, LibraryDocument, LibraryPaper
     return (select(b.id, b.text, d.id.label("document_id"), d.user_id, d.sha256, d.parse_version)
         .join(d, (b.document_id == d.id) & (b.user_id == d.user_id) & (b.parse_version == d.parse_version))
-        .where(d.status.in_(("ready", "partial")), func.length(func.trim(b.text)) > 0,
+        .where(d.status.in_(("ready", "partial")), semantic.has_source_text(),
             select(p.id).where(p.document_id == d.id, p.user_id == d.user_id, p.deleted_at.is_(None)).exists()))
 
 
@@ -62,14 +63,15 @@ def index_active(*, limit=None):
     e = LibraryEmbedding
     with get_db() as db:
         active = db.execute(active_blocks().order_by(LibraryBlock.id)).all()
-        keys = {(row.id, source_version(row)): (row.sha256, row.text) for row in active}
+        keys = {(row.user_id, row.document_id, row.id, source_version(row)): (row.sha256, row.text) for row in active}
         already = {}
         cached = {}
-        for block_id, version, vector in db.query(e.block_id, e.source_version, e.vector).filter_by(
+        for user, document, block_id, version, vector in db.query(
+            e.user_id, e.document_id, e.block_id, e.source_version, e.vector).filter_by(
             model_id=semantic.EMBED_MODEL, model_revision=semantic.EMBED_REVISION, dimension=semantic.DIMENSION
         ).yield_per(128):
-            key = keys.get((block_id, version))
-            if key is not None:
+            key = keys.get((user, document, block_id, version))
+            if key is not None and is_valid_vector(vector, semantic.DIMENSION):
                 already[block_id] = version
                 cached[key] = vector
         previous = coverage(db)
@@ -98,21 +100,20 @@ def index_active(*, limit=None):
                  "vector": cached[row.sha256, row.text], "created_at": int(time.time())}
                 for row in rows if fresh.get(row.id) == row]
             if values:
-                result = db.execute(insert(e).values(values).on_conflict_do_nothing())
+                statement = insert(e).values(values)
+                result = db.execute(statement.on_conflict_do_update(constraint="uq_library_embedding_revision",
+                    set_={"dimension": statement.excluded.dimension, "vector": statement.excluded.vector,
+                          "created_at": func.greatest(statement.excluded.created_at, e.created_at + 1)}))
                 inserted += result.rowcount
                 db.commit()
         if (begin // 24) % 10 == 0:
             print(json.dumps({"inputs_processed": min(begin + 24, len(originals)),
                               "inputs_total": len(originals), "inserted": inserted}), flush=True)
     with get_db() as db:
-        active = active_blocks().subquery()
-        current = select(func.count()).select_from(active)
-        covered = current.where(select(e.id).where(
-            e.block_id == active.c.id, e.user_id == active.c.user_id, e.document_id == active.c.document_id,
-            e.source_version == active.c.sha256 + ":" + active.c.parse_version,
-            e.model_id == semantic.EMBED_MODEL, e.model_revision == semantic.EMBED_REVISION,
-            e.dimension == semantic.DIMENSION).exists())
-        print(json.dumps({"active_blocks": db.scalar(current), "covered_blocks": db.scalar(covered),
+        documents = db.query(LibraryDocument).filter(LibraryDocument.id.in_(select(active_blocks().subquery().c.document_id)))
+        counts = semantic.validated_document_counts(db, documents).values()
+        print(json.dumps({"active_blocks": sum(total for _, total in counts),
+                          "covered_blocks": sum(indexed for indexed, _ in counts),
                           "inserted": inserted, "revisions": coverage(db)}), flush=True)
 
 

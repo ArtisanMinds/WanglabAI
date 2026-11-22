@@ -18,6 +18,7 @@ authlib==1.6.9
 
 requests==2.32.5
 aiohttp==3.13.2 # do not update to 3.13.3 - broken
+aiodocker==0.27.0
 async-timeout
 aiocache
 aiofiles

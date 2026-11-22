@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from open_webui.utils.library import layout, model_gateway, parse, vision
+from open_webui.utils.library import guide, layout, model_gateway, parse, vision
 
 
 def mixed_pdf(path):
@@ -40,6 +40,55 @@ def test_mixed_pdf_explicit_scan_page_and_column_reading_order(tmp_path):
     assert result['pages'][1]['rotation']==90
     crop=layout.crop_page(path,1)
     assert crop['width'] < crop['height'] # unrotated original coordinates
+
+
+def test_guide_checks_white_page_and_tiles_without_spending_model_calls(tmp_path):
+    import pymupdf
+
+    path = tmp_path / "mixed.pdf"
+    mixed_pdf(path)
+    tiled_path = tmp_path / "wide-figure.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=1400, height=500)
+        page.draw_rect(pymupdf.Rect(70, 100, 500, 350), fill=(0, .4, 1))
+        pdf.save(tiled_path)
+    pages = parse.parse_pdf(path, document_id="d", user_id="u")["pages"]
+    figure_page = parse.parse_pdf(tiled_path, document_id="d", user_id="u")["pages"][0]
+    assert figure_page["extraction"] == "needs_ocr"
+    assert len(layout.page_crops(figure_page)) == 2
+    options = {"model_id": "test", "system": "test"}
+    complete = AsyncMock(return_value={"text": '{"regions": []}'})
+    blank = asyncio.run(guide.read_page(path, pages[2], complete=complete, **options))
+    assert blank == {"regions": [], "cost": 0, "tokens": 0, "status": "ready"}
+    complete.assert_not_awaited()
+    recognized = guide.recognized({"id": "d", "user_id": "u"}, {2: blank}, "test")
+    assert recognized["recognized_page_indices"] == [2]
+    assert recognized["pages"][0]["extraction"] == "blank" and recognized["blocks"] == []
+    # A provider's empty result on a visibly nonblank scan remains a failure.
+    with pytest.raises(ValueError, match="recognition_no_text"):
+        asyncio.run(guide.read_page(path, pages[1], complete=complete, **options))
+    assert complete.await_count == 2
+
+    steps = {}
+
+    async def load_step(key):
+        return steps.get(key)
+
+    async def save_step(key, value):
+        steps[key] = value
+
+    complete = AsyncMock(return_value={"text": json.dumps({"regions": [
+        {"kind": "figure", "label": "Fig. 1", "bbox": [100, 200, 700, 700]}
+    ]})})
+    result = asyncio.run(guide.read_page(tiled_path, figure_page, complete=complete, load_step=load_step,
+                                         save_step=save_step, **options))
+    complete.assert_awaited_once()
+    assert [value["regions"] == [] for value in steps.values()] == [False, True]
+    assert [region["label"] for region in result["regions"]] == ["Fig. 1"]
+    replay = asyncio.run(guide.read_page(tiled_path, figure_page, complete=complete, load_step=load_step,
+                                         save_step=save_step, **options))
+    assert replay == result
+    complete.assert_awaited_once()
 
 
 def test_native_grid_table_preserves_cells_and_no_duplicate_text(tmp_path):

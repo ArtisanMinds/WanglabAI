@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from open_webui.models import library as models
-from open_webui.models.groups import Group
+from open_webui.models.groups import Group, GroupMember
 from open_webui.test.unit.test_library_api import setup  # noqa: F401  (fixture reuse)
 from open_webui.test.unit.test_library_groups import act, client, lab  # noqa: F401
 from open_webui.utils.library import groups, service, storage, supplements
@@ -57,6 +57,58 @@ async def run_parse(lab, job):
 
     request = Request({"type": "http", "method": "POST", "path": "/library", "headers": [], "app": lab.app, "state": {}})
     await jobs.run_job(request, SimpleNamespace(id=job["user_id"], role="user"), job["id"])
+
+
+@pytest.mark.asyncio
+async def test_upload_guide_estimate_uses_payer_model_and_prices_each_pdf(guided, monkeypatch):
+    from open_webui.utils.library import model_gateway
+
+    catalog = {"vision-model": {"name": "Vision guide"}, "personal-model": {"name": "Personal guide"}}
+    monkeypatch.setattr(model_gateway, "library_model_catalog", lambda _request, user: catalog)
+    with guided.db() as db:
+        for model_id, pages_cost, paper_cost in (("vision-model", 2.0, 0.5), ("personal-model", 1.0, 0.25)):
+            db.add(models.LibraryJob(id=model_id, user_id="root", paper_id="finished-paper", kind="guide",
+                status="completed", model_id=model_id, created_at=1, updated_at=1,
+                result={"pages": 10, "pages_cost": pages_cost, "paper_cost": paper_cost, "graph_mode": "guide"}))
+        db.commit()
+
+    async with client(guided) as http:
+        await fund(guided, http)
+        await http.put("/library/settings", json={"translation_model_id": "personal-model"})
+        endpoint = "/library/papers/upload-estimate"
+        quote = (await http.post(endpoint, json={"group_id": "lab", "pages": [4, 6]})).json()
+        assert (quote["model_name"], quote["payer_name"]) == ("Vision guide", "Root")
+        assert quote["estimate"] == {"pages": 10, "available": True, "total": 3.0, "low": 2.4, "high": 3.9}
+        personal = (await http.post(endpoint, json={"pages": [4, 6]})).json()
+        assert (personal["model_name"], personal["payer_name"]) == ("Personal guide", "Alice")
+        assert personal["estimate"] == {"pages": 10, "available": True, "total": 1.5, "low": 1.2, "high": 1.95}
+        assert (await http.post(endpoint, json={"pages": [0]})).status_code == 422
+        act(guided, "carol")
+        assert (await http.post(endpoint, json={"group_id": "lab", "pages": [4]})).status_code == 404
+
+    assert guided.scheduled == []
+    with guided.db() as db:
+        assert db.query(models.LibraryPaper).count() == 0
+        assert db.query(models.LibraryJob).count() == 2
+
+
+@pytest.mark.asyncio
+async def test_personal_upload_starts_guide_only_when_selected(guided):
+    async with client(guided) as http:
+        act(guided, "alice")
+        await http.put("/library/settings", json={"translation_model_id": "personal-model"})
+        plain = (await http.post("/library/papers", files={
+            "file": ("plain.pdf", pdf_bytes("Only parse this paper."), "application/pdf")
+        })).json()
+        guided_paper = (await http.post("/library/papers?auto_guide=true", files={
+            "file": ("guided.pdf", pdf_bytes("Read this paper with the user's model."), "application/pdf")
+        })).json()
+        assert "guide" not in plain and guided_paper["guide"] == "started"
+        for job in list(guided.scheduled):
+            await run_parse(guided, job)
+        assert guide_jobs(guided, plain["id"]) == []
+        [job] = guide_jobs(guided, guided_paper["id"])
+        assert (job.user_id, job.model_id) == ("alice", "personal-model")
 
 
 def guide_jobs(lab, paper_id):
@@ -162,6 +214,69 @@ async def test_member_processing_feed_separates_group_and_personal_queues(guided
 
 
 @pytest.mark.asyncio
+async def test_direct_upload_shows_saved_failures_and_retries_only_unfinished_pages(guided):
+    import pymupdf
+
+    lab = guided
+    async with client(lab) as http:
+        await fund(lab, http)
+        with pymupdf.open(stream=pdf_bytes(), filetype="pdf") as first, pymupdf.open() as pdf:
+            pdf.insert_pdf(first)
+            pdf.insert_pdf(first)
+            content = pdf.tobytes()
+        response = await direct_upload(http, content)
+        assert response.status_code == 200, response.text
+        share_id = response.json()["id"]
+        feed = "/library/processing?group_id=lab"
+        assert (await http.get(feed)).json()["items"][share_id]["kind"] == "parse"
+        [parse] = [job for job in lab.scheduled if job["kind"] == "parse"]
+        await run_parse(lab, parse)
+        with lab.db() as db:
+            share = db.get(models.LibraryGroupShare, share_id)
+            original = db.query(models.LibraryJob).filter_by(paper_id=share.paper_id, kind="guide").one()
+            original.status, original.error = "failed", "recognition_incomplete"
+            original.result = {"status": "partial", "pages": 1, "total_pages": 2,
+                               "failed_pages": [1], "errors": {"1": "recognition_failed"}}
+            original_id = original.id
+            db.commit()
+
+        path = f"/library/groups/shares/{share_id}/jobs/{original_id}/retry"
+        act(lab, "bob")
+        failed = (await http.get(feed)).json()["items"][share_id]
+        assert failed == {"kind": "guide", "status": "failed", "stage": None, "completed": 1,
+                          "total": 2, "error": "recognition_incomplete", "failed_pages": [1]}
+        assert (await http.post(path)).status_code == 404
+        for actor in ("root", "alice"):
+            act(lab, actor)
+            listed = (await http.get("/library/groups/lab/shares")).json()["items"][0]
+            assert listed["processing"] == "failed"
+            assert listed["processing_job"]["retry_job"]["id"] == original_id
+
+        retried = await http.post(path)
+        assert retried.status_code == 200, retried.text
+        retried_id = retried.json()["id"]
+        assert (await http.post(path)).json()["id"] == retried_id
+        assert (await http.get(feed)).json()["items"][share_id]["status"] == "queued"
+        with lab.db() as db:
+            retry = db.get(models.LibraryJob, retried_id)
+            assert retry.user_id == "root"
+            assert retry.options["page_indices"] == [1]
+            retry.status = "running"
+            retry.result = {"stage": "pages", "done": [0], "total": 2,
+                            "requested_total": 1, "retry_done": 0, "reused_pages": 1}
+            db.commit()
+        progress = (await http.get(feed)).json()["items"][share_id]
+        assert progress == {"kind": "guide", "status": "running", "stage": "pages", "completed": 1,
+                            "total": 2, "requested_total": 1, "retry_done": 0, "reused_pages": 1}
+        with lab.db() as db:
+            retry = db.get(models.LibraryJob, retried_id)
+            retry.status = "completed"
+            retry.updated_at += 1
+            db.commit()
+        assert (await http.get(feed)).json()["items"].get(share_id, {}).get("status") != "failed"
+
+
+@pytest.mark.asyncio
 async def test_direct_upload_skips_the_guide_without_a_model_or_credit(guided, monkeypatch):
     from open_webui.routers import library_metadata
     from open_webui.utils.library import group_analysis
@@ -176,7 +291,7 @@ async def test_direct_upload_skips_the_guide_without_a_model_or_credit(guided, m
         monkeypatch.setattr(group_analysis, "balance", lambda _user_id: 1.0)
         monkeypatch.setattr(library_metadata, "_estimate", lambda *args, **kwargs: {"available": True, "low": 4, "high": 5})
         short = (await direct_upload(http, pdf_bytes("Second"), name="second.pdf")).json()
-        assert (short["guide"], short["guide_reason"]) == ("skipped", "insufficient_balance")
+        assert (short["guide"], short["guide_reason"]) == ("skipped", "group_funding_required")
         third = pdf_bytes("Third")
         off = (await direct_upload(http, third, name="third.pdf", auto_guide="false")).json()
         assert "guide" not in off
@@ -188,6 +303,8 @@ async def test_direct_upload_skips_the_guide_without_a_model_or_credit(guided, m
         assert (await direct_upload(http, third, name="third.pdf", duplicate_policy="add")).status_code == 200
         with lab.db() as db:
             assert db.query(models.LibraryPaper).filter(models.LibraryPaper.deleted_at.is_(None)).count() == 3
+        act(lab, "bob")
+        assert (await http.get("/library/notifications")).json()["items"] == []
 
 
 @pytest.mark.asyncio
@@ -196,13 +313,19 @@ async def test_group_paper_dates_by_its_bibliography_and_publishes_the_finished_
     lab = guided
     async with client(lab) as http:
         await fund(lab, http)
+        now = int(time.time())
+        with lab.db() as db:
+            db.add(GroupMember(id="temporary-member", group_id="lab", user_id="carol", created_at=now, updated_at=now))
+            db.commit()
         share = (await direct_upload(http, pdf_bytes(), name="upload.pdf", collection="output", role="led", tags_edited=tags_edited)).json()
+        act(lab, "bob")
+        assert (await http.get("/library/notifications")).json()["items"] == []
         with lab.db() as db:
             row = db.get(models.LibraryGroupShare, share["id"])
             assert row.data["published"] is None and row.data["dated_at"] is None and row.title == "upload"
             paper = db.get(models.LibraryPaper, row.paper_id)
             document = db.get(models.LibraryDocument, paper.document_id)
-            # The guide finished on the group's paper, under the paying manager.
+            # The guide has checkpoints on the group's paper, under the paying manager.
             document.status, document.parse_version, document.page_count = "ready", "v1", 1
             version = f"{document.sha256}:v1"
             paper.metadata_json = {key: value for key, value in paper.metadata_json.items() if key != "auto_guide"}
@@ -211,14 +334,40 @@ async def test_group_paper_dates_by_its_bibliography_and_publishes_the_finished_
             for kind, data in (("guide_paper", {"bib": {"title": "Workload and attention", "year": 2024, "month": 3,
                                                           "categories": ["认知负荷"]},
                                                 "guide": [{"title": "Findings", "content": "Attention drops."}]}),
-                               ("translation", {"block_id": "b0", "translation": "负荷", "target_language": "zh-CN"})):
+                               ("translation", {"block_id": "b0", "source": "Workload",
+                                                "translation": "负荷", "target_language": "zh-CN"})):
                 db.add(models.LibraryArtifact(id=kind, paper_id=paper.id, document_id=document.id, user_id="root",
                                               kind=kind, cache_key=kind, model_id="vision-model", source_version=version,
                                               data=data, created_at=int(time.time())))
             db.query(models.LibraryJob).update({"status": "completed"})
+            options = {"_guide_group_id": "lab", "_source_revision": document.sha256}
+            db.add(models.LibraryJob(id="first-attempt", user_id="root", paper_id=paper.id,
+                kind="guide", status="running", options=options, lease_token="first-lease",
+                lease_until=now + 300, created_at=now, updated_at=now))
             db.commit()
 
-        act(lab, "bob")
+        assert (await http.get("/library/notifications")).json()["items"] == []
+        result = {"source_version": version, "paper_key": "guide_paper"}
+        assert service.finish_job("first-attempt", "root", "first-lease", "failed", result, error="interrupted")
+        assert (await http.get("/library/groups/lab/shares")).status_code == 200
+        assert (await http.get("/library/notifications")).json()["items"] == []
+        with lab.db() as db:
+            db.add(models.LibraryJob(id="retry", user_id="root", paper_id=paper.id,
+                kind="guide", status="running", options=options, lease_token="retry-lease",
+                lease_until=now + 300, created_at=now, updated_at=now))
+            # A member who left before the guide was published receives no notice.
+            groups.remove_members(db, "lab", ["carol"], by_admin="root")
+            db.commit()
+
+        assert service.finish_job("retry", "root", "retry-lease", "completed", result)
+        assert not service.finish_job("retry", "root", "retry-lease", "completed", result)
+        [notice] = (await http.get("/library/notifications")).json()["items"]
+        assert (notice["kind"], notice["title"], notice["share_id"], notice["actor_name"]) == (
+            "output", "Workload and attention", share["id"], "Alice")
+        with lab.db() as db:
+            assert {row.user_id for row in db.query(models.LibraryGroupNotification).filter_by(share_id=share["id"])} == {
+                "root", "bob",
+            }
         [listed] = (await http.get("/library/groups/lab/shares")).json()["items"]
         assert listed["title"] == "Workload and attention" and listed["shared_day"] == "2024-03-01"
         assert listed["bib"]["year"] == 2024

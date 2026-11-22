@@ -232,6 +232,17 @@ class MigrationCutoverTests(unittest.TestCase):
         self.assertEqual(self.run.call_count, 3)
         self.assert_rollback()
 
+    def test_applied_migration_prevents_automatic_image_rollback(self):
+        self.record['migration']['previous_revision'] = '9ca46d85ab30'
+        self.save_record()
+        self.run.side_effect = [None, subprocess.CalledProcessError(1, 'compose')]
+        with patch.object(release, 'production_schema_revision', return_value='6fb30472e195'):
+            with self.assertRaises(subprocess.CalledProcessError):
+                release.main()
+        self.assertEqual(self.run.call_count, 2)
+        self.copyfile.assert_not_called()
+        self.assertEqual(self.status()['rollback'], 'schema_changed')
+
     def test_rollback_failure_is_recorded_without_marking_deployed(self):
         self.run.side_effect = [subprocess.CalledProcessError(1, 'cutover'), subprocess.TimeoutExpired('rollback', 240)]
         with self.assertRaises(subprocess.CalledProcessError):

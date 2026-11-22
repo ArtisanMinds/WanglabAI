@@ -14,9 +14,9 @@
  * reserves its underlying track only after the panel covers the frame, without
  * animating those hidden columns.
  *
- * The panel has no header of its own: its two controls — presentation switch
- * and collapse — ride the docking kit's chrome seat at the end of the top-right
- * pane's tab strip, so the strip is the panel's whole top edge. The way back in
+ * Presentation controls ride the docking kit's chrome seat at the end of the
+ * top-right pane's tab strip. Embedded fullscreen adds a return action above
+ * the panes so it remains accessible at any split width. The way back in
  * while collapsed is not here either: it is one button in the conversation
  * header (`ExpandButton.tsx`), because it exists only while this panel is
  * hidden. Floating panels remain in the same content tree; untransformed
@@ -33,7 +33,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { CSSProperties, ReactNode, RefObject } from 'react'
 import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
-import { Button, IconFullscreenOutlineRegular, IconPanelLeftOutlineRegular, IconTerminalOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconChevronLeftOutlineRegular, IconFullscreenOutlineRegular, IconPanelLeftOutlineRegular, IconTerminalOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
   HostObservable, InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore,
 } from '@deepseek-ai/dsh-client-ui-slots'
@@ -367,6 +367,11 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
       // Dockkit hides individual docked hosts; floating descendants remain accessible.
       aria-hidden={(!expanded && surface.layout.floats.length === 0) || undefined}
     >
+      {panel.embedded && fullscreen && <div className={css.returnBar} {...{ inert: expanded ? undefined : '' }}>
+        <Button size="md" icon={<IconChevronLeftOutlineRegular size={16} />} onClick={() => { actions.setExpanded(sessionId, false) }}>
+          {t('chrome.backToConversation')}
+        </Button>
+      </div>}
       <div className={css.panelBody}>
         <DockLayout
           state={surface.layout}

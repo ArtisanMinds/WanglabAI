@@ -131,6 +131,24 @@ def test_soft_upload_quota_includes_folders_and_excludes_default(workspace, monk
     assert Path(stored["path"]).read_bytes() == b"unmetered"
 
 
+def test_workspace_upload_reserves_bytes_used_by_writing_projects(workspace, monkeypatch):
+    monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_SCOPE", "projects")
+    monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_BYTES", "9")
+    monkeypatch.setenv("AGENT_WORKSPACE_HARD_QUOTA", "1")
+    monkeypatch.setenv("AGENT_WORKSPACE_PROJECT_ID", "10")
+    folder = workspace / ".folders/notes"
+    folder.mkdir(parents=True)
+    (folder / "existing.txt").write_bytes(b"abc")
+    with TestClient(gateway.app) as client:
+        headers = {"x-writing-storage-bytes": "5"}
+        params = {"directory": str(folder)}
+        blocked = client.post("/files/upload", headers=headers, params=params, files={"file": ("large.txt", b"de")})
+        assert blocked.status_code == 413
+        exact = client.post("/files/upload", headers=headers, params=params, files={"file": ("fits.txt", b"d")})
+        assert exact.status_code == 200 and exact.json()["size"] == 1
+    assert not (folder / "large.txt").exists()
+
+
 @pytest.mark.parametrize("reported_size", [None, 5])
 def test_upload_rejects_oversize_metadata_and_actual_bytes_without_residue(workspace, monkeypatch, reported_size):
     monkeypatch.setattr(gateway, "MAX_UPLOAD_BYTES", 4)
@@ -349,6 +367,7 @@ def test_storage_batch_measures_nested_roots_once_and_counts_trash(workspace, mo
     assert result["quota_used_bytes"] == 60
     assert result["available_bytes"] == 964
     assert result["scopes"][str(root)]["used_bytes"] == 60
+    assert result["scopes"][str(root)]["quota_used_bytes"] == 60
     assert result["scopes"][str(root)]["directories"] == {"src": 20}
     assert result["scopes"][str(child)]["used_bytes"] == 20
 
@@ -440,6 +459,7 @@ def test_hidden_folders_keep_their_files_but_leave_the_quota(workspace, monkeypa
         assert gateway._quota_used_bytes() == 2
         usage = client.post("/workspace/storage/batch", json={"roots": [str(library)]}).json()
         assert usage["quota_used_bytes"] == 2 and usage["scopes"][str(library)]["used_bytes"] == 8
+        assert usage["scopes"][str(library)]["quota_used_bytes"] == 0
         # The files are untouched; uploads elsewhere now fit.
         assert (library / "paper.pdf").read_bytes() == b"12345678"
         asyncio.run(gateway._store_upload(str(notes), UploadFile(filename="b.txt", file=BytesIO(b"1234"))))

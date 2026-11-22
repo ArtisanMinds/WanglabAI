@@ -25,19 +25,24 @@
 	import {
 		citationFormats, exportCitations, getPaper,
 		getRelatedPapers, saveBibliography, updatePaper, getPaperCitation, refreshBibliography,
+		getGroupShare, getGroupShareCitation, exportGroupShareCitation, updateGroupShare, submitShareRequest,
 		type LibraryAuthor, type LibraryCitationCounts, type LibraryBib, type LibraryPaper,
-		type LibraryRelatedPaper
+		type LibraryRelatedPaper, type LibraryGroupShare
 	} from '$lib/apis/library';
 	import { authorAffiliations, authorName, cleanLibraryDoi, libraryKeywords, libraryPaperTags } from '$lib/utils/library';
 	const i18n = getContext<Writable<I18n>>('i18n');
 
-	export let paperId: string;
+	export let paperId = '';
+	export let shareId = '';
 	export let onSaved: (paper: LibraryPaper) => void = () => {};
+	export let onShareSaved: (share: LibraryGroupShare) => void = () => {};
 	export let compact = false;
 	const itemTypes = [['journalArticle', 'Journal article'], ['conferencePaper', 'Conference paper'], ['preprint', 'Preprint'], ['bookSection', 'Book section'], ['book', 'Book'], ['thesis', 'Thesis'], ['report', 'Report'], ['other', 'Other']];
 	const formatLabels: Record<string, string> = { bibtex: 'BibTeX', ris: 'RIS', csljson: 'CSL JSON', gbt7714: 'GB/T 7714', apa: 'APA' };
 	let paper: LibraryPaper | null = null;
+	let share: (LibraryGroupShare & { can_edit: boolean }) | null = null;
 	let bib: LibraryBib = {};
+	let originalShareBib: LibraryBib = {};
 	let title = '';
 	let authors: LibraryAuthor[] = [];
 	let editing = -1;
@@ -88,12 +93,49 @@
 		busy = name;
 		try { await work(); } catch (reason) { toast.error(message(reason)); } finally { busy = ''; }
 	}
+	function applyShare(record: LibraryGroupShare & { can_edit: boolean }) {
+		share = record;
+		bib = structuredClone(record.bib ?? {});
+		bib.doi = cleanLibraryDoi(bib.doi);
+		title = record.title;
+		tags = [...record.tags];
+		fill(bib); editingFunding = -1; dirty = false;
+		originalShareBib = structuredClone(collect());
+	}
 	async function persist() {
 		if (paper && (JSON.stringify(tags) !== JSON.stringify(paper.tags) || bib.categories?.length)) await updatePaper(localStorage.token, paperId, { tags });
 		const saved = await saveBibliography(localStorage.token, paperId, collect());
 		apply(saved); onSaved(saved);
 	}
-	const save = () => run('save', async () => { await persist(); toast.success($i18n.t('Saved')); void loadCitation(); });
+	const save = () => run('save', async () => {
+		if (share) {
+			const value = collect();
+			const fields = ['title', 'title_translation', 'item_type', 'doi', 'venue', 'venue_short',
+				'year', 'month', 'volume', 'issue', 'pages', 'authors', 'funding', 'abstract', 'url',
+				'keywords_zh', 'keywords_en'] as const;
+			const patch = Object.fromEntries(fields.filter(field =>
+				JSON.stringify(value[field] ?? '') !== JSON.stringify(originalShareBib[field] ?? '')
+			).map(field => [field, value[field] ?? null]));
+			const changes = {
+				...(Object.keys(patch).length ? { bib: patch as LibraryBib } : {}),
+				...(JSON.stringify(tags) !== JSON.stringify(share.tags) ? { tags } : {})
+			};
+			if (!Object.keys(changes).length) { dirty = false; return; }
+			if (share.can_edit) {
+				const updated = await updateGroupShare(localStorage.token, share.id, changes);
+				applyShare({...updated, can_edit: true});
+				onShareSaved(updated);
+				void loadCitation();
+				toast.success($i18n.t('Saved'));
+			} else {
+				await submitShareRequest(localStorage.token, share.id, {kind: 'metadata', changes});
+				applyShare(share);
+				toast.success($i18n.t('Share request submitted'));
+			}
+			return;
+		}
+		await persist(); toast.success($i18n.t('Saved')); void loadCitation();
+	});
 	// A DOI typed here is saved first, so the update fetches that paper's record.
 	const refresh = () => run('refresh', async () => {
 		if (!monthInput.reportValidity()) return;
@@ -103,7 +145,10 @@
 		toast.success($i18n.t(result.changed.length ? 'Publication details updated' : result.found ? 'Publication details are up to date' : 'No publisher record was found; citation counts were checked'));
 	});
 	async function loadCitation() {
-		try { citations = (await getPaperCitation(localStorage.token, paperId)).formats; } catch { citations = {}; }
+		try {
+			const result = shareId ? await getGroupShareCitation(localStorage.token, shareId) : await getPaperCitation(localStorage.token, paperId);
+			citations = result.formats;
+		} catch { citations = {}; }
 	}
 	function changeAuthors(next: LibraryAuthor[], open = editing) { authors = next; editing = open; dirty = true; }
 	function editAuthor(index: number, patch: Partial<LibraryAuthor>) {
@@ -129,18 +174,24 @@
 	$: affiliations = [...new Set(authors.flatMap((author) => (author.affiliation ?? []).map((item) => item.trim()).filter(Boolean)))];
 	$: counts = ((bib as LibraryBib & { citations?: LibraryCitationCounts }).citations ?? {}) as LibraryCitationCounts;
 	const download = () => run('export', async () => {
-		const { blob, name } = await exportCitations(localStorage.token, [paperId], format);
+		const { blob, name } = shareId ? await exportGroupShareCitation(localStorage.token, shareId, format) : await exportCitations(localStorage.token, [paperId], format);
 		const url = URL.createObjectURL(blob); const anchor = document.createElement('a');
 		anchor.href = url; anchor.download = name; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 	});
 	onMount(() => run('load', async () => {
-		const [value, relation] = await Promise.all([getPaper(localStorage.token, paperId), getRelatedPapers(localStorage.token, paperId).catch(() => null)]);
-		apply(value); related = relation; void loadCitation();
+		if (shareId) {
+			applyShare(await getGroupShare(localStorage.token, shareId));
+		} else {
+			const [value, relation] = await Promise.all([getPaper(localStorage.token, paperId), getRelatedPapers(localStorage.token, paperId).catch(() => null)]);
+			apply(value);
+			related = relation;
+		}
+		void loadCitation();
 	}));
 	const field = 'w-full rounded-lg bg-gray-50 px-3 py-1.5 text-sm outline-none dark:bg-gray-850';
 </script>
 
-{#if !paper}<div class="flex justify-center py-10"><Spinner /></div>
+{#if !paper && !share}<div class="flex justify-center py-10">{#if busy}<Spinner />{/if}</div>
 {:else}
 	<div class="pb-6">
 	<form class="space-y-4 text-sm {compact ? 'p-4' : ''}" on:submit|preventDefault={save} on:input={() => dirty = true}>
@@ -213,7 +264,7 @@
 		<h3 class="text-xs font-medium text-gray-500">{$i18n.t('Publication information')}</h3>
 		<div class="flex items-center gap-2 text-xs text-gray-400">
 			<span class="min-w-0 flex-1">{#if counts.checked_at}<span class="text-gray-500">{$i18n.t('Cited {{count}} times', { count: counts.cited_by_count ?? 0 })}{#if counts.references_count} · {$i18n.t('{{count}} references', { count: counts.references_count })}{/if} · {$i18n.t('Updated {{date}}', { date: dayjs(counts.checked_at * 1000).format('YYYY-MM-DD') })}</span>{/if}</span>
-			<Tooltip content={$i18n.t('Fetch publication details and citation counts from publisher records by DOI, or by title when there is no DOI. Free; your edits are kept.')}><button type="button" class="flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 hover:bg-gray-100 hover:text-gray-900 disabled:opacity-50 dark:hover:bg-gray-850 dark:hover:text-gray-100" disabled={Boolean(busy)} on:click={refresh}>{#if busy === 'refresh'}<Spinner className="size-3" />{:else}<ArrowPath className="size-3.5" />{/if}{$i18n.t('Update')}</button></Tooltip>
+			{#if !share}<Tooltip content={$i18n.t('Fetch publication details and citation counts from publisher records by DOI, or by title when there is no DOI. Free; your edits are kept.')}><button type="button" class="flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 hover:bg-gray-100 hover:text-gray-900 disabled:opacity-50 dark:hover:bg-gray-850 dark:hover:text-gray-100" disabled={Boolean(busy)} on:click={refresh}>{#if busy === 'refresh'}<Spinner className="size-3" />{:else}<ArrowPath className="size-3.5" />{/if}{$i18n.t('Update')}</button></Tooltip>{/if}
 		</div>
 
 		<div class="grid grid-cols-2 gap-3">
@@ -239,7 +290,7 @@
 			<details class="col-span-2"><summary class="cursor-pointer text-xs text-gray-500">{$i18n.t('Abstract and URL')}</summary><div class="mt-2 space-y-2"><textarea class="{field} min-h-24 resize-y" bind:value={bib.abstract} maxlength="20000" aria-label={$i18n.t('Abstract')}></textarea><input class={field} bind:value={bib.url} maxlength="2000" placeholder="URL" aria-label="URL" /></div></details>
 		</div>
 		</section>
-		<div class="flex items-center gap-2"><button type="submit" class="flex items-center gap-2 rounded-lg bg-black px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 dark:bg-white dark:text-black" disabled={Boolean(busy) || !dirty}>{#if busy === 'save'}<Spinner className="size-3" />{/if}{$i18n.t('Save')}</button></div>
+		<div class="flex items-center gap-2"><button type="submit" class="flex items-center gap-2 rounded-lg bg-black px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 dark:bg-white dark:text-black" disabled={Boolean(busy) || !dirty}>{#if busy === 'save'}<Spinner className="size-3" />{/if}{$i18n.t(share && !share.can_edit ? 'Submit request' : 'Save')}</button></div>
 	</form>
 
 	<section class="mt-5 space-y-2 border-t border-gray-100 pt-4 text-sm dark:border-gray-850 {compact ? 'px-4' : ''}" aria-label={$i18n.t('Citation')}>

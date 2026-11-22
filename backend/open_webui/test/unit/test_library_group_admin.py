@@ -7,8 +7,10 @@ import pytest
 
 from open_webui.models.groups import Group
 from open_webui.models.library import LibraryGroupSetting
+from open_webui.models.subscriptions import UserSubscription
 from open_webui.models.users import User
-from open_webui.routers import library_groups
+from open_webui.routers import groups as permission_groups
+from open_webui.routers import library_groups, users
 from open_webui.test.unit.test_library_api import setup  # noqa: F401  (fixture reuse)
 from open_webui.test.unit.test_library_groups import act, client, lab  # noqa: F401  (fixture reuse)
 
@@ -22,6 +24,49 @@ def roster(detail):
 @pytest.fixture(autouse=True)
 def quiet(monkeypatch):
     monkeypatch.setattr(library_groups, "_membership_changed", lambda: None)
+
+
+@pytest.mark.asyncio
+async def test_permission_group_list_and_research_roster_are_independent(lab, monkeypatch):
+    lab.app.include_router(permission_groups.router, prefix="/groups")
+    lab.app.include_router(users.router, prefix="/users")
+    monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True)
+    monkeypatch.setattr(users.Credits, "list_credits_by_user_id", lambda **_kwargs: [])
+
+    def session():
+        with lab.db() as db:
+            yield db
+
+    lab.app.dependency_overrides[permission_groups.get_session] = session
+    with lab.db() as db:
+        UserSubscription.__table__.create(db.connection())
+        for name, data in (("Pro", None), ("Standard", {"config": {"share": True}}),
+                           ("Archived Lab", {"library": {"enabled": False}}),
+                           ("New Lab", {"kind": "research"})):
+            db.add(Group(id=name, user_id="root", name=name, description="", data=data,
+                         created_at=1, updated_at=1))
+        db.commit()
+
+    async with client(lab) as http:
+        act(lab, "root", "admin")
+        listed = (await http.get("/groups/")).json()
+        assert {group["name"] for group in listed} == {"Pro", "Standard"}
+        assert {item["id"] for item in (await http.get(BASE)).json()["items"]} == {"lab", "Archived Lab", "New Lab"}
+        assert (await http.get("/groups/id/lab")).status_code == 401
+        assert (await http.get("/groups/id/lab/export")).status_code == 401
+        assert (await http.post("/groups/id/lab/users")).json() == []
+        assert (await http.post("/groups/id/lab/update", json={"name": "Wrong", "description": ""})).status_code == 400
+        assert (await http.post("/groups/id/lab/users/add", json={"user_ids": ["carol"]})).status_code == 400
+        assert (await http.post("/groups/id/lab/users/remove", json={"user_ids": ["alice"]})).status_code == 400
+        assert (await http.delete("/groups/id/lab/delete")).status_code == 400
+        assert set(roster((await http.get(f"{BASE}/lab")).json())) == {"root", "alice", "bob"}
+        listed_users = (await http.get("/users/")).json()["users"]
+        alice = next(item for item in listed_users if item["id"] == "alice")
+        assert alice["group_ids"] == []
+        assert alice["research_group_ids"] == ["lab"]
+        act(lab, "alice")
+        assert (await http.get("/groups/")).json() == []
+        assert (await http.get("/users/groups")).json() == []
 
 
 @pytest.mark.asyncio

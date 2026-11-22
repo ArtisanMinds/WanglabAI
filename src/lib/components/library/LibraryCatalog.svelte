@@ -18,6 +18,7 @@
 	import LibraryTagEditor from './LibraryTagEditor.svelte';
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import Modal from '$lib/components/common/Modal.svelte';
+	import Switch from '$lib/components/common/Switch.svelte';
 	import Selector from '$lib/components/common/Selector.svelte';
 	import FolderModal from '$lib/components/layout/Sidebar/Folders/FolderModal.svelte';
 	import LibraryFolders from './LibraryFolders.svelte';
@@ -32,6 +33,7 @@
 	import LibraryPaperTable from './LibraryPaperTable.svelte';
 	import ColumnSettingsButton from '$lib/components/common/ColumnSettingsButton.svelte';
 	import LibraryListToolbar from './LibraryListToolbar.svelte';
+	import LibraryWorkspaceHeading from './LibraryWorkspaceHeading.svelte';
 	import LibraryTimeline from './LibraryTimeline.svelte';
 	import LibraryPaperInfoDialog from './LibraryPaperInfoDialog.svelte';
 	import QueueList from '$lib/components/icons/QueueList.svelte';
@@ -39,10 +41,12 @@
 	import Folder from '$lib/components/icons/Folder.svelte';
 	import Star from '$lib/components/icons/Star.svelte';
 	import LibraryGuideStartDialog from './LibraryGuideStartDialog.svelte';
+	import LibraryUploadGuideEstimate from './LibraryUploadGuideEstimate.svelte';
 	import { folderTree } from '$lib/utils/folderTree';
 	import { getFolders } from '$lib/apis/folders';
 	import { folders as sharedFolders, user } from '$lib/stores';
-	import { listResearchGroups, listLibraryJobs, citationFormats, exportCitations, type LibraryGroup as ResearchGroup } from '$lib/apis/library';
+	import { listLibraryJobs, citationFormats, exportCitations, type LibraryGroup as ResearchGroup } from '$lib/apis/library';
+	import type { LibraryGuideStart } from '$lib/apis/library';
 	import { libraryPaperTags } from '$lib/utils/library';
 	import { listPapers, uploadPaper, isLibraryDuplicate, libraryDuplicate, type LibraryGroupCopy, updatePaper, deletePaper, searchLibrary, listLibraryFolders, listLibraryTags, createLibraryFolder, updateLibraryFolder, deleteLibraryFolder, type LibraryPaper, type LibrarySearchHit, type LibraryFolder } from '$lib/apis/library';
 	const i18n = getContext<Writable<I18n>>('i18n');
@@ -65,6 +69,9 @@
 	let total = 0;
 	let busy = true;
 	let uploading = false;
+	let selectedUploads: File[] = [];
+	let confirmUploadSelection = false;
+	let uploadAutoGuide = false;
 	let uploadPercent = 0;
 	let uploadIndex = 0;
 	let uploadTotal = 0;
@@ -138,7 +145,8 @@
 	let bulkBusy = '';
 	const formatLabels: Record<string, string> = { bibtex: 'BibTeX', ris: 'RIS', csljson: 'CSL JSON', gbt7714: 'GB/T 7714', apa: 'APA' };
 	let tagRequest = 0;
-	let researchGroups: ResearchGroup[] = [];
+	export let researchGroups: ResearchGroup[] = [];
+	export let loadGroups: () => Promise<void>;
 	let groupId: string | null = null;
 	let groupView: LibraryGroup | undefined;
 	let groupTab: 'papers' | 'overview' | 'members' | 'terms' | 'requests' = 'papers';
@@ -187,7 +195,17 @@
 	let tagging: LibraryPaper | null = null;
 	let showTags = false;
 	let savingTags = false;
-	$: if (active) groupId = $routePage.url.searchParams.get('group');
+	$: if (active) applyLocation($routePage.url);
+	function applyLocation(url: URL) {
+		const next = url.searchParams.get('group');
+		if (next !== groupId) {
+			groupTags = []; groupSharers = []; groupTagOptions = []; groupPeople = [];
+			groupId = next;
+		}
+		const requested = url.searchParams.get('tab');
+		groupTab = requested === 'overview' || requested === 'members' || requested === 'terms' || requested === 'requests'
+			? requested : 'papers';
+	}
 	$: graphScope = { folder_id: graphFolder === '@all' ? null : graphFolder, tags: graphTags, ...(graphFavorite ? { favorite: true } : {}), ...(graphQuery ? { query: graphQuery } : {}) };
 	$: graphBookshelves = [{ value: '@all', label: $i18n.t('All papers') }, ...rows.map((row) => ({ value: row.folder.id, label: row.path.join(' / ') }))];
 	function openGraph() {
@@ -195,20 +213,8 @@
 		graphFavorite = favoriteOnly; graphQuery = query.trim(); showGraph = true;
 	}
 	function openTags(paper: LibraryPaper) { tagging = { ...paper, tags: libraryPaperTags(paper) }; showTags = true; }
-	$: if (groupId && $user) localStorage.setItem(`libraryGroup:${$user.id}`, groupId);
-	function openGroups() {
-		const last = localStorage.getItem(`libraryGroup:${$user?.id ?? ''}`);
-		const target = researchGroups.find((group) => group.id === last) ?? researchGroups[0];
-		if (target) selectGroup(target.id);
-	}
-	function openLibrary() { selectGroup(null); }
 	function selectGroup(id: string | null) {
-		if (id !== groupId) groupTab = 'papers';
-		groupId = id;
-		const url = new URL($routePage.url);
-		if (id) url.searchParams.set('group', id); else url.searchParams.delete('group');
-		url.searchParams.delete('share');
-		void goto(url, { keepFocus: true, noScroll: true });
+		void goto('/library' + (id ? '?' + new URLSearchParams({ group: id }) : ''), { keepFocus: true, noScroll: true });
 	}
 	async function setTags(next: string[]) {
 		if (!tagging || savingTags) return;
@@ -224,11 +230,6 @@
 	function guideStarted() {
 		toast.success($i18n.t('AI guide requested for {{count}} papers', { count: guideIds.length }));
 		void loadTasks();
-	}
-	async function loadGroups() {
-		try { researchGroups = (await listResearchGroups(localStorage.token)).items; }
-		catch (reason) { if (!disposed) toast.error(message(reason)); return; }
-		if (active && groupId && !researchGroups.some((group) => group.id === groupId)) selectGroup(null);
 	}
 	$: canShare = researchGroups.some((group) => group.can_share === true);
 	$: rows = folderTree(folders.map((folder) => folder.is_default ? { ...folder, name: $i18n.t('Default bookshelf') } : folder), $i18n.language);
@@ -361,9 +362,16 @@
 			if (!request.signal.aborted) error = reason instanceof Error ? reason.message : String(reason);
 		} finally { if (!request.signal.aborted && !disposed) busy = false; }
 	}
-	async function upload(files: FileList | null) {
-		if (!files?.length || uploading) return;
-		const selectedFiles = Array.from(files);
+	function chooseUploads() {
+		if (!input.files?.length || uploading) return;
+		selectedUploads = Array.from(input.files);
+		input.value = '';
+		uploadAutoGuide = false;
+		confirmUploadSelection = true;
+	}
+	async function upload(selectedFiles: File[], autoGuide: boolean) {
+		if (!selectedFiles.length || uploading) return;
+		selectedUploads = [];
 		const targetFolder = folderId ?? rootId;
 		const token = localStorage.token;
 		uploading = true;
@@ -374,8 +382,9 @@
 				uploadIndex++; uploadPercent = 0;
 				if (disposed) break;
 				try {
+					let result: LibraryGuideStart;
 					try {
-						await uploadPaper(token, file, targetFolder, 'confirm', uploadProgress);
+						result = await uploadPaper(token, file, targetFolder, 'confirm', uploadProgress, autoGuide);
 					} catch (reason) {
 						if (!isLibraryDuplicate(reason)) throw reason;
 						if (disposed) break;
@@ -385,9 +394,15 @@
 						const keep = await new Promise<boolean>((resolve) => { resolveDuplicateUpload = resolve; });
 						if (!keep || disposed) continue;
 						uploadPercent = 0;
-						await uploadPaper(token, file, targetFolder, 'add', uploadProgress);
+						result = await uploadPaper(token, file, targetFolder, 'add', uploadProgress, autoGuide);
 					}
 					added++;
+					if (result.guide === 'skipped' && !disposed) {
+						const notice = result.guide_reason === 'no_model'
+							? 'Added. AI guide not started: choose an AI guide model in Library settings.'
+							: 'Added. AI guide not started: your balance is below the estimate.';
+						toast.info(`${file.name} · ${$i18n.t(notice)}`);
+					}
 				} catch (reason) {
 					if (!disposed) toast.error(message(reason));
 				}
@@ -424,7 +439,6 @@
 		const savedSort = localStorage.getItem(`librarySort:${$user?.id ?? ''}`);
 		if (savedSort && /^(added|title|year|journal|impact)(:(asc|desc))?$/.test(savedSort)) sort = savedSort;
 		mounted = true;
-		void loadGroups();
 	});
 	const message = (reason: unknown) => $i18n.t(reason instanceof Error ? reason.message : String(reason));
 	onDestroy(() => { disposed = true; controller?.abort(); if (taskTimer) clearTimeout(taskTimer); finishDuplicateUpload(false); });
@@ -437,6 +451,13 @@
 </style>
 
 <ConfirmDialog bind:show={confirmDelete} title={$i18n.t('Remove paper')} message={$i18n.t('Remove this paper and its saved notes from your library?')} confirmLabel={$i18n.t('Delete')} onConfirm={remove} />
+<ConfirmDialog bind:show={confirmUploadSelection} title={$i18n.t('Upload PDF')} confirmLabel={$i18n.t('Upload')}
+	onConfirm={() => upload(selectedUploads, uploadAutoGuide)} on:cancel={() => selectedUploads = []}>
+	<div class="space-y-3 text-sm">
+		<div class="flex items-center justify-between gap-3 text-xs"><span id="bookshelf-auto-guide-label">{$i18n.t('AI guide after the PDF is read')}</span><Switch bind:state={uploadAutoGuide} ariaLabelledbyId="bookshelf-auto-guide-label" /></div>
+		<LibraryUploadGuideEstimate files={selectedUploads} enabled={uploadAutoGuide} listFiles />
+	</div>
+</ConfirmDialog>
 <ConfirmDialog bind:show={confirmUpload} title={$i18n.t(duplicateOwn ? 'Already in your library' : 'Already in a research group')} cancelLabel={$i18n.t('Skip')} confirmLabel={$i18n.t('Upload anyway')} onConfirm={() => finishDuplicateUpload(true)} on:cancel={() => finishDuplicateUpload(false)}>
 	<div class="space-y-2 text-sm">
 		<p class="break-words text-gray-500">{duplicateFilename}</p>
@@ -481,25 +502,24 @@
 		<div class="flex justify-end gap-2"><button type="button" class="rounded-lg px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-850" disabled={mutating} on:click={() => showMove = false}>{$i18n.t('Cancel')}</button><button type="submit" class="rounded-lg bg-gray-900 px-3 py-2 text-white disabled:opacity-50 dark:bg-white dark:text-gray-900" disabled={mutating || !destination}>{$i18n.t('Move')}</button></div>
 	</form>
 </Modal>
-<div class="flex h-full min-h-0 flex-col md:flex-row">
-	<LibraryFolders {folders} {favoriteOnly} onFavorite={showFavorites} {tags} {selectedTags} onTags={selectTags} {activeTasks} onTasks={() => showTasks = true}
-		{researchGroups} selectedGroup={groupId} onGroup={selectGroup} onGroups={openGroups} onLibrary={openLibrary} {groupTab} onGroupTab={(tab) => groupTab = tab}
+<div class="flex h-full min-h-0">
+	<LibraryFolders {active} {folders} {favoriteOnly} onFavorite={showFavorites} {tags} {selectedTags} onTags={selectTags} {activeTasks} onTasks={() => showTasks = true}
+		{researchGroups} selectedGroup={groupId} {groupTab} onGroupTab={(tab) => groupTab = tab}
 		groupTags={groupTagOptions} groupSelectedTags={groupTags} {groupPeople} {groupSharers} onGroupFilter={(next) => groupView?.filter(next)} selected={folderId} busy={mutating || uploading} bind:dropTarget dragging={Boolean(dragged)} onSelect={selectFolder} onCreate={() => createFolder(rootId)} onAction={folderAction} onDragStart={(event, folder) => dragStart(event, { kind: 'folder', id: folder.id })} onDragEnd={() => { dragged = null; dropTarget = null; }} onDrop={drop} />
 	{#if groupId}
 	<div class="flex min-h-0 min-w-0 flex-1 flex-col">{#key groupId}{#await import('./LibraryGroup.svelte')}<div class="flex justify-center py-12"><Spinner /></div>{:then groupModule}<svelte:component this={groupModule.default} bind:this={groupView} {groupId} {active} groups={researchGroups} currentUserId={$user?.id ?? ''} onChanged={groupChanged} sidebar
 			bind:tab={groupTab} bind:selectedTags={groupTags} bind:sharers={groupSharers} bind:tagOptions={groupTagOptions} bind:sharerOptions={groupPeople} />{:catch reason}<p role="alert">{message(reason)}</p>{/await}{/key}</div>
 	{:else}
 	<div class="catalog-main flex min-h-0 min-w-0 flex-1 flex-col">
-	<input bind:this={input} type="file" class="hidden" accept="application/pdf,.pdf" multiple on:change={() => upload(input.files)} />
+	<input bind:this={input} type="file" class="hidden" accept="application/pdf,.pdf" multiple on:change={chooseUploads} />
 	<LibraryListToolbar bind:query placeholder={$i18n.t('Search titles, authors, journals, keywords and full text')}
 		{tags} {selectedTags} tagLabel="Personal tags" sidebarTags={true} sortLabel={$i18n.t('Added')} ascending={sort === 'added:asc'} compactSort={true} {view} {total}
-		onSearch={() => load(true)} onTags={selectTags} onSort={() => setSort(sort === 'added:asc' ? 'added' : 'added:asc')} onView={changeView}>
+		onSearch={(value) => { query = value; void load(true); }} onTags={selectTags} onSort={() => setSort(sort === 'added:asc' ? 'added' : 'added:asc')} onView={changeView}>
 		<svelte:fragment slot="heading">
-			<div class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-gray-100 text-gray-500 dark:bg-gray-850">{#if favoriteOnly}<Star className="size-[18px] text-amber-500" />{:else if currentFolder && !currentFolder.folder.is_default}<Folder className="size-[18px]" />{:else}<LibraryIcon className="size-[18px]" />{/if}</div>
-			<div class="min-w-0">
-				<div class="flex h-5 items-center"><h2 class="truncate text-sm font-semibold" title={currentFolder?.path.join(' / ')}>{favoriteOnly ? $i18n.t('Favorites') : currentFolder?.folder.name ?? $i18n.t('All papers')}</h2></div>
-				<p class="h-4 truncate text-xs leading-4 text-gray-500">{!favoriteOnly && currentFolder && currentFolder.path.length > 1 ? currentFolder.path.slice(0, -1).join(' / ') : $i18n.t('My library')}</p>
-			</div>
+			<LibraryWorkspaceHeading title={favoriteOnly ? $i18n.t('Favorites') : currentFolder?.folder.name ?? $i18n.t('All papers')}
+				titleTooltip={currentFolder?.path.join(' / ')} subtitle={!favoriteOnly && currentFolder && currentFolder.path.length > 1 ? currentFolder.path.slice(0, -1).join(' / ') : $i18n.t('My library')}>
+				<svelte:fragment slot="icon">{#if favoriteOnly}<Star className="size-[18px] text-amber-500" />{:else if currentFolder && !currentFolder.folder.is_default}<Folder className="size-[18px]" />{:else}<LibraryIcon className="size-[18px]" />{/if}</svelte:fragment>
+			</LibraryWorkspaceHeading>
 		</svelte:fragment>
 		<svelte:fragment slot="actions">
 			<Tooltip content={$i18n.t('Tasks')}><button on:click={() => showTasks = true} aria-label={$i18n.t('Tasks')} class="rounded-xl p-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-850"><QueueList className="size-4" /></button></Tooltip>

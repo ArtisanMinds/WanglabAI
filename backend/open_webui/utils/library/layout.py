@@ -80,9 +80,10 @@ def merge_crop_regions(regions: list[dict], *, ordered=True) -> list[dict]:
             and max(overlap_fraction(old["bbox"], region["bbox"]),
                     overlap_fraction(region["bbox"], old["bbox"])) > 0.45), None)
         if duplicate:
-            # Keep the crop that saw more of the original region.
-            for axis in (0, 1): duplicate["bbox"][axis] = min(duplicate["bbox"][axis], region["bbox"][axis])
-            for axis in (2, 3): duplicate["bbox"][axis] = max(duplicate["bbox"][axis], region["bbox"][axis])
+            # Keep the union without changing the coordinates in either crop receipt.
+            box, other = duplicate["bbox"], region["bbox"]
+            duplicate["bbox"] = [min(box[0], other[0]), min(box[1], other[1]),
+                                 max(box[2], other[2]), max(box[3], other[3])]
         else:
             # A large paragraph may straddle two crop windows. Join only an
             # overlapping verbatim suffix/prefix, never two merely similar claims.
@@ -138,6 +139,7 @@ def crop_page(path, page_index: int, bbox=None, *, max_pixels=2200, max_scale=3.
         pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=rect,
                                  colorspace=pymupdf.csRGB, alpha=False, annots=False)
         return {"bbox": bbox, "width": pixmap.width, "height": pixmap.height,
+                "blank": pixmap.is_unicolor and pixmap.pixel(0, 0) == (255, 255, 255),
                 "image": "data:image/png;base64," + base64.b64encode(pixmap.tobytes("png")).decode()}
 
 

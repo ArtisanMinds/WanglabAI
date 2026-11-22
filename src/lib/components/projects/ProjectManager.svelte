@@ -30,8 +30,7 @@
 	let error = '';
 	let showFolders = false;
 	let overview: WorkspaceOverview | null = null;
-	let usageError = '';
-	let usageRequest: AbortController | null = null;
+	let usageRevision = 0;
 	let showNewFolder = false;
 	let newFolderParent: string | null = null;
 	let collapsed = new Set<string>();
@@ -75,22 +74,11 @@
 		scope = target;
 	}
 
-	async function refreshUsage() {
-		usageRequest?.abort();
-		const controller = new AbortController();
-		usageRequest = controller;
-		usageError = '';
-		try {
-			const result = await getWorkspaceOverview(localStorage.token, controller.signal);
-			if (!controller.signal.aborted) overview = result;
-		} catch (reason) {
-			if (!controller.signal.aborted)
-				usageError = reason instanceof Error ? reason.message : String(reason);
-		}
+	function refreshUsage() {
+		usageRevision += 1;
 	}
 
 	onMount(() => {
-		void refreshUsage();
 		const controller = new AbortController();
 		const token = localStorage.token;
 		const sync = syncWorkspaceFolders(token, controller.signal)
@@ -107,10 +95,7 @@
 			const folderList = await getFolders(token, controller.signal);
 			if (!controller.signal.aborted) folders.set(folderList);
 		}).catch((reason) => { if (!controller.signal.aborted) error = String(reason); });
-		return () => {
-			controller.abort();
-			usageRequest?.abort();
-		};
+		return () => controller.abort();
 	});
 </script>
 
@@ -190,9 +175,8 @@
 			{#if error}<p class="nav-error text-red-600 dark:text-red-400" role="alert">{error}</p>{/if}
 		</div>
 		<div class="-mx-2.5 shrink-0">
-			<StorageUsageFooter label={$i18n.t('Workspace storage')} used={overview?.quota_used_bytes ?? null}
-				quota={overview?.quota_bytes ?? null} available={overview?.available_bytes ?? null}
-				failed={Boolean(usageError)} retry={refreshUsage} />
+			<StorageUsageFooter label={$i18n.t('Workspace storage')} load={getWorkspaceOverview}
+				refresh={usageRevision} onLoaded={(usage) => { overview = usage; }} />
 		</div>
 	</aside>
 	<main class="workspace-main">

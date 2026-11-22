@@ -39,7 +39,7 @@ const createInstance = new Function(
 const { getContext, createEventDispatcher, dayjs, localizedFormat, toast, $i18n, uuidv4,
  updateUserById, getUserById, getUserGroupsById, getUserSubscriptionStatus,
  listUserSubscriptionEvents, applySubscriptionAdjustment, extendSubscription,
- previewSubscriptionEndDate, creditAdjustmentValues } = dependencies;
+ previewSubscriptionEndDate, resetSubscriptionBalance, creditAdjustmentValues } = dependencies;
 ${instance}
 return {
  open(status, id = 'target-user') {
@@ -49,11 +49,10 @@ return {
  },
  draft({ credit = creditIncrease, cards = resetCardIncrease, cardType = resetCardAdjustmentType,
   periodGrant = resetCardsPerPeriodInput, grant = permanentCardGrant,
-  date = manageSelection, dirty = manageSelectionDirty, mode = upgradeMode, modeDirty = manageModeDirty,
-  endsOn = endDateInput, customDays = customAddDays } = {}) {
+  date = manageSelection, mode = upgradeMode, endsOn = endDateInput, customDays = customAddDays } = {}) {
   creditIncrease = credit; creditIncreaseRaw = String(credit); resetCardIncrease = cards; resetCardAdjustmentType = cardType;
   resetCardsPerPeriodInput = periodGrant; permanentCardGrant = grant;
-  manageSelection = date; manageSelectionDirty = dirty; upgradeMode = mode; manageModeDirty = modeDirty;
+  manageSelection = date; upgradeMode = mode;
   endDateInput = endsOn; customAddDays = customDays;
  },
  changeMode: changeAdjustmentMode,
@@ -61,10 +60,11 @@ return {
  preview: previewAdjustment,
  confirm: applyAdjustment,
  applySubscription: applySubscriptionSettings,
+ resetCredit() { dangerSelection = 'reset_balance'; return applyDangerSelection(); },
  saveUser: submitHandler,
  state() { return { user: _user, status: subscriptionStatus, creditIncrease, resetCardIncrease,
   resetCardsPerPeriodInput, permanentCardGrant, adjustmentSaving, adjustmentConfirmation,
-  creditAdjustmentResult, cardAdjustmentResult, manageSelectionDirty, endDatePreview }; }
+  creditAdjustmentResult, cardAdjustmentResult, manageSelection, upgradeMode, endDatePreview }; }
 };
 `
 );
@@ -97,6 +97,7 @@ function modal(status = activeStatus()) {
 		listUserSubscriptionEvents: vi.fn(async (..._args: any[]) => []),
 		applySubscriptionAdjustment: vi.fn(),
 		extendSubscription: vi.fn(async (..._args: any[]) => status),
+		resetSubscriptionBalance: vi.fn(async (..._args: any[]) => status),
 		previewSubscriptionEndDate: vi.fn(async (..._args: any[]) => ({
 			ends_at: 1,
 			creates_period: true
@@ -262,7 +263,7 @@ describe('admin subscription adjustments', () => {
 
 	it('applies days, mode, periodic policy and one-off subscription cards in one request', async () => {
 		const { view, deps } = modal();
-		view.draft({ date: 360, dirty: true, mode: 'reset', periodGrant: 1, grant: 2 });
+		view.draft({ date: 360, mode: 'reset', periodGrant: 1, grant: 2 });
 		await view.applySubscription();
 		expect(deps.extendSubscription).toHaveBeenCalledTimes(1);
 		expect(deps.extendSubscription.mock.calls[0][2]).toEqual({
@@ -274,14 +275,13 @@ describe('admin subscription adjustments', () => {
 			permanent_reset_cards: 2,
 			operation_id: expect.any(String)
 		});
-		expect(view.state()).toMatchObject({ permanentCardGrant: 0, manageSelectionDirty: false });
+		expect(view.state()).toMatchObject({ permanentCardGrant: 0, manageSelection: null, upgradeMode: 'accumulate' });
 	});
 
 	it('previews explicit end dates with the chosen mode, then applies every subscription field together', async () => {
 		const { view, deps } = modal();
 		view.draft({
 			date: 'end_date',
-			dirty: true,
 			endsOn: '2027-11-08',
 			mode: 'reset',
 			periodGrant: 0,
@@ -306,16 +306,33 @@ describe('admin subscription adjustments', () => {
 		});
 	});
 
-	it('changes reset mode without silently adding the default date duration', async () => {
+	it('requires a deliberate term before submitting a reset', async () => {
 		const { view, deps } = modal();
-		view.draft({ mode: 'reset', modeDirty: true });
+		view.draft({ mode: 'reset', periodGrant: 5 });
+		await view.applySubscription();
+		expect(deps.extendSubscription).not.toHaveBeenCalled();
+		view.draft({ date: 'custom' });
+		await view.applySubscription();
+		expect(deps.extendSubscription).not.toHaveBeenCalled();
+		view.draft({ date: 30 });
 		await view.applySubscription();
 		expect(deps.extendSubscription.mock.calls[0][2]).toEqual({
 			upgrade_mode: 'reset',
-			reset_cards_per_period: 3,
+			days: 30,
+			balance_reset_interval_days: 30,
+			plan: 'subscription',
+			reset_cards_per_period: 5,
 			permanent_reset_cards: 0,
 			operation_id: expect.any(String)
 		});
+	});
+
+	it('uses only the balance reset endpoint even with a subscription reset staged', async () => {
+		const { view, deps } = modal();
+		view.draft({ date: 30, mode: 'reset', grant: 2 });
+		await view.resetCredit();
+		expect(deps.resetSubscriptionBalance).toHaveBeenCalledWith('admin-token', 'target-user');
+		expect(deps.extendSubscription).not.toHaveBeenCalled();
 	});
 
 	it('updates only subscription policy and cards when no date change was selected', async () => {
@@ -332,7 +349,7 @@ describe('admin subscription adjustments', () => {
 
 	it('reuses the subscription operation id after an uncertain response', async () => {
 		const { view, deps } = modal();
-		view.draft({ date: 360, dirty: true, grant: 2 });
+		view.draft({ date: 360, grant: 2 });
 		deps.extendSubscription.mockRejectedValueOnce(new Error('Connection lost'));
 		await view.applySubscription();
 		const operationId = deps.extendSubscription.mock.calls[0][2].operation_id;
@@ -342,7 +359,7 @@ describe('admin subscription adjustments', () => {
 
 	it('keeps general Save independent of every staged subscription or balance change', async () => {
 		const { view, deps } = modal();
-		view.draft({ credit: 2, cards: 2, date: 360, dirty: true, periodGrant: 5, grant: 2 });
+		view.draft({ credit: 2, cards: 2, date: 360, periodGrant: 5, grant: 2 });
 		await view.saveUser();
 		expect(deps.updateUserById.mock.calls[0][2].credit).toBeUndefined();
 		expect(deps.extendSubscription).not.toHaveBeenCalled();

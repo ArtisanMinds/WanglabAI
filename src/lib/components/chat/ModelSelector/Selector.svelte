@@ -15,7 +15,7 @@
 	import ModelItem from './ModelItem.svelte';
 
 	const i18n = getContext('i18n');
-	type SelectorModel = Model & {
+	type SelectorModel = Pick<Model, 'id' | 'name' | 'info'> & {
 		tags?: Array<{ name: string }>;
 	};
 	type SelectorItem = {
@@ -36,7 +36,7 @@
 	export let className = 'w-[32rem]';
 	export let triggerClassName = 'text-lg';
 
-	export let pinModelHandler: (modelId: string) => void = () => {};
+	export let pinModelHandler: ((modelId: string) => void) | undefined = undefined;
 	export let onSelect: (modelId: string) => void = () => {};
 
 	let show = false;

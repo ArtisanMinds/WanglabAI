@@ -12,14 +12,14 @@ import time
 from sqlalchemy import and_, case, func
 
 from open_webui.internal.db import get_db
-from open_webui.models.library import LibraryJob
+from open_webui.models.library import LibraryJob, LibraryPaper
 from open_webui.models.users import Users
 from open_webui.utils.library.service import eligible_job_slots
 
 log = logging.getLogger(__name__)
 
 
-def pending_jobs(limit=3, active_ids=()):
+def pending_jobs(limit=3, active_ids=(), *, include_retry_at=False):
     now = int(time.time())
     with get_db() as db:
         db.query(LibraryJob).filter(LibraryJob.status == "running", LibraryJob.lease_until < now).update({
@@ -49,14 +49,21 @@ def pending_jobs(limit=3, active_ids=()):
         ranked = candidates.subquery()
         rows = db.query(ranked.c.id, ranked.c.user_id).filter(ranked.c.position == 1).order_by(
             ranked.c.load, ranked.c.created_at, ranked.c.id).limit(limit).all()
+        jobs = [{"id": row.id, "user_id": row.user_id} for row in rows]
+        retry_at = None
+        if include_retry_at and len(jobs) < limit:
+            retry_at = db.query(func.min(LibraryJob.lease_until)).join(
+                LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).filter(
+                LibraryJob.status == "queued", LibraryJob.lease_until > now,
+                LibraryPaper.deleted_at.is_(None)).scalar()
         db.commit()
-        return [{"id": row.id, "user_id": row.user_id} for row in rows]
+        return (jobs, retry_at) if include_retry_at else jobs
 
 
 def unavailable_owner(job):
     with get_db() as db:
         db.query(LibraryJob).filter_by(id=job["id"], user_id=job["user_id"], status="queued").update({
-            "status": "cancelled", "error": "owner_unavailable", "updated_at": int(time.time()),
+            "status": "cancelled", "error": "owner_unavailable", "lease_until": 0, "updated_at": int(time.time()),
         }, synchronize_session=False)
         db.commit()
 
@@ -115,13 +122,16 @@ class LibraryDispatcher:
             self.wake.clear()
             try:
                 capacity = self.concurrency - len(self.active)
+                timeout = self.poll_seconds
                 if capacity:
-                    jobs = await asyncio.to_thread(pending_jobs, capacity, tuple(self.active))
+                    jobs, retry_at = await asyncio.to_thread(pending_jobs, capacity, tuple(self.active), include_retry_at=True)
                     for job in jobs:
                         if not self.stopping:
                             self.active[job["id"]] = asyncio.create_task(
                                 self._execute(job), name=f"library-job:{job['id']}")
-                await asyncio.wait_for(self.wake.wait(), timeout=self.poll_seconds)
+                    if retry_at is not None:
+                        timeout = min(timeout, max(0, retry_at - time.time()))
+                await asyncio.wait_for(self.wake.wait(), timeout=timeout)
             except asyncio.TimeoutError:
                 continue
             except asyncio.CancelledError:

@@ -14,6 +14,10 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.expanded {
+  visibility: hidden;
+}
+
 @media (hover: hover) {
 .button:hover {
   color: var(--dsw-alias-label-primary);

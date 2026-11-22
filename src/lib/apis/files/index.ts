@@ -1,4 +1,10 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
+import fileSaver from 'file-saver';
+
+export async function saveDownload(response: Response | Blob, name: string) {
+	if (response instanceof Response && !response.ok) throw new Error('Download failed');
+	fileSaver.saveAs(response instanceof Response ? await response.blob() : response, name);
+}
 
 /** Resolve an immutable sent-file reference to the current user's retained upload. */
 export const resolveDshFileAttachment = async (token: string, attachment: unknown) => {

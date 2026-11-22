@@ -39,7 +39,8 @@
 	$: failed = latest?.status === 'failed' ? latest : null;
 	$: retry = libraryGuideRetry(failed, paper?.page_count);
 	$: graphRunning = jobs.find((job) => job.kind === 'index' && ['queued', 'running'].includes(job.status)) ?? null;
-	$: progress = (running?.result ?? {}) as { stage?: string; done?: number[]; failed?: number[]; total?: number; cost?: number };
+	$: progress = (running?.result ?? {}) as { stage?: string; done?: number[]; failed?: number[]; total?: number; cost?: number;
+		requested_total?: number; retry_done?: number; reused_pages?: number };
 	$: revision = jobs.filter((job) => ['guide', 'index'].includes(job.kind)).map((job) => `${job.id}:${job.status}`).join('|');
 	// A new PDF version is priced again once its text and page count are extracted.
 	$: preparing = jobs.some((job) => ['parse', 'recognize'].includes(job.kind) && ['queued', 'running'].includes(job.status));
@@ -74,7 +75,11 @@
 						<span class="h-[18px] rounded-[4px] {progress.done?.includes(index) ? 'bg-emerald-500/80' : progress.failed?.includes(index) ? 'bg-red-400/80' : 'bg-gray-100 dark:bg-gray-800'}" title={$i18n.t('Reading page {{number}}', { number: index + 1 })}></span>
 					{/each}
 				</div>
-				<div class="text-xs text-gray-500">{$i18n.t('{{done}} of {{total}} pages done', { done: progress.done?.length ?? 0, total: progress.total })}</div>
+				<div class="text-xs text-gray-500" title={progress.reused_pages ? $i18n.t('{{count}} reused free', { count: progress.reused_pages }) : undefined}>
+					{#if progress.requested_total && progress.retry_done != null}
+						{$i18n.t('{{done}}/{{total}}, retry {{retryDone}}/{{retryTotal}}', { done: progress.done?.length ?? 0, total: progress.total, retryDone: progress.retry_done, retryTotal: progress.requested_total })}
+					{:else}{$i18n.t('{{done}} of {{total}} pages done', { done: progress.done?.length ?? 0, total: progress.total })}{/if}
+				</div>
 			{/if}
 		</section>
 	{:else if graphRunning}

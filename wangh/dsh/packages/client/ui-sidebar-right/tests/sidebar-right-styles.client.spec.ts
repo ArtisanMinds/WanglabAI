@@ -16,7 +16,7 @@ const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selectorList = 
 }))
 
 describe('SidebarRight.module.css', () => {
-  const items = [":global([data-dockkit-host='dock'])", ':global([data-dockkit-empty])', ':global([data-dockkit-divider])']
+  const items = [":global([data-dockkit-host='dock'])", ':global([data-dockkit-empty])', ':global([data-dockkit-divider])', '.returnBar']
 
   it('removes the open and close slides for reduced motion', () => {
     const reduce = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'))

@@ -1,4 +1,5 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
+import type { WorkspaceQuota } from '$lib/apis/projects';
 import type { PdfViewState } from '$lib/utils/pdfReader';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -13,7 +14,7 @@ export type LibraryPaper = {
 	processing?: LibraryProcessing;
 	supplement_summary?: LibrarySupplementSummary | null;
 };
-export type LibraryProcessing = 'done' | 'running' | 'none';
+export type LibraryProcessing = 'done' | 'running' | 'failed' | 'none';
 export type LibraryAuthor = {
 	id?: string; given?: string; family?: string; name?: string; affiliation?: string[];
 	affiliation_ids?: string[]; markers?: string[]; orcid?: string; email?: string; url?: string;
@@ -41,11 +42,15 @@ export type LibraryLink = {
 	published_at?: number | null; summary?: string; dois?: string[]; doi_match?: boolean | null; added_at: number;
 };
 export type LibraryReadingStatus = 'to_read' | 'reading' | 'read';
-export type LibraryTranslationProgress = {
-	completed: number; total: number; target_language: string;
-	active_job: { kind: string; status: string; stage?: string | null; completed?: number | null; total?: number | null } | null;
+export type LibraryWorkItem = {
+	kind: string; status: string; stage?: string | null; completed?: number | null; total?: number | null;
+	requested_total?: number; retry_done?: number; reused_pages?: number;
+	error?: string | null; failed_pages?: number[]; retry_job?: Pick<LibraryJob, 'id' | 'status' | 'error' | 'result'>;
 };
-export type LibraryWork = Record<string, NonNullable<LibraryTranslationProgress['active_job']>>;
+export type LibraryTranslationProgress = {
+	completed: number; total: number; target_language: string; active_job: LibraryWorkItem | null;
+};
+export type LibraryWork = Record<string, LibraryWorkItem>;
 export const libraryProcessing = (token: string, groupId: string, signal: AbortSignal) =>
 	request<{revision:string; items:LibraryWork}>(token, '/processing' + (groupId ? '?' + new URLSearchParams({group_id:groupId}) : ''), {signal});
 export type LibraryFolder = {
@@ -85,7 +90,7 @@ export type LibraryAuthorMark = { index: number; name: string; first: boolean; c
 /** Group papers only: `member_authors` are author indices; `role` only while the paper has no author list;
  * `published` is `YYYY-MM` or `YYYY`. */
 export type LibraryOutputChanges = { member_authors?: number[]; role?: LibraryOutputRole; published?: string };
-export type LibraryShareChanges = { tags?: string[]; note?: string; category?: string; created_at?: number; links?: string[] };
+export type LibraryShareChanges = { tags?: string[]; note?: string; category?: string; created_at?: number; links?: string[]; bib?: LibraryBib };
 export type LibraryShareRequestValues = Partial<Record<keyof LibraryShareChanges | keyof LibraryOutputChanges, unknown>>;
 export type LibraryShareRequest = {
 	id: string; share_id: string; share_title: string; kind: 'metadata' | 'version';
@@ -140,12 +145,6 @@ export type LibraryGroupDateRange = { start_date: string; end_date: string; days
 export type LibraryGroupKeyword = { name: string; translation: string; count: number };
 /** `share` is a fraction of the papers shared in the window. */
 export type LibraryGroupRanked = { name: string; count: number; share: number };
-/** Every current member: shares in the selected period, all-time shares, and the three themes
- * (keywords, tags and published graph entities) most frequent in the papers they shared. */
-export type LibraryGroupMemberActivity = {
-	user_id: string; name: string; identity: string; role: LibraryGroupRole;
-	period_shares: number; total_shares: number; topics: { name: string; count: number }[];
-};
 export type LibraryGroupShareType = 'journalArticle' | 'conferencePaper' | 'preprint' | 'other';
 export type LibraryGroupTypeSplit = { type: LibraryGroupShareType; count: number; share: number }[];
 /** All time or one publication year. `by_year` labels are years or 'earlier' (older than ten years);
@@ -182,7 +181,7 @@ export type LibraryGroupStats = {
 	types: LibraryGroupTypeSplit;
 	journals: LibraryGroupRanked[]; conferences: LibraryGroupRanked[];
 	years: { label: string; count: number; share: number }[];
-	keywords: LibraryGroupKeyword[]; members: LibraryGroupMemberActivity[];
+	keywords: LibraryGroupKeyword[]; sharing_members: (LibraryGroupRanked & { rank: number })[];
 	keyword_edges?: { source: string; target: string; count: number }[];
 };
 /** A group term table with its own translation requirements. An empty name is the group's original glossary. */
@@ -205,7 +204,7 @@ export type LibraryGroupShare = {
 	links?: { url: string; kind: 'wechat' | 'web' }[];
 	include_translations: boolean; page_count: number | null; filename: string; comment_count: number;
 	library_paper_id: string | null; translation: LibraryTranslationProgress | null; created_at: number; updated_at: number;
-	shared_day: string; in_library?: boolean; is_new?: boolean; processing?: LibraryProcessing;
+	shared_day: string; in_library?: boolean; is_new?: boolean; processing?: LibraryProcessing; processing_job?: LibraryWorkItem | null;
 	category: string; version: number;
 	collection?: 'shared' | 'output'; role?: LibraryOutputRole | null; published?: string | null; member_authors?: LibraryAuthorMark[];
 	annotations: Array<{ page_index: number; quote: string; color: string; content: string }>;
@@ -277,7 +276,7 @@ type Items<T> = { items: T[]; total?: number; offset?: number; limit?: number };
 
 const endpoint = `${WEBUI_API_BASE_URL}/library`;
 const id = encodeURIComponent;
-async function request<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
+export async function libraryResponse(token: string, path: string, init: RequestInit = {}): Promise<Response> {
 	const response = await fetch(`${endpoint}${path}`, {
 		...init,
 		headers: {
@@ -291,6 +290,10 @@ async function request<T>(token: string, path: string, init: RequestInit = {}): 
 		throw Object.assign(new Error(typeof body.detail === 'string' ? body.detail : `Request failed (${response.status})`),
 			{ status: response.status, code: body.detail?.code, detail: typeof body.detail === 'object' ? body.detail : undefined });
 	}
+	return response;
+}
+export async function request<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
+	const response = await libraryResponse(token, path, init);
 	return response.status === 204 ? undefined as T : response.json();
 }
 export type LibraryFilters = { folder_id?: string | null; tag?: string | null; tags?: string[]; favorite?: boolean; sort?: string; timeline?: boolean };
@@ -320,10 +323,10 @@ export const libraryDuplicate = (error: unknown): { own: boolean; groups: Librar
 export const isLibraryDuplicate = (error: unknown, group = false) =>
 	typeof error === 'object' && error !== null && 'code' in error && error.code === (group ? 'library_group_duplicate' : 'library_duplicate');
 
-export function uploadPaper(token: string, file: File, folderId?: string | null, duplicatePolicy?: LibraryDuplicatePolicy, onProgress?: (fraction: number) => void) {
+export function uploadPaper(token: string, file: File, folderId?: string | null, duplicatePolicy?: LibraryDuplicatePolicy, onProgress?: (fraction: number) => void, autoGuide = false) {
 	const body = new FormData(); body.append('file', file);
-	const query = new URLSearchParams({ ...(folderId ? { folder_id: folderId } : {}), ...(duplicatePolicy ? { duplicate_policy: duplicatePolicy } : {}) });
-	return uploadBody<LibraryPaper>(token, `/papers${query.size ? `?${query}` : ''}`, body, onProgress);
+	const query = new URLSearchParams({ ...(folderId ? { folder_id: folderId } : {}), ...(duplicatePolicy ? { duplicate_policy: duplicatePolicy } : {}), ...(autoGuide ? { auto_guide: 'true' } : {}) });
+	return uploadBody<LibraryPaper & LibraryGuideStart>(token, `/papers${query.size ? `?${query}` : ''}`, body, onProgress);
 }
 /** An earlier PDF of a paper, newest last; `metadata.versions` on the paper. */
 export type LibraryPaperVersion = { document_id: string; sha256: string; filename: string; size: number; page_count: number | null; replaced_at: number };
@@ -340,9 +343,11 @@ export const clearOrphanedCorrections = (token: string, paperId: string) =>
 export const listLibraryFolders = (token: string, signal?: AbortSignal) =>
 	request<{ root_id: string; items: LibraryFolder[] }>(token, '/folders', { signal });
 /** `library_counted` is false while the Library folder is hidden: its files stay but leave the quota. */
-export type LibraryStorage = { library_bytes: number; library_counted?: boolean; other_bytes: number; quota_bytes: number; available_bytes: number | null };
-export const getLibraryStorage = (token: string, signal?: AbortSignal) =>
-	request<LibraryStorage>(token, '/storage', { signal });
+export type LibraryStorage = WorkspaceQuota & {
+	library_bytes: number; library_counted: boolean; other_bytes: number | null; writing_bytes: number;
+};
+export const getLibraryStorage = (token: string, group: string, signal?: AbortSignal) =>
+	request<LibraryStorage>(token, '/storage' + (group ? '?' + new URLSearchParams({ group_id: group }) : ''), { signal });
 export const createLibraryFolder = (token: string, name: string, parentId: string) =>
 	request<LibraryFolder>(token, '/folders', { method: 'POST', body: JSON.stringify({ name, parent_id: parentId }) });
 export const updateLibraryFolder = (token: string, folderId: string, patch: { name?: string; parent_id?: string | null }) =>
@@ -363,6 +368,23 @@ export const getLibrarySettings = (token: string, paperId?: string) => request<L
 export const saveLibrarySettings = (token: string, settings: Partial<LibrarySettings>, paperId?: string) =>
 	request<LibrarySettings>(token, `/settings${paperId ? `?paper_id=${id(paperId)}` : ''}`, { method: 'PUT', body: JSON.stringify(settings) });
 export const listNotes = (token: string, paperId: string) => request<Items<LibraryNote>>(token, `/papers/${id(paperId)}/notes`);
+export type PersonalNoteRow = { id: string; paper_id: string; paper_title: string; kind: 'note' | 'annotation'; page: number | null; title: string; excerpt: string; revision: number; updated_at: number };
+export type GroupNotesRow = { id: string; paper_title: string; notes: number; annotations: number; updated_at: number };
+export type SharedNoteRow = { id: string; title: string; updated_at: number; author: string; older_version: boolean; can_withdraw: boolean };
+type SharedNotes = { notes: SharedNoteRow[]; annotations: { page: number; quote: string; content: string }[] };
+export const libraryNoteOverview = (token: string, group: string, query: string, offset: number, signal: AbortSignal) =>
+	request<{ items: (PersonalNoteRow | GroupNotesRow)[]; has_more: boolean }>(token,
+		`/notes?${new URLSearchParams({ ...(group ? { group_id: group } : {}), query, offset: String(offset) })}`, { signal });
+export const noteShareTargets = (token: string, noteId: string) =>
+	request<Items<{ id: string; group_name: string; title: string; created_at: number }>>(token, `/notes/${id(noteId)}/targets`);
+export const publishReadingNote = (token: string, shareId: string, note: { id: string; revision: number }) =>
+	request<{ id: string }>(token, `/groups/shares/${id(shareId)}/notes`, { method: 'POST', body: JSON.stringify({ note_id: note.id, revision: note.revision }) });
+export const sharedReadingNotes = (token: string, shareId: string) =>
+	request<SharedNotes>(token, `/groups/shares/${id(shareId)}/notes`);
+export const sharedNoteContent = (token: string, shareId: string, noteId: string) =>
+	request<{ content: string }>(token, `/groups/shares/${id(shareId)}/notes/${id(noteId)}`);
+export const withdrawReadingNote = (token: string, shareId: string, noteId: string) =>
+	request<SharedNotes & { deleted: boolean; updated_at: number }>(token, `/groups/shares/${id(shareId)}/notes/${id(noteId)}`, { method: 'DELETE' });
 export const saveNote = (token: string, paperId: string, note: Partial<LibraryNote>) => note.id
 	? request<LibraryNote>(token, `/notes/${id(note.id)}`, { method: 'PATCH', body: JSON.stringify({ title: note.title, content: note.content, revision: note.revision }) })
 	: request<LibraryNote>(token, `/papers/${id(paperId)}/notes`, { method: 'POST', body: JSON.stringify({ title: note.title, content: note.content }) });
@@ -409,6 +431,8 @@ export const cancelLibraryJob = (token: string, jobId: string) =>
 	request<LibraryJob>(token, `/jobs/${id(jobId)}/cancel`, { method: 'POST' });
 export const retryLibraryGuideJob = (token: string, jobId: string) =>
 	request<LibraryJob>(token, `/jobs/${id(jobId)}/retry`, { method: 'POST' });
+export const retryGroupShareGuide = (token: string, shareId: string, jobId: string) =>
+	request<Pick<LibraryJob, 'id' | 'status'>>(token, `/groups/shares/${id(shareId)}/jobs/${id(jobId)}/retry`, { method: 'POST' });
 export const searchLibrary = (token: string, query: string, paperIds: string[] = [], signal?: AbortSignal, filters: LibraryFilters = {}) =>
 	request<{ items: LibrarySearchHit[]; status?: string }>(token, '/search', {
 		method: 'POST', body: JSON.stringify({ query, paper_ids: paperIds, limit: 12, folder_id: filters.folder_id, tags: filters.tags, tag: filters.tag, favorite: filters.favorite }), signal
@@ -665,11 +689,22 @@ export type LibraryRelatedPaper = { id: string; title: string; year?: number | n
 export const getRelatedPapers = (token: string, paperId: string) =>
 	request<{ cites: LibraryRelatedPaper[]; cited_by: LibraryRelatedPaper[]; references: number }>(token, `/papers/${id(paperId)}/related`);
 export const citationFormats = ['bibtex', 'ris', 'csljson', 'gbt7714', 'apa'] as const;
-export async function exportCitations(token: string, paperIds: string[], format: (typeof citationFormats)[number]) {
-	const response = await fetch(`${endpoint}/export`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ paper_ids: paperIds, format }) });
+async function citationDownload(response: Response, format: (typeof citationFormats)[number]) {
 	if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(typeof body.detail === 'string' ? body.detail : `Request failed (${response.status})`); }
 	const name = /filename="?([^";]+)"?/.exec(response.headers.get('content-disposition') ?? '')?.[1] ?? `library.${format}`;
 	return { blob: await response.blob(), name };
+}
+export async function exportCitations(token: string, paperIds: string[], format: (typeof citationFormats)[number]) {
+	const response = await fetch(`${endpoint}/export`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ paper_ids: paperIds, format }) });
+	return citationDownload(response, format);
+}
+export const getGroupShare = (token: string, shareId: string) =>
+	request<LibraryGroupShare & { can_edit: boolean }>(token, `/groups/shares/${id(shareId)}`);
+export const getGroupShareCitation = (token: string, shareId: string) =>
+	request<{ formats: Record<string, string> }>(token, `/groups/shares/${id(shareId)}/citation`);
+export async function exportGroupShareCitation(token: string, shareId: string, format: (typeof citationFormats)[number]) {
+	const response = await fetch(`${endpoint}/groups/shares/${id(shareId)}/citation?format=${format}`, { headers: { Authorization: `Bearer ${token}` } });
+	return citationDownload(response, format);
 }
 export const updateGroupShare = (token: string, shareId: string, patch: LibraryShareChanges & LibraryOutputChanges) =>
 	request<LibraryGroupShare>(token, `/groups/shares/${id(shareId)}`, { method: 'PATCH', body: JSON.stringify(patch) });
@@ -688,6 +723,16 @@ export type LibraryGuideEstimate = {
 	pages: number; reusable?: number; available: boolean; page_cost?: number; paper_cost?: number;
 	graph_cost?: number | null; total?: number; low?: number; high?: number; samples?: number;
 };
+export type LibraryUploadGuideEstimate = {
+	estimate: LibraryGuideEstimate;
+	model_id: string | null;
+	model_name: string | null;
+	payer_name: string | null;
+};
+export const estimateUploadGuide = (token: string, pages: number[], groupId: string, signal: AbortSignal) =>
+	request<LibraryUploadGuideEstimate>(token, '/papers/upload-estimate', {
+		method: 'POST', body: JSON.stringify({ pages, ...(groupId ? { group_id: groupId } : {}) }), signal
+	});
 export type LibraryGuideSection = { title: string; content: string };
 export type LibraryGuideRecord = {
 	sections: LibraryGuideSection[]; model_id: string; source_version?: string; target_language: string; mode?: string; cost: number;
