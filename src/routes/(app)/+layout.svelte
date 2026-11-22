@@ -195,7 +195,7 @@
 		let disposed = false;
 		let nextNoticeCheck = 0;
 		const checkAllowance = async () => {
-			if (document.hidden || Date.now() < nextNoticeCheck) return;
+			if (!$i18n.isInitialized || document.hidden || Date.now() < nextNoticeCheck) return;
 			nextNoticeCheck = Date.now() + 120_000;
 			const token = localStorage.token;
 			try {
@@ -207,6 +207,7 @@
 				}
 			} catch (error) { console.error('Failed to check subscription allowance:', error); }
 		};
+		$i18n.on('initialized', checkAllowance);
 		void checkAllowance();
 		const noticeTimer = setInterval(checkAllowance, 120_000);
 		document.addEventListener('visibilitychange', checkAllowance);
@@ -219,6 +220,7 @@
 			});
 		return () => {
 			disposed = true;
+			$i18n.off('initialized', checkAllowance);
 			clearInterval(noticeTimer);
 			document.removeEventListener('visibilitychange', checkAllowance);
 			unsubscribeControls();
