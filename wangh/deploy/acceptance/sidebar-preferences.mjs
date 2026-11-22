@@ -52,7 +52,7 @@ const mocks = {
     updateChatFolderIdById=async()=>null,importChats=async()=>[];`,
   '$lib/apis/folders': 'export const createNewFolder=async()=>null,getFolders=async()=>[];',
   '$lib/apis/library': 'export const listResearchGroups=async()=>({items:[]});',
-  '$lib/apis/library/writing': 'export const writingErrorMessage=String,projectInvitations=async()=>({items:[]});',
+  '$lib/apis/library/writing': 'export const writingErrorMessage=String,projectInvitations=async()=>({items:[]}),respondToInvitation=async()=>({});',
   '$lib/utils/chatActions': `import {writable} from 'svelte/store';
     export const confirmedChatDeletions=writable(new Set()),pendingChatActions=writable(new Set()),
       queueChatAction=()=>{},listenForChatDeletions=()=>()=>{};
@@ -81,14 +81,15 @@ const bundle = await build({absWorkingDir:repo,bundle:true,write:false,platform:
         import Sidebar from '$lib/components/library/LibraryWorkspaceSidebar.svelte';
         import {page} from '$app/stores'; import {goto} from '$app/navigation';
         setContext('i18n',writable({t:text=>text, on(){}, off(){}, isInitialized:true}));
-        </script><App><Library>
+        </script><App>{#if $page.url.pathname.startsWith('/library')}<Library>
           {#if $page.url.pathname.startsWith('/library/tex')}
             <Sidebar id="library-writing-sidebar"><nav aria-label="Writing">Writing contents</nav></Sidebar>
           {/if}
           <button onclick={() => goto('/library')}>Catalog fixture</button>
           <button onclick={() => goto('/library/tex')}>Writing fixture</button>
           <button onclick={() => goto('/library/tex/templates')}>Templates fixture</button>
-        </Library></App>`;
+          <button onclick={() => goto('/')}>Chat fixture</button>
+        </Library>{:else}<button onclick={() => goto('/library')}>Return to Library fixture</button>{/if}</App>`;
       if (name === 'LibraryCatalog.svelte') source = `<script>
         import Sidebar from './LibraryWorkspaceSidebar.svelte'; export let active;
         </script><Sidebar id="library-catalog-sidebar" {active}><nav aria-label="Catalog">Catalog contents</nav></Sidebar>`;
@@ -152,6 +153,16 @@ try {
   await page.getByRole('button',{name:'Catalog fixture'}).click();
   await catalog.waitFor({state:'attached'});
   assert.equal(await catalog.isVisible(),false);
+  await page.getByRole('button',{name:'Chat fixture'}).click();
+  await globalOpen(page).waitFor();
+  await globalOpen(page).getByRole('button',{name:'Close Sidebar',exact:true}).click();
+  await globalOpen(page).waitFor({state:'hidden'});
+  await page.reload();
+  await mount(page);
+  await page.locator('#sidebar').getByRole('button',{name:'Open Sidebar',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Return to Library fixture'}).click();
+  await libraryOpen(page).waitFor();
+  assert.deepEqual(await stored(page),['false','false']);
   await page.setViewportSize(phone);
   await libraryOpen(page).click();
   await page.getByRole('dialog',{name:'Library sidebar',exact:true}).waitFor();
@@ -172,6 +183,11 @@ try {
   await catalog.waitFor();
   assert.equal((await catalog.boundingBox()).width,width);
   assert.deepEqual(await stored(page),['true','true']);
+  await page.getByRole('button',{name:'Chat fixture'}).click();
+  await globalOpen(page).waitFor({state:'hidden'});
+  await page.getByRole('button',{name:'Return to Library fixture'}).click();
+  await globalOpen(page).waitFor();
+  await catalog.waitFor();
   await page.setViewportSize(phone);
   await catalog.waitFor({state:'hidden'});
   await globalOpen(page).waitFor({state:'hidden'});

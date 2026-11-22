@@ -8,7 +8,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from open_webui.internal.db import get_db
-from open_webui.utils.library.writing_prompt import WRITING_AGENT_PROMPT
 
 WRITING_TOOL_NAMES = ("writing_files", "writing_read", "writing_edit")
 READ_LINE_LIMIT = 2000
@@ -37,7 +36,7 @@ def dsh_writing_tools(capability: dict) -> list[dict]:
     return [
         {
             "name": "writing_files",
-            "description": WRITING_AGENT_PROMPT + "\n\nList the project's files with their size; text marks files writing_read and writing_edit accept.",
+            "description": "List the project's files with their size; text marks files writing_read and writing_edit accept.",
             "parameters": {"type": "object", "additionalProperties": False, "properties": {}},
             "executor": {**capability, "toolId": "builtin:writing_files"},
         },
@@ -83,10 +82,28 @@ def linked_writing_chat(db, user_id: str, project_id: str) -> Optional[str]:
 
 
 def writing_scope_for_chat(user_id: str, chat_id: str) -> Optional[str]:
-    """The project whose server-created writing conversation is this chat."""
+    """The writing project this conversation belongs to: its saved link, or the project's current draft."""
+    from open_webui.models.chats import Chat
+
     with get_db() as db:
+        linked = db.query(Chat.meta["library"]["project_id"].as_string()).filter_by(
+            id=chat_id, user_id=user_id).scalar()
+        if linked:
+            return linked
         chats = _writing_chats(db, user_id)
     return next((project_id for project_id, value in chats.items() if value == chat_id), None)
+
+
+def writing_conversations(user_id: str, project_id: str) -> list[dict]:
+    """The user's own conversations about this writing project, newest first."""
+    from open_webui.models.chats import Chat
+
+    with get_db() as db:
+        rows = db.query(Chat.id, Chat.title, Chat.updated_at, Chat.chat[("models", 0)].as_string().label("model_id")).filter(
+            Chat.user_id == user_id, Chat.archived.is_(False),
+            Chat.meta["library"]["project_id"].as_string() == project_id,
+        ).order_by(Chat.updated_at.desc()).limit(100).all()
+        return [{"id": row.id, "title": row.title, "updated_at": row.updated_at, "model_id": row.model_id} for row in rows]
 
 
 def initialize_writing_session_context(user_id: str, chat_id: str, session):
@@ -94,23 +111,16 @@ def initialize_writing_session_context(user_id: str, chat_id: str, session):
     from open_webui.models.agents import Agents
 
     project_id = writing_scope_for_chat(user_id, chat_id)
-    if project_id is None and "writing" not in (session.context_state or {}):
+    state = dict(session.context_state or {})
+    if project_id is None and "writing" not in state or state.get("writing") == {"project_id": project_id}:
         return session
-    scope = {"project_id": project_id}
-    for _ in range(2):
-        state = dict(session.context_state or {})
-        if state.get("writing") == scope:
-            return session
-        saved = Agents.update_context(
-            session.id, state={**state, "writing": scope},
-            source_seq=session.context_source_seq,
-            expected_version=session.context_version,
-        )
-        if saved is not None:
-            return saved
-        session = Agents.get_session_by_chat(chat_id, user_id)
-        if session is None:
-            break
+    saved = Agents.update_context(
+        session.id, state={**state, "writing": {"project_id": project_id}},
+        source_seq=session.context_source_seq,
+        expected_version=session.context_version,
+    )
+    if saved is not None:
+        return saved
     raise HTTPException(409, "Writing conversation settings changed; try again")
 
 

@@ -1,4 +1,4 @@
-import { libraryResponse, request } from './index';
+import { libraryResponse, request, type LibraryConversationItem, type LibraryConversationTarget } from './index';
 import { formatFileSize } from '$lib/utils';
 import type { i18n as I18n } from 'i18next';
 
@@ -6,7 +6,7 @@ export type WritingCollaborator = { user_id: string; name: string | null };
 export type ProjectRow = { id: string; title: string; group_id: string | null; owner_id: string; owner_name: string | null; size_bytes: number; updated_at: number; shared?: boolean; shared_with?: WritingCollaborator[] };
 export type TrashedProject = ProjectRow & { deleted_at: number };
 export type Source = { path: string; content: string | null; revision: number; size_bytes?: number };
-export type WritingChangeFile = { path: string; previous_path: string | null; binary: boolean; directory: boolean };
+export type WritingChangeFile = { path: string; previous_path: string | null; binary: boolean; directory: boolean; tag?: string | null };
 export type WritingChange = {
 	id: string; created_at: number | null;
 	action: 'legacy' | 'add' | 'edit' | 'rename' | 'delete' | 'restore' | 'project_created' | 'project_cloned' | 'project_renamed' | 'project_moved' | 'project_trashed' | 'project_restored';
@@ -21,7 +21,10 @@ export type Figure = { path: string; revision: number; size_bytes: number };
 export type SavedFile = {path: string; revision: number; size_bytes: number; updated_at: number};
 export type WritingProject = ProjectRow & { members: string[]; files: Source[]; figures: Figure[]; folders?: string[]; entry?: string | null; editable?: boolean; annotation_counts?: Record<string, number> };
 export type WritingShareUser = { user_id: string; name: string; email: string };
-export type WritingShareSelection = WritingShareUser & { status: 'pending' | 'accepted' };
+export type WritingSharePermission = 'edit' | 'read';
+export type WritingShareSelection = WritingShareUser & { status: 'pending' | 'accepted'; permission: WritingSharePermission };
+export type WritingRevision = { revision: number; created_at: number | null; size_bytes: number; tag: string | null };
+export type WritingComparison = { before: string | null; after: string | null; diff: string[]; too_large: boolean };
 export type WritingInvitation = {
 	id: string;
 	project_id: string;
@@ -31,6 +34,7 @@ export type WritingInvitation = {
 	group_id: string | null;
 	expires_at: number | null;
 };
+export type WritingInvitationDecision = { project_id: string; project_title: string; name: string; status: 'accepted' | 'rejected' };
 export type WritingLimits = {
 	upload_bytes: number;
 	edit_bytes: number;
@@ -156,8 +160,8 @@ export const projectSharing = (token: string, id: string, query: string, offset:
 	request<{ members: string[]; candidates: WritingShareUser[]; selected: WritingShareSelection[]; total: number }>(
 		token, endpoint(id) + '/sharing?' + new URLSearchParams({ query, offset: String(offset), limit: String(limit) })
 	);
-export const shareProject = (token: string, id: string, members: string[]) =>
-	request<{members: string[]}>(token, endpoint(id) + '/sharing', json('PUT', {user_ids: members}));
+export const shareProject = (token: string, id: string, members: string[], viewers: string[]) =>
+	request<{members: string[]}>(token, endpoint(id) + '/sharing', json('PUT', {user_ids: members, viewer_ids: viewers}));
 export const projectInvitations = (token: string) =>
 	request<{ items: WritingInvitation[] }>(token, root + '/invitations');
 export const respondToInvitation = (token: string, id: string, action: 'accept' | 'reject') =>
@@ -183,6 +187,15 @@ export const projectChanges = (token: string, id: string, cursor?: string, signa
 export const projectChange = (token: string, id: string, changeId: string, path?: string, signal?: AbortSignal) =>
 	request<WritingChangeDetail>(token, endpoint(id) + '/changes/' + encodeURIComponent(changeId) +
 		(path ? '?' + new URLSearchParams({ path }) : ''), { signal });
+export const sourceHistory = (token: string, id: string, path: string, signal?: AbortSignal) =>
+	request<{ items: WritingRevision[] }>(token, endpoint(id) + '/history?' + new URLSearchParams({ path }), { signal });
+export const compareSourceRevisions = (token: string, id: string, path: string, base: number, target?: number, signal?: AbortSignal) =>
+	request<WritingComparison>(token, endpoint(id) + '/history/compare?' + new URLSearchParams({
+		path, base: String(base), ...(target ? { target: String(target) } : {})
+	}), { signal });
+export const tagSourceRevision = (token: string, id: string, path: string, revision: number, tag: string) =>
+	request<{ path: string; revision: number; tag: string | null }>(token, endpoint(id) + `/history/${revision}/tag`,
+		json('PUT', { path, tag }));
 export const restoreSourceRevision = (token: string, id: string, source: Source, revision: number) =>
 	request<SavedFile>(token, endpoint(id) + `/history/${revision}/restore`,
 		json('POST', { path: source.path, revision: source.revision }));
@@ -204,9 +217,9 @@ export const compileQueued = async (token: string, id: string, entry: string, si
 export const compilationLog = async (token: string, id: string, key: string) =>
 	(await libraryResponse(token, endpoint(id) + '/compilation-logs/' + encodeURIComponent(key))).text();
 type SyncPDFPosition = {page: number; x: number; y: number; left: number; bottom: number; width: number; height: number};
-type SyncSourcePosition = {path: string; line: number};
+type SyncSourcePosition = {path: string; line: number; revision: number};
 export const locateWritingPDF = (token: string, projectId: string, entry: string, key: string,
-	position: SyncSourcePosition, revision: number) =>
+	position: Omit<SyncSourcePosition, 'revision'>, revision: number) =>
 	request<{position: SyncPDFPosition | null}>(token, endpoint(projectId) + '/tools/synctex/pdf',
 		json('POST', {entry, revisions: {[position.path]: revision}, preview_key: key, ...position}));
 export const locateWritingSource = (token: string, item: WritingProject, entry: string, key: string,
@@ -221,23 +234,14 @@ export const readProofreading = (token: string, id: string, path: string, revisi
 export const dismissProofreading = (token: string, id: string, { path, revision }: Pick<Source, 'path' | 'revision'>,
 	{ rule, span }: Lint, action: 'skip' | 'dictionary') =>
 	request<{ items: Lint[] }>(token, endpoint(id) + '/tools/lint/' + action, json('POST', { path, revision, rule, span }));
-export type DictionaryScope = 'personal' | 'project' | 'group';
 export type WritingDictionary = { words: string[]; editable: boolean };
-const dictionaryEndpoint = (id: string, scope: DictionaryScope) => endpoint(id) + '/tools/dictionaries/' + scope;
-export const readDictionary = (token: string, id: string, scope: DictionaryScope) =>
-	request<WritingDictionary>(token, dictionaryEndpoint(id, scope));
-export const changeDictionary = (token: string, id: string, scope: DictionaryScope, method: 'POST' | 'DELETE', word: string) =>
-	request<WritingDictionary>(token, dictionaryEndpoint(id, scope), json(method, { word }));
-export type WritingModel = {value: string; label: string; levels: string[]; default: string | null};
-export const openWritingConversation = (token: string, projectId: string, modelId?: string) =>
-	request<{ chat_id: string; model_id: string; folder_id?: string | null }>(
-		token, `/projects/${encodeURIComponent(projectId)}/conversation`,
-		{ method: 'POST', body: JSON.stringify({ model_id: modelId }) });
-
-export const writingModels = (token: string, id: string) =>
-	request<{preferred: string | null; items: WritingModel[]}>(token, endpoint(id) + '/writing-models');
-export const suggest = (token: string, item: WritingProject, entry: string, options: {
-	start: number; end: number; model: string; instruction: string; intent: 'edit' | 'ask'; reasoning_effort: string | null;
-	previous_question?: string; previous_answer?: string;
-}) => request<{replacement: string; diff: string[]} | {answer: string}>(token, endpoint(item.id) + '/suggest',
-	json('POST', {...snapshot(item, entry), ...options, include_diff:true}));
+const dictionaryEndpoint = (id: string) => endpoint(id) + '/tools/dictionaries/project';
+export const readDictionary = (token: string, id: string) =>
+	request<WritingDictionary>(token, dictionaryEndpoint(id));
+export const changeDictionary = (token: string, id: string, method: 'POST' | 'DELETE', word: string) =>
+	request<WritingDictionary>(token, dictionaryEndpoint(id), json(method, { word }));
+export const openWritingConversation = (token: string, projectId: string, modelId?: string, fresh = false) =>
+	request<LibraryConversationTarget>(token, endpoint(projectId) + '/conversation',
+		json('POST', { ...(modelId ? { model_id: modelId } : {}), new: fresh }));
+export const writingConversations = (token: string, projectId: string) =>
+	request<{ items: LibraryConversationItem[] }>(token, endpoint(projectId) + '/conversations');

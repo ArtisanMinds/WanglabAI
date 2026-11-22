@@ -11,65 +11,66 @@
 	import { getContext, onDestroy, tick } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
+	import { DropdownMenu } from 'bits-ui';
+	import dayjs from 'dayjs';
 	import type DshSurface from '$lib/components/chat/DshSurface.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
-	import { openPaperConversation } from '$lib/apis/library';
+	import PencilSquare from '$lib/components/icons/PencilSquare.svelte';
+	import ClockRotateRight from '$lib/components/icons/ClockRotateRight.svelte';
+	import { openPaperConversation, paperConversations, type LibraryConversationItem } from '$lib/apis/library';
 	import { getChatList } from '$lib/apis/chats';
 	import { chats, currentChatPage, settings, config } from '$lib/stores';
 	import type { LibraryPassage } from '$lib/utils/libraryConversation';
 
 	export let paperId = '';
 	type Conversation = Awaited<ReturnType<typeof openPaperConversation>>;
-	export let open: (modelId?: string) => Promise<Conversation> =
-		(modelId) => openPaperConversation(localStorage.token, paperId, modelId);
+	/** Open the current conversation, or with `fresh` start another one. */
+	export let open: (modelId?: string, fresh?: boolean) => Promise<Conversation> =
+		(modelId, fresh) => openPaperConversation(localStorage.token, paperId, modelId, fresh);
+	export let history: () => Promise<{ items: LibraryConversationItem[] }> =
+		() => paperConversations(localStorage.token, paperId);
 	export let title = '';
 	const i18n = getContext<Writable<I18n>>('i18n');
+	const itemClass = 'flex w-full cursor-pointer select-none items-center gap-2 rounded-md px-2.5 py-2 text-sm outline-none data-[highlighted]:bg-gray-100 dark:data-[highlighted]:bg-gray-800';
 	let Surface: typeof DshSurface | null = null;
 	let surface: DshSurface;
-	let conversation: { chat_id: string; model_id: string; folder_id?: string | null; paid_by_name?: string } | null = null;
+	let conversation: Conversation | null = null;
+	let items: LibraryConversationItem[] = [];
 	let loading = false;
 	let error = '';
 	let disposed = false;
 	let opening: Promise<void> | null = null;
-	let refreshing: Promise<void> | null = null;
 
+	const preferredModel = () => $settings?.models?.[0] || $config?.default_models?.split(',')[0];
 	const refreshSidebar = () => {
-		if (refreshing) return;
-		refreshing = getChatList(localStorage.token, 1).then((list) => {
+		getChatList(localStorage.token, 1).then((list) => {
 			if (!disposed) { currentChatPage.set(1); chats.set(list); }
-		}).catch(() => {}).finally(() => { refreshing = null; });
+		}).catch(() => {});
 	};
-	// A busy server (parse jobs, a writer holding the database) or a dropped connection
-	// fails the first link now and then; it is retried quietly before an error is shown.
-	const LINK_RETRY_DELAYS_MS = [800, 2_000, 4_000];
-	async function linkConversation() {
-		for (let attempt = 0; ; attempt += 1) {
-			try {
-				return await open($settings?.models?.[0] || $config?.default_models?.split(',')[0]);
-			} catch (reason) {
-				const status = (reason as { status?: number }).status;
-				const transient = status === undefined || status >= 500 || status === 408 || status === 429;
-				if (!transient || disposed || attempt >= LINK_RETRY_DELAYS_MS.length) throw reason;
-				await new Promise((resolve) => setTimeout(resolve, LINK_RETRY_DELAYS_MS[attempt]));
-			}
-		}
-	}
-	async function ensureOpen() {
-		if (conversation && Surface) return;
-		if (opening) return opening;
+	function show(fresh = false) {
 		loading = true; error = '';
-		opening = (async () => {
-			const [linked, component] = await Promise.all([
-				linkConversation(), preloadConversationSurface()
-			]);
-			if (disposed) return;
-			conversation = linked; Surface = component.default;
-		})().catch((reason) => { error = reason instanceof Error ? reason.message : String(reason); })
+		opening = Promise.all([open(preferredModel(), fresh), preloadConversationSurface()])
+			.then(([linked, component]) => {
+				if (disposed) return;
+				conversation = linked; Surface = component.default;
+			})
+			.catch((reason) => { error = reason instanceof Error ? reason.message : String(reason); })
 			.finally(() => { loading = false; opening = null; });
 		return opening;
 	}
+	async function ensureOpen() {
+		if (conversation && Surface) return;
+		await (opening ?? show());
+	}
+	async function loadHistory() {
+		items = (await history()).items;
+	}
+	function pick(item: LibraryConversationItem) {
+		if (!conversation || item.id === conversation.chat_id) return;
+		conversation = { ...conversation, chat_id: item.id, model_id: item.model_id || conversation.model_id };
+	}
 	/**
-	 * Show the paper's conversation and, with text, append it to the draft without sending.
+	 * Show the conversation and, with text, append it to the draft without sending.
 	 * Resolves once the composer holds the text (waiting through startup), or false if it could not.
 	 */
 	export async function prepare() { await ensureOpen(); }
@@ -89,21 +90,43 @@
 	}
 	onDestroy(() => { disposed = true; });
 </script>
-
 <div class="relative flex h-full min-h-0 flex-1 flex-col">
-	{#if conversation?.paid_by_name}
-		<p class="flex h-6 shrink-0 items-center justify-center text-[11px] text-gray-400">{$i18n.t('Paid by PI {{name}} for the group', { name: conversation.paid_by_name })}</p>
-	{/if}
+	<div class="flex h-9 shrink-0 items-center gap-1 px-2">
+		<p class="min-w-0 flex-1 truncate text-[11px] text-gray-400">
+			{#if conversation?.paid_by_name}{$i18n.t('Paid by PI {{name}} for the group', { name: conversation.paid_by_name })}{/if}
+		</p>
+		<DropdownMenu.Root closeFocus={false} onOpenChange={(state) => { if (state) void loadHistory(); }}>
+			<DropdownMenu.Trigger disabled={!conversation} aria-label={$i18n.t('History')} title={$i18n.t('History')}
+				class="inline-flex size-7 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900 disabled:opacity-40 data-[state=open]:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100 dark:data-[state=open]:bg-gray-800">
+				<ClockRotateRight className="size-4" />
+			</DropdownMenu.Trigger>
+			<DropdownMenu.Content align="end" sideOffset={4}
+				class="z-[9999] max-h-80 w-64 overflow-y-auto rounded-lg border border-gray-100 bg-white p-1 shadow-lg dark:border-gray-800 dark:bg-gray-850 dark:text-white">
+				{#each items as item (item.id)}
+					<DropdownMenu.Item class={itemClass} on:click={() => pick(item)} aria-current={item.id === conversation?.chat_id ? 'true' : undefined}>
+						<span class="min-w-0 flex-1 truncate" class:font-medium={item.id === conversation?.chat_id}>{item.title || $i18n.t('Untitled')}</span>
+						<span class="shrink-0 text-xs text-gray-400">{dayjs(item.updated_at * 1000).format('MM-DD HH:mm')}</span>
+					</DropdownMenu.Item>
+				{:else}
+					<p class="px-2.5 py-2 text-sm text-gray-500">{$i18n.t('No conversations yet')}</p>
+				{/each}
+			</DropdownMenu.Content>
+		</DropdownMenu.Root>
+		<button type="button" disabled={!conversation || loading} aria-label={$i18n.t('New Chat')} title={$i18n.t('New Chat')} on:click={() => show(true)}
+			class="inline-flex size-7 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900 disabled:opacity-40 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100">
+			<PencilSquare className="size-4" />
+		</button>
+	</div>
 	<div class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-	{#if Surface && conversation}
-		<svelte:component this={Surface} bind:this={surface} chatId={conversation.chat_id}
-			modelId={conversation.model_id} folderId={conversation.folder_id ?? null} chatTitle={title} locale={$i18n.language}
-			onModelSelected={(model_id) => conversation = { ...conversation!, model_id }}
-			onPromptAccepted={refreshSidebar} onChatForked={(id) => { conversation = { ...conversation!, chat_id: id }; refreshSidebar(); }} />
-	{:else if loading}
-		<div class="m-auto flex items-center gap-2 text-sm text-gray-500"><Spinner className="size-4" />{$i18n.t('Loading conversation')}</div>
-	{:else if error}
-		<div class="m-auto space-y-3 p-4 text-center text-sm"><p role="alert">{$i18n.t(error)}</p><button class="rounded-lg bg-gray-100 px-3 py-1.5 dark:bg-gray-850" on:click={() => openDraft()}>{$i18n.t('Retry')}</button></div>
-	{/if}
+		{#if Surface && conversation}
+			<svelte:component this={Surface} bind:this={surface} chatId={conversation.chat_id}
+				modelId={conversation.model_id} folderId={conversation.folder_id ?? null} chatTitle={title} locale={$i18n.language}
+				onModelSelected={(model_id) => conversation = { ...conversation!, model_id }}
+				onPromptAccepted={refreshSidebar} onChatForked={(id) => { conversation = { ...conversation!, chat_id: id }; refreshSidebar(); }} />
+		{:else if loading}
+			<div class="m-auto flex items-center gap-2 text-sm text-gray-500"><Spinner className="size-4" />{$i18n.t('Loading conversation')}</div>
+		{:else if error}
+			<div class="m-auto space-y-3 p-4 text-center text-sm"><p role="alert">{$i18n.t(error)}</p><button class="rounded-lg bg-gray-100 px-3 py-1.5 dark:bg-gray-850" on:click={() => show()}>{$i18n.t('Retry')}</button></div>
+		{/if}
 	</div>
 </div>

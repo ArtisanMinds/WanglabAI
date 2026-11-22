@@ -367,7 +367,7 @@
 					</div>
 				{/if}
 
-				<Sidebar />
+				<Sidebar {chatRoute} />
 
 				{#if loaded}
 					{#if chatRoute}

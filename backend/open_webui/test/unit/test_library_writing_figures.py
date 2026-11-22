@@ -1,4 +1,5 @@
 from io import BytesIO
+from zipfile import ZipFile
 
 from PIL import Image
 import pytest
@@ -93,3 +94,59 @@ async def test_figure_upload_compile_and_remove(writing, compile_broker):
         assert (await upload()).json()["revision"] > rev
         assert (await http.delete(url + "/figures", params={"path": path, "revision": rev})).status_code == 409
         assert (await upload(revision=rev)).status_code == 409
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("format", "original", "renamed", "media_type"), [
+    ("PNG", "figure.jpg", "figure.jpeg", "image/png"),
+    ("JPEG", "figure.jpeg", "figure.png", "image/jpeg"),
+])
+async def test_raster_suffix_changes_preserve_preview_and_archive(writing, compile_broker, format, original, renamed, media_type):
+    image = BytesIO()
+    Image.new("RGB", (12, 16), "navy").save(image, format=format)
+    data = image.getvalue()
+    original = "figures/" + original
+    renamed = "figures/" + renamed
+    root = "/library/tex/projects"
+    async with client(writing) as http:
+        created = await http.post(root, json={"title": "Raster figure"})
+        assert created.is_success, created.text
+        url = f"{root}/{created.json()['id']}"
+
+        async def assert_preview(project_url, path, revision):
+            preview = await http.get(project_url + "/figures", params={"path": path, "revision": revision})
+            assert preview.is_success, preview.text
+            assert preview.headers["content-type"] == media_type
+            assert preview.content == data
+            with Image.open(BytesIO(preview.content)) as rendered:
+                rendered.load()
+                assert (rendered.format, rendered.size) == (format, (12, 16))
+
+        saved = await http.put(url + "/figures", data={"revision": "0", "path": original},
+                               files={"file": (original, data, "application/octet-stream")})
+        assert saved.is_success, saved.text
+        revision = saved.json()["revision"]
+        await assert_preview(url, original, revision)
+
+        changed = await http.patch(url + "/files", json={"path": original, "new_path": renamed,
+                                                        "revisions": {original: revision}})
+        assert changed.is_success, changed.text
+        figure, = changed.json()["figures"]
+        assert figure["path"] == renamed
+        await assert_preview(url, renamed, figure["revision"])
+        assert (await http.get(url + "/figures", params={"path": original, "revision": revision})).status_code == 404
+        compiled = await http.post(url + "/tools/compile", json={"entry": "main.tex", "revisions": {}})
+        assert compiled.is_success, compiled.text
+        assert compile_broker.staged[0][1][renamed] == data
+
+        exported = await http.get(url + "/source.zip")
+        assert exported.is_success, exported.text
+        with ZipFile(BytesIO(exported.content)) as bundle:
+            assert original not in bundle.namelist()
+            assert bundle.read(renamed) == data
+        imported = await http.post(root + "/import", files={"file": ("figures.zip", exported.content, "application/zip")})
+        assert imported.is_success, imported.text
+        copy = imported.json()
+        copied_figure, = copy["figures"]
+        assert copied_figure["path"] == renamed
+        await assert_preview(f"{root}/{copy['id']}", renamed, copied_figure["revision"])

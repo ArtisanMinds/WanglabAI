@@ -232,7 +232,6 @@ def _save_artifact(job, document, key, kind, data, *, progress, reviewed_from=No
                 exists.data = {**previous, "source_block_text": data["source_block_text"]}
         elif kind == "guide_page":
             # Page caches contain AI source data, never a reader's manual edits.
-            # Persist locally corrected geometry and its unchanged billing fingerprint.
             exists.data = data
         elif kind == "guide_paper_repair" and exists.data["status"] == "attempted":
             exists.data = data
@@ -581,7 +580,7 @@ def _saved_reference_items(db, job, document_id, version):
 async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ensure_active):
     """Save reusable page evidence before full-paper synthesis and local indexing."""
     from open_webui.internal.db import get_db
-    from open_webui.utils.library import groups, guide, metadata
+    from open_webui.utils.library import byline, groups, guide, metadata
     from open_webui.utils.library.parse import parse_pdf_isolated
     from open_webui.utils.library.service import GUIDE_TRANSIENT_PAGE_ERRORS, require_paper
 
@@ -689,7 +688,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             spent["reused"] += 1
         elif cache_only:
             return
-        else:
+        if not value:
             def step_key(step):
                 return cache_key(key, document["parse_version"], "recognition_step", step)
 
@@ -701,9 +700,14 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                 await checkpoint(_save_artifact(job, document, step_key(step), "guide_page_step", data,
                                                 progress=progress()))
 
+        async def review(choices):
+            await ensure_active()
+            return await byline.review_page(path, index, choices, model_id, complete)
+
+        try:
             async with slots:
-                await ensure_active()
-                try:
+                if not value:
+                    await ensure_active()
                     previous = done.get(index - 1) if serial else None
                     body = [region for region in guide.text_regions(previous["regions"])
                             if region["kind"] not in {"reference", "footnote"}] if previous else []
@@ -711,27 +715,32 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                     value = await guide.read_page(path, page, model_id=model_id, system=system, complete=complete,
                                                   columns=guide.two_columns(blocks, index), context=context,
                                                   load_step=load_step, save_step=save_step)
-                except JobStopped:
-                    raise
-                except Exception as error:
-                    if str(error) in {"vision_model_required", "text_model_required"}:
-                        raise
-                    if isinstance(error, HTTPException) and error.status_code in {401, 402, 403, 404}:
-                        raise
-                    failed[index] = _guide_provider_failure(error, "page") or (
-                        str(error) if isinstance(error, ValueError) and str(error).replace("_", "").isalnum()
-                        else "recognition_failed")
-                    log.warning("AI guide page %s of task %s failed (%s)", index + 1, job["id"], failed[index])
-                    snapshot = progress()
+                    spent["cost"] += value.get("cost", 0)
+                    spent["tokens"] += value.get("tokens", 0)
+                value.setdefault("recognition_key", cache_key(value["regions"]))
+                resolved, changed = await byline.resolve(path, index, value["regions"], review=None if cache_only else review)
+                if changed:
+                    value["recognition_key"] = cache_key(value["recognition_key"],
+                        [(r["region_id"], r["text"]) for r in resolved if r.get("byline_source")])
+                value["regions"] = resolved
+        except JobStopped:
+            raise
+        except Exception as error:
+            if str(error) in {"vision_model_required", "text_model_required"}:
+                raise
+            if isinstance(error, HTTPException) and error.status_code in {401, 402, 403, 404}:
+                raise
+            failed[index] = _guide_provider_failure(error, "page") or (
+                str(error) if isinstance(error, ValueError) and str(error).replace("_", "").isalnum()
+                else "recognition_failed")
+            log.warning("AI guide page %s of task %s failed (%s)", index + 1, job["id"], failed[index])
+            snapshot = progress()
 
-                    def save_failed_progress(db, current):
-                        current.result = snapshot
+            def save_failed_progress(db, current):
+                current.result = snapshot
 
-                    await checkpoint(save_failed_progress)
-                    return
-            spent["cost"] += value.get("cost", 0)
-            spent["tokens"] += value.get("tokens", 0)
-        value.setdefault("recognition_key", cache_key(value["regions"]))
+            await checkpoint(save_failed_progress)
+            return
         from open_webui.utils.library.citation_style import printed_superscript_lines
         printed = await asyncio.to_thread(printed_superscript_lines, path, index) if "superscript" in styles else ()
         value["regions"], value["quality"] = guide.check_page_citations(

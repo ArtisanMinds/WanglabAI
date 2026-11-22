@@ -19,6 +19,14 @@ running WebUI revision, so an unrelated release can proceed without a receipt.
 Use the updater for those cutovers because a standalone Compose invocation has
 no receipt check.
 
+## Writing PDF viewport
+
+Run `node wangh/deploy/acceptance/writing-pdf-view.mjs` from the repository root.
+The fixture starts a temporary local Vite server and generates four multi-page
+PDF revisions with Chromium. It checks that the viewer preserves page, zoom,
+and scroll position on reload and retry, then resets the view for a different
+project.
+
 ## Audit a research-group batch
 
 Set `LIBRARY_BATCH_DATABASE_URL` to the PostgreSQL or SQLite database to inspect.

@@ -1,6 +1,5 @@
 """CPU-only compilation and proofreading of an authorized Library project."""
 import asyncio
-import difflib
 import errno
 import hashlib
 import json
@@ -24,18 +23,15 @@ from starlette.responses import StreamingResponse
 
 from open_webui.env import DATA_DIR
 from open_webui.internal.db import get_db
-from open_webui.models.groups import Group, GroupMember
 from open_webui.models.library_writing import iter_writing_blob
 from open_webui.routers.agent_files import MAX_WORKSPACE_ARCHIVE_ENTRIES, WORKSPACE_ARCHIVE_FREE_SPACE_RESERVE
 from open_webui.routers.library_tex_collaboration import proofreading_event, publish_dictionary_word, publish_proofreading
 from open_webui.routers.library_writing import (
-    SourceRevision, _can_edit, _project, add_dictionary_word, dictionary_words, proofreading_source, relative_path, tool_source_rows,
+    SOURCE_EXTENSIONS, SourceRevision, _project, add_dictionary_word, dictionary_words, proofreading_source, relative_path,
+    tool_source_rows,
 )
 from open_webui.utils.auth import get_verified_user
 from open_webui.utils.library import groups, writing_proofreading
-from open_webui.utils.library.model_gateway import (
-    json_response, library_model_catalog, writing_reasoning_effort, openwebui_complete, text_reasoning_levels,
-)
 
 router = APIRouter(prefix="/tex/projects")
 slots = asyncio.Semaphore(max(1, int(os.environ.get("LIBRARY_TEX_CONCURRENCY", "8"))))
@@ -69,20 +65,6 @@ class DictionaryWord(BaseModel):
     word: str = Field(min_length=1, max_length=200)
 
 
-DictionaryScope = Literal["personal", "project", "group"]
-
-
-class SuggestInput(ToolInput):
-    start: int = Field(ge=0)
-    end: int = Field(ge=0)
-    model: str | None = Field(default=None, min_length=1, max_length=300)
-    instruction: str = Field(min_length=1, max_length=2000)
-    intent: Literal["edit", "ask"] = "edit"
-    reasoning_effort: str | None = Field(default=None, max_length=16)
-    include_diff: bool = False
-    previous_question: str = Field(default="", max_length=2000)
-    previous_answer: str = Field(default="", max_length=24000)
-    search: bool = False
 
 
 class SyncToPDF(ToolInput):
@@ -457,8 +439,9 @@ async def compile_project(user, project_id, form):
     key = preview_key(project_id, snapshot, await compiler_image_id())
     if key == form.preview_key and fresh_sync_map(key):
         return Response(status_code=204, headers={"Cache-Control": "private, no-store"})
-    if response := retained_pdf_response(project_id, key):
-        return response
+    if fresh_sync_map(key):
+        if response := retained_pdf_response(project_id, key):
+            return response
     if failure := await asyncio.to_thread(cached_failure, key):
         raise HTTPException(422, failure)
     entry = project_id, form.entry
@@ -490,8 +473,9 @@ async def compile_entry(job, previous, user, project_id, form):
         form = await asyncio.to_thread(current_compile_snapshot, user, project_id, form)
     image_id = await compiler_image_id()
     job.key = key = preview_key(project_id, form, image_id)
-    if retained := retained_pdf(key):
-        return link_pdf(retained[0]), retained[1], key
+    if fresh_sync_map(key):
+        if retained := retained_pdf(key):
+            return link_pdf(retained[0]), retained[1], key
     if failure := await asyncio.to_thread(cached_failure, key):
         raise HTTPException(422, failure)
     job.queued = True
@@ -531,8 +515,10 @@ async def cancel_on_disconnect(request, job):
 
 
 async def locate_preview(user, project_id, form, direction, position):
-    # Like Overleaf, positions come from the last compiled PDF even after later saves.
     snapshot = await asyncio.to_thread(current_compile_snapshot, user, project_id, form)
+    if (form.preview_key != preview_key(project_id, snapshot, await compiler_image_id())
+            or (direction == "view" and snapshot.revisions.get(form.path) != form.revisions[form.path])):
+        raise HTTPException(409, "Compile to update source and PDF positions")
     mapping = sync_map(form.preview_key)
     async with slots, compiler_job() as job:
         try:
@@ -545,7 +531,9 @@ async def locate_preview(user, project_id, form, direction, position):
         with open_compiler_file(job / "output" / "result.json") as response:
             matches = json.load(response)
             if direction == "edit":
-                matches = [item for item in matches if item["path"] in snapshot.revisions and item["line"] > 0]
+                matches = [{**item, "revision": snapshot.revisions[item["path"]]} for item in matches
+                           if item["path"] in snapshot.revisions and Path(item["path"]).suffix.lower() in SOURCE_EXTENSIONS
+                           and item["line"] > 0]
             return matches
 
 
@@ -574,7 +562,7 @@ async def locate_pdf(project_id: str, form: SyncToPDF, user=Depends(get_verified
 @router.post("/{project_id}/tools/synctex/source")
 async def locate_source(project_id: str, form: SyncToSource, user=Depends(get_verified_user)):
     matches = await locate_preview(user, project_id, form, "edit", {"page": form.page, "x": form.x, "y": form.y})
-    return {"position": next((item for item in matches if item["path"] in form.revisions and item["line"] > 0), None)}
+    return {"position": next(iter(matches), None)}
 
 
 @router.post("/{project_id}/tools/preview")
@@ -595,26 +583,26 @@ def read_compile_queue(project_id: str, entry: str = Query(default="main.tex", m
 async def get_proofreading(project_id: str, path: str = Query(max_length=240), revision: int = Query(gt=0),
                            user=Depends(get_verified_user)):
     await asyncio.to_thread(lint_source, user, project_id, path, {path: revision})
-    return {"items": (await proofreading_event(project_id, path, revision, str(user.id)))["items"]}
+    return {"items": (await proofreading_event(project_id, path, revision))["items"]}
 
 
-@router.get("/{project_id}/tools/dictionaries/{scope}")
-def read_writing_dictionary(request: Request, project_id: str, scope: DictionaryScope, user=Depends(get_verified_user)):
-    result, _, _ = dictionary_words(request, user, project_id, scope)
+@router.get("/{project_id}/tools/dictionaries/project")
+def read_writing_dictionary(request: Request, project_id: str, user=Depends(get_verified_user)):
+    result, _ = dictionary_words(request, user, project_id)
     return result
 
 
-@router.post("/{project_id}/tools/dictionaries/{scope}")
-@router.delete("/{project_id}/tools/dictionaries/{scope}")
-async def update_writing_dictionary(request: Request, project_id: str, scope: DictionaryScope, form: DictionaryWord,
+@router.post("/{project_id}/tools/dictionaries/project")
+@router.delete("/{project_id}/tools/dictionaries/project")
+async def update_writing_dictionary(request: Request, project_id: str, form: DictionaryWord,
                                     user=Depends(get_verified_user)):
     word = form.word.strip()
     if not word or any(character.isspace() or not character.isprintable() for character in word):
         raise HTTPException(422, "Enter a single word")
-    result, scope_id, changed = await run_in_threadpool(
-        dictionary_words, request, user, project_id, scope, word=word, remove=request.method == "DELETE")
+    result, changed = await run_in_threadpool(
+        dictionary_words, request, user, project_id, word=word, remove=request.method == "DELETE")
     if changed:
-        await publish_dictionary_word(scope, scope_id, word)
+        await publish_dictionary_word(project_id, word)
     return result
 
 
@@ -623,8 +611,8 @@ async def add_proofreading_word(request: Request, project_id: str, form: Proofre
                                 user=Depends(get_verified_user)):
     key = (project_id, form.path, form.revision)
     word = await run_in_threadpool(add_dictionary_word, request, user, project_id, form, writing_proofreading.read(*key))
-    await publish_dictionary_word("project", project_id, word)
-    return {"items": (await proofreading_event(*key, str(user.id)))["items"]}
+    await publish_dictionary_word(project_id, word)
+    return {"items": (await proofreading_event(*key))["items"]}
 
 
 @router.post("/{project_id}/tools/lint/skip")
@@ -639,7 +627,7 @@ async def skip_proofreading(project_id: str, form: ProofreadingSkip, user=Depend
     if len(remaining) != len(items):
         writing_proofreading.store(project_id, path, revision, remaining)
         await publish_proofreading(project_id, path, revision)
-    return {"items": (await proofreading_event(project_id, path, revision, str(user.id)))["items"]}
+    return {"items": (await proofreading_event(project_id, path, revision))["items"]}
 
 
 async def _check_proofreading(user, project_id, form, key):
@@ -668,7 +656,7 @@ async def _proofread(user, project_id, form):
             job.add_done_callback(lambda task: task.exception() if not task.cancelled() else None)
         await asyncio.shield(job)
         await asyncio.to_thread(lint_source, user, project_id, form.entry, form.revisions, require_edit=True)
-    return {"items": (await proofreading_event(*key, str(user.id)))["items"]}
+    return {"items": (await proofreading_event(*key))["items"]}
 
 
 @router.post("/{project_id}/tools/{action}")
@@ -688,197 +676,18 @@ async def run_project_tool(project_id: str, action: Literal["compile", "lint"], 
     return await _proofread(user, project_id, form)
 
 
-def writing_payer(db, user, project_id):
-    from open_webui.routers.library_groups import _payer
-    project = _project(db, str(user.id), project_id)
-    if not _can_edit(db, project, str(user.id)):
-        raise HTTPException(403, "You have read-only access to this project")
-    if project.group_id and (group := db.get(Group, project.group_id)) and groups.library_enabled(group) and db.query(GroupMember.id).filter_by(
-        group_id=project.group_id, user_id=str(user.id),
-    ).first():
-        return _payer(db, project.group_id, user)
-    return user
-
-
-def writing_models(request, user, payer):
-    catalog = library_model_catalog(request, user)
-    if payer.id == user.id:
-        return catalog
-    permitted = library_model_catalog(request, payer)
-    return {key: model for key, model in catalog.items() if key in permitted}
-
-
-def preferred_writing_model(request, user, catalog):
-    from open_webui.routers.dsh_web import _initial_authorized_model_id, _resolve_authorized_model_id, _user_settings_dict
-
-    preferences = (_user_settings_dict(user).get("ui") or {}).get("models")
-    if isinstance(preferences, list):
-        for candidate in preferences:
-            if model_id := _resolve_authorized_model_id(catalog, str(candidate or "").strip()):
-                return model_id
-    return _initial_authorized_model_id(request, catalog) or None
-
-
-def _writing_search(request, payer, job_id):
-    """Professional search for the writing assistant, charged to the writing payer per answered query."""
-    from open_webui.utils.professional_search import load_professional_search
-
-    config = load_professional_search()
-    if not config.enabled or not config.key.get_secret_value():
-        return None
-
-    async def search(query, index):
-        from decimal import Decimal
-
-        from open_webui.models.credits import AddCreditForm, Credits, SetCreditFormDetail
-        from open_webui.utils.credit.utils import ensure_sufficient_credit
-        from open_webui.utils.professional_search import query_professional_search
-
-        await asyncio.to_thread(ensure_sufficient_credit, str(payer.id), request=request)
-        try:
-            result = await query_professional_search(config, query)
-        except (HTTPException, aiohttp.ClientError, TimeoutError):
-            return {"error": "Search unavailable"}
-        price = config.price if result["total"] else Decimal(0)
-        if price:
-            receipt = f"library-writing-search:{job_id}:{index}"
-            usage = {"configured_tool_request_id": receipt, "configured_tool_billing_source": "configured_tool",
-                     "wanglab_credit_model_id": "web_research", "wanglab_web_tool": {"tool": "web_research", "quantity": 1},
-                     "total_cost": str(price), "total_price": str(price), "price_source": "configured_tool"}
-            await asyncio.to_thread(Credits.add_credit_by_user_id_once, AddCreditForm(
-                user_id=payer.id, amount=-price, idempotency_key=receipt, occurred_at=int(time.time()),
-                detail=SetCreditFormDetail(api_path="/api/v1/library/tex/projects/suggest",
-                    api_params={"model": {"id": "web_research", "name": "web_research"}},
-                    usage=usage, desc="Professional search")))
-        # Keep each result set small enough for the writing model's context.
-        items, size = [], 0
-        for item in result["items"]:
-            size += len(json.dumps(item, ensure_ascii=False))
-            if size > 16000:
-                break
-            items.append(item)
-        return {"items": items}
-
-    return search
-
-
-@router.get("/{project_id}/writing-models")
-def get_writing_models(project_id: str, request: Request, user=Depends(get_verified_user)):
-    with get_db() as db:
-        payer = writing_payer(db, user, project_id)
-    catalog = writing_models(request, user, payer)
-    from open_webui.utils.professional_search import load_professional_search
-    search = load_professional_search()
-    return {"preferred": preferred_writing_model(request, user, catalog),
-            "search": search.enabled and bool(search.key.get_secret_value()), "items": [
-        {"value": key, "label": model.get("name") or key, "levels": text_reasoning_levels(model, key),
-         "default": writing_reasoning_effort(model, key, user)}
-        for key, model in catalog.items()
-    ]}
-
-
-@router.post("/{project_id}/suggest")
-async def suggest(project_id: str, form: SuggestInput, request: Request, user=Depends(get_verified_user)):
-    def saved_selection():
-        from open_webui.models.library_writing import WritingFile, writing_content
-        from open_webui.routers.library_writing import SOURCE_EXTENSIONS
-        with get_db() as db:
-            payer = writing_payer(db, user, project_id)
-            row = db.get(WritingFile, (project_id, form.entry))
-            if not row or row.revision <= 0 or Path(form.entry).suffix.lower() not in SOURCE_EXTENSIONS:
-                raise HTTPException(404, "Writing source not found")
-            if row.revision != form.revisions.get(form.entry):
-                raise HTTPException(409, "The source changed. Select the text again.")
-            return writing_content(db, row.blob_hash), payer
-
-    text, payer = await asyncio.to_thread(saved_selection)
-    catalog = await asyncio.to_thread(writing_models, request, user, payer)
-    model_id = form.model if form.model is not None else preferred_writing_model(request, user, catalog)
-    if model_id not in catalog:
-        raise HTTPException(403, "Model unavailable")
-    model = catalog[model_id]
-    effort = form.reasoning_effort if form.reasoning_effort is not None else writing_reasoning_effort(model, model_id, user)
-    if effort is not None and effort not in text_reasoning_levels(model, model_id):
-        raise HTTPException(422, "Unsupported reasoning effort for this model")
-    if form.end < form.start or form.end > len(text):
-        raise HTTPException(422, "The document changed. Start the task again.")
-    context = {"file": form.entry, "instruction": form.instruction, "before": text[max(0, form.start - 2500):form.start],
-               "selection": text[form.start:form.end], "after": text[form.end:form.end + 1500]}
-    if form.previous_question and form.previous_answer:
-        context["previous_exchange"] = {"question": form.previous_question, "answer": form.previous_answer}
-    from open_webui.utils.context_limits import get_context_limits
-    from open_webui.utils.library.model_gateway import estimate_tokens
-    prompt = json.dumps(context, ensure_ascii=False)
-    max_context, _ = get_context_limits(model_id, (model.get("info") or {}).get("meta"))
-    if estimate_tokens(prompt) + 4096 > max_context:
-        raise HTTPException(422, "Choose a shorter passage for this model")
-    job_id = str(uuid.uuid4())
-    complete = openwebui_complete(request, payer, job_id=job_id, purpose="tex", reasoning_effort=effort)
-    large_edit = form.end - form.start > 8000
-    from open_webui.utils.library.writing_prompt import WRITING_SEARCH_LIMIT, build_writing_prompt
-    search = _writing_search(request, payer, job_id) if form.search else None
-    from open_webui.utils.library.model_gateway import OutputTruncated
-    searches = []
-    while True:
-        searching = search is not None and len(searches) < WRITING_SEARCH_LIMIT
-        system = build_writing_prompt(form.intent, large_edit, search=searching)
-        try:
-            response = json_response((await complete(model_id, system, prompt))["text"])
-        except OutputTruncated as error:
-            raise HTTPException(422, "Choose a shorter passage for this model") from error
-        except ValueError as error:
-            raise HTTPException(502, "Invalid writing suggestion") from error
-        query = response.get("search")
-        if not searching or set(response) != {"search"} or not isinstance(query, str) or not query.strip():
-            break
-        query = query.strip()[:500]
-        context.setdefault("search_results", []).append({"query": query, **await search(query, len(searches))})
-        searches.append(query)
-        prompt = json.dumps(context, ensure_ascii=False)
-        if estimate_tokens(prompt) + 4096 > max_context:
-            raise HTTPException(422, "Choose a shorter passage for this model")
-    if form.intent == "ask":
-        if not isinstance(response.get("answer"), str) or not response["answer"].strip():
-            raise HTTPException(502, "Invalid writing suggestion")
-        return {"answer": response["answer"], **({"searches": searches} if searches else {})}
-    if large_edit:
-        source = context["selection"]
-        edits = response.get("edits")
-        if not isinstance(edits, list):
-            raise HTTPException(502, "Invalid writing suggestion")
-        parts, offset = [], 0
-        for edit in edits:
-            if not isinstance(edit, dict) or not isinstance(edit.get("find"), str) or not isinstance(edit.get("replace"), str):
-                raise HTTPException(502, "Invalid writing suggestion")
-            original = edit["find"]
-            start = source.find(original, offset)
-            if not original or start < 0 or source.count(original) != 1:
-                raise HTTPException(422, "The suggested edit could not be matched to the source. Select a shorter passage.")
-            parts.extend((source[offset:start], edit["replace"]))
-            offset = start + len(original)
-        replacement = "".join(parts) + source[offset:]
-    else:
-        replacement = response.get("replacement")
-    if not isinstance(replacement, str):
-        raise HTTPException(502, "Invalid writing suggestion")
-    result = {"replacement": replacement, **({"searches": searches} if searches else {})}
-    if form.include_diff:
-        result["diff"] = list(difflib.unified_diff(context["selection"].splitlines(), replacement.splitlines(),
-                                                  form.entry, form.entry, n=2, lineterm=""))[2:]
-    return result
-
-
 class ConversationCreate(BaseModel):
     model_id: str | None = Field(None, max_length=300)
+    new: bool = False
 
 
 @router.post("/{project_id}/conversation")
 def writing_conversation(request: Request, project_id: str, form: ConversationCreate, user=Depends(get_verified_user)):
-    """The project's writing conversation, opened like a paper's conversation."""
-    from open_webui.models.agents import AgentRun, AgentSession
+    """The project's current writing conversation, filed in the Library folder like a paper's conversation."""
+    from open_webui.models.agents import AgentSession
     from open_webui.models.chats import Chat
     from open_webui.models.users import Users
-    from open_webui.routers.dsh_web import _authorized_model_catalog, _initial_authorized_model_id, _is_dsh_draft_id
+    from open_webui.routers.dsh_web import _authorized_model_catalog, _initial_authorized_model_id
     from open_webui.utils.library import workspace
     from open_webui.utils.library.writing_tools import linked_writing_chat
 
@@ -887,22 +696,29 @@ def writing_conversation(request: Request, project_id: str, form: ConversationCr
         raise HTTPException(404, "Conversation model not found")
     with get_db() as db:
         _project(db, str(user.id), project_id)
+        folder_id = workspace.ensure_library_folder(db, str(user.id)).id
+        db.commit()
         linked_id = linked_writing_chat(db, str(user.id), project_id)
-        linked = db.query(Chat.id, Chat.folder_id).filter_by(id=linked_id, user_id=str(user.id)).first() if linked_id else None
-        # Like a paper conversation: a saved chat counts once the runtime admitted it; a draft until first send.
-        if _is_dsh_draft_id(linked_id) or linked and db.query(AgentRun.id).filter_by(
-                user_id=str(user.id), chat_id=linked_id).first():
+        linked = db.query(Chat.folder_id).filter_by(id=linked_id, user_id=str(user.id)).first() if linked_id else None
+        if linked_id and not (form.new and linked):
             session_model = db.query(AgentSession.model_id).filter_by(user_id=str(user.id), chat_id=linked_id).scalar()
             model_id = (_initial_authorized_model_id(request, authorized, session_model or "")
                         or _initial_authorized_model_id(request, authorized, form.model_id or ""))
             return {"chat_id": linked_id, "model_id": model_id or None,
-                    "folder_id": linked.folder_id if linked else workspace.library_folder_id(str(user.id))}
-        model_id = (_initial_authorized_model_id(request, authorized, form.model_id or "")
-                    or (_initial_authorized_model_id(request, authorized) if not form.model_id else ""))
-        if not model_id:
-            raise HTTPException(409, "No conversation model is available")
-        folder_id = workspace.ensure_library_folder(db, str(user.id)).id
-        db.commit()
-    # A concurrent first open may have linked its conversation first; both callers then open that one.
+                    "folder_id": linked.folder_id if linked else folder_id}
+    model_id = (_initial_authorized_model_id(request, authorized, form.model_id or "")
+                or (_initial_authorized_model_id(request, authorized) if not form.model_id else ""))
+    if not model_id:
+        raise HTTPException(409, "No conversation model is available")
+    # A concurrent open may have linked its conversation first; both callers then open that one.
     chat_id = Users.set_wangh_writing_chat_by_id(str(user.id), project_id, f"draft-{uuid.uuid4().hex}", linked_id)
     return {"chat_id": chat_id, "model_id": model_id, "folder_id": folder_id}
+
+
+@router.get("/{project_id}/conversations")
+def writing_conversations(project_id: str, user=Depends(get_verified_user)):
+    from open_webui.utils.library.writing_tools import writing_conversations
+
+    with get_db() as db:
+        _project(db, str(user.id), project_id)
+    return {"items": writing_conversations(str(user.id), project_id)}

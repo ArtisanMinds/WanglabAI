@@ -445,6 +445,7 @@ class ChatTable:
         db: Optional[Session] = None,
         chat_id: Optional[str] = None,
         commit: bool = True,
+        meta: Optional[dict] = None,
     ) -> Optional[ChatModel]:
         if not commit and db is None:
             raise ValueError("A session is required for transactional chat creation")
@@ -467,6 +468,7 @@ class ChatTable:
                     "chat": self._clean_null_bytes(form_data.chat),
                     "folder_id": form_data.folder_id,
                     "project_id": form_data.project_id,
+                    "meta": meta or {},
                     "created_at": int(time.time()),
                     "updated_at": int(time.time()),
                 }
@@ -592,7 +594,8 @@ class ChatTable:
                 project_id=source.project_id,
                 created_at=now,
                 updated_at=now,
-                meta={"fork_source_chat_id": source_chat_id},
+                meta={"fork_source_chat_id": source_chat_id,
+                      **({"library": source.meta["library"]} if "library" in (source.meta or {}) else {})},
             )
             session.add(child)
             session.flush()

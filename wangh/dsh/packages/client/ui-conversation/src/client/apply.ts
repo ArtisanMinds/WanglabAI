@@ -7,7 +7,7 @@ import z from '@deepseek-ai/schemastery'
 import type { ISessions, SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import { IconPaperclipOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { createSnapshotStore, type BoundActions } from '@deepseek-ai/dsh-client-store'
-import { dshEmbedded, dshEmbeddedPaperConversation, dshReadOnly } from '@deepseek-ai/dsh-client-connection/embed'
+import { dshEmbedded, dshEmbeddedLibraryConversation, dshReadOnly } from '@deepseek-ai/dsh-client-connection/embed'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 // Type-only service and declaration merges used by this assembly.
@@ -198,7 +198,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
   if (dshEmbedded() && !dshReadOnly()) {
     const folders = installEmbeddedWorkspace(ctx, () => t('workspace.bindingFailed'))
     // A Library paper conversation stays in the paper's own folder.
-    if (!dshEmbeddedPaperConversation()) slots.inject('conversation.hero.workspace', () => slots.register({
+    if (!dshEmbeddedLibraryConversation()) slots.inject('conversation.hero.workspace', () => slots.register({
       name: 'conversation.hero.workspace', locale: NS,
       inject: (): EmbeddedWorkspaceInjected => ({
         hooks: { folderBinding: folders.state }, selectFolder: folders.select, createFolder: folders.create,

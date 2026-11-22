@@ -59,11 +59,10 @@ export function computeColumns(
   const s = sidebar === 0 ? collapsedWidth : centeredSidebar ? viewport / 2 : clampWidth(sidebar, SIDEBAR_MIN, SIDEBAR_MAX)
   if (preferRightbar && rightbar > 0) {
     const available = Math.max(0, viewport - s)
-    const preferred = Math.min(available, Math.max(RIGHTBAR_MIN, Math.round(rightbar)))
-    const center = available - preferred
-    return center < CENTER_MIN
+    const preferred = clampWidth(rightbar, RIGHTBAR_MIN, available - CENTER_MIN)
+    return available < CENTER_MIN + RIGHTBAR_MIN
       ? { sidebar: s, center: 0, rightbar: available }
-      : { sidebar: s, center, rightbar: preferred }
+      : { sidebar: s, center: available - preferred, rightbar: preferred }
   }
   const available = viewport - s - CENTER_MIN
   const r = rightbar === 0 || available < RIGHTBAR_MIN

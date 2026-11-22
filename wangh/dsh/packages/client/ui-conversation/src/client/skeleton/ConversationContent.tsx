@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace'
-import { dshEmbedded, dshEmbeddedPaperConversation, dshInjectedWorkspaceRoot, dshReadOnly } from '@deepseek-ai/dsh-client-connection/embed'
+import { dshEmbedded, dshEmbeddedLibraryConversation, dshInjectedWorkspaceRoot, dshReadOnly } from '@deepseek-ai/dsh-client-connection/embed'
 import type { ConversationContentProps, ConversationViewsProps, InputZone } from '../contract/slots.ts'
 import { HeroShell, WorkspaceChip, workspaceLabel } from './EmptyHero.tsx'
 import css from './ConversationRoot.module.css'
@@ -21,7 +21,7 @@ function NoConversationWidthControls() {
  * @returns the Conversation view, Composer, and optional width controls.
  */
 export function ConversationContent(props: ConversationContentProps) {
-  const paperConversation = dshEmbeddedPaperConversation()
+  const paperConversation = dshEmbeddedLibraryConversation()
   const {
     sessionId, phase, hero, useSession, useSessions, useSessionStatus,
     useWorkspaces, useInput, useComposerBlock, renderSlot, renderSlotChain,

@@ -831,6 +831,8 @@ export interface SessionSetToolsRequest {
   readonly imageExecutor?: SessionToolDefinition['executor']
   /** Run credential for optional professional search; excluded from model schemas. */
   readonly professionalSearchExecutor?: SessionToolDefinition['executor']
+  /** Host prompt for a dedicated surface, such as Library Q&A or writing. */
+  readonly instructions?: string
 }
 
 /** A permission change affecting only this ordinary Session. */

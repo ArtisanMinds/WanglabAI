@@ -42,6 +42,7 @@ from open_webui.env import (
     AGENT_WORKSPACE_QUOTA_BYTES,
     BYPASS_MODEL_ACCESS_CONTROL,
     ENABLE_AGENT_RUNTIME,
+    ENABLE_LIBRARY,
     REDIS_KEY_PREFIX,
 )
 from open_webui.models.agents import (
@@ -995,9 +996,9 @@ def _embedded_model_metadata(
 
     conversation_heading = None
     if getattr(request.app.state, "enable_library", False):
-        from open_webui.utils.library.service import paper_conversation_heading
+        from open_webui.utils.library.service import conversation_heading as library_heading
 
-        conversation_heading = paper_conversation_heading(str(user.id), context.chat_id)
+        conversation_heading = library_heading(str(user.id), context.chat_id)
     current_id = str(
         _session_value(context.session, "model_id") or ""
     ).strip() or _chat_model_id(context.chat)
@@ -1226,6 +1227,15 @@ def _select_workspace_folder(
     return selected, folders, project_id
 
 
+def _library_link(user, chat_id: str) -> dict | None:
+    """The Library paper or writing project whose conversation this is."""
+    if not ENABLE_LIBRARY:
+        return None
+    from open_webui.utils.library.service import library_link
+
+    return library_link(str(user.id), chat_id)
+
+
 def _ephemeral_draft_context(
     user,
     chat_id: str,
@@ -1298,6 +1308,8 @@ def _ephemeral_draft_context(
                 agent_mode, mode = _agent_mode(user, requested_preset)
             except ValueError as error:
                 raise HTTPException(status_code=409, detail="WanglabAI conversation mode is unavailable") from error
+        elif _library_link(user, chat_id) is not None:
+            agent_mode, mode = _agent_mode(user, "minimal")
         else:
             agent_mode, mode = _default_agent_mode(user)
         workspace_root = conversation_workspace_path(
@@ -1719,6 +1731,7 @@ async def _materialize_dsh_draft(
                         project_id=project_id,
                     ),
                     chat_id=context.chat_id,
+                    meta={"library": link} if (link := _library_link(user, context.chat_id)) else None,
                 )
                 created_here = inserted is not None and existing is None
                 bound = Agents.bind_draft_session_to_chat(
@@ -3623,9 +3636,7 @@ async def _apply_agent_mode_capabilities(
 
 
 async def _is_writing_chat(user, chat_id: str) -> bool:
-    from open_webui.utils.library.writing_tools import writing_scope_for_chat
-
-    return await asyncio.to_thread(writing_scope_for_chat, str(user.id), chat_id) is not None
+    return "project_id" in (await asyncio.to_thread(_library_link, user, chat_id) or {})
 
 
 async def _new_draft_mode_defaults(

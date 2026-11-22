@@ -440,6 +440,14 @@ export class ApiSessionAgentController {
       const installed: (() => void)[] = []
       try {
         for (const definition of definitions.values()) installed.push(agent.ctx.tools.register(definition))
+        if (request.instructions) {
+          installed.push(agent.ctx.systemPrompt.section({
+            name: 'wangh.surface-instructions',
+            order: agent.ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX'),
+            text: request.instructions,
+            interpolate: false,
+          }))
+        }
       } catch (error) {
         for (const dispose of installed) dispose()
         this.functionTools.delete(agent)
@@ -455,7 +463,7 @@ export class ApiSessionAgentController {
         else binding.professionalSearchExecutor = request.professionalSearchExecutor
       }
       return {
-        count: installed.length,
+        count: definitions.size,
         builtinTools: [
           ...(request.imageExecutor !== undefined && agent.ctx.tools.get('generate_image', agent) !== undefined ? ['generate_image'] : []),
           ...(request.professionalSearchExecutor !== undefined && agent.ctx.tools.get('web_research', agent) !== undefined ? ['web_research'] : []),

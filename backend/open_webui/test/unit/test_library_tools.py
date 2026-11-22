@@ -147,7 +147,9 @@ def test_library_schema_is_installed_only_for_enabled_native_runs(monkeypatch):
 
     monkeypatch.setattr(harness_runtime, "internal_runtime_token", lambda: "fixture-secret")
     executor = object.__new__(harness_runtime.HarnessRunExecutor)
-    executor.run = SimpleNamespace(id="run-a")
+    monkeypatch.setattr("open_webui.utils.library.writing_tools.writing_scope_for_chat", lambda *_: None)
+    executor.run = SimpleNamespace(id="run-a", chat_id="chat-a")
+    executor.user = SimpleNamespace(id="user-a")
     executor.request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(enable_library=True)))
     executor.metadata = {"dsh_native": True}
     executor.form_data = {"tools": [{"name": "library_search", "parameters": {"type": "object"}}]}

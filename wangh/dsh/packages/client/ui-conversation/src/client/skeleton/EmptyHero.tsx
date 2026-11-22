@@ -9,7 +9,7 @@ import type { ReactNode, RefObject } from 'react'
 import {
   IconChevronDownOutlineRegular, IconFolderCloseRegular, WangHMark,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { dshEmbedded, dshEmbeddedPaperConversation } from '@deepseek-ai/dsh-client-connection/embed'
+import { dshEmbedded, dshEmbeddedLibraryConversation } from '@deepseek-ai/dsh-client-connection/embed'
 import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
 import type { ConversationContentProps } from '../contract/slots.ts'
 import css from './HeroShell.module.css'
@@ -130,7 +130,7 @@ export interface HeroShellProps {
  */
 export function HeroShell({ t, renderSlot, children }: HeroShellProps) {
   const [modelDescription, setModelDescription] = useState(embeddedModelDescription)
-  const paper = dshEmbeddedPaperConversation()
+  const paper = dshEmbeddedLibraryConversation()
   useEffect(() => {
     const refresh = (): void => { setModelDescription(embeddedModelDescription()) }
     refresh()

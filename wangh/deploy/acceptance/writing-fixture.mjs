@@ -17,10 +17,13 @@ const mocks = {
     export const pushState=(url,state)=>{history.pushState(state,'',url);sync();};
     export const replaceState=(url,state)=>{history.replaceState(state,'',url);sync();};`,
   '$app/environment': 'export const browser=true,dev=false;',
-  '$lib/stores': `import {writable} from 'svelte/store'; export const user=writable({id:'owner'}),settings=writable({}),folders=writable([]),mobile=writable(false);`,
-  '$lib/apis/library': `export const libraryResponse=async(_token,url,init={})=>{const r=await fetch('https://writing.invalid/api'+url,init);if(!r.ok)throw new Error((await r.json()).detail);return r;};
+  '$lib/stores': `import {writable} from 'svelte/store'; export const user=writable({id:'owner'}),settings=writable({}),folders=writable([]),mobile=writable(false),config=writable({default_models:'fixture-model'}),chats=writable([]),currentChatPage=writable(1);`,
+  '$lib/apis/library': `export const libraryResponse=async(_token,url,init={})=>{const r=await fetch('https://writing.invalid/api'+url,init);if(!r.ok)throw Object.assign(new Error((await r.json()).detail),{status:r.status});return r;};
 export const request=async(...args)=>(await libraryResponse(...args)).json();
+export const openPaperConversation=(token,id,model_id, fresh)=>request(token,'/papers/'+id+'/conversation',{method:'POST',body:JSON.stringify({model_id,new:fresh})});
+export const paperConversations=(token,id)=>request(token,'/papers/'+id+'/conversations');
 export const getLibraryStorage=(token,group,signal)=>request(token,'/storage'+(group?'?'+new URLSearchParams({group_id:group}):''),{signal});`,
+  '$lib/apis/chats': 'export const getChatList=async()=>[];',
   '$lib/apis/users': 'export const searchUsers=()=>fetch("/api/users/search"),getUserInfoById=()=>fetch("/api/users/lookup");',
   '$lib/apis/groups': 'export const getPermissionGroups=()=>fetch("/api/groups");',
   '$lib/apis/projects': 'export const createWorkspaceDirectory=()=>{},uploadWorkspaceFile=()=>{},getWorkspaceFiles=()=>{},renameWorkspaceEntry=()=>{};',
@@ -29,11 +32,11 @@ export const getLibraryStorage=(token,group,signal)=>request(token,'/storage'+(g
 };
 mocks['lucide-svelte'] = [
   'ArrowLeft', 'BookOpen', 'ChevronDown', 'ChevronRight', 'ChevronUp', 'Copy', 'Download', 'FileCode2', 'FileDown', 'FilePlus', 'FileText', 'Files', 'Folder', 'FolderOpen',
-  'FolderTree', 'History', 'Image', 'ImagePlus', 'NotebookPen', 'Pencil', 'Play', 'Plus', 'RotateCw', 'Save', 'Sparkles', 'SpellCheck',
+  'FolderTree', 'History', 'Image', 'ImagePlus', 'NotebookPen', 'Pencil', 'Play', 'Plus', 'RefreshCw', 'RotateCw', 'Save', 'Sparkles', 'SpellCheck',
   'Search', 'Trash2', 'TriangleAlert', 'UserRoundPlus', 'X'
 ].map(icon => `export {default as ${icon}} from 'lucide-svelte/icons/${icon.replace(/([a-z])([A-Z0-9])/g, '$1-$2').toLowerCase()}';`).join('\n');
 const realComponents = new Set(['LibraryWriting.svelte', 'LibraryWritingFileTree.svelte', 'LibraryWritingFileIcon.svelte', 'CodeEditor.svelte',
-  'LibraryGuideModelFields.svelte', 'LibraryWritingAnnotations.svelte', 'UploadDropHint.svelte', 'SegmentedControl.svelte', 'PanelResizeHandle.svelte',
+  'LibraryConversation.svelte', 'LibraryWritingAnnotations.svelte', 'UploadDropHint.svelte', 'SegmentedControl.svelte', 'PanelResizeHandle.svelte',
   'AttachmentUploadMenu.svelte', 'WorkspaceFileMenu.svelte', 'WorkspaceFileDialog.svelte', 'MemberSelector.svelte',
   'Pagination.svelte', 'Checkbox.svelte', 'LibraryWorkspaceHeading.svelte', 'LibraryWritingPresence.svelte',
   'LibraryWorkspaceSidebar.svelte', 'LibraryWritingSidebar.svelte', 'LibraryWritingTrash.svelte', 'LibraryWritingProjectList.svelte', 'LibraryWritingCollaborators.svelte',
@@ -84,12 +87,21 @@ const bundle = await build({
       if (basename === 'ConfirmDialog.svelte')
         source = '<script>export let show;export let title;export let message;export let confirmLabel;export let onConfirm;</script>{#if show}<div role="dialog" aria-label={title}>{message}<button onclick={() => {show=false;onConfirm();}}>{confirmLabel}</button></div>{/if}';
       if (basename === 'ProfilePreview.svelte') source = '<slot />';
+      if (basename === 'DshSurface.svelte') source = `<script>
+        export let chatId; export let modelId; export let folderId; export let chatTitle; export let locale;
+        export let onModelSelected; export let onPromptAccepted; export let onChatForked;
+        let draft = '';
+        export async function insertPromptInDraft(text) { draft += text; return true; }
+        </script><div data-test-chat-id={chatId} data-test-model-id={modelId}>
+          <textarea aria-label="Conversation draft" value={draft} readonly></textarea>
+        </div>`;
       if (basename === 'PDFViewer.svelte') source = `<script>
-        export let url; export let documentId; export let highlights=[];
+        export let url; export let documentId; export let highlights=[]; export let preserveViewOnReload=false; export let onPdfPoint;
+        export const waitForDocument=async expectedUrl=>expectedUrl===url;
         export const currentPdfPoint=()=>({page:1,x:12,y:34});
         export const pagePointRect=(page,x,y,width,height)=>({page,x,y,width,height});
         export const revealRegion=async rect=>{window.lastPdfRegion=rect;};
-        </script><div data-test-pdf-url={url} data-test-pdf-key={documentId} data-test-highlight={highlights.length}>PDF viewer</div>`;
+        </script><div data-test-pdf-url={url} data-test-pdf-key={documentId} data-test-highlight={highlights.length} on:dblclick={() => onPdfPoint?.(currentPdfPoint())}>PDF viewer</div>`;
       const processed = await preprocess(source, vitePreprocess(), {filename});
       return {contents: compile(processed.code, {filename, generate: 'client', css: 'injected', compatibility: {componentApi: 4}}).js.code,
         resolveDir: path.dirname(filename)};

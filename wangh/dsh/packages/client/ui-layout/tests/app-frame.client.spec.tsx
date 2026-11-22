@@ -204,11 +204,11 @@ describe('AppFrame', () => {
     expect(document.title).toBe('Host conversation')
   })
 
-  it('lets the embedded sidebar fill the conversation frame and narrows it again', () => {
+  it('keeps room for the conversation while resizing the embedded right sidebar', () => {
     const h = mountFrame(1920, true)
     act(() => { h.instance.actions.openRightbar(true, false); h.instance.actions.setRightbar(1800) })
-    expect(tracks(h.frame)).toEqual([0, 1920])
-    expect(h.rightOwner().width).toBe(1920)
+    expect(tracks(h.frame)).toEqual([0, 1520])
+    expect(h.rightOwner().width).toBe(1520)
     act(() => { h.instance.actions.setRightbar(600) })
     expect(tracks(h.frame)).toEqual([0, 600])
     expect(h.rightOwner().width).toBe(600)

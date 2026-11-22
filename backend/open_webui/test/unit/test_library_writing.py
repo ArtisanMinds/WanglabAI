@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import shutil
 import tempfile
 import time
@@ -667,7 +668,6 @@ async def test_account_share_loses_access_after_move_outside_common_group(writin
         current = snapshot["files"][0]
         assert current["content"] == "PI edit"
         assert (await http.put(url + "/files", json={**current, "content": "denied"})).status_code == 403
-        assert (await http.get(url + "/writing-models")).status_code == 403
         compiled = await http.post(url + "/tools/compile", json={"revisions": {current["path"]: current["revision"]}})
         assert compiled.content == b"%PDF-test"
         act(writing, "alice")
@@ -716,7 +716,7 @@ async def test_writing_invitation_uses_group_roster_and_recipient_consent(writin
         assert (await http.get(base)).json()["items"][0]["shared_with"] == []
         selected = (await http.get(sharing, params={"query": "ROOT@LAB"})).json()
         assert selected["total"] == 1 and selected["selected"] == [
-            {"user_id": "bob", "name": "Bob", "email": "bob@lab.test", "status": "pending"},
+            {"user_id": "bob", "name": "Bob", "email": "bob@lab.test", "status": "pending", "permission": "edit"},
         ]
         assert (await http.get(INVITATIONS)).json()["items"] == []
 
@@ -734,7 +734,12 @@ async def test_writing_invitation_uses_group_roster_and_recipient_consent(writin
         act(writing, "bob")
         for _ in range(2):
             assert (await http.post(old + "/reject")).json() == {"project_id": pid, "status": "rejected"}
-        assert [call.args for call in emit.await_args_list] == [("writing-invitations", {"invitation_id": invite["id"]}, ["alice", "bob"])] * 2
+        decision = {"project_id": pid, "status": "rejected", "project_title": "Shared draft", "name": "Bob"}
+        calls = [call.args for call in emit.await_args_list]
+        assert len(calls) == 4 and all(calls.count(args) == 2 for args in (
+            ("writing-invitations", {"invitation_id": invite["id"]}, ["bob"]),
+            ("writing-invitations", {"invitation_id": invite["id"], "decision": decision}, ["alice"]),
+        ))
 
         act(writing, "alice")
         assert (await http.get(sharing)).json()["selected"] == []
@@ -747,7 +752,12 @@ async def test_writing_invitation_uses_group_roster_and_recipient_consent(writin
         emit.reset_mock()
         decisions = await asyncio.gather(http.post(accept), http.post(accept))
         assert [decision.json() for decision in decisions] == [{"project_id": pid, "status": "accepted"}] * 2
-        assert [call.args for call in emit.await_args_list] == [("writing-invitations", {"invitation_id": new["id"]}, ["alice", "bob"])] * 2
+        decision = {"project_id": pid, "status": "accepted", "project_title": "Shared draft", "name": "Bob"}
+        calls = [call.args for call in emit.await_args_list]
+        assert len(calls) == 4 and all(calls.count(args) == 2 for args in (
+            ("writing-invitations", {"invitation_id": new["id"]}, ["bob"]),
+            ("writing-invitations", {"invitation_id": new["id"], "decision": decision}, ["alice"]),
+        ))
         assert (await http.get(INVITATIONS)).json()["items"] == []
         assert (await http.get(url)).json()["editable"] is True
         assert (await http.get(base)).json()["items"][0]["shared_with"] == [{"user_id": "bob", "name": "Bob"}]
@@ -758,6 +768,34 @@ async def test_writing_invitation_uses_group_roster_and_recipient_consent(writin
             db.commit()
         assert (await http.get(url)).status_code == 404
         assert (await http.post(accept)).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_read_only_collaborator_can_view_but_not_edit(writing, monkeypatch):
+    emit = AsyncMock()
+    monkeypatch.setattr(library_writing, "emit_to_users", emit)
+    base = "/library/tex/projects"
+    async with client(writing) as http:
+        act(writing, "alice")
+        project = (await http.post(base, json={"title": "Review"})).json()
+        url, main = f"{base}/{project['id']}", project["files"][0]
+        assert (await http.put(url + "/sharing", json={"user_ids": ["bob"], "viewer_ids": ["bob"]})).is_success
+        act(writing, "bob")
+        await accept_writing_invitation(http, url)
+        assert (await http.get(url)).json()["editable"] is False
+        save = {**main, "content": "edit", "revision": main["revision"]}
+        assert (await http.put(url + "/files", json=save)).status_code == 403
+        assert (await http.put(url + "/history/1/tag", json={"path": main["path"], "tag": "v1"})).status_code == 403
+
+        act(writing, "alice")
+        assert (await http.get(url + "/sharing")).json()["selected"][0]["permission"] == "read"
+        emit.reset_mock()
+        assert (await http.put(url + "/sharing", json={"user_ids": ["bob"]})).is_success
+        emit.assert_awaited_once_with("writing-invitations", {}, ["bob"])
+        assert (await http.get(url + "/sharing")).json()["selected"][0]["permission"] == "edit"
+        act(writing, "bob")
+        assert (await http.get(url)).json()["editable"] is True
+        assert (await http.put(url + "/files", json=save)).is_success
 
 
 @pytest.mark.asyncio
@@ -882,7 +920,7 @@ async def test_writing_trash_and_history_share_content_until_permanent_deletion(
 
 
 @pytest.mark.asyncio
-async def test_project_history_retains_each_saved_revision_and_diffs(writing, monkeypatch):
+async def test_project_history_groups_autosaves_but_retains_each_source_revision(writing, monkeypatch):
     base = "/library/tex/projects"
     clock = [1_800_000_000]
     monkeypatch.setattr(library_writing.time, "time", lambda: clock[0])
@@ -911,13 +949,89 @@ async def test_project_history_retains_each_saved_revision_and_diffs(writing, mo
         first = (await http.get(url + "/changes", params={"limit": 2})).json()
         assert [item["action"] for item in first["items"]] == ["edit", "restore"]
         assert first["items"][0]["actors"] == [{"id": "alice", "name": "Alice"}]
-        second = (await http.get(url + "/changes", params={"limit": 10, "cursor": first["next_cursor"]})).json()
-        assert [item["action"] for item in second["items"]] == ["edit", "edit", "edit", "edit", "project_created"]
-        assert second["next_cursor"] is None
-        assert not set(item["id"] for item in first["items"]) & set(item["id"] for item in second["items"])
-        change = (await http.get(url + "/changes/" + second["items"][2]["id"], params=params)).json()["selected"]
-        assert (change["before"], change["after"], change["restore_path"], change["revision"]) == ("a", "ab", main["path"], 3)
-        assert change["diff"] == [f"--- {main['path']}", f"+++ {main['path']}", "@@ -1 +1 @@", "-a", "+ab"]
+        second = (await http.get(url + "/changes", params={"limit": 2, "cursor": first["next_cursor"]})).json()
+        assert [(item["action"], item["files"][0]["revision"]) for item in second["items"]] == [("edit", 5), ("edit", 4)]
+        group_id = second["items"][1]["id"]
+        change = (await http.get(url + "/changes/" + group_id, params=params)).json()["selected"]
+        assert (change["before"], change["after"], change["restore_path"], change["revision"]) == (main["content"], "abc", main["path"], 4)
+        assert change["diff"][-1] == "+abc"
+        third = (await http.get(url + "/changes", params={"cursor": second["next_cursor"]})).json()
+        assert [item["action"] for item in third["items"]] == ["project_created"]
+        assert third["next_cursor"] is None
+
+        assert (await http.post(url + "/history/4/restore", json={**params, "revision": 7})).json()["revision"] == 8
+        assert (await http.get(url + "/files", params=params)).json()["content"] == "abc"
+        assert (await http.put(url + "/history/3/tag", json={**params, "tag": "checkpoint"})).is_success
+        checkpoints = (await http.get(url + "/changes")).json()["items"]
+        assert [(item["files"][0]["revision"], item["files"][0]["tag"]) for item in checkpoints if item["action"] == "edit"] == [
+            (7, None), (5, None), (4, None), (3, "checkpoint"), (2, None),
+        ]
+        assert (await http.get(url + "/changes/" + group_id, params=params)).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_project_history_edit_groups_follow_author_file_and_time_boundaries(writing, monkeypatch):
+    clock = [1_800_000_000]
+    monkeypatch.setattr(library_writing.time, "time", lambda: clock[0])
+    base = "/library/tex/projects"
+    async with client(writing) as http:
+        project = (await http.post(base, json={"title": "Draft", "group_id": "lab"})).json()
+        url = f"{base}/{project['id']}"
+        assert (await http.put(url + "/sharing", json={"user_ids": ["bob"]})).is_success
+        act(writing, "bob")
+        await accept_writing_invitation(http, url)
+        act(writing, "alice")
+        main, other = project["entry"], "notes.tex"
+
+        async def save(path, revision, seconds):
+            clock[0] += seconds
+            saved = await http.put(url + "/files", json={"path": path, "revision": revision, "content": str(clock[0])})
+            assert saved.is_success
+
+        await save(other, 0, 0)
+        for revision in range(1, 7):
+            await save(main, revision, 80)
+        await save(other, 1, 10)
+        await save(main, 7, 10)
+        act(writing, "bob")
+        await save(main, 8, 10)
+        await save(main, 9, 10)
+
+        items = (await http.get(url + "/changes")).json()["items"]
+        edits = [item for item in items if item["action"] == "edit"]
+        assert [(item["actors"][0]["id"], item["files"][0]["path"], item["files"][0]["revision"]) for item in edits] == [
+            ("bob", main, 10), ("alice", main, 8), ("alice", other, 2), ("alice", main, 7), ("alice", main, 3),
+        ]
+        group_ids = [item["id"] for item in edits if item["id"].startswith("edit-")]
+        assert len(group_ids) == 3
+        joined_across_events = f"edit-{group_ids[0].split('-')[1]}-{group_ids[-1].split('-')[-1]}"
+        assert (await http.get(f"{url}/changes/{joined_across_events}")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_revision_tags_and_comparison(writing):
+    base = "/library/tex/projects"
+    async with client(writing) as http:
+        project = (await http.post(base, json={"title": "Draft", "group_id": "lab"})).json()
+        url, main = f"{base}/{project['id']}", project["files"][0]
+        params = {"path": main["path"]}
+        for revision, content in ((1, "a"), (2, "ab"), (3, "abc")):
+            assert (await http.put(url + "/files", json={**main, "content": content, "revision": revision})).is_success
+
+        tag = url + "/history/3/tag"
+        assert (await http.put(tag, json={**params, "tag": " Draft 1 "})).json() == {**params, "revision": 3, "tag": "Draft 1"}
+        assert [item["tag"] for item in (await http.get(url + "/history", params=params)).json()["items"]] == [None, "Draft 1", None, None]
+        latest = url + "/history/4/tag"
+        assert (await http.put(latest, json={**params, "tag": "Final"})).is_success
+        change = (await http.get(url + "/changes", params={"limit": 1})).json()["items"][0]
+        assert change["files"][0]["tag"] == "Final"
+        assert (await http.put(latest, json={**params, "tag": ""})).json()["tag"] is None
+
+        compare = url + "/history/compare"
+        assert (await http.get(compare, params={**params, "base": 2, "target": 4})).json()["diff"][2:] == ["@@ -1 +1 @@", "-a", "+abc"]
+        current = (await http.get(compare, params={**params, "base": 3})).json()
+        assert (current["before"], current["after"], current["too_large"]) == ("ab", "abc", False)
+        assert (await http.get(compare, params={**params, "base": 99})).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -1032,11 +1146,12 @@ async def test_collaborator_proofreads_one_source_but_compiles_all_revisions(wri
         position = (await http.post(url + "/tools/synctex/pdf", json=synctex_pdf)).json()["position"]
         synctex_source = {**preview, **position}
         located = await http.post(url + "/tools/synctex/source", json=synctex_source)
-        assert located.json()["position"] == {"path": "main.tex", "line": 3}
+        assert located.json()["position"] == {"path": "main.tex", "line": 3, "revision": main["revision"]}
         assert (await http.post(url + "/tools/synctex/pdf", json={**synctex_pdf, "path": "missing.tex"})).status_code == 422
         assert (await http.post(url + "/tools/synctex/source", json={**synctex_source, "revisions": original})).status_code == 200
         stale_main = {**versions, "main.tex": main["revision"] - 1}
         assert (await http.post(url + "/tools/synctex/source", json={**synctex_source, "revisions": stale_main})).status_code == 200
+        assert (await http.post(url + "/tools/synctex/pdf", json={**synctex_pdf, "revisions": stale_main})).status_code == 409
         assert (await http.post(url + "/tools/compile", json={**preview, "revisions": original})).status_code == 204
         assert compile_broker.compile.await_count == 1
         compile_broker.image_id = "next-tex-image"
@@ -1055,10 +1170,43 @@ async def test_collaborator_proofreads_one_source_but_compiles_all_revisions(wri
 
 
 @pytest.mark.asyncio
+async def test_synctex_rejects_other_previews_and_rebuilds_missing_or_expired_maps(writing, compile_broker):
+    base = "/library/tex/projects"
+    async with client(writing) as http:
+        project = (await http.post(base, json={"title": "First"})).json()
+        other = (await http.post(base, json={"title": "Second"})).json()
+        tools_url, other_url = (f"{base}/{item['id']}/tools" for item in (project, other))
+        request = {"entry": "main.tex", "revisions": {"main.tex": 1}}
+        first = await http.post(tools_url + "/compile", json=request)
+        preview = {**request, "preview_key": first.headers["X-Preview-Key"]}
+        forward = {**preview, "path": "main.tex", "line": 1}
+        reverse = {**preview, "page": 1, "x": 135, "y": 165}
+        assert (await http.post(other_url + "/synctex/pdf", json=forward)).status_code == 409
+        assert (await http.post(other_url + "/synctex/source", json=reverse)).status_code == 409
+        assert all(call.args[1] != "/sync" for call in compile_broker.request.await_args_list)
+
+        mapping = library_tex_tools.sync_map(preview["preview_key"])
+        mapping.unlink()
+        assert (await http.post(tools_url + "/preview", json=request)).content == first.content
+        assert (await http.post(tools_url + "/synctex/pdf", json=forward)).status_code == 409
+        assert (await http.post(tools_url + "/compile", json=preview)).status_code == 200
+        assert (await http.post(tools_url + "/synctex/pdf", json=forward)).status_code == 200
+
+        expired = time.time() - library_tex_tools.SYNCTEX_MAX_AGE - 60
+        os.utime(mapping, (expired, expired))
+        assert (await http.post(tools_url + "/synctex/source", json=reverse)).status_code == 409
+        assert (await http.post(tools_url + "/compile", json=preview)).status_code == 200
+        assert (await http.post(tools_url + "/synctex/source", json=reverse)).status_code == 200
+        assert compile_broker.compile.await_count == 3
+
+        assert (await http.put(f"{base}/{project['id']}/files", json={"path": "main.tex", "revision": 1, "content": "New text"})).is_success
+        assert (await http.post(tools_url + "/synctex/pdf", json=forward)).status_code == 409
+        assert (await http.post(tools_url + "/synctex/source", json=reverse)).status_code == 409
+
+
+@pytest.mark.asyncio
 async def test_personal_project_artifacts_follow_consent_and_revocation(writing, compile_broker, monkeypatch):
     base = "/library/tex/projects"
-    model_catalog = Mock(return_value={"test-model": {}})
-    monkeypatch.setattr(library_tex_tools, "library_model_catalog", model_catalog)
     async with client(writing) as http:
         project = (await http.post(base, json={"title": "Shared draft"})).json()
         url = f"{base}/{project['id']}"
@@ -1085,35 +1233,25 @@ async def test_personal_project_artifacts_follow_consent_and_revocation(writing,
                 http.post(url + "/tools/preview", json=form),
                 http.post(url + "/tools/compile", json=form),
                 http.post(url + "/tools/synctex/pdf", json={**form, "path": path, "line": 1}),
-                http.get(url + "/writing-models"),
             )
 
         act(writing, "bob")
-        assert [result.status_code for result in await read_artifacts()] == [404] * 9
-        model_catalog.assert_not_called()
+        assert [result.status_code for result in await read_artifacts()] == [404] * 8
         await accept_writing_invitation(http, url)
         results = await read_artifacts()
-        assert [result.status_code for result in results] == [200, 200, 200, 200, 200, 200, 204, 200, 200]
+        assert [result.status_code for result in results] == [200, 200, 200, 200, 200, 200, 204, 200]
         assert results[4].content == PDF and results[5].content == compiled.content
-        assert results[8].json()["preferred"] == "test-model"
-        model_catalog.assert_called_once()
 
         act(writing, "alice")
         assert (await http.put(url + "/sharing", json={"user_ids": []})).is_success
         act(writing, "bob")
-        model_catalog.reset_mock()
-        assert [result.status_code for result in await read_artifacts()] == [404] * 9
-        model_catalog.assert_not_called()
+        assert [result.status_code for result in await read_artifacts()] == [404] * 8
         compile_broker.compile.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_suggestion_targets_saved_selection_and_compact_save_detects_conflict(writing, monkeypatch):
+async def test_compact_save_detects_conflict(writing):
     base = "/library/tex/projects"
-    complete = AsyncMock(return_value={"text": json.dumps({"replacement": "after"})})
-    gateway = Mock(return_value=complete)
-    monkeypatch.setattr(library_tex_tools, "openwebui_complete", gateway)
-    monkeypatch.setattr(library_tex_tools, "library_model_catalog", lambda *_: {"permitted": {}})
     async with client(writing) as http:
         project = (await http.post(base, json={"title": "Manuscript", "template_id": "ieee-conference"})).json()
         url = f"{base}/{project['id']}"
@@ -1124,126 +1262,13 @@ async def test_suggestion_targets_saved_selection_and_compact_save_detects_confl
         assert saved["path"] == main["path"] and saved["revision"] == main["revision"] + 1
         assert saved["updated_at"] >= project["updated_at"]
         assert saved["size_bytes"] == project["size_bytes"] - len(main["content"].encode()) + len(draft.encode())
-        request = {"entry": main["path"], "revisions": {main["path"]: saved["revision"]},
-                   "start": 3, "end": 9, "model": "permitted", "instruction": "Improve the selection"}
-        assert (await http.post(url + "/suggest", json={**request, "model": "unavailable"})).status_code == 403
-        for versions in ({}, {main["path"]: main["revision"]}):
-            assert (await http.post(url + "/suggest", json={**request, "revisions": versions})).status_code == 409
-        act(writing, "bob")
-        assert (await http.post(url + "/suggest", json=request)).status_code == 404
-        act(writing, "alice")
-        gateway.assert_not_called()
-        response = await http.post(url + "/suggest", json=request)
-        assert response.json() == {"replacement": "after"}
-        gateway.assert_called_once()
-        assert gateway.call_args.kwargs["purpose"] == "tex"
-        assert gateway.call_args.args[1].id == "alice"
-        assert complete.await_args.args[0] == "permitted"
-        context = json.loads(complete.await_args.args[2])
-        assert (context["selection"], context["before"], context["after"]) == ("before", "译文 ", " end")
-
         snapshot = (await http.get(url)).json()
         assert next(file["content"] for file in snapshot["files"] if file["path"] == main["path"]) == draft
         assert (await http.put(url + "/files", json={**main, "revision": saved["revision"], "content": "another edit"})).status_code == 200
-        attempted = {**main, "revision": saved["revision"], "content": draft.replace("before", response.json()["replacement"])}
+        attempted = {**main, "revision": saved["revision"], "content": draft.replace("before", "after")}
         assert (await http.put(url + "/files?brief=true", json=attempted)).status_code == 409
         snapshot = (await http.get(url)).json()
         assert next(file["content"] for file in snapshot["files"] if file["path"] == main["path"]) == "another edit"
-
-
-@pytest.mark.asyncio
-async def test_group_copilot_uses_designated_payer_and_shared_model_permissions(writing, monkeypatch):
-    with writing.db() as db:
-        groups.set_main_manager(db, "lab", "root", "root")
-        db.commit()
-    gateway = Mock(return_value=AsyncMock(return_value={"text": '{"replacement":"draft"}'}))
-    monkeypatch.setattr(library_tex_tools, "openwebui_complete", gateway)
-    monkeypatch.setattr(library_tex_tools, "library_model_catalog",
-                        lambda _, who: {"common": {}, "owner-only": {}} if who.id == "alice" else {"common": {}})
-    async with client(writing) as http:
-        project = (await http.post("/library/tex/projects", json={"title": "Article", "group_id": "lab"})).json()
-        source = project["files"][0]
-        path = f"/library/tex/projects/{project['id']}/suggest"
-        form = {"entry": source["path"], "revisions": {source["path"]: source["revision"]},
-                "start": 0, "end": 0, "model": "common", "instruction": "Insert text"}
-        assert (await http.post(path, json={**form, "model": "owner-only"})).status_code == 403
-        gateway.assert_not_called()
-        assert (await http.post(path, json=form)).is_success
-        assert gateway.call_args.args[1].id == "root"
-
-
-@pytest.mark.asyncio
-async def test_writing_ask_and_edit_resolve_chat_preferences_and_reach_provider(writing, monkeypatch):
-    from open_webui.routers import openai
-
-    base = "/library/tex/projects"
-    configured_ids = {"Grok": "grok-4.7", "Chat GPT": "gpt-5.4", "Chat Flash": "deepseek-flash",
-                      "Member Only": "gpt-5.2"}
-    providers = {"Grok": "xai", "Chat GPT": "openai", "Chat Flash": "deepseek", "Member Only": "openai"}
-    catalog = {model_id: {"id": model_id, "urlIdx": 0, "api_type": "openai", "catalogModelId": native_id,
-                          "catalogProvider": providers[model_id]} for model_id, native_id in configured_ids.items()}
-    writing.app.state.MODELS = writing.app.state.OPENAI_MODELS = catalog
-    writing.app.state.config = SimpleNamespace(DEFAULT_MODELS=" unavailable, deepseek-flash ",
-        OPENAI_API_CONFIGS={"0": {"api_type": "openai"}}, OPENAI_API_BASE_URLS=["https://gateway.test/v1"],
-        OPENAI_API_KEYS=["fixture-key"])
-    monkeypatch.setattr(library_tex_tools, "library_model_catalog", lambda _request, user: {
-        model_id: model for model_id, model in catalog.items() if user.id != "root" or model_id != "Member Only"
-    })
-    monkeypatch.setattr(openai.Models, "get_model_by_id", lambda _model_id: None)
-    monkeypatch.setattr(openai, "get_headers_and_cookies", AsyncMock(return_value=({}, {})))
-    monkeypatch.setattr(openai, "check_credit_by_user_id", lambda **_kwargs: None)
-    receipt = SimpleNamespace(run=lambda **_kwargs: None, add_usage_to_resp=lambda response: response)
-    deduct = Mock(return_value=nullcontext(receipt))
-    monkeypatch.setattr(openai, "CreditDeduct", deduct)
-    upstream = SimpleNamespace(status=200, headers={}, json=AsyncMock(side_effect=[
-        {"choices": [{"message": {"content": '{"answer":"Synthetic answer"}'}}]},
-        {"choices": [{"message": {"content": '{"replacement":"Synthetic edit"}'}}]},
-    ]))
-    request_provider = AsyncMock(return_value=upstream)
-    monkeypatch.setattr(openai.aiohttp, "ClientSession",
-                        lambda **_kwargs: SimpleNamespace(request=request_provider, close=AsyncMock()))
-    monkeypatch.setattr(openai, "cleanup_response", AsyncMock())
-
-    with writing.db() as db:
-        groups.set_main_manager(db, "lab", "root", "root")
-        db.get(User, "root").settings = {"wangh": {"reasoning_efforts": {"Chat GPT": "medium"}}}
-        db.commit()
-    async with client(writing) as http:
-        project = (await http.post(base, json={"title": "Writing model preferences", "group_id": "lab"})).json()
-        url = f"{base}/{project['id']}"
-        assert (await http.put(url + "/sharing", json={"user_ids": ["bob"]})).is_success
-        act(writing, "bob")
-        source = project["files"][0]
-        form = {"entry": source["path"], "revisions": {source["path"]: source["revision"]},
-                "start": 0, "end": 8, "instruction": "Explain this LaTeX"}
-        assert (await http.get(url + "/writing-models")).status_code == 403
-        assert (await http.post(url + "/suggest", json={**form, "intent": "ask"})).status_code == 403
-        await accept_writing_invitation(http, url)
-
-        writing.user.settings = {"ui": {"models": ["Member Only", "gpt-5.4"]},
-                                 "wangh": {"reasoning_efforts": {"Chat GPT": "high", "Chat Flash": "medium"}}}
-        options = (await http.get(url + "/writing-models")).json()
-        assert options["preferred"] == "Chat GPT"
-        assert [(item["value"], item["default"]) for item in options["items"]] == [
-            ("Grok", None), ("Chat GPT", "high"), ("Chat Flash", "high"),
-        ]
-        assert (await http.post(url + "/suggest", json={**form, "model": "Member Only"})).status_code == 403
-        assert (await http.post(url + "/suggest", json={**form, "reasoning_effort": "max"})).status_code == 422
-        request_provider.assert_not_called()
-        ask = await http.post(url + "/suggest", json={**form, "intent": "ask"})
-        assert ask.json() == {"answer": "Synthetic answer"}
-
-        writing.user.settings = {"ui": {"models": ["removed", "Member Only"]}}
-        options = (await http.get(url + "/writing-models")).json()
-        assert options["preferred"] == "Chat Flash"
-        edit = await http.post(url + "/suggest", json={**form, "intent": "edit", "reasoning_effort": "off"})
-        assert edit.json() == {"replacement": "Synthetic edit"}
-
-    ask_payload, edit_payload = [json.loads(call.kwargs["data"]) for call in request_provider.await_args_list]
-    assert ask_payload["model"] == "gpt-5.4" and ask_payload["reasoning_effort"] == "high"
-    assert edit_payload["model"] == "deepseek-flash" and edit_payload["thinking"] == {"type": "disabled"}
-    assert "reasoning_effort" not in edit_payload
-    assert [call.kwargs["user"].id for call in deduct.call_args_list] == ["root", "root"]
 
 
 @pytest.mark.asyncio
@@ -1663,6 +1688,7 @@ def test_writing_timeline_migration_keeps_legacy_content(tmp_path, monkeypatch):
     projects = import_module("open_webui.migrations.versions.73af104ce120_library_writing")
     history = import_module("open_webui.migrations.versions.9ca46d85ab30_library_writing_history")
     timeline = import_module("open_webui.migrations.versions.aba47a33ed21_library_writing_timeline")
+    tags = import_module("open_webui.migrations.versions.0223913862db_library_writing_tags_viewers")
     engine = create_engine(f"sqlite:///{tmp_path / 'writing-timeline-migration.db'}")
     with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
         if connection.dialect.name == "sqlite":
@@ -1679,6 +1705,7 @@ def test_writing_timeline_migration_keeps_legacy_content(tmp_path, monkeypatch):
                                                  size_bytes=len(source), revision=4))
         history.upgrade()
         timeline.upgrade()
+        tags.upgrade()
         revision = WritingRevision.__table__
         row = connection.execute(select(revision)).one()
         assert (row.path, row.revision, row.created_at, row.history_key, row.recorded) == (
@@ -1733,35 +1760,63 @@ def test_writing_timeline_migration_keeps_legacy_content(tmp_path, monkeypatch):
     engine.dispose()
 
 
-@pytest.mark.asyncio
-async def test_writing_assistant_searches_professional_sources_before_answering(writing, monkeypatch):
-    from open_webui.utils import professional_search
 
-    complete = AsyncMock(side_effect=[{"text": '{"search": "graph neural networks survey"}'},
-                                      {"text": '{"answer": "See [Survey](https://example.test)."}'}])
-    monkeypatch.setattr(library_tex_tools, "openwebui_complete", Mock(return_value=complete))
-    monkeypatch.setattr(library_tex_tools, "library_model_catalog", lambda *_: {"permitted": {}})
-    config = professional_search.ProfessionalSearchConfig(enabled=True, key="secret")
-    monkeypatch.setattr(professional_search, "load_professional_search", lambda: config)
-    query = AsyncMock(return_value={"items": [{"title": "Survey", "url": "https://example.test"}], "total": 1})
-    monkeypatch.setattr(professional_search, "query_professional_search", query)
-    charge = Mock()
-    from open_webui.models import credits
-    from open_webui.utils.credit import utils as credit_utils
-    monkeypatch.setattr(credits.Credits, "add_credit_by_user_id_once", charge)
-    monkeypatch.setattr(credit_utils, "ensure_sufficient_credit", lambda *_args, **_kwargs: None)
+
+@pytest.mark.asyncio
+async def test_group_writing_conversation_is_paid_by_the_main_manager(writing, monkeypatch):
+    from open_webui.utils.library import funding, service, writing_tools
+
+    for module in (funding, service, writing_tools):
+        monkeypatch.setattr(module, "get_db", writing.db)
+    monkeypatch.setattr(funding, "ENABLE_LIBRARY", True)
+    with writing.db() as db:
+        groups.set_main_manager(db, "lab", "root", "root")
+        db.commit()
     async with client(writing) as http:
-        project = (await http.post("/library/tex/projects", json={"title": "Search"})).json()
+        group_project = (await http.post("/library/tex/projects", json={"title": "Group", "group_id": "lab"})).json()
+        own_project = (await http.post("/library/tex/projects", json={"title": "Own"})).json()
+    with writing.db() as db:
+        db.get(User, "alice").settings = {"wangh": {"writing_chats": {
+            group_project["id"]: "chat-group", own_project["id"]: "chat-own"}}}
+        db.commit()
+    assert funding.chat_payer("chat-group", "alice") == "root"
+    assert funding.chat_payer("chat-own", "alice") is None
+
+
+@pytest.mark.asyncio
+async def test_writing_conversation_is_filed_in_the_library_and_keeps_history(writing, monkeypatch):
+    from open_webui.models.agents import AgentSession
+    from open_webui.models.chat_messages import ChatMessage
+    from open_webui.models.chats import Chat, ChatForm, Chats
+    from open_webui.models.folders import Folder
+    from open_webui.routers import dsh_web
+    from open_webui.utils.library import service, workspace, writing_tools
+
+    with writing.db() as db:
+        for table in (Chat, ChatMessage, Folder, AgentSession):
+            table.__table__.create(db.get_bind(), checkfirst=True)
+    for module in (service, writing_tools):
+        monkeypatch.setattr(module, "get_db", writing.db)
+    monkeypatch.setattr("open_webui.models.chats.get_db", writing.db)
+    monkeypatch.setattr("open_webui.internal.db.get_db", writing.db)
+    monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", False)
+    monkeypatch.setattr(dsh_web, "_authorized_model_catalog", lambda *args, **kwargs: {"chat-model": {"id": "chat-model"}})
+    async with client(writing) as http:
+        project = (await http.post("/library/tex/projects", json={"title": "Thesis"})).json()
         url = f"/library/tex/projects/{project['id']}"
-        source = project["files"][0]
-        assert (await http.get(url + "/writing-models")).json()["search"] is True
-        form = {"entry": source["path"], "revisions": {source["path"]: source["revision"]}, "start": 0, "end": 0,
-                "model": "permitted", "instruction": "Which surveys cover this?", "intent": "ask", "search": True}
-        response = (await http.post(url + "/suggest", json=form)).json()
-    assert response == {"answer": "See [Survey](https://example.test).", "searches": ["graph neural networks survey"]}
-    query.assert_awaited_once_with(config, "graph neural networks survey")
-    first, second = complete.await_args_list
-    assert "Professional search" in first.args[1] and "search_results" not in json.loads(first.args[2])
-    assert json.loads(second.args[2])["search_results"] == [
-        {"query": "graph neural networks survey", "items": [{"title": "Survey", "url": "https://example.test"}]}]
-    assert charge.call_args.args[0].amount == -config.price
+        first = (await http.post(url + "/conversation", json={})).json()
+        assert first["folder_id"] == workspace.library_folder_id("alice")
+        with writing.db() as db:
+            assert workspace.is_library_folder(db.get(Folder, first["folder_id"]))
+        assert (await http.post(url + "/conversation", json={"new": True})).json()["chat_id"] == first["chat_id"]
+        assert service.library_link("alice", first["chat_id"]) == {"project_id": project["id"]}
+        with writing.db() as db:
+            Chats.insert_new_chat("alice", ChatForm(chat={"title": "Intro"}, folder_id=first["folder_id"]), db=db,
+                                  chat_id=first["chat_id"], meta={"library": {"project_id": project["id"]}})
+        second = (await http.post(url + "/conversation", json={"new": True})).json()
+        assert second["chat_id"] != first["chat_id"]
+        assert service.library_link("alice", first["chat_id"]) == {"project_id": project["id"]}
+        assert service.library_link("alice", second["chat_id"]) == {"project_id": project["id"]}
+        assert [item["id"] for item in (await http.get(url + "/conversations")).json()["items"]] == [first["chat_id"]]
+        act(writing, "bob")
+        assert (await http.get(url + "/conversations")).status_code == 404

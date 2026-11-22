@@ -2,7 +2,7 @@
 	import { getContext, untrack, type Snippet } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
-	import { ChevronDown, ChevronRight, Folder, FolderOpen } from 'lucide-svelte';
+	import { ChevronDown, ChevronRight, Folder, FolderOpen, RotateCw } from 'lucide-svelte';
 	import BarsArrowUp from '$lib/components/icons/BarsArrowUp.svelte';
 	import ArrowDownTray from '$lib/components/icons/ArrowDownTray.svelte';
 	import Pencil from '$lib/components/icons/Pencil.svelte';
@@ -15,7 +15,7 @@
 		{ kind: 'folder'; children: Map<string, Node> } | { kind: 'source' | 'figure' }
 	);
 
-	let { files, figures, folders = [], selected = '', folder = '', editable = false, disabled = false, portal, openSource, openFigure, onFolder, onDownload, onAction, children }: {
+	let { files, figures, folders = [], selected = '', folder = '', editable = false, disabled = false, refreshing = false, portal, openSource, openFigure, onFolder, onRefresh, onDownload, onAction, children }: {
 		files: Source[];
 		figures: Figure[];
 		folders?: string[];
@@ -23,10 +23,12 @@
 		folder?: string;
 		editable?: boolean;
 		disabled?: boolean;
+		refreshing?: boolean;
 		portal?: HTMLElement;
 		openSource: (path: string) => void;
 		openFigure: (path: string) => void;
 		onFolder: (path: string) => void;
+		onRefresh: () => void;
 		onDownload: (path: string) => void;
 		onAction: (action: 'rename' | 'delete', item: { path: string; directory: boolean }) => void;
 		children?: Snippet;
@@ -92,6 +94,10 @@
 		<h2 class="truncate text-xs font-medium text-gray-500 dark:text-gray-400">{$i18n.t('File tree')}</h2>
 		<div class="flex shrink-0 items-center">
 			{@render children?.()}
+			<button type="button" class="inline-flex size-8 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 disabled:opacity-50 dark:hover:bg-gray-800"
+				aria-label={$i18n.t('Refresh')} title={$i18n.t('Refresh')} aria-busy={refreshing} {disabled} onclick={onRefresh}>
+				<RotateCw size={16} class={refreshing ? 'animate-spin' : ''} aria-hidden="true" />
+			</button>
 			<button type="button" class="inline-flex size-8 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 aria-pressed:text-blue-600 dark:hover:bg-gray-800 dark:aria-pressed:text-blue-400"
 				aria-label={$i18n.t('Sort files descending')} aria-pressed={descending}
 				title={$i18n.t(descending ? 'Ascending' : 'Descending')} onclick={() => descending = !descending}>

@@ -368,7 +368,10 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
       aria-hidden={(!expanded && surface.layout.floats.length === 0) || undefined}
     >
       {panel.embedded && fullscreen && <div className={css.returnBar} {...{ inert: expanded ? undefined : '' }}>
-        <Button size="md" icon={<IconChevronLeftOutlineRegular size={16} />} onClick={() => { actions.setExpanded(sessionId, false) }}>
+        <Button size="md" icon={<IconChevronLeftOutlineRegular size={16} />} onClick={() => {
+          actions.setMode(sessionId, 'push')
+          if (panel.autoFullscreen) actions.setExpanded(sessionId, false)
+        }}>
           {t('chrome.backToConversation')}
         </Button>
       </div>}
@@ -425,6 +428,7 @@ export function RightbarSeat({
   const tabMenuOpen = useContextMenuTarget(target => target?.kind === 'tab' && target.value.sessionId === sessionId)
   const shortcuts = useShortcuts(entries => entries)
   const surface = useStore(state => state.bySession[sessionId])
+  const filesAvailable = useTabTypes(types => types.some(type => type.kind === 'files'))
   const shown = active && surface !== undefined && surface.layout.expanded
   const autoFullscreen = viewportWidth < 768
   const fullscreen = autoFullscreen || surface?.layout.mode === 'fullscreen'
@@ -434,10 +438,11 @@ export function RightbarSeat({
     measureRoom(paneId => fits.get(paneId)?.row !== false)
   }, [measureRoom])
   const track = shown && !autoFullscreen
+  const initiallyExpanded = embedded && !autoFullscreen && canShow && filesAvailable
 
   useEffect(() => {
-    if (active && surface === undefined) actions.open(sessionId)
-  }, [actions, sessionId, surface, active])
+    if (active) actions.open(sessionId, initiallyExpanded)
+  }, [actions, sessionId, active, initiallyExpanded])
 
   useLayoutEffect(() => {
     if (shown && !fullscreen && !canShow) actions.setExpanded(sessionId, false)

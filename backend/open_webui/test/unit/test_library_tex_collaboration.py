@@ -9,9 +9,8 @@ import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from open_webui.models.groups import Group, GroupMember
+from open_webui.models.groups import GroupMember
 from open_webui.models.library import LibraryGroupSetting, LibrarySetting, WRITING_DICTIONARY_KEY
-from open_webui.models.library_writing import WritingProject
 from open_webui.models.users import User
 from open_webui.routers import library_tex_collaboration as collaboration, library_tex_tools, library_writing
 from open_webui.test.unit.test_library_writing import INVITATIONS, act, lab, setup, writing  # noqa: F401
@@ -299,71 +298,51 @@ def test_project_dictionary_persists_and_updates_other_open_files(project, writi
     assert http.post(copy + "/tools/lint", json={"entry": "main.tex", "revisions": {"main.tex": 1}}).json() == {"items": [grammar]}
 
 
-def test_dictionary_permissions_settings_isolation_and_parallel_updates(project, writing):
+def test_project_dictionary_permissions_legacy_settings_and_parallel_updates(project, writing):
     http, base = project
     endpoint = base + "/tools/dictionaries/"
+    dictionary = endpoint + "project"
+    personal_settings = {WRITING_DICTIONARY_KEY: ["servo"], "glossary": {"sensor": "传感器"}}
+    group_settings = {
+        WRITING_DICTIONARY_KEY: ["turbine"],
+        "glossaries": [{"id": "terms", "name": "Terms", "terms": {"sensor": "传感器"}}],
+        "guide_vocabulary": ["机器人"],
+    }
     with writing.db() as db:
-        db.add(LibrarySetting(user_id="alice", data={"glossary": {"sensor": "传感器"}}, updated_at=1))
-        db.add(LibraryGroupSetting(group_id="lab", data={
-            "glossaries": [{"id": "terms", "name": "Terms", "terms": {"sensor": "传感器"}}],
-            "guide_vocabulary": ["机器人"],
-        }, updated_at=1))
-        group = db.get(Group, "lab")
-        db.add(Group(id="same-name", user_id="root", name=group.name, description="", data={},
-                     permissions={}, created_at=1, updated_at=1))
-        db.add(GroupMember(id="m-other-carol", group_id="same-name", user_id="carol", created_at=1, updated_at=1))
+        db.add(LibrarySetting(user_id="alice", data=personal_settings, updated_at=1))
+        db.add(LibraryGroupSetting(group_id="lab", data=group_settings, updated_at=1))
         db.commit()
 
-    assert http.get(endpoint + "group").json() == {"words": [], "editable": False}
-    assert http.post(endpoint + "group", json={"word": "gyro"}).status_code == 403
-    assert http.post(endpoint + "project", json={"word": "two words"}).status_code == 422
-    assert http.get(endpoint + "translation").status_code == 422
-    act(writing, "carol")
-    for scope in ("group", "project", "personal"):
+    assert http.get(dictionary).json() == {"words": [], "editable": True}
+    assert http.post(dictionary, json={"word": "two words"}).status_code == 422
+    for scope in ("group", "personal", "translation"):
         assert http.get(endpoint + scope).status_code == 404
+        assert http.post(endpoint + scope, json={"word": "gyro"}).status_code == 404
+        assert http.request("DELETE", endpoint + scope, json={"word": "gyro"}).status_code == 404
+    act(writing, "carol")
+    assert http.get(dictionary).status_code == 404
+    assert http.post(dictionary, json={"word": "gyro"}).status_code == 404
     act(writing, "root", "admin")
-    group_words = ["gimbal", "gyroscope"]
+    assert http.get(dictionary).json() == {"words": [], "editable": False}
+    assert http.post(dictionary, json={"word": "gyro"}).status_code == 403
 
-    def add_group(word):
-        return http.post(endpoint + "group", json={"word": word})
-
-    with ThreadPoolExecutor(max_workers=2) as workers:
-        assert all(response.is_success for response in workers.map(add_group, group_words))
-    assert set(http.get(endpoint + "group").json()["words"]) == set(group_words)
-    updated = http.put("/library/groups/lab/settings", json={"glossary": {"sensor": "感测器"}})
-    assert updated.is_success and WRITING_DICTIONARY_KEY not in updated.json()
     act(writing, "alice")
-    personal_words = ["actuator", "spindle"]
+    words = {"gimbal", "gyroscope"}
     with ThreadPoolExecutor(max_workers=2) as workers:
-        responses = workers.map(lambda word: http.post(endpoint + "personal", json={"word": word}), personal_words)
+        responses = workers.map(lambda word: http.post(dictionary, json={"word": word}), words)
         assert all(response.is_success for response in responses)
-    assert http.put("/library/settings", json={"glossary": {"motor": "电机"}}).is_success
-    assert WRITING_DICTIONARY_KEY not in http.get("/library/settings").json()
-    assert http.post(endpoint + "project", json={"word": "spindle"}).json() == {"words": ["spindle"], "editable": True}
-    assert http.post(endpoint + "project", json={"word": "SPINDLE"}).json()["words"] == ["spindle"]
-    assert http.request("DELETE", endpoint + "project", json={"word": "SPINDLE"}).json()["words"] == []
-    personal = http.get(endpoint + "personal").json()
-    assert personal["editable"] and set(personal["words"]) == set(personal_words)
-    assert set(http.get(endpoint + "group").json()["words"]) == set(group_words)
+    assert set(http.get(dictionary).json()["words"]) == words
+    act(writing, "bob")
+    assert set(http.post(dictionary, json={"word": "GIMBAL"}).json()["words"]) == words
+    assert http.request("DELETE", dictionary, json={"word": "GIMBAL"}).json() == {"words": ["gyroscope"], "editable": True}
+    act(writing, "alice")
+    assert http.get(dictionary).json() == {"words": ["gyroscope"], "editable": True}
     with writing.db() as db:
-        assert db.get(LibrarySetting, "alice").data["glossary"] == {"motor": "电机"}
-        saved = db.get(LibraryGroupSetting, "lab").data
-        assert saved["glossaries"][0]["terms"] == {"sensor": "感测器"}
-        assert saved["guide_vocabulary"] == ["机器人"]
-        db.query(GroupMember).filter_by(group_id="lab", user_id="alice").delete()
-        db.commit()
-    assert http.get(endpoint + "group").status_code == 404
-    assert http.post(endpoint + "group", json={"word": "outsider"}).status_code == 404
-    # A stale project reference and real permission-group membership still do not qualify as a research group.
-    with writing.db() as db:
-        db.get(WritingProject, base.rsplit("/", 1)[-1]).group_id = "same-name"
-        db.add(GroupMember(id="m-other-alice", group_id="same-name", user_id="alice", created_at=1, updated_at=1))
-        db.commit()
-    assert http.get(endpoint + "group").status_code == 404
-    assert http.post(endpoint + "group", json={"word": "permissiongroup"}).status_code == 404
+        assert db.get(LibrarySetting, "alice").data == personal_settings
+        assert db.get(LibraryGroupSetting, "lab").data == group_settings
 
 
-def test_dictionary_spelling_updates_are_scoped_per_collaborator_and_project(project, writing, monkeypatch):
+def test_project_dictionary_spelling_updates_all_collaborators_in_the_same_project(project, writing, monkeypatch):
     http, base = project
     other_id = http.post("/library/tex/projects", json={"title": "Another draft", "group_id": "lab"}).json()["id"]
     other = "/library/tex/projects/" + other_id
@@ -383,29 +362,27 @@ def test_dictionary_spelling_updates_are_scoped_per_collaborator_and_project(pro
     params = {"path": "main.tex", "revision": 2}
     first_socket = base + "/collaboration?path=main.tex"
     second_socket = other + "/collaboration?path=main.tex"
-    personal = base + "/tools/dictionaries/personal"
-    group = base + "/tools/dictionaries/group"
+    dictionary = base + "/tools/dictionaries/project"
+    other_dictionary = other + "/tools/dictionaries/project"
     with http.websocket_connect(first_socket) as alice, http.websocket_connect(first_socket) as bob, \
          http.websocket_connect(second_socket) as alice_other:
         open_doc(alice, "alice", proofreading=[lint, grammar])
         open_doc(bob, "bob", proofreading=[lint, grammar])
         open_doc(alice_other, "alice", proofreading=[lint, grammar])
-        assert http.post(personal, json={"word": "Gimbal"}).json()["words"] == ["Gimbal"]
-        assert alice.receive_json()["items"] == alice_other.receive_json()["items"] == [grammar]
+        assert http.post(dictionary, json={"word": "Gimbal"}).json()["words"] == ["Gimbal"]
+        assert alice.receive_json()["items"] == bob.receive_json()["items"] == [grammar]
         assert http.get(base + "/tools/lint", params=params).json()["items"] == [grammar]
+        assert http.get(other + "/tools/lint", params=params).json()["items"] == [lint, grammar]
+        assert http.get(other_dictionary).json()["words"] == []
+        alice_other.send_json({"type": "save", "requestId": "separate-project"})
+        assert alice_other.receive_json()["requestId"] == "separate-project"
         act(writing, "bob")
-        assert http.get(personal).json()["words"] == []
-        assert http.get(base + "/tools/lint", params=params).json()["items"] == [lint, grammar]
-        act(writing, "root", "admin")
-        assert http.post(group, json={"word": "gimbal"}).is_success
-        for peer in (alice, bob, alice_other):
-            assert peer.receive_json()["items"] == [grammar]
-        assert http.request("DELETE", group, json={"word": "gimbal"}).is_success
-        assert bob.receive_json()["items"] == [lint, grammar]
-        assert alice.receive_json()["items"] == alice_other.receive_json()["items"] == [grammar]
-        act(writing, "alice")
-        assert http.request("DELETE", personal, json={"word": "gimbal"}).is_success
-        assert alice.receive_json()["items"] == alice_other.receive_json()["items"] == [lint, grammar]
+        assert http.get(dictionary).json()["words"] == ["Gimbal"]
+        assert http.get(base + "/tools/lint", params=params).json()["items"] == [grammar]
+        assert http.request("DELETE", dictionary, json={"word": "gimbal"}).json()["words"] == []
+        assert alice.receive_json()["items"] == bob.receive_json()["items"] == [lint, grammar]
+        alice_other.send_json({"type": "save", "requestId": "separate-project-after-delete"})
+        assert alice_other.receive_json()["requestId"] == "separate-project-after-delete"
     assert runner.await_count == 2
     assert writing_proofreading.read(other_id, "main.tex", 2) == [lint, grammar]
 

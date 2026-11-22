@@ -21,6 +21,56 @@ def _align(path, regions, structure=None):
     return guide.calibrate_page_regions(path, {"page_index": 0, "structure_regions": structure or []}, regions)
 
 
+@pytest.mark.asyncio
+async def test_byline_uses_both_sources_once_before_synthesis(tmp_path, monkeypatch):
+    from open_webui.utils.library import byline
+
+    path = tmp_path / "authors.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((60, 50), "Names in the article")
+        page.insert_text((60, 75), "Marta Blake1, Rowan Vega2*")
+        page.insert_text((60, 100), "Contact: rowan.vega@example.org")
+        page.insert_text((60, 125), "doi:10.1000/example")
+        doc.save(path)
+    native = "Marta Blake1, Rowan Vega2*"
+    authors = {**_region("metadata", "Marta Blake^{1}, Rowna Vega^{2*}"), "role": "metadata",
+               "metadata_type": "authors", "region_id": "page-1-region-000000000001",
+               "bbox_source": "text_layer", "source_lines": [{"text": native}]}
+    contact = {**_region("metadata", "Contact: rowna.vega@example.org"), "metadata_type": "correspondence"}
+    calls = []
+
+    async def lookup(doi):
+        calls.append(doi)
+        return {"title": "Names in the article", "authors": [{"name": "Marta Blake"}, {"name": "Rowan Vega"}]}
+
+    monkeypatch.setattr(byline.bibliography, "crossref_lookup", lookup)
+    resolved, changed = await byline.resolve(path, 0, [authors, contact])
+    assert changed and resolved[0]["region_id"] == authors["region_id"]
+    assert resolved[0]["text"] == native and resolved[1]["text"] == "Contact: rowan.vega@example.org"
+    for bibliography in (False, True):
+        text = guide.paper_text({0: {"regions": resolved}}, bibliography=bibliography)
+        assert native in text and "Rowna" not in text
+    assert await byline.resolve(path, 0, resolved) == (resolved, False)
+    for region in [{**authors, "bbox_source": "ocr"}, {**authors, "text": "Marta Blake^{1}, Rowan Vega^{2*}"}]:
+        assert await byline.resolve(path, 0, [region]) == ([region], False)
+    assert calls == ["10.1000/example"]
+
+    async def unavailable(doi):
+        raise ValueError("bibliography_unavailable")
+
+    async def review(choices):
+        calls.append("review")
+        assert choices[authors["region_id"]]["pdf"] == native
+        return {authors["region_id"]: authors["text"]}
+
+    monkeypatch.setattr(byline.bibliography, "crossref_lookup", unavailable)
+    resolved, changed = await byline.resolve(path, 0, [authors], review=review)
+    assert not changed and resolved[0]["byline_source"] == "vision_review"
+    assert await byline.resolve(path, 0, resolved, review=review) == (resolved, False)
+    assert calls == ["10.1000/example", "review"]
+
+
 def test_two_column_caption_recovers_cached_figure_from_printed_lines(tmp_path):
     from open_webui.utils.library.geometry import GEOMETRY_VERSION
 

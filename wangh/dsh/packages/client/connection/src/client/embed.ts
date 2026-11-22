@@ -325,11 +325,12 @@ export function dshEmbedded(): boolean {
 }
 
 /**
- * Whether WangH embeds this conversation beside a Library paper. Such a panel shows no hero
- * headline, brand mark, or folder choice; the paper and its Library folder are host-owned.
- * @returns `true` only in an embed whose host supplied the paper heading.
+ * Whether WangH embeds this conversation beside a Library paper or writing project. Such a
+ * panel shows no hero headline, brand mark, folder or mode choice; the paper or project, its
+ * Library folder and its dedicated prompt are host-owned.
+ * @returns `true` only in an embed whose host supplied the paper or project heading.
  */
-export function dshEmbeddedPaperConversation(): boolean {
+export function dshEmbeddedLibraryConversation(): boolean {
   const heading = globals().__DSH_CONVERSATION_HEADING__
   return dshEmbedded() && typeof heading === 'string' && heading.trim() !== ''
 }

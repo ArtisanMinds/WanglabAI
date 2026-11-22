@@ -270,16 +270,16 @@ async def move_chat(request: Request, user, chat_id: str, folder_id: str):
 
 
 async def move_linked_conversation(request: Request, user, paper_id: str, folder_id: str):
-    """The paper's Q&A conversation follows the paper, unless the reader filed it outside the Library."""
+    """The paper's Q&A conversations follow the paper, except those the reader filed outside the Library."""
     from open_webui.models.chats import Chat
     with get_db() as db:
-        paper = db.query(LibraryPaper).filter_by(id=paper_id, user_id=str(user.id)).first()
-        chat_id = (paper.metadata_json or {}).get("library_chat_id") if paper is not None else None
-        chat = db.query(Chat.id, Chat.folder_id).filter_by(id=chat_id, user_id=str(user.id)).first() if chat_id else None
+        chats = db.query(Chat.id, Chat.folder_id).filter(
+            Chat.user_id == str(user.id), Chat.meta["library"]["paper_id"].as_string() == paper_id,
+        ).all()
         _, _, included, _ = library_tree(db, str(user.id))
-    if chat is None or chat.folder_id == folder_id or chat.folder_id not in included:
-        return
-    await move_chat(request, user, chat.id, folder_id)
+    for chat in chats:
+        if chat.folder_id != folder_id and chat.folder_id in included:
+            await move_chat(request, user, chat.id, folder_id)
 
 
 async def publish_pdf(request: Request, user, paper_id: str):

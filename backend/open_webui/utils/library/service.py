@@ -150,28 +150,43 @@ def read_material_items(paper_id: str, user_id: str, index: int | None = None):
 
 
 def paper_scope_for_chat(user_id: str, chat_id: str) -> dict:
-    """Resolve only the server-created paper/conversation association, never transcript or client context."""
+    """The owned paper this conversation belongs to: its saved link, or the paper's current draft."""
     from open_webui.models.chats import Chat
 
     with get_db() as db:
-        rows = db.query(LibraryPaper.id).outerjoin(
-            Chat, Chat.id == LibraryPaper.metadata_json["library_chat_id"].as_string(),
-        ).filter(LibraryPaper.user_id == user_id, LibraryPaper.deleted_at.is_(None),
-                 LibraryPaper.metadata_json["library_chat_id"].as_string() == chat_id,
-                 or_(Chat.user_id == user_id,
-                     Chat.id.is_(None) & LibraryPaper.metadata_json["library_chat_id"].as_string().like("draft-%")),
-        ).order_by(LibraryPaper.id).limit(100).all()
+        linked = db.query(Chat.meta["library"]["paper_id"].as_string()).filter_by(
+            id=chat_id, user_id=user_id).scalar()
+        current = LibraryPaper.metadata_json["library_chat_id"].as_string()
+        rows = db.query(LibraryPaper.id).filter(
+            LibraryPaper.user_id == user_id, LibraryPaper.deleted_at.is_(None),
+            LibraryPaper.id == linked if linked else current == chat_id,
+        ).order_by(LibraryPaper.id).limit(1).all()
         return {"paper_ids": [row.id for row in rows]}
 
 
-def paper_conversation_heading(user_id: str, chat_id: str) -> str | None:
-    """Read the title of the owned paper linked to this conversation, without its PDF or transcript."""
+def paper_conversations(user_id: str, paper_id: str) -> list[dict]:
+    """The reader's own conversations about this paper, newest first."""
+    from open_webui.models.chats import Chat
+
     with get_db() as db:
-        row = db.query(LibraryPaper.title).filter(
-            LibraryPaper.user_id == user_id, LibraryPaper.deleted_at.is_(None),
-            LibraryPaper.metadata_json["library_chat_id"].as_string() == chat_id,
-        ).order_by(LibraryPaper.id).first()
-        return row.title if row else None
+        rows = db.query(Chat.id, Chat.title, Chat.updated_at, Chat.chat[("models", 0)].as_string().label("model_id")).filter(
+            Chat.user_id == user_id, Chat.archived.is_(False),
+            Chat.meta["library"]["paper_id"].as_string() == paper_id,
+        ).order_by(Chat.updated_at.desc()).limit(100).all()
+        return [{"id": row.id, "title": row.title, "updated_at": row.updated_at, "model_id": row.model_id} for row in rows]
+
+
+def conversation_heading(user_id: str, chat_id: str) -> str | None:
+    """The title of the paper or writing project this conversation belongs to."""
+    from open_webui.models.library_writing import WritingProject
+
+    link = library_link(user_id, chat_id)
+    if link is None:
+        return None
+    with get_db() as db:
+        if "paper_id" in link:
+            return db.query(LibraryPaper.title).filter_by(id=link["paper_id"]).scalar()
+        return db.query(WritingProject.title).filter_by(id=link["project_id"]).scalar()
 
 
 def search_text(paper) -> str:
@@ -1350,3 +1365,14 @@ def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=N
                           "graph_documents": len(graphs),
                           "graph_entities": sum(len(graph.get("entities", [])) for graph in graphs),
                           "graph_relations": sum(len(graph.get("relations", [])) for graph in graphs)}}
+
+
+def library_link(user_id: str, chat_id: str) -> dict | None:
+    """The paper or writing project a conversation belongs to, as saved on the chat."""
+    from open_webui.utils.library.writing_tools import writing_scope_for_chat
+
+    paper_ids = paper_scope_for_chat(user_id, chat_id)["paper_ids"]
+    if paper_ids:
+        return {"paper_id": paper_ids[0]}
+    project_id = writing_scope_for_chat(user_id, chat_id)
+    return {"project_id": project_id} if project_id else None

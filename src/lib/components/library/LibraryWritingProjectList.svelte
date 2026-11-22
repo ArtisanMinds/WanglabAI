@@ -2,7 +2,7 @@
 	import { getContext, onDestroy, onMount } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
-	import { ChevronDown, ChevronUp, Copy, Download, FileDown, Search, UserRoundPlus } from 'lucide-svelte';
+	import { BookOpen, ChevronDown, ChevronUp, Copy, Download, FileDown, Search, UserRoundPlus } from 'lucide-svelte';
 	import type { ProjectRow } from '$lib/apis/library/writing';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Pencil from '$lib/components/icons/Pencil.svelte';
@@ -109,6 +109,7 @@
 
 	function actions(project: ProjectRow) {
 		return [
+			{ id: 'dictionary', label: 'Dictionary', icon: BookOpen },
 			...(project.owner_id === userId ? [
 				{ id: 'share', label: 'Invite collaborators', icon: UserRoundPlus },
 				...(canMove && !project.group_id ? [{ id: 'move', label: 'Move to research group', icon: Folder }] : []),

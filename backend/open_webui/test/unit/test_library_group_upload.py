@@ -579,6 +579,7 @@ async def test_conversations_about_a_shared_paper_are_paid_by_the_pi(guided, mon
 
     lab = guided
     monkeypatch.setattr(funding, "get_db", lab.db)
+    monkeypatch.setattr("open_webui.utils.library.writing_tools.get_db", lab.db)
     monkeypatch.setattr(funding, "ENABLE_LIBRARY", True)
     async with client(lab) as http:
         act(lab, "alice")

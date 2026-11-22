@@ -617,7 +617,7 @@ async def test_draft_materialization_assigns_the_project_folder(monkeypatch):
     monkeypatch.setattr(
         dsh_web.Chats,
         "insert_new_chat",
-        lambda _user_id, form, chat_id: inserted.append(form)
+        lambda _user_id, form, chat_id, meta=None: inserted.append(form)
         or SimpleNamespace(id=chat_id),
     )
     monkeypatch.setattr(

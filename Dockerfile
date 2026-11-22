@@ -206,6 +206,10 @@ COPY --chmod=0755 wangh/runtime/executor-entrypoint.sh /app/executor-entrypoint.
 COPY --chown=root:root wangh/runtime/bundled-skills ./bundled-skills
 RUN python3 -c 'import PIL, watchfiles, websockets' \
     && python3 -m pip install --no-cache-dir -r /opt/wangh/bundled-skills/smart-charts/requirements.txt \
+    && python3 -m pip install --no-cache-dir --no-deps \
+        mss==10.2.0 PyAutoGUI==0.9.54 pyperclip==1.11.0 dbus-next==0.2.3 \
+        MouseInfo==0.1.3 PyGetWindow==0.0.9 PyMsgBox==2.0.1 PyRect==0.2.0 \
+        PyScreeze==1.0.1 python3-xlib==0.15 pytweening==1.2.0 websockets==15.0.1 \
     && npm ci --prefix /opt/wangh/bundled-skills/wechat-article-writer \
         --omit=dev --ignore-scripts --no-audit --no-fund \
     && chmod 0755 /app/open-terminal-entrypoint.sh \

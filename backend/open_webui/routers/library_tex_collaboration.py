@@ -120,11 +120,8 @@ async def _authenticated(ws):
 async def _broadcast(room, data, *, exclude=None):
     async def deliver(peer):
         try:
-            payload = data(peer) if callable(data) else data
-            if payload is None:
-                return
-            send = peer.send_bytes if isinstance(payload, bytes) else peer.send_json
-            await asyncio.wait_for(send(payload), timeout=3)
+            send = peer.send_bytes if isinstance(data, bytes) else peer.send_json
+            await asyncio.wait_for(send(data), timeout=3)
         except (RuntimeError, OSError, WebSocketDisconnect, asyncio.TimeoutError):
             room.peers.pop(peer, None)
             await _close(peer, 1013)
@@ -177,47 +174,37 @@ def _proofreading_event(path, revision, items, words):
     return {"type": "proofreading", "path": path, "revision": revision, "items": filtered}
 
 
-async def proofreading_event(project_id, path, revision, user_id):
+async def proofreading_event(project_id, path, revision):
     items = writing_proofreading.read(project_id, path, revision)
-    words = await run_in_threadpool(writing.proofreading_words, project_id, {user_id}) if any(
-        _spelling_word(item) for item in items or []) else {}
-    return _proofreading_event(path, revision, items, words.get(user_id, ()))
+    words = await run_in_threadpool(writing.proofreading_words, project_id) if any(
+        _spelling_word(item) for item in items or []) else ()
+    return _proofreading_event(path, revision, items, words)
 
 
-async def _publish_room_proofreading(room, project_id, path, revision, *, user_id=None):
-    items = writing_proofreading.read(project_id, path, revision)
-    users = set(room.peers.values()) if user_id is None else {user_id} & set(room.peers.values())
-    if not users:
-        return
-    words = await run_in_threadpool(writing.proofreading_words, project_id, users) if any(
-        _spelling_word(item) for item in items or []) else {}
-    messages = {uid: _proofreading_event(path, revision, items, words.get(uid, ())) for uid in users}
-    await _broadcast(room, lambda peer: messages.get(room.peers.get(peer)))
+async def _publish_room_proofreading(room, project_id, path, revision):
+    if room.peers:
+        await _broadcast(room, await proofreading_event(project_id, path, revision))
 
 
-async def publish_dictionary_word(scope, scope_id, word):
-    open_projects = {project for project, _ in rooms}
-    projects = ({scope_id} if scope == "project" else
-                await run_in_threadpool(writing.dictionary_group_projects, scope_id, open_projects)
-                if scope == "group" else open_projects)
+async def publish_dictionary_word(project_id, word):
     changed = []
     for (project, path), room in tuple(rooms.items()):
-        if project not in projects or not room.saved or not room.peers:
+        if project != project_id or not room.saved or not room.peers:
             continue
         revision = room.saved["revision"]
         items = writing_proofreading.read(project, path, revision)
         if any(_spelling_word(item) == word.casefold() for item in items or []):
-            changed.append(publish_proofreading(project, path, revision, user_id=scope_id if scope == "personal" else None))
+            changed.append(publish_proofreading(project, path, revision))
     await asyncio.gather(*changed)
 
 
-async def publish_proofreading(project_id, path, revision, *, user_id=None):
+async def publish_proofreading(project_id, path, revision):
     room = rooms.get((project_id, path))
     if room is not None:
         async with room.lock:
             await _validate_peers(room, project_id, path)
             if room.peers and room.saved["revision"] == revision:
-                await _publish_room_proofreading(room, project_id, path, revision, user_id=user_id)
+                await _publish_room_proofreading(room, project_id, path, revision)
 
 
 async def revalidate_project(project_id):
@@ -424,7 +411,7 @@ async def collaborate(ws: WebSocket, project_id: str, path: str):
             await ws.send_json({**room.saved, "type": "ready", "epoch": room.epoch})
             await ws.send_bytes(room.doc.get_update())
             if path.lower().endswith(".tex"):
-                await ws.send_json(await proofreading_event(project_id, path, room.saved["revision"], str(user.id)))
+                await ws.send_json(await proofreading_event(project_id, path, room.saved["revision"]))
             room.peers[ws] = str(user.id)
         while ws in room.peers:
             try:

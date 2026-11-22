@@ -202,6 +202,17 @@ it('uses the active credential, preserves returned Markdown, and clears authoriz
   expect(ctx.tools.selectableSchemas(agent)).toEqual([])
 })
 
+it('installs surface instructions with the run tools and replaces them on the next call', async () => {
+  const { agents, create } = await harness()
+  const { agent, scope } = await create('surface-instructions')
+  const promptText = async () => (await agent.ctx.systemPrompt.assemble({ agent, scope: agent })).sections.map(section => section.text).join('\n')
+  await agents.setTools({ sessionId: agent.id, tools: [], instructions: 'Answer from the selected paper.' })
+  expect(await promptText()).toContain('Answer from the selected paper.')
+  await agents.setTools({ sessionId: agent.id, tools: [] })
+  expect(await promptText()).not.toContain('Answer from the selected paper.')
+  await scope.dispose()
+})
+
 it('refuses disabled capabilities, drops omitted credentials, and clears the binding on disposal', async () => {
   const { ctx, agents, create } = await harness()
   const { agent, scope } = await create('disabled-executor', 'minimal', true)

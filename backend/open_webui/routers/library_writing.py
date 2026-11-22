@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager, contextmanager
 from difflib import unified_diff
 from functools import partial
 from io import BytesIO
+from itertools import chain, islice, takewhile
 from pathlib import Path, PurePosixPath
 from typing import Annotated
 from urllib.parse import quote
@@ -36,11 +37,11 @@ from open_webui.env import DATA_DIR
 from open_webui.internal.db import get_db
 from open_webui.models.access_grants import AccessGrant
 from open_webui.models.library_writing import iter_writing_blob
-from open_webui.models.groups import Group, GroupMember
-from open_webui.models.library import LibraryGroupSetting, LibrarySetting, WRITING_DICTIONARY_KEY
+from open_webui.models.groups import Group
 from open_webui.models.library_writing import (
     LEGACY_DICTIONARY_PATH,
     WritingAnnotation, WritingBlob, WritingBlobChunk, WritingChange, WritingFile, WritingMember, WritingProject, WritingRevision,
+    WritingViewer,
     lock_writing_blob, personal_quota, personal_writing_bytes, store_writing_blob, writing_blob_digest,
     writing_blob_scope, writing_content,
 )
@@ -54,19 +55,6 @@ from open_webui.utils.library import groups, writing_sharing
 from open_webui.utils.upload_limits import MAX_WORKSPACE_UPLOAD_BYTES
 
 router = APIRouter(prefix="/tex/projects")
-conversation_router = APIRouter()
-
-
-class ProjectConversationCreate(BaseModel):
-    model_id: str | None = Field(None, max_length=300)
-
-
-@conversation_router.post("/projects/{project_id}/conversation")
-def project_conversation(request: Request, project_id: str, form: ProjectConversationCreate,
-                         user=Depends(get_verified_user)):
-    from open_webui.routers.library_tex_tools import writing_conversation
-
-    return writing_conversation(request, project_id, form, user)
 TEMPLATE_DIR = Path(__file__).resolve().parents[1] / "utils" / "library" / "tex_templates"
 def _template_catalog():
     catalog = {}
@@ -85,9 +73,12 @@ TEX_PROOFREAD_BYTES = 2 * 1024**2
 DICTIONARY_PATH = ".writing-dictionary.txt"
 DICTIONARY_PATHS = (DICTIONARY_PATH, LEGACY_DICTIONARY_PATH)
 PATH_LIMIT = 240
+HISTORY_EDIT_IDLE_SECONDS = 120
+HISTORY_EDIT_SPAN_SECONDS = 300
 SOURCE_ZIP_COMMENT = b"WanglabAI writing project sources"
 SOURCE_EXTENSIONS = {".tex", ".bib", ".bst", ".sty", ".cls", ".txt", ".csv", ".dat", ".clo", ".def", ".rtx", ".bbl"}
 FIGURE_HEADERS = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".pdf": b"%PDF-"}
+RASTER_HEADERS = (FIGURE_HEADERS[".png"], FIGURE_HEADERS[".jpg"])
 SYSTEM_FILES = {"__macosx", ".ds_store", "thumbs.db", "desktop.ini"}
 SYSTEM_FILE_PREFIX = "._"
 BUILD_SUFFIXES = (".aux", ".log", ".out", ".toc", ".lof", ".lot", ".fls", ".fdb_latexmk", ".synctex", ".synctex.gz",
@@ -194,18 +185,28 @@ class CreateWritingAnnotation(SourceRevision):
         return value.strip()
 
 
+class RevisionTag(BaseModel):
+    path: str = Field(max_length=PATH_LIMIT, min_length=1)
+    tag: str = Field(max_length=40)
+
+
 class ProjectMembers(BaseModel):
     user_ids: list[str] = Field(max_length=500)
+    viewer_ids: list[str] = Field(default=[], max_length=500)
 
 
 class MoveProject(BaseModel):
     group_id: str = Field(min_length=1, max_length=200)
 
 
+def _collaborator(db, project, user_id):
+    return writing_sharing.accepted_grants(db, project).filter(AccessGrant.principal_id == user_id).first() is not None
+
+
 def _can_edit(db, project, user_id):
-    if project.owner_id == user_id or writing_sharing.accepted_grants(db, project).filter(
-        AccessGrant.principal_id == user_id,
-    ).first():
+    if project.owner_id == user_id or (
+        _collaborator(db, project, user_id) and not db.get(WritingViewer, (project.id, user_id))
+    ):
         return True
     if not project.group_id:
         return False
@@ -233,7 +234,7 @@ def _project(db, user_id, project_id, *, write=False, owner=False, trashed=False
         groups.require_member(db, user_id, project.group_id)
     elif project.group_id and project.owner_id == user_id:
         groups.require_member(db, user_id, project.group_id)
-    elif not project.group_id and not can_edit:
+    elif not project.group_id and not can_edit and not _collaborator(db, project, user_id):
         raise HTTPException(404, "Writing project not found")
     if owner and project.owner_id != user_id:
         raise HTTPException(403, "Only the project owner can do this")
@@ -346,83 +347,23 @@ def _dictionary_words(lines):
     return words
 
 
-def _setting_words(record):
-    return _dictionary_words((record.data or {}).get(WRITING_DICTIONARY_KEY, []) if record else [])
-
-
-def proofreading_words(project_id, users):
+def proofreading_words(project_id):
     with get_db() as db:
-        content = _dictionary_content(db, project_id)
-        project_words = _dictionary_words(content.splitlines()).keys()
-        project = db.get(WritingProject, project_id)
-        group_words = set()
-        group_members = set()
-        group = db.get(Group, project.group_id) if project and project.group_id else None
-        if group and groups.library_enabled(group) and groups.managed_group_ids(db, [group.id]):
-            group_words = _setting_words(db.get(LibraryGroupSetting, project.group_id)).keys()
-            group_members = {uid for uid, in db.query(GroupMember.user_id).filter(
-                GroupMember.group_id == project.group_id, GroupMember.user_id.in_(users))}
-        personal = {record.user_id: _setting_words(record) for record in db.query(LibrarySetting).filter(
-            LibrarySetting.user_id.in_(users))}
-        return {uid: set(project_words) | (set(group_words) if uid in group_members else set()) | set(personal.get(uid, {}))
-                for uid in users}
+        return set(_dictionary_words(_dictionary_content(db, project_id).splitlines()))
 
 
-def dictionary_group_projects(group_id, project_ids):
+def dictionary_words(request, user, project_id, *, word=None, remove=False):
     with get_db() as db:
-        return {pid for pid, in db.query(WritingProject.id).filter(
-            WritingProject.id.in_(project_ids), WritingProject.group_id == group_id)}
-
-
-def dictionary_words(request, user, project_id, scope, *, word=None, remove=False):
-    user_id = str(user.id)
-    with get_db() as db:
-        if word is not None:
-            _begin_sqlite_write(db)
-        project = _project(db, user_id, project_id, write=scope == "project" and word is not None)
-        if scope == "project":
-            editable = _can_edit(db, project, user_id)
-            content = _dictionary_content(db, project_id)
-            words = _dictionary_words(content.splitlines())
-            scope_id = project_id
-        elif scope == "group":
-            if not project.group_id:
-                raise HTTPException(404, "Research group not found")
-            scope_id = project.group_id
-            if word is not None:
-                _lock_storage(db, user, scope_id)
-                groups.require_manager(db, user_id, scope_id)
-                editable = True
-            else:
-                _, role = groups.require_member(db, user_id, scope_id)
-                editable = role == "manager"
-            record = db.get(LibraryGroupSetting, scope_id)
-            words = _setting_words(record)
-        else:
-            editable, scope_id = True, user_id
-            if word is not None:
-                _lock_storage(db, user, None)
-            record = db.get(LibrarySetting, user_id)
-            words = _setting_words(record)
+        project = _project(db, str(user.id), project_id, write=word is not None)
+        words = _dictionary_words(_dictionary_content(db, project_id).splitlines())
         changed = word is not None and ((word.casefold() in words) == remove)
         if changed:
-            key = word.casefold()
             if remove:
-                del words[key]
+                del words[word.casefold()]
             else:
-                words[key] = word
-            if scope == "project":
-                _save_project_dictionary(db, project, request, user, words.values())
-            else:
-                if record is None:
-                    record = LibraryGroupSetting(group_id=scope_id) if scope == "group" else LibrarySetting(user_id=scope_id)
-                    db.add(record)
-                record.data = {**(record.data or {}), WRITING_DICTIONARY_KEY: list(words.values())}
-                record.updated_at = int(time.time())
-                if scope == "group":
-                    record.updated_by = user_id
-                db.commit()
-        return {"words": list(words.values()), "editable": editable}, scope_id, changed
+                words[word.casefold()] = word
+            _save_project_dictionary(db, project, request, user, words.values())
+        return {"words": list(words.values()), "editable": _can_edit(db, project, str(user.id))}, changed
 
 
 def _save_project_dictionary(db, project, request, user, words):
@@ -571,8 +512,8 @@ def _notify_invitations(recipients, *, invitation_id=None):
 
 def _sharing_changed(project_id, members, recipients):
     _notify_invitations(recipients)
-    if recipients - set(members):
-        # Removed collaborators leave open rooms at once instead of on the next edit.
+    if recipients:
+        # Removed and read-only collaborators leave open rooms at once instead of on the next edit.
         from open_webui.routers.library_tex_collaboration import revalidate_project
         from_thread.run(revalidate_project, project_id)
 
@@ -581,10 +522,13 @@ def _respond_to_invitation(invitation_id, user, *, accept):
     with get_db() as db:
         _begin_sqlite_write(db)
         result = writing_sharing.respond_to_invitation(db, str(user.id), invitation_id, accept)
-        owner = db.get(WritingProject, result["project_id"]).owner_id
+        project = db.get(WritingProject, result["project_id"])
+        decision = {**result, "project_title": project.title, "name": user.name}
+        owner = project.owner_id
         db.commit()
-    # The owner's project list shows collaborators, so it refreshes on the decision too.
-    _notify_invitations({str(user.id), owner}, invitation_id=invitation_id)
+    _notify_invitations({str(user.id)}, invitation_id=invitation_id)
+    # The owner refreshes the project list and open share dialog, and sees who answered.
+    from_thread.run(emit_to_users, "writing-invitations", {"invitation_id": invitation_id, "decision": decision}, [owner])
     return result
 
 
@@ -606,10 +550,11 @@ def create_project(request: Request, form: CreateProject, user=Depends(get_verif
 
 
 def _validate_source(path, open_source):
-    header = FIGURE_HEADERS.get(Path(path).suffix.lower())
+    suffix = Path(path).suffix.lower()
     with open_source() as source:
-        if header:
-            if source.read(len(header)) != header:
+        if suffix in FIGURE_HEADERS:
+            headers = (FIGURE_HEADERS[".pdf"],) if suffix == ".pdf" else RASTER_HEADERS
+            if not source.read(8).startswith(headers):
                 raise _writing_file_error("figure_format", path)
             return
         decoder = codecs.getincrementaldecoder("utf-8")()
@@ -1164,7 +1109,7 @@ def rename_file_or_folder(project_id: str, form: RenameProjectPath, user=Depends
                 old_suffix = Path(row.path).suffix.lower()
                 new_suffix = Path(new_path).suffix.lower()
                 if old_suffix in FIGURE_HEADERS:
-                    if FIGURE_HEADERS.get(new_suffix) != FIGURE_HEADERS[old_suffix]:
+                    if new_suffix not in FIGURE_HEADERS or (old_suffix == ".pdf") != (new_suffix == ".pdf"):
                         raise _writing_file_error("figure_format", new_path)
                 elif new_suffix not in SOURCE_EXTENSIONS:
                     raise _writing_file_error("unsupported_file", new_path)
@@ -1276,7 +1221,12 @@ def read_figure(project_id: str, path: str, revision: int, user=Depends(get_veri
     if row.revision != revision:
         raise HTTPException(409, "The figure was updated")
     blob = db.get(WritingBlob, row.blob_hash)
-    return StreamingResponse(iter_writing_blob(db, blob.digest), media_type=media_type, headers={
+    chunks = iter_writing_blob(db, blob.digest)
+    first = next(chunks)
+    if suffix != ".pdf":
+        media_type = "image/png" if first.startswith(FIGURE_HEADERS[".png"]) else "image/jpeg"
+    from itertools import chain
+    return StreamingResponse(chain((first,), chunks), media_type=media_type, headers={
         "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Length": str(blob.size_bytes),
     })
 
@@ -1378,11 +1328,26 @@ def list_source_history(project_id: str, path: str, user=Depends(get_verified_us
         _project(db, str(user.id), project_id)
         if path in DICTIONARY_PATHS:
             raise HTTPException(404, "Writing revision not found")
-        rows = db.query(WritingRevision.revision, WritingRevision.created_at, WritingBlob.size_bytes).join(
+        rows = db.query(WritingRevision.revision, WritingRevision.created_at, WritingBlob.size_bytes, WritingRevision.tag).join(
             WritingBlob, WritingRevision.blob_hash == WritingBlob.digest,
         ).filter(WritingRevision.project_id == project_id, WritingRevision.path == path).order_by(WritingRevision.revision.desc())
-        return {"items": [{"revision": number, "created_at": created_at, "size_bytes": size}
-                          for number, created_at, size in rows]}
+        return {"items": [{"revision": number, "created_at": created_at, "size_bytes": size, "tag": tag}
+                          for number, created_at, size, tag in rows]}
+
+
+@router.get("/{project_id}/history/compare")
+def compare_source_history(project_id: str, path: str, base: int, target: int | None = None,
+                           user=Depends(get_verified_user)):
+    with get_db() as db:
+        _project(db, str(user.id), project_id)
+        if target is None:
+            current = db.get(WritingFile, (project_id, path))
+            target = current.revision if current else 0
+        old = db.get(WritingRevision, (project_id, path, base))
+        new = db.get(WritingRevision, (project_id, path, target))
+        if not old or not new or path in DICTIONARY_PATHS or Path(path).suffix.lower() in FIGURE_HEADERS:
+            raise HTTPException(404, "Writing revision not found")
+        return _text_diff(db, old.blob_hash, new.blob_hash, path, path)
 
 
 @router.get("/{project_id}/history/{revision}")
@@ -1395,6 +1360,18 @@ def read_source_history(project_id: str, revision: int, path: str, user=Depends(
         if not row or Path(path).suffix.lower() in FIGURE_HEADERS:
             raise HTTPException(404, "Writing revision not found")
         return _source_payload(db, path, revision, row.blob_hash)
+
+
+@router.put("/{project_id}/history/{revision}/tag")
+def tag_source_history(project_id: str, revision: int, form: RevisionTag, user=Depends(get_verified_user)):
+    with get_db() as db:
+        _project(db, str(user.id), project_id, write=True)
+        row = db.get(WritingRevision, (project_id, form.path, revision))
+        if not row or form.path in DICTIONARY_PATHS:
+            raise HTTPException(404, "Writing revision not found")
+        row.tag = form.tag.strip() or None
+        db.commit()
+        return {"path": row.path, "revision": row.revision, "tag": row.tag}
 
 
 @router.post("/{project_id}/history/{revision}/restore")
@@ -1431,9 +1408,9 @@ def _project_timeline(db, project_id, cursor, limit):
     )
     combined = union_all(changes, older).subquery()
     columns = (combined.c.stamp, combined.c.kind, combined.c.number, combined.c.key)
-    page = select(*columns).order_by(*(column.desc() for column in columns)).limit(limit + 1)
+    page = select(*columns).order_by(*(column.desc() for column in columns)).limit(limit)
     if cursor is not None:
-        page = page.where(tuple_(*columns) < _timeline_cursor(cursor))
+        page = page.where(tuple_(*columns) < cursor)
     return db.execute(page).all()
 
 
@@ -1467,8 +1444,21 @@ def _public_history_entry(entry, revisions):
         files.append({name: file[name] for name in ("path", "previous_path", "binary", "directory")} | {
             "restore_path": revision.path if restorable else None,
             "revision": revision.revision if restorable else None,
+            "tag": revision.tag if restorable else None,
         })
     return {**entry, "files": files}
+
+
+def _text_diff(db, old_hash, new_hash, old_path, new_path):
+    too_large = any(db.get(WritingBlob, digest).size_bytes > MAX_WORKSPACE_EDIT_BYTES for digest in (old_hash, new_hash) if digest)
+    before = after = None
+    if not too_large:
+        before = writing_content(db, old_hash) if old_hash else None
+        after = before if new_hash and new_hash == old_hash else writing_content(db, new_hash) if new_hash else None
+    diff = list(unified_diff((before or "").splitlines(), (after or "").splitlines(),
+                             fromfile=old_path if before is not None else "/dev/null",
+                             tofile=new_path if after is not None else "/dev/null", lineterm=""))
+    return {"before": before, "after": after, "diff": diff, "too_large": too_large}
 
 
 def _history_entry_revisions(db, project_id, entries):
@@ -1477,21 +1467,90 @@ def _history_entry_revisions(db, project_id, entries):
     })
 
 
+def _timeline_entries(db, project_id, cursor):
+    batch_size = 100
+    while True:
+        rows = _project_timeline(db, project_id, cursor, batch_size)
+        if not rows:
+            return
+        older = _history_revisions(db, project_id, {key for _, kind, _, key in rows if kind == 0})
+        recorded = {row.id: row for row in db.query(WritingChange).filter(
+            WritingChange.project_id == project_id, WritingChange.id.in_([number for _, kind, number, _ in rows if kind]),
+        )}
+        entries = [_recorded_entry(recorded[number]) if kind else _legacy_entry(older[key]) for _, kind, number, key in rows]
+        revisions = _history_entry_revisions(db, project_id, entries)
+        for key, entry in zip(rows, entries):
+            yield tuple(key), entry, _timeline_edit(entry, revisions)
+        if len(rows) < batch_size:
+            return
+        cursor = tuple(rows[-1])
+
+
+def _timeline_edit(entry, revisions):
+    if entry["action"] == "edit" and not entry["context"] and len(entry["actors"]) == len(entry["files"]) == 1:
+        file = entry["files"][0]
+        revision = revisions.get(file["after_key"])
+        if not file["binary"] and not file["directory"] and file["before_key"] and revision and not revision.tag:
+            return entry["actors"][0]["id"], file["path"]
+    return None
+
+
+def _grouped_timeline_entry(newest, oldest):
+    if newest["id"] == oldest["id"]:
+        return newest
+    file = newest["files"][0] | {"before_key": oldest["files"][0]["before_key"]}
+    return newest | {"id": f"edit-{newest['id']}-{oldest['id']}", "files": [file]}
+
+
+def _timeline_groups(entries):
+    newest = oldest = last_key = last_edit = None
+    for key, entry, edit in entries:
+        if newest is not None:
+            if (edit is not None and edit == last_edit
+                    and oldest["created_at"] - entry["created_at"] <= HISTORY_EDIT_IDLE_SECONDS
+                    and newest["created_at"] - entry["created_at"] <= HISTORY_EDIT_SPAN_SECONDS
+                    and oldest["files"][0]["before_key"] == entry["files"][0]["after_key"]):
+                last_key, oldest = key, entry
+                continue
+            yield last_key, _grouped_timeline_entry(newest, oldest)
+        newest = oldest = entry
+        last_key, last_edit = key, edit
+    if newest is not None:
+        yield last_key, _grouped_timeline_entry(newest, oldest)
+
+
 @router.get("/{project_id}/changes")
 def list_project_changes(project_id: str, limit: Annotated[int, Query(ge=1, le=100)] = 50,
                          cursor: Annotated[str | None, Query(max_length=2048)] = None, user=Depends(get_verified_user)):
     with get_db() as db:
         _project(db, str(user.id), project_id)
-        rows = _project_timeline(db, project_id, cursor, limit)
-        page = rows[:limit]
-        older = _history_revisions(db, project_id, {key for _, kind, _, key in page if kind == 0})
-        recorded = {row.id: row for row in db.query(WritingChange).filter(
-            WritingChange.project_id == project_id, WritingChange.id.in_([number for _, kind, number, _ in page if kind == 1]),
-        )}
-        entries = [_recorded_entry(recorded[number]) if kind else _legacy_entry(older[key]) for _, kind, number, key in page]
+        entries = _timeline_entries(db, project_id, _timeline_cursor(cursor) if cursor is not None else None)
+        page = list(islice(_timeline_groups(entries), limit + 1))
+        entries = [entry for _, entry in page[:limit]]
         revisions = _history_entry_revisions(db, project_id, entries)
         return {"items": [_public_history_entry(entry, revisions) for entry in entries],
-                "next_cursor": _encode_history_key(json.dumps(list(page[-1]))) if len(rows) > limit else None}
+                "next_cursor": _encode_history_key(json.dumps(page[limit - 1][0])) if len(page) > limit else None}
+
+
+def _read_grouped_edit(db, project_id, first_id, last_id):
+    first_id, last_id = int(first_id), int(last_id)
+    if not 0 < last_id < first_id < 2**63:
+        return None
+    endpoints = {row.id: row for row in db.query(WritingChange).filter_by(project_id=project_id).filter(
+        WritingChange.id.in_((first_id, last_id)), WritingChange.action == "edit",
+    )}
+    if len(endpoints) != 2:
+        return None
+    first, last = endpoints[first_id], endpoints[last_id]
+    if not 0 <= first.created_at - last.created_at <= HISTORY_EDIT_SPAN_SECONDS:
+        return None
+    first_key, last_key = (first.created_at, 1, first.id, ""), (last.created_at, 1, last.id, "")
+    first_entry = _recorded_entry(first)
+    revisions = _history_entry_revisions(db, project_id, [first_entry])
+    entries = chain([(first_key, first_entry, _timeline_edit(first_entry, revisions))],
+                    takewhile(lambda item: item[0] >= last_key, _timeline_entries(db, project_id, first_key)))
+    key, entry = next(_timeline_groups(entries))
+    return entry if key == last_key else None
 
 
 def _read_history_entry(db, project_id, change_id):
@@ -1510,6 +1569,9 @@ def _read_history_entry(db, project_id, change_id):
                 func.substr(WritingRevision.history_key, 1, len(origin_prefix)) == origin_prefix,
             ).order_by(WritingRevision.revision.desc()).limit(1).scalar()
             return _legacy_entry(row, before=before)
+    elif group := re.fullmatch(r"edit-([0-9]{1,19})-([0-9]{1,19})", change_id):
+        if entry := _read_grouped_edit(db, project_id, *group.groups()):
+            return entry
     elif re.fullmatch(r"[0-9]{1,19}", change_id) and (number := int(change_id)) < 2**63:
         row = db.query(WritingChange).filter_by(project_id=project_id, id=number).one_or_none()
         if row is not None:
@@ -1531,20 +1593,12 @@ def read_project_change(project_id: str, change_id: str, path: Annotated[str | N
                 raise HTTPException(404, "Writing change does not include this file")
             return {**public, "selected": None}
         file = entry["files"][index]
-        before = after = None
-        too_large = False
+        old = new = None
         if not file["binary"] and not file["directory"]:
             old = revisions.get(file["before_key"])
             new = revisions.get(file["after_key"])
-            too_large = any(db.get(WritingBlob, row.blob_hash).size_bytes > MAX_WORKSPACE_EDIT_BYTES for row in (old, new) if row)
-            if not too_large:
-                before = writing_content(db, old.blob_hash) if old else None
-                after = before if new and old and new.blob_hash == old.blob_hash else writing_content(db, new.blob_hash) if new else None
-    diff = list(unified_diff((before or "").splitlines(), (after or "").splitlines(),
-                             fromfile=(file["previous_path"] or file["path"]) if before is not None else "/dev/null",
-                             tofile=file["path"] if after is not None else "/dev/null", lineterm=""))
-    return {**public, "selected": {**public["files"][index], "before": before, "after": after,
-                                   "diff": diff, "too_large": too_large}}
+        texts = _text_diff(db, old and old.blob_hash, new and new.blob_hash, file["previous_path"] or file["path"], file["path"])
+    return {**public, "selected": {**public["files"][index], **texts}}
 
 
 @router.get("/{project_id}/sharing")
@@ -1568,7 +1622,7 @@ def read_sharing(project_id: str, query: str = Query("", max_length=200), offset
 def set_sharing(project_id: str, form: ProjectMembers, user=Depends(get_verified_user)):
     with get_db() as db:
         project = _project(db, str(user.id), project_id, write=True, owner=True)
-        members, recipients = writing_sharing.update_sharing(db, project, form.user_ids)
+        members, recipients = writing_sharing.update_sharing(db, project, form.user_ids, form.viewer_ids)
         db.commit()
     _sharing_changed(project_id, members, recipients)
     return {"members": members}
@@ -1591,7 +1645,7 @@ def set_members(project_id: str, form: ProjectMembers, brief: bool = False, user
         project = _project(db, str(user.id), project_id, write=True, owner=True)
         if not project.group_id:
             raise HTTPException(422, "Choose a group project to invite collaborators")
-        members, recipients = writing_sharing.update_sharing(db, project, form.user_ids)
+        members, recipients = writing_sharing.update_sharing(db, project, form.user_ids, form.viewer_ids)
         db.flush()
         result = {"members": members} if brief else {**_snapshot(db, project), "members": members}
         db.commit()

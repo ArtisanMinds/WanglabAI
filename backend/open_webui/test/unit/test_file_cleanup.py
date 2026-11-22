@@ -11,6 +11,7 @@ from open_webui.models.chat_messages import ChatMessage
 from open_webui.models.chats import Chat, ChatFile, Chats
 from open_webui.models.cleanup import CleanupJob, enqueue_cleanup
 from open_webui.models.files import File, FileForm, Files
+from open_webui.models.users import User
 from open_webui.storage import provider
 from open_webui.utils import file_cleanup
 from open_webui.utils.chat_file_references import chat_file_references
@@ -20,7 +21,7 @@ from open_webui.utils.chat_file_references import chat_file_references
 def database(monkeypatch, tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'cleanup.db'}")
     event.listen(engine, "connect", lambda connection, _: connection.execute("PRAGMA foreign_keys=ON"))
-    for model in (Chat, File, ChatFile, ChatMessage, AgentWorkspace, AgentSession, AgentRun, CleanupJob):
+    for model in (User, Chat, File, ChatFile, ChatMessage, AgentWorkspace, AgentSession, AgentRun, CleanupJob):
         model.__table__.create(engine)
     monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True)
 

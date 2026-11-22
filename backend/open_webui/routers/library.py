@@ -124,6 +124,7 @@ class PaperListForm(CatalogFilters):
 
 class ConversationCreate(BaseModel):
     model_id: str | None = Field(None, max_length=300)
+    new: bool = False
 
 
 class NoteCreate(BaseModel):
@@ -894,32 +895,43 @@ def paper_conversation(request: Request, paper_id: str, form: ConversationCreate
         if not model_id:
             model_id = _initial_authorized_model_id(request, authorized, form.model_id or "")
         return {"chat_id": linked_id, "model_id": model_id or None, **paid_by(db, paper),
-                "folder_id": linked.folder_id if linked else paper.folder_id or workspace.library_folder_id(str(user.id))}
+                "folder_id": linked.folder_id if linked else paper.folder_id}
+
+    def reusable(db, existing):
+        """A new conversation is needed only once the current one has been sent."""
+        return existing is not None and not (form.new and db.get(Chat, existing["chat_id"]))
 
     # Reopening is a read: it must not queue behind a Library parse/job writer.
     with get_db() as db:
         paper = service.require_paper(db, str(user.id), paper_id)
         existing = existing_conversation(db, paper)
-        if existing is not None:
+        if reusable(db, existing):
             return existing
     with get_db() as db:
         _begin_sqlite_write(db)
         paper = service.require_paper(db, str(user.id), paper_id, lock=True)
         # A concurrent first open may have committed while this writer waited.
         existing = existing_conversation(db, paper)
-        if existing is not None:
+        if reusable(db, existing):
             return existing
         preferred = form.model_id or ""
         model_id = (_initial_authorized_model_id(request, authorized, preferred)
                     or (_initial_authorized_model_id(request, authorized) if not form.model_id else ""))
         if not model_id:
             raise HTTPException(409, "No conversation model is available")
-        folder = workspace.ensure_library_folder(db, str(user.id))
+        folder_id = paper.folder_id or workspace.ensure_library_folder(db, str(user.id)).id
         chat_id = f"draft-{uuid.uuid4().hex}"
         paper.metadata_json = {**(paper.metadata_json or {}), "library_chat_id": chat_id, "library_chat_model_id": model_id}
         paper.updated_at = int(time.time())
         db.commit()
-        return {"chat_id": chat_id, "model_id": model_id, "folder_id": paper.folder_id or folder.id, **paid_by(db, paper)}
+        return {"chat_id": chat_id, "model_id": model_id, "folder_id": folder_id, **paid_by(db, paper)}
+
+
+@router.get("/papers/{paper_id}/conversations")
+def paper_conversations(paper_id: str, user=Depends(get_verified_user)):
+    with get_db() as db:
+        service.require_paper(db, str(user.id), paper_id)
+    return {"items": service.paper_conversations(str(user.id), paper_id)}
 
 
 def _pdf_response(document, disposition="inline", *, request: Request | None = None):
@@ -1462,14 +1474,13 @@ from open_webui.routers.library_groups import router as _groups_router  # noqa: 
 from open_webui.routers.library_note_overview import router as _note_overview_router
 from open_webui.routers.library_tex_tools import router as _tex_tools_router
 from open_webui.routers.library_tex_collaboration import router as _tex_collaboration_router
-from open_webui.routers.library_writing import conversation_router, router as _writing_router
+from open_webui.routers.library_writing import router as _writing_router
 
 router.include_router(_groups_router)
 router.include_router(_note_overview_router)
 router.include_router(_tex_tools_router)
 router.include_router(_tex_collaboration_router)
 router.include_router(_writing_router)
-router.include_router(conversation_router)
 
 from open_webui.routers.library_metadata import router as _metadata_router  # noqa: E402
 

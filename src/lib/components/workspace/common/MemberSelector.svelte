@@ -40,7 +40,7 @@
 		: [];
 
 	let selectedGroup = {};
-	let selectedUsers: Record<string, SelectableUser> = Object.fromEntries(
+	export let selectedUsers: Record<string, SelectableUser> = Object.fromEntries(
 		(initialUserPage?.selected ?? []).map((user) => [user.id, user])
 	);
 
@@ -166,26 +166,29 @@
 					{$i18n.t('users')}
 				</div>
 				<div class="flex gap-1 flex-wrap">
-					{#each userIds as id}
+					{#each userIds as id (id)}
 						{#if selectedUsers[id]}
-							<button
-								type="button"
-								class="inline-flex items-center space-x-1 px-2 py-1 bg-gray-100/50 dark:bg-gray-850 rounded-lg text-xs"
-								on:click={() => {
-									userIds = userIds.filter((uid) => uid !== id);
-								}}
-							>
-								<div>
-									{selectedUsers[id].name}
+							<div class={$$slots.selectedUserAction ? 'inline-flex min-w-0 items-center gap-1' : 'contents'}>
+								<button
+									type="button"
+									class="inline-flex items-center space-x-1 px-2 py-1 bg-gray-100/50 dark:bg-gray-850 rounded-lg text-xs"
+									on:click={() => {
+										userIds = userIds.filter((uid) => uid !== id);
+									}}
+								>
+									<div>
+										{selectedUsers[id].name}
 										{#if selectedUsers[id].detail}
 											<span class="ml-1 text-gray-500">{selectedUsers[id].detail}</span>
 										{/if}
-								</div>
+									</div>
 
-								<div>
-									<XMark className="size-3" />
-								</div>
-							</button>
+									<div>
+										<XMark className="size-3" />
+									</div>
+								</button>
+								<slot name="selectedUserAction" user={selectedUsers[id]} />
+							</div>
 						{/if}
 					{/each}
 				</div>

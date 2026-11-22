@@ -32,6 +32,14 @@ class WritingMember(Base):
     membership_id = Column(String, ForeignKey("group_member.id", ondelete="CASCADE"), primary_key=True)
 
 
+class WritingViewer(Base):
+    __tablename__ = "library_writing_viewer"
+
+    # Collaborators listed here can read the project but not edit it.
+    project_id = Column(String, ForeignKey("library_writing_project.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(String, primary_key=True)
+
+
 class WritingFile(Base):
     __tablename__ = "library_writing_file"
 
@@ -67,6 +75,7 @@ class WritingRevision(Base):
     created_at = Column(BigInteger, nullable=True)
     history_key = Column(String, default=lambda: uuid4().hex)
     recorded = Column(Boolean, nullable=False, server_default=false())
+    tag = Column(String, nullable=True)
     __table_args__ = (
         Index("ix_library_writing_revision_history_key", "project_id", "history_key", unique=True),
         Index("ix_library_writing_revision_timeline", "project_id", "recorded", "created_at", "history_key"),

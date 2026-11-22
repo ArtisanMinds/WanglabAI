@@ -58,4 +58,19 @@ describe('writing invitations', () => {
 		handlers.get('writing-invitations')?.({});
 		expect(listener).toHaveBeenCalledTimes(1);
 	});
+
+	it('reports an invitee decision to the inviter', async () => {
+		const onDecision = vi.fn();
+		const invitations = createWritingInvitations(vi.fn(), onDecision);
+		invitations.setAccount('owner');
+		const handlers = new Map<string, (payload?: object) => void>();
+		const socket = { on: (name: string, handler: () => void) => handlers.set(name, handler), off: vi.fn() };
+		const listener = vi.fn();
+		invitations.onAccessChange(listener);
+		invitations.watchSocket(socket as never);
+		const decision = { project_id: 'p', project_title: 'Draft', name: 'Bob', status: 'accepted' };
+		handlers.get('writing-invitations')?.({ invitation_id: 'a', decision });
+		expect(listener).toHaveBeenCalledTimes(1);
+		expect(onDecision).toHaveBeenCalledWith(decision);
+	});
 });

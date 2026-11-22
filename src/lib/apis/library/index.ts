@@ -407,9 +407,15 @@ export const updateTranslationArtifact = (token: string, paperId: string, artifa
 	request<LibraryArtifact>(token, `/papers/${id(paperId)}/artifacts/${id(artifact.id)}`, {
 		method: 'PATCH', body: JSON.stringify({ translation, revision: artifact.data.revision ?? 1 })
 	});
-export const openPaperConversation = (token: string, paperId: string, modelId?: string) =>
-	/** `paid_by_name`: the research group's PI who pays for a conversation about a group's shared paper. */
-	request<{ chat_id: string; model_id: string; folder_id?: string | null; paid_by_name?: string }>(token, `/papers/${id(paperId)}/conversation`, { method: 'POST', body: JSON.stringify({ ...(modelId ? { model_id: modelId } : {}) }) });
+/** One saved conversation about a paper or writing project. */
+export type LibraryConversationItem = { id: string; title: string; updated_at: number; model_id: string | null };
+/** `paid_by_name`: the research group's PI who pays for a conversation about a group's shared paper. */
+export type LibraryConversationTarget = { chat_id: string; model_id: string; folder_id?: string | null; paid_by_name?: string };
+export const openPaperConversation = (token: string, paperId: string, modelId?: string, fresh = false) =>
+	request<LibraryConversationTarget>(token, `/papers/${id(paperId)}/conversation`,
+		{ method: 'POST', body: JSON.stringify({ ...(modelId ? { model_id: modelId } : {}), new: fresh }) });
+export const paperConversations = (token: string, paperId: string) =>
+	request<{ items: LibraryConversationItem[] }>(token, `/papers/${id(paperId)}/conversations`);
 export const deletePaper = (token: string, paperId: string) =>
 	request<void>(token, `/papers/${id(paperId)}`, { method: 'DELETE' });
 export const deleteAnnotation = (token: string, annotationId: string) =>

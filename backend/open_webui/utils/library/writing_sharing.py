@@ -9,7 +9,7 @@ from sqlalchemy.orm import aliased
 
 from open_webui.models.access_grants import AccessGrant
 from open_webui.models.groups import Group, GroupMember
-from open_webui.models.library_writing import WritingMember, WritingProject
+from open_webui.models.library_writing import WritingMember, WritingProject, WritingViewer
 from open_webui.models.users import User
 from open_webui.utils.auth import VERIFIED_USER_ROLES
 from open_webui.utils.library import groups
@@ -105,11 +105,17 @@ def pending_recipients(db, project):
     return {uid for uid, in pending.union(legacy)}
 
 
+def viewers(db, project):
+    return {uid for uid, in db.query(WritingViewer.user_id).filter_by(project_id=project.id)}
+
+
 def selected_users(db, project):
+    read_only = viewers(db, project)
     pending = _pending_grants(db, project).with_entities(User.id, User.name, User.email)
     legacy = _legacy_members(db, project).with_entities(User.id, User.name, User.email)
     accepted = accepted_grants(db, project).with_entities(User.id, User.name, User.email)
-    selected = {uid: {"user_id": uid, "name": name or "", "email": email or "", "status": status}
+    selected = {uid: {"user_id": uid, "name": name or "", "email": email or "", "status": status,
+                      "permission": "read" if uid in read_only else "edit"}
                 for status, rows in (("pending", pending.union(legacy)), ("accepted", accepted))
                 for uid, name, email in rows}
     return [selected[uid] for uid in sorted(selected)]
@@ -134,9 +140,10 @@ def _delete_grants(db, grants):
 
 def clear_project_grants(db, project):
     _delete_grants(db, account_grants(db).filter_by(resource_id=project.id).all())
+    db.query(WritingViewer).filter_by(project_id=project.id).delete(synchronize_session=False)
 
 
-def update_sharing(db, project, user_ids):
+def update_sharing(db, project, user_ids, viewer_ids=()):
     requested = set(user_ids) - {project.owner_id}
     memberships = candidate_memberships(db, project).join(User, User.id == GroupMember.user_id).filter(
         User.id.in_(requested), User.id != "*", User.role.in_(VERIFIED_USER_ROLES),
@@ -166,7 +173,11 @@ def update_sharing(db, project, user_ids):
         db.add(grant)
         _add_scope(db, grant, by_recipient[uid])
     revoked = (set(pending.values()) | set(legacy.values()) | accepted) - requested
-    return sorted(requested), newly_invited | revoked
+    read_only = set(viewer_ids) & requested
+    changed = (viewers(db, project) ^ read_only) & requested
+    db.query(WritingViewer).filter_by(project_id=project.id).delete(synchronize_session=False)
+    db.add_all(WritingViewer(project_id=project.id, user_id=uid) for uid in read_only)
+    return sorted(requested), newly_invited | revoked | changed
 
 
 def _legacy_invite_id(project_id, membership_id):

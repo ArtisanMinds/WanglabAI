@@ -84,13 +84,14 @@ export class PersonalWritingAutosave {
 		draft.timer = setTimeout(() => {
 			draft.timer = undefined;
 			void this.write(draft).catch(reason => {
-				if (!this.disposed) this.onError(reason, draft.source.path);
+				if (!this.disposed && this.drafts.get(draft.source.path) === draft)
+					this.onError(reason, draft.source.path);
 			});
 		}, writingSaveDelay(draft.deadline));
 	}
 
 	private async write(draft: Draft) {
-		if (this.disposed || draft.pending || draft.content === draft.source.content) return;
+		if (this.disposed || this.drafts.get(draft.source.path) !== draft || draft.pending || draft.content === draft.source.content) return;
 		this.stopTimer(draft);
 		draft.deadline = undefined;
 		draft.sent = draft.content;
@@ -106,9 +107,11 @@ export class PersonalWritingAutosave {
 		} finally {
 			draft.pending = undefined;
 			draft.sent = undefined;
-			if (draft.content === draft.source.content) this.drafts.delete(draft.source.path);
-			else this.schedule(draft);
-			if (!this.disposed) this.onChange();
+			if (this.drafts.get(draft.source.path) === draft) {
+				if (draft.content === draft.source.content) this.drafts.delete(draft.source.path);
+				else this.schedule(draft);
+				if (!this.disposed) this.onChange();
+			}
 		}
 	}
 }

@@ -55,6 +55,7 @@
 		{ tag: tags.self, color: '#0070c1' },
 		{ tag: tags.special(tags.variableName), color: '#af00db' },
 		{ tag: tags.regexp, color: '#811f3f' },
+		{ tag: tags.invalid, color: '#b91c1c', textDecoration: 'underline wavy' },
 		{ tag: tags.escape, color: '#ee0000' },
 		{ tag: tags.link, color: '#0070c1', textDecoration: 'underline' },
 		{ tag: tags.heading, color: '#800000', fontWeight: 'bold' }
@@ -78,6 +79,7 @@
 	export let caretColor: string | undefined = undefined;
 	export let caretWidth: number | undefined = undefined;
 	export let onCursorPosition: (position: { line: number; column: number }) => void = () => {};
+	export let onDoubleClick: ((line: number) => void) | undefined = undefined;
 
 	export let onSave: (() => void | Promise<void>) | undefined = undefined;
 	export let onChange: (value: string) => void = () => {};
@@ -198,6 +200,11 @@
 			if (e.docChanged || e.selectionSet) reportCursor(e.state);
 		}),
 		EditorView.domEventHandlers({
+			dblclick: (event, view) => {
+				if (!onDoubleClick || !(event.target instanceof Element) || !view.contentDOM.contains(event.target)) return;
+				const offset = view.posAtCoords({ x: event.clientX, y: event.clientY });
+				if (offset != null) onDoubleClick(view.state.doc.lineAt(offset).number);
+			},
 			compositionstart: () => onCompositionStart(),
 			compositionend: (_event, view) => { requestAnimationFrame(() => {
 				if (codeEditor === view) onCompositionEnd(view.state.doc.toString());
@@ -264,6 +271,7 @@
 					color: chromeTheme.surface.foreground
 				},
 				'.cm-content': {
+					color: chromeTheme.surface.foreground,
 					caretColor: `var(--code-editor-caret-color, ${chromeTheme.caret})`,
 					fontFamily: chromeTheme.fontFamily,
 					minHeight: '100%',
@@ -300,10 +308,9 @@
 			{ dark: darkMode }
 		);
 
-	const applyFallbackTheme = async (darkMode: boolean) => {
-		if (!codeEditor) return;
-
+	const applyNativeTheme = async (darkMode: boolean, requestId: number) => {
 		const chromeTheme = await getEditorChromeTheme(DEFAULT_HIGHLIGHTER_THEME, darkMode);
+		if (!codeEditor || requestId !== themeApplyRequestId) return;
 		codeEditor.dispatch({
 			effects: [
 				editorChromeTheme.reconfigure(buildEditorChromeExtension(chromeTheme, darkMode)),
@@ -317,6 +324,7 @@
 
 		const currentRequestId = ++themeApplyRequestId;
 		const darkMode = document.documentElement.classList.contains('dark');
+		if (lang === 'tex' || lang === 'latex') return applyNativeTheme(darkMode, currentRequestId);
 		const selectedTheme = normalizeHighlighterTheme(selectedHighlighterTheme());
 		const runtimeThemeId = resolveRuntimeHighlighterThemeId(selectedTheme, darkMode);
 
@@ -347,7 +355,7 @@
 		} catch (error) {
 			console.error('Failed to apply shiki theme to CodeMirror', error);
 			if (!codeEditor || currentRequestId !== themeApplyRequestId) return;
-			await applyFallbackTheme(darkMode);
+			await applyNativeTheme(darkMode, currentRequestId);
 		}
 	};
 

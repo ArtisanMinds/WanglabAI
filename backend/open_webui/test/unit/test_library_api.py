@@ -20,6 +20,7 @@ from open_webui.models import library as models
 from open_webui.models.access_grants import AccessGrant
 from open_webui.models.library_writing import (
     WritingAnnotation, WritingBlob, WritingBlobChunk, WritingChange, WritingFile, WritingMember, WritingProject, WritingRevision,
+    WritingViewer,
 )
 from open_webui.models.folders import Folder
 from open_webui.models.chats import Chat
@@ -35,7 +36,7 @@ TABLES = (models.LibraryDocument, models.LibraryPaper, models.LibraryBlock, mode
           models.LibraryNote, models.LibraryAnnotation, models.LibraryJob, models.LibrarySetting, models.LibraryEmbedding,
           models.LibraryGroupMember, models.LibraryGroupShare, models.LibraryGroupComment, models.LibraryGroupSetting,
           models.LibraryGroupNotification, AccessGrant, WritingProject, WritingMember, WritingBlob, WritingBlobChunk,
-          WritingFile, WritingRevision, WritingAnnotation, WritingChange)
+          WritingFile, WritingRevision, WritingAnnotation, WritingChange, WritingViewer)
 
 
 @pytest.fixture
@@ -720,7 +721,7 @@ def test_migration_matches_models_and_is_additive(tmp_path):
                  "e8f9a0b1c2d3_add_library_search_text_and_mentions.py",
                  "f9a0b1c2d3e4_split_library_share_publication.py", "73af104ce120_library_writing.py",
                  "9ca46d85ab30_library_writing_history.py", "6fb30472e195_library_writing_annotations.py",
-                 "aba47a33ed21_library_writing_timeline.py"):
+                 "aba47a33ed21_library_writing_timeline.py", "0223913862db_library_writing_tags_viewers.py"):
         spec = spec_from_file_location(name[:-3], Path(__file__).parents[2] / "migrations/versions" / name)
         migrations.append(module_from_spec(spec))
         spec.loader.exec_module(migrations[-1])
@@ -732,7 +733,7 @@ def test_migration_matches_models_and_is_additive(tmp_path):
         connection.exec_driver_sql("INSERT INTO preserved VALUES ('unchanged')")
         baseline_tables = inspect(connection).get_table_names()
         with Operations.context(MigrationContext.configure(connection)):
-            for migration in migrations[:-2] * 2 + migrations[-2:]:
+            for migration in migrations[:-3] * 2 + migrations[-3:]:
                 migration.upgrade()
             inspector = inspect(connection)
             for model in TABLES:
@@ -883,6 +884,8 @@ async def test_paper_conversation_uses_owned_draft_and_preserves_first_prompt_bi
         for table in (Chat, AgentSession, ChatMessage, ChatFile, File, CleanupJob):
             table.__table__.create(db.get_bind(), checkfirst=True)
     monkeypatch.setattr(dsh_web, "_authorized_model_catalog", lambda *args, **kwargs: {"chat-model": {"id": "chat-model"}})
+    monkeypatch.setattr(dsh_web, "ENABLE_LIBRARY", True)
+    monkeypatch.setattr("open_webui.utils.library.writing_tools.get_db", setup.db)
     monkeypatch.setattr(internal_db, "get_db", setup.db)
     monkeypatch.setattr("open_webui.models.chats.get_db", setup.db)
     monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", False)
@@ -900,8 +903,8 @@ async def test_paper_conversation_uses_owned_draft_and_preserves_first_prompt_bi
             again = (await client.post(base + "/conversation", json={})).json()
         writer.assert_not_called()
         assert first == again and first["model_id"] == "chat-model"
-        assert service.paper_conversation_heading("alice", first["chat_id"]) == paper["title"]
-        assert service.paper_conversation_heading("bob", first["chat_id"]) is None
+        assert service.conversation_heading("alice", first["chat_id"]) == paper["title"]
+        assert service.conversation_heading("bob", first["chat_id"]) is None
         assert dsh_web._is_dsh_draft_id(first["chat_id"])
         assert first["folder_id"] == paper["folder_id"]
         assert service.paper_scope_for_chat("alice", first["chat_id"]) == {"paper_ids": [paper["id"]]}
@@ -940,6 +943,7 @@ async def test_paper_conversation_uses_owned_draft_and_preserves_first_prompt_bi
             row = db.get(Chat, first["chat_id"])
             assert row.user_id == "alice" and row.folder_id == paper["folder_id"] and row.project_id is None
             assert row.chat["wangh_surface"] == "dsh" and row.chat["messages"] == []
+            assert row.meta["library"] == {"paper_id": paper["id"]}
             # Caller-controlled rollback includes Chat creation even with global
             # DATABASE_ENABLE_SESSION_SHARING disabled.
             created = Chats.insert_new_chat("alice", ChatForm(chat={"title": "rolled-back"}), db=db, commit=False)
@@ -947,8 +951,16 @@ async def test_paper_conversation_uses_owned_draft_and_preserves_first_prompt_bi
             db.rollback()
         with setup.db() as db:
             assert db.get(Chat, rolled_back_id) is None
+        assert dsh_web._session_agent_mode(context) == "minimal"
+        assert (await client.get(base + "/conversations")).json()["items"][0]["id"] == first["chat_id"]
+        second = (await client.post(base + "/conversation", json={"new": True})).json()
+        assert second["chat_id"] != first["chat_id"] and second["folder_id"] == paper["folder_id"]
+        assert (await client.post(base + "/conversation", json={"new": True})).json() == second
+        assert service.paper_scope_for_chat("alice", first["chat_id"]) == {"paper_ids": [paper["id"]]}
+        assert service.paper_scope_for_chat("alice", second["chat_id"]) == {"paper_ids": [paper["id"]]}
         setup.user.id = "bob"
         assert (await client.post(base + "/conversation", json={})).status_code == 404
+        assert (await client.get(base + "/conversations")).status_code == 404
         setup.user.id = "alice"
         with setup.db() as db:
             assert Chats.delete_chat_by_id_and_user_id(first["chat_id"], "alice", db=db)

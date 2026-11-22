@@ -22,7 +22,7 @@ try {
     const number = String(index + 1).padStart(2, '0');
     return {user_id:`member-${number}`,name:`Member ${number}`,email:`member${number}@lab.invalid`};
   });
-  let memberSelection = [{...candidates[31],status:'pending'},{...candidates[32],status:'accepted'}];
+  let memberSelection = [{...candidates[31],status:'pending',permission:'edit'},{...candidates[32],status:'accepted',permission:'read'}];
   const longCollaborator = '欧阳司马诸葛上官东方独孤南宫慕容皇甫公孙轩辕令狐';
   const sharedListProject = {...project, id:'shared-list-project', title:'List of collaborators', owner_name:'Project owner', shared:true,
     shared_with:[{user_id:'long',name:longCollaborator},{user_id:'second',name:'Blue Nguyen'},{user_id:'third',name:'Cleo Williams'}]};
@@ -36,20 +36,24 @@ try {
   const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+qmioAAAAASUVORK5CYII=', 'base64');
   const metadataContent = 'Measurement notes in UTF-8.\n';
   const sourceReads = [];
-  const dictionaries = {personal:['permittivity'],project:['neurophotonics','quasifibril'],group:['plasmonics']};
+  const dictionaries = {[project.id]:['neurophotonics','quasifibril'],[noCollaboratorProject.id]:['plasmonics']};
   const dictionaryMutations = [];
-  let groupDictionaryEditable = false;
   let figureRequests = 0;
   const calls = [];
+  const conversationRequests = [];
   const pdfRequests = [];
+  let syncMapExpired = false, holdSyncCompile;
   const trashRequests = [];
   let storageRequests = 0;
   const fixturePDF = '%PDF-1.4\n%%EOF';
   const sharedPDF = '%PDF-1.4\n% Shared preview from the owner\n%%EOF';
   const updatedSharedPDF = '%PDF-1.4\n% Updated shared preview from another collaborator\n%%EOF';
+  const longHistoryPath = `drafts/${'longfilename'.repeat(12)}.tex`;
+  const longHistoryLine = 'longword'.repeat(75);
   const historyFiles = [
     {path:'main.tex',previous_path:null,binary:false,directory:false,restore_path:'main.tex',revision:2},
-    {path:'refs.bib',previous_path:null,binary:false,directory:false,restore_path:'refs.bib',revision:2}
+    {path:'refs.bib',previous_path:null,binary:false,directory:false,restore_path:'refs.bib',revision:2},
+    {path:longHistoryPath,previous_path:null,binary:false,directory:false,restore_path:longHistoryPath,revision:2}
   ];
   const edit = {id:'12',action:'edit',created_at:Date.parse('2026-11-21T21:30:00Z') / 1000,
     actors:[{id:'owner',name:'Owner'},{id:'peer',name:'Peer'}],files:historyFiles};
@@ -57,7 +61,8 @@ try {
     actors:[{id:'owner',name:'Owner'}],files:[],context:{previous_title:'Working title',title:project.title}};
   const historyCursor = 'older-project-changes';
   const historyLists = [], historyDetails = [];
-  const changeText = new Map([['main.tex',['Previous result.','Current result.']],['refs.bib',['Old citation.','Corrected citation.']]]);
+  const changeText = new Map([['main.tex',['Previous result.','Current result.']],['refs.bib',['Old citation.','Corrected citation.']],
+    [longHistoryPath,['Previous draft.',longHistoryLine]]]);
   let incomingServerSnapshot = incoming;
   const pdfHeaders = key => ({'X-Preview-Key':key,'X-Compile-Log':key});
   const previewKey = (id, form) => [id, form.entry, JSON.stringify(form.revisions)].join(':');
@@ -83,15 +88,19 @@ try {
     presenceSocket = socket;
     broadcastPresence();
   }));
-  await page.routeWebSocket(/\/accepted-project\/collaboration\?/, socket => socket.onMessage(message => {
-    if (typeof message !== 'string') return;
-    const file = incoming.files[0];
-    const doc = new Y.Doc();
-    doc.getText('source').insert(0,file.content);
-    socket.send(JSON.stringify({type:'ready',epoch:'fixture',content:file.content,revision:file.revision,updated_at:1,size_bytes:60}));
-    socket.send(Buffer.from(Y.encodeStateAsUpdate(doc)));
-    doc.destroy();
-  }));
+  let collaborationConnections = 0;
+  await page.routeWebSocket(/\/accepted-project\/collaboration\?/, socket => {
+    collaborationConnections++;
+    socket.onMessage(message => {
+      if (typeof message !== 'string') return;
+      const file = incoming.files[0];
+      const doc = new Y.Doc();
+      doc.getText('source').insert(0,file.content);
+      socket.send(JSON.stringify({type:'ready',epoch:'fixture',content:file.content,revision:file.revision,updated_at:1,size_bytes:60}));
+      socket.send(Buffer.from(Y.encodeStateAsUpdate(doc)));
+      doc.destroy();
+    });
+  });
   await page.route('https://writing.invalid/**', async route => {
     const {pathname,searchParams} = new URL(route.request().url());
     if (pathname === '/') return route.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'});
@@ -137,7 +146,7 @@ try {
     if (pathname.endsWith('/accepted-project')) {
       return invitations.some(invitation => invitation.project_id === incoming.id)
         ? route.fulfill({status:404,json:{detail:'Writing project not found'}})
-        : route.fulfill({json:incoming});
+        : route.fulfill({json:incomingServerSnapshot});
     }
     if (pathname.endsWith('/no-collaborators')) return route.fulfill({json:noCollaboratorProject});
     const changeRoute = pathname.match(/^\/api\/v1\/library\/tex\/projects\/paper\/changes(?:\/([^/]+))?$/);
@@ -173,13 +182,16 @@ try {
       const form = route.request().postDataJSON();
       const digest = previewKey(id, {entry:form.entry,revisions:snapshot(id === incoming.id ? incomingServerSnapshot : project).revisions});
       let key = previews.get(digest);
+      const rebuildMapping = action === 'compile' && syncMapExpired;
       pdfRequests.push({id,action,form,hit:!!key});
       if (action === 'compile') {
         calls.push(['compile',form]);
         if (id === project.id && previews.size === 1 && !key) await waitingForFirstCompile;
         if (!key) previews.set(digest, key = String(previews.size).padStart(64,'0'));
+        if (holdSyncCompile) await holdSyncCompile;
+        syncMapExpired = false;
       }
-      if (!key || (action === 'compile' && key === form.preview_key)) return route.fulfill({status:204});
+      if (!key || (action === 'compile' && key === form.preview_key && !rebuildMapping)) return route.fulfill({status:204});
       const body = id === incoming.id ? (incomingServerSnapshot === incoming ? sharedPDF : updatedSharedPDF) : fixturePDF;
       return route.fulfill({contentType:'application/pdf',body,headers:pdfHeaders(key)});
     }
@@ -191,25 +203,26 @@ try {
     }
     if (pathname.endsWith('/tools/synctex/pdf')) {
       pdfRequests.push({action:'locate-pdf',form:route.request().postDataJSON()});
+      if (syncMapExpired) return route.fulfill({status:409,json:{detail:'Compile to update source and PDF positions'}});
       return route.fulfill({json:{position:{page:1,x:12,y:34,left:8,bottom:36,width:22,height:10}}});
     }
     if (pathname.endsWith('/tools/synctex/source')) {
       pdfRequests.push({action:'locate-source',form:route.request().postDataJSON()});
-      return route.fulfill({json:{position:{path:'main.tex',line:1}}});
+      if (syncMapExpired) return route.fulfill({status:409,json:{detail:'Compile to update source and PDF positions'}});
+      return route.fulfill({json:{position:{path:'main.tex',line:1,revision:project.files.find(file => file.path === 'main.tex').revision}}});
     }
     if (pathname.endsWith('/tools/lint')) return route.fulfill({json:{items:[]}});
-    const dictionaryRoute = /\/([^/]+)\/tools\/dictionaries\/(personal|project|group)$/.exec(pathname);
+    const dictionaryRoute = /\/([^/]+)\/tools\/dictionaries\/project$/.exec(pathname);
     if (dictionaryRoute) {
-      const [,id,scope] = dictionaryRoute;
-      const editable = scope === 'personal' || (scope === 'project' ? id === project.id : groupDictionaryEditable);
+      const id = dictionaryRoute[1], editable = id === project.id;
       const method = route.request().method();
       if (method !== 'GET') {
         assert.equal(editable,true);
         const {word} = route.request().postDataJSON();
-        dictionaryMutations.push({id,scope,method,word});
-        dictionaries[scope] = method === 'POST' ? [...dictionaries[scope],word] : dictionaries[scope].filter(item => item !== word);
+        dictionaryMutations.push({id,method,word});
+        dictionaries[id] = method === 'POST' ? [...dictionaries[id],word] : dictionaries[id].filter(item => item !== word);
       }
-      return route.fulfill({json:{words:dictionaries[scope],editable}});
+      return route.fulfill({json:{words:dictionaries[id] ?? [],editable}});
     }
     if (pathname.endsWith('/files') && route.request().method() === 'GET' && searchParams.get('path') === 'figures/notes/metadata.txt') {
       const path = searchParams.get('path');
@@ -222,12 +235,11 @@ try {
       project.files = [...project.files.filter(file => file.path !== saved.path),updated];
       return route.fulfill({json:{path:saved.path,revision:saved.revision+1,updated_at:2,size_bytes:90}});
     }
-    if (pathname.endsWith('/writing-models')) return route.fulfill({json:{preferred:'kimi',items:[
-      {label:'Grok',value:'grok',levels:['low','medium','high','xhigh'],default:'medium'},
-      {label:'Kimi',value:'kimi',levels:['low','high','max'],default:'high'},
-      {label:'GPT',value:'gpt',levels:['minimal','medium','high','xhigh'],default:'medium'},
-    ]}});
-    if (pathname.includes('/utils/context-limits/')) return route.fulfill({json:{max_context:128000,recommended_context:64000}});
+    if (pathname === `/api/v1/library/tex/projects/${project.id}/conversation` && route.request().method() === 'POST') {
+      const form = route.request().postDataJSON();
+      conversationRequests.push(form);
+      return route.fulfill({json:{chat_id:'draft-writing',model_id:form.model_id,folder_id:'library'}});
+    }
     if (pathname.endsWith('/annotations')) {
       if (route.request().method() === 'GET') {
         const file = searchParams.get('path');
@@ -249,8 +261,10 @@ try {
       if (route.request().method() === 'PUT') {
         const body = route.request().postDataJSON();
         calls.push(['share',body]);
-        memberSelection = body.user_ids.map(id => memberSelection.find(member => member.user_id === id) ??
-          {...candidates.find(member => member.user_id === id),status:'pending'});
+        memberSelection = body.user_ids.map(id => ({
+          ...(memberSelection.find(member => member.user_id === id) ?? {...candidates.find(member => member.user_id === id),status:'pending'}),
+          permission:body.viewer_ids.includes(id) ? 'read' : 'edit'
+        }));
         return route.fulfill({json:{members:body.user_ids}});
       }
       const query = searchParams.get('query');
@@ -263,13 +277,6 @@ try {
     if (pathname.endsWith('/group')) {
       calls.push(['move',route.request().postDataJSON()]);
       return route.fulfill({json:{id:project.id,group_id:'lab'}});
-    }
-    if (pathname.endsWith('/suggest')) {
-      const form = route.request().postDataJSON();
-      calls.push(['suggest',form]);
-      if (form.intent === 'ask') return route.fulfill({json:{answer:'The revised sentence states the result.'}});
-      const replacement = form.instruction === 'Edit the result directly.' ? 'Final result.' : 'Revised';
-      return route.fulfill({json:{replacement,diff:['@@ -1 +1 @@','-Alpha beta gamma AB',`+${replacement}`]}});
     }
     return route.fulfill({status:404});
   });
@@ -367,10 +374,14 @@ try {
   const editor = page.locator('.cm-content');
   const tabs = page.getByRole('group',{name:'Open files'});
   const tree = page.getByRole('navigation',{name:'File tree'});
-  const dictionariesButton = page.getByRole('button',{name:'Writing dictionaries',exact:true});
-  const dictionaryDialog = page.getByRole('dialog',{name:'Writing dictionaries',exact:true});
+  const refreshTree = tree.getByRole('button',{name:'Refresh',exact:true});
+  const projectMore = page.locator('[data-writing-project-context]').getByRole('button',{name:/Project actions for/});
+  const dictionaryDialog = page.getByRole('dialog',{name:'Dictionary',exact:true});
   const dictionaryWords = dictionaryDialog.getByRole('listitem');
-  const selectDictionary = scope => dictionaryDialog.getByRole('button',{name:`${scope} dictionary`,exact:true}).click();
+  async function openDictionary() {
+    await projectMore.click();
+    await page.getByRole('menuitem',{name:'Dictionary',exact:true}).click();
+  }
   const treeMenu = page.getByRole('menu');
   const openFileMenu = async name => {
     await tree.getByRole('button',{name:`File actions for ${name}`,exact:true}).click();
@@ -430,7 +441,7 @@ try {
   const openFromList = title => projectButton(title).click();
   const history = page.getByRole('button',{name:'Version history',exact:true});
   const waitForCompile = () => page.waitForFunction(() => document.querySelector('button[title="Download PDF"]')?.disabled === false);
-  await dictionariesButton.click();
+  await openDictionary();
   await dictionaryWords.getByText('neurophotonics',{exact:true}).waitFor();
   assert.equal(await dictionaryDialog.getByRole('button',{name:'Research group dictionary',exact:true}).count(),0);
   await dictionaryDialog.getByRole('searchbox',{name:'Search words'}).fill('QUAS');
@@ -448,12 +459,6 @@ try {
   await dictionaryWords.getByText('photoisomer',{exact:true}).waitFor();
   await dictionaryDialog.getByRole('button',{name:'Delete photoisomer',exact:true}).click();
   await dictionaryWords.getByText('photoisomer',{exact:true}).waitFor({state:'hidden'});
-  await selectDictionary('Personal');
-  await dictionaryWords.getByText('permittivity',{exact:true}).waitFor();
-  assert.equal(await dictionaryWords.getByText('quasifibril',{exact:true}).count(),0);
-  await wordInput.fill('nanowaveguide');
-  await wordInput.press('Enter');
-  await dictionaryWords.getByText('nanowaveguide',{exact:true}).waitFor();
   await dictionaryDialog.getByRole('button',{name:'Close',exact:true}).click();
   await dictionaryDialog.waitFor({state:'hidden'});
   assert.equal(firstPreview.status(),204);
@@ -496,6 +501,38 @@ try {
   assert.equal(calls.filter(([name])=>name==='compile').length,1);
   assert.equal(await downloadPDF(project.title),fixturePDF);
   assert.equal(activeRequests().length, 3);
+  const scratch = 'scratch.tex';
+  const scratchTreeItem = tree.getByRole('button',{name:scratch,exact:true});
+  const refreshRefsTab = tabs.getByRole('button',{name:'refs.bib',exact:true});
+  const refreshMainTab = tabs.getByRole('button',{name:'main.tex',exact:true});
+  await tree.getByRole('button',{name:'refs.bib',exact:true}).click();
+  project.files = [...project.files, {path:scratch,content:'Scratch',revision:1}];
+  await refreshTree.click();
+  await scratchTreeItem.click();
+  await editor.press('End');
+  await page.keyboard.insertText(' unsaved');
+  await editor.evaluate(element => { window.beforeTreeRefreshEditor = element; });
+  const beforeRefreshUrl = await pdf.getAttribute('data-test-pdf-url');
+  project.folders = ['new-directory'];
+  await refreshTree.click();
+  await tree.getByRole('button',{name:'new-directory',exact:true}).waitFor();
+  assert.equal(await editor.innerText(),'Scratch unsaved');
+  assert.equal(await editor.evaluate(element => element === window.beforeTreeRefreshEditor),true);
+  assert.equal(await refreshRefsTab.count(),1);
+  assert.equal(await refreshMainTab.count(),1);
+  assert.equal(await pdf.getAttribute('data-test-pdf-url'),beforeRefreshUrl);
+  project.files = project.files.filter(file => file.path !== scratch);
+  project.folders = [];
+  await refreshTree.click();
+  await scratchTreeItem.waitFor({state:'detached'});
+  assert.equal(await tabs.getByRole('button',{name:scratch,exact:true}).count(),0);
+  assert.equal(await refreshRefsTab.getAttribute('aria-current'),'true');
+  await page.getByRole('button',{name:'View recovered draft',exact:true}).click();
+  assert.equal(await page.getByRole('textbox',{name:'Recovered draft'}).inputValue(),'Scratch unsaved');
+  await page.getByRole('dialog',{name:'Project action'}).getByRole('button',{name:'Close',exact:true}).click();
+  await refreshMainTab.click();
+  assert.equal(activeRequests().length,3);
+  assert.equal(await pdf.getAttribute('data-test-pdf-url'),beforeRefreshUrl);
   await pdf.evaluate(viewer => { window.compiledPreview = { viewer, url: viewer.dataset.testPdfUrl }; });
   const logs = page.getByRole('button',{name:'Compilation logs',exact:true});
   await logs.filter({hasText:'1'}).waitFor();
@@ -621,7 +658,6 @@ try {
   await review.getByText('No annotations yet').waitFor();
   await noteCount.waitFor({state:'detached'});
   await review.getByRole('button', {name:'Close'}).click();
-  await editor.press('Control+a');
   const aiButton = page.getByRole('button',{name:'AI writing',exact:true});
   assert.equal(await aiButton.innerText(),'');
   const proofreadingOrder = await page.getByRole('button',{name:'English proofreading',exact:true}).boundingBox();
@@ -631,54 +667,30 @@ try {
   await aiButton.hover();
   await aiTooltip.waitFor();
   await aiButton.click();
-  const assistant = page.getByRole('form',{name:'AI writing'});
+  const assistant = page.getByRole('region',{name:'AI writing'});
   await assistant.waitFor();
   assert.equal(await aiButton.getAttribute('aria-expanded'),'true');
-  const thinking = assistant.getByLabel('Thinking level');
-  const selectedModel = name => assistant.getByRole('button',{name:`Selected model: ${name}`});
-  await selectedModel('Kimi').waitFor();
-  assert.equal(await thinking.innerText(),'High');
-  await assistant.getByLabel('Editing instruction').fill('Revise the selected text.');
-  await assistant.getByRole('button',{name:'Generate suggestion'}).click();
-  await page.locator('.diff-add').waitFor();
-  const sent = calls.at(-1)[1];
-  assert.deepEqual([sent.start,sent.end,sent.model,sent.reasoning_effort,sent.intent],[0,19,'kimi','high','edit']);
-  assert.equal(await editor.innerText(),'Alpha beta gamma AB');
-  await assistant.getByRole('button',{name:'Apply changes'}).click();
-  await page.waitForFunction(() => document.querySelector('.cm-content')?.innerText === 'Revised');
-
-  await selectedModel('Kimi').click();
-  const modelSearch = page.getByRole('textbox',{name:'Search In Models'});
-  await modelSearch.fill('GPT');
-  await page.getByRole('option',{name:'Select GPT model'}).click();
-  await selectedModel('GPT').waitFor();
-  await thinking.click();
-  await page.getByRole('option',{name:'Minimal',exact:true}).click();
-  assert.equal(await thinking.innerText(),'Minimal');
-  assert.equal(await thinking.evaluate(trigger => {
-    const label = trigger.querySelector('[data-select-value]');
-    const send = trigger.closest('fieldset').nextElementSibling;
-    return label.clientWidth >= label.scrollWidth && trigger.getBoundingClientRect().right <= send.getBoundingClientRect().left;
-  }), true, 'the selected thinking level remains readable beside the send button');
-  await assistant.getByLabel('Edit scope').selectOption('file');
-  await assistant.getByLabel('Editing instruction').fill('Edit the result directly.');
-  const savedByCopilot = page.waitForResponse(response => response.url().includes('/paper/files') && response.request().method() === 'PUT');
-  await assistant.getByRole('button',{name:'Edit directly'}).click();
-  await savedByCopilot;
-  assert.equal(await editor.innerText(),'Final result.');
-  const [direct, save] = calls.slice(-2);
-  assert.deepEqual([direct[0],direct[1].model,direct[1].reasoning_effort,direct[1].intent,direct[1].start,direct[1].end],
-    ['suggest','gpt','minimal','edit',0,7]);
-  assert.equal(save[0],'save');
-  assert.equal(save[1].content,'Final result.');
-
-  await assistant.getByRole('button',{name:'Ask',exact:true}).click();
-  await assistant.getByLabel('Question').fill('What does the revised text say?');
-  await assistant.getByRole('button',{name:'Send',exact:true}).click();
-  await assistant.getByText('The revised sentence states the result.',{exact:true}).waitFor();
-  const ask = calls.at(-1)[1];
-  assert.deepEqual([ask.model,ask.reasoning_effort,ask.intent,ask.start,ask.end],['gpt','minimal','ask',0,13]);
-  assert.equal(await editor.innerText(),'Final result.');
+  await editor.press('Control+End');
+  await editor.press('Control+Shift+ArrowLeft');
+  await editor.press('Control+Shift+ArrowLeft');
+  assert.equal(await page.evaluate(() => window.getSelection().toString()),'gamma AB');
+  const original = await editor.innerText();
+  assert.equal(original,'Alpha beta gamma AB');
+  const saved = project.files.find(file => file.path === 'main.tex');
+  const saveCount = calls.filter(([action]) => action === 'save').length;
+  await assistant.getByRole('button',{name:'Add selection'}).click();
+  const surface = assistant.locator('[data-test-chat-id="draft-writing"][data-test-model-id="fixture-model"]');
+  const conversationDraft = surface.getByRole('textbox',{name:'Conversation draft'});
+  const expectedDraft = '`main.tex` L1\n```latex\ngamma AB\n```\n';
+  await conversationDraft.waitFor().catch(async error => {
+    throw new Error(`${error.message}\n${await assistant.ariaSnapshot()}\nConversation requests: ${JSON.stringify(conversationRequests)}\n${errors.join('\n')}`);
+  });
+  await page.waitForFunction(() => document.querySelector('textarea[aria-label="Conversation draft"]')?.value);
+  assert.equal(await conversationDraft.inputValue(),expectedDraft);
+  assert.deepEqual(conversationRequests,[{model_id:'fixture-model',new:false}]);
+  assert.equal(await editor.innerText(),original);
+  assert.deepEqual(project.files.find(file => file.path === 'main.tex'),saved);
+  assert.equal(calls.filter(([action]) => action === 'save').length,saveCount);
   assert.equal(popupCount,0);
   await assistant.getByRole('button',{name:'Close'}).click();
   await assistant.waitFor({state:'hidden'});
@@ -749,7 +761,17 @@ m_t=\left\{
   const projectAction = page.getByRole('dialog',{name:'Project action'});
   await projectAction.getByRole('button',{name:'Member 32 Awaiting acceptance'}).waitFor();
   await projectAction.getByRole('button',{name:'Member 33 Accepted'}).waitFor();
+  const permission = member => projectAction.getByRole('combobox',{name:`Permissions · ${member}`});
+  assert.equal(await permission('Member 32').inputValue(),'edit');
+  assert.equal(await permission('Member 33').inputValue(),'read');
+  await permission('Member 33').selectOption('edit');
   await projectAction.getByRole('checkbox',{name:'Member 01',exact:true}).click();
+  await permission('Member 01').selectOption('read');
+  memberSelection = memberSelection.map(member => member.user_id === 'member-32' ? {...member,status:'accepted'} : member);
+  await page.evaluate(() => window.writingInvitationEvent({invitation_id:'member-32-answered'}));
+  await projectAction.getByRole('button',{name:'Member 32 Accepted'}).waitFor();
+  assert.equal(await permission('Member 33').inputValue(),'edit');
+  assert.equal(await permission('Member 01').inputValue(),'read');
   await projectAction.getByRole('button',{name:'Next'}).click();
   const secondPageChoice = projectAction.getByRole('checkbox',{name:'Member 31',exact:true});
   await secondPageChoice.click();
@@ -759,12 +781,12 @@ m_t=\left\{
   await memberSearch.press('Enter');
   await projectAction.getByRole('checkbox',{name:'Member 02',exact:true}).waitFor();
   assert.equal(await projectAction.getByRole('checkbox').count(),1);
-  await projectAction.getByRole('button',{name:'Member 32 Awaiting acceptance'}).click();
+  await projectAction.getByRole('button',{name:'Member 32 Accepted'}).click();
   await projectAction.getByRole('button',{name:'Save',exact:true}).click();
   await projectAction.waitFor({state:'hidden'});
-  assert.deepEqual(calls.at(-1),['share',{user_ids:['member-33','member-01','member-31']}]);
+  assert.deepEqual(calls.at(-1),['share',{user_ids:['member-33','member-01','member-31'],viewer_ids:['member-01']}]);
   assert.deepEqual(memberRequests,[
-    {query:'',offset:0,limit:30},{query:'',offset:30,limit:30},{query:'member02@lab.invalid',offset:0,limit:30}
+    {query:'',offset:0,limit:30},{query:'',offset:0,limit:1},{query:'',offset:30,limit:30},{query:'member02@lab.invalid',offset:0,limit:30}
   ]);
   assert.deepEqual(globalDirectoryRequests,[]);
   await back.click();
@@ -812,8 +834,16 @@ m_t=\left\{
   assert.equal(await page.getByText('Read-only',{exact:true}).count(),0);
   await pdf.waitFor();
   assert.equal(await previewBytes(),sharedPDF);
-  assert.equal(await pdf.getAttribute('data-test-pdf-key'), 'b'.repeat(64));
+  assert.equal(await pdf.getAttribute('data-test-pdf-key'), JSON.stringify([incoming.id, incoming.entry]));
   assert.deepEqual(activeRequests().slice(-1).map(({id,action,hit}) => [id,action,hit]),[[incoming.id,'preview',true]]);
+  const beforeSharedRefresh = activeRequests().length;
+  incomingServerSnapshot = {...incoming,folders:['shared-directory']};
+  await refreshTree.click();
+  await tree.getByRole('button',{name:'shared-directory',exact:true}).waitFor();
+  assert.equal(collaborationConnections,1);
+  assert.equal(await editor.getAttribute('contenteditable'),'true');
+  assert.equal(activeRequests().length,beforeSharedRefresh);
+  incomingServerSnapshot = incoming;
   assert.equal(await downloadPDF(incoming.title),sharedPDF);
   assert.deepEqual(activeRequests().at(-1),{id:incoming.id,action:'compile',hit:true,
     form:{...snapshot(incoming),preview_key:'b'.repeat(64)}});
@@ -898,16 +928,40 @@ m_t=\left\{
   await page.setViewportSize({width:1400,height:900});
   await page.evaluate(() => window.writingCompact.set(false));
 
+  const beforeDoubleClick = activeRequests().length;
+  let releaseSyncCompile;
+  holdSyncCompile = new Promise(resolve => { releaseSyncCompile = resolve; });
+  await editor.press('End');
+  await editor.press('Enter');
+  await pasteWritingText(page, 'Locate this new line');
+  const syncCompile = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/tools/compile'));
+  await editor.locator('.cm-line').last().dblclick();
+  await syncCompile;
+  await locatePDF.click();
+  await page.evaluate(() => window.lastPdfRegion = undefined);
+  releaseSyncCompile();
+  holdSyncCompile = undefined;
+  await page.waitForFunction(() => window.lastPdfRegion?.width === 22);
+  assert.equal(activeRequests().length, beforeDoubleClick + 1);
+  assert.equal(pdfRequests.at(-1).form.line, 2);
+  assert.equal(pdfRequests.at(-1).form.revisions['main.tex'], project.files.find(file => file.path === 'main.tex').revision);
+
+  syncMapExpired = true;
+  const beforeReverseClick = pdfRequests.length;
+  await pdf.dblclick();
+  await page.waitForFunction(() => window.getSelection().toString() === document.querySelector('.cm-content .cm-line')?.innerText);
+  assert.deepEqual(pdfRequests.slice(beforeReverseClick).map(request => request.action), ['locate-source','compile','locate-source']);
+
   const historyViewport = await page.addStyleTag({content:'body { height: 100dvh; }'});
   const pdfRequestsBeforeHistory = activeRequests().length;
   const historyPage = page.getByRole('region',{name:'Version history',exact:true});
   const timeline = historyPage.getByRole('complementary',{name:'Version history',exact:true});
   const changes = historyPage.getByRole('region',{name:'Changes',exact:true});
-  const edited = timeline.getByRole('button',{name:/Edited.*main\.tex \+1.*Owner, Peer/});
+  const edited = timeline.getByRole('button',{name:/Edited.*main\.tex \+2.*Owner, Peer/});
   const older = timeline.getByRole('button',{name:/Renamed project.*Owner/});
   const backToEditor = historyPage.getByRole('button',{name:'Back to editor',exact:true});
-  const changedFiles = changes.getByRole('combobox',{name:'Changed files',exact:true});
-  const mainTab = tabs.getByRole('button',{name:'main.tex',exact:true});
+  const changedFiles = changes.getByRole('navigation',{name:'Changed files',exact:true});
+  const historyMainTab = tabs.getByRole('button',{name:'main.tex',exact:true});
   const scroller = page.locator('.cm-scroller');
   const editorUrl = page.url();
   await pdf.evaluate(viewer => { window.historyPreview = {viewer,url:viewer.dataset.testPdfUrl}; });
@@ -917,7 +971,7 @@ m_t=\left\{
   await editor.press('Shift+Home');
   const selectionText = () => page.evaluate(() => window.getSelection().toString());
   assert.equal(await selectionText(), 'Draft marker');
-  await mainTab.locator('[title="Unsaved changes"]').waitFor();
+  await historyMainTab.locator('[title="Unsaved changes"]').waitFor();
   await page.waitForFunction(() => document.querySelector('.cm-scroller').scrollTop > 0);
   const scrollBeforeHistory = await scroller.evaluate(element => element.scrollTop);
   await editor.evaluate(node => { window.historySource = node; });
@@ -930,17 +984,23 @@ m_t=\left\{
     await historyPage.waitFor({state:'detached'});
     assert.equal(page.url(), editorUrl);
     await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Version history');
-    assert.equal(await mainTab.getAttribute('aria-current'), 'true');
+    assert.equal(await historyMainTab.getAttribute('aria-current'), 'true');
     assert.equal(await editor.evaluate(node => node === window.historySource), true);
     assert.equal(await scroller.evaluate(element => element.scrollTop), scrollBeforeHistory);
     await editor.evaluate(node => node.focus({preventScroll:true}));
     assert.equal(await selectionText(), 'Draft marker');
-    await mainTab.locator('[title="Unsaved changes"]').waitFor();
+    await historyMainTab.locator('[title="Unsaved changes"]').waitFor();
     await checkHistoryPreview();
   };
   await history.click();
   await page.waitForURL(url => url.searchParams.get('history') === project.id);
-  await historyPage.getByRole('heading',{name:project.title,exact:true}).waitFor();
+  await historyPage.getByRole('heading',{name:'Version history',exact:true}).waitFor();
+  await page.getByRole('heading',{name:project.title,exact:true}).waitFor();
+  const [sidebarBox, presenceBox, historyBox] = await Promise.all([
+    page.locator('#library-writing-sidebar').boundingBox(), page.locator('[data-writing-project-context]').boundingBox(), historyPage.boundingBox()
+  ]);
+  assert.ok(historyBox.x >= sidebarBox.x + sidebarBox.width);
+  assert.ok(historyBox.y >= presenceBox.y + presenceBox.height);
   await editor.waitFor({state:'hidden'});
   await timeline.getByRole('heading',{name:'November 22, 2026',exact:true}).waitFor().catch(async error => {
     throw new Error(`${error.message}\n${await historyPage.ariaSnapshot()}\nHistory requests: ${JSON.stringify({historyLists,historyDetails})}\n${errors.join('\n')}`);
@@ -949,11 +1009,20 @@ m_t=\left\{
   assert.equal(await edited.locator('time').getAttribute('datetime'), '2026-11-21T21:30:00.000Z');
   await changes.getByText('-Previous result.',{exact:true}).waitFor();
   await changes.getByText('+Current result.',{exact:true}).waitFor();
-  await changedFiles.selectOption('refs.bib');
+  await changedFiles.getByRole('button',{name:'refs.bib',exact:true}).click();
   await changes.getByText('-Old citation.',{exact:true}).waitFor();
   await changes.getByText('+Corrected citation.',{exact:true}).waitFor();
-  assert.equal(await changedFiles.inputValue(), 'refs.bib');
+  assert.equal(await changedFiles.getByRole('button',{name:'refs.bib',exact:true}).getAttribute('aria-current'), 'true');
   assert.equal(await changes.getByText('+Current result.',{exact:true}).count(), 0);
+  const longPathButton = changedFiles.getByRole('button',{name:longHistoryPath,exact:true});
+  await longPathButton.click();
+  const longLine = changes.getByText('+' + longHistoryLine,{exact:true});
+  await longLine.waitFor();
+  for (const element of [longPathButton.getByText(longHistoryPath,{exact:true}), longLine]) {
+    assert.equal(await element.evaluate(node => node.scrollWidth <= node.clientWidth && node.clientHeight > Number.parseFloat(getComputedStyle(node).lineHeight)), true);
+  }
+  assert.equal(await longLine.evaluate(node => getComputedStyle(node).fontFamily),
+    await editor.evaluate(node => getComputedStyle(node).fontFamily));
   const loadMore = timeline.getByRole('button',{name:'Load More',exact:true});
   await loadMore.click();
   await timeline.getByRole('heading',{name:'November 21, 2026',exact:true}).waitFor();
@@ -962,7 +1031,7 @@ m_t=\left\{
   await changes.getByText(`Working title \u2192 ${project.title}`,{exact:true}).waitFor();
   assert.equal(await changes.getByLabel('File changes').count(), 0);
   assert.deepEqual(historyLists, [null,historyCursor]);
-  assert.deepEqual(historyDetails, [[edit.id,null],[edit.id,'refs.bib'],[rename.id,null]]);
+  assert.deepEqual(historyDetails, [[edit.id,null],[edit.id,'refs.bib'],[edit.id,longHistoryPath],[rename.id,null]]);
   await checkHistoryPreview();
   await backToEditor.click();
   await checkEditorAfterHistory();
@@ -978,6 +1047,7 @@ m_t=\left\{
   await page.evaluate(() => window.writingCompact.set(true));
   await page.getByRole('button',{name:'PDF preview',exact:true}).click();
   await history.click();
+  await historyPage.getByRole('button',{name:'File tree',exact:true}).waitFor();
   await edited.waitFor();
   await changes.waitFor({state:'hidden'});
   await edited.click();
@@ -997,7 +1067,8 @@ m_t=\left\{
   await sidebarTrash.click();
   await projectAction.getByText('Trash is empty',{exact:true}).waitFor();
   await projectAction.getByRole('button',{name:'Close',exact:true}).click();
-  await page.getByRole('button',{name:'Move to Trash',exact:true}).click();
+  await projectMore.click();
+  await page.getByRole('menuitem',{name:'Move to Trash',exact:true}).click();
   await page.getByRole('dialog',{name:'Move to Trash'}).getByRole('button',{name:'Move to Trash',exact:true}).click();
   await back.waitFor({state:'hidden'});
   assert.equal(trashed,true);
@@ -1013,43 +1084,37 @@ m_t=\left\{
   assert.deepEqual(trashRequests,['list','delete','list','restore']);
   await openFromList(noCollaboratorProject.title);
   await page.getByText('Read-only',{exact:true}).waitFor();
+  noCollaboratorProject.folders = ['reader-directory'];
+  await refreshTree.click();
+  await tree.getByRole('button',{name:'reader-directory',exact:true}).waitFor();
+  assert.equal(await editor.getAttribute('contenteditable'),'false');
   await openFileMenu('attachment.pdf');
   assert.deepEqual(await fileMenuLabels(),['Download']);
   assert.equal((await menuDownload('attachment.pdf')).toString(),fixturePDF);
   await openFileMenu('main.tex');
   assert.equal((await menuDownload('main.tex')).toString(),'Alpha beta gamma');
-  await dictionariesButton.click();
+  await openDictionary();
   await dictionaryDialog.getByText('Read-only',{exact:true}).waitFor();
   assert.equal(await wordInput.count(),0);
-  await selectDictionary('Research group');
   await dictionaryWords.getByText('plasmonics',{exact:true}).waitFor();
-  await dictionaryDialog.getByText('Research Lab',{exact:true}).waitFor();
-  assert.equal(await dictionaryDialog.getByRole('button',{name:'Delete plasmonics',exact:true}).count(),0);
-  groupDictionaryEditable = true;
-  await selectDictionary('Personal');
-  await dictionaryWords.getByText('nanowaveguide',{exact:true}).waitFor();
-  await selectDictionary('Research group');
-  await dictionaryDialog.getByRole('button',{name:'Delete plasmonics',exact:true}).click();
-  await dictionaryDialog.getByText('No dictionary words',{exact:true}).waitFor();
+  assert.equal(await dictionaryWords.getByText('quasifibril',{exact:true}).count(),0);
   assert.deepEqual(dictionaryMutations,[
-    {id:'paper',scope:'project',method:'POST',word:'photoisomer'},
-    {id:'paper',scope:'project',method:'DELETE',word:'photoisomer'},
-    {id:'paper',scope:'personal',method:'POST',word:'nanowaveguide'},
-    {id:noCollaboratorProject.id,scope:'group',method:'DELETE',word:'plasmonics'}
+    {id:'paper',method:'POST',word:'photoisomer'}, {id:'paper',method:'DELETE',word:'photoisomer'}
   ]);
   await dictionaryDialog.getByRole('button',{name:'Close',exact:true}).click();
   await page.setViewportSize({width:390,height:844});
   await page.evaluate(() => window.writingCompact.set(true));
-  await dictionariesButton.press('Enter');
+  await projectMore.press('Enter');
+  await page.getByRole('menuitem',{name:'Dictionary',exact:true}).press('Enter');
   await dictionaryDialog.waitFor();
   await page.waitForFunction(() => document.activeElement?.closest('[aria-labelledby="writing-dictionary-title"]'));
   const modal = await dictionaryDialog.locator('> div').boundingBox();
   assert.ok(modal.x >= 0 && modal.x + modal.width <= 390);
   await page.keyboard.press('Escape');
   await dictionaryDialog.waitFor({state:'hidden'});
-  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Writing dictionaries');
+  await projectMore.waitFor();
   assert.deepEqual(errors,[]);
-  console.log('PASS: writing tabs and toolbar, version history, scoped dictionary management, personal clipboard paste, desktop and compact SyncTeX, PDF and file downloads, cache recovery, storage breakdown, Trash lifecycle, annotations, AI actions, KaTeX preview, file sorting, online avatars, collaborator list, invitations, and moving projects');
+  console.log('PASS: writing tabs and toolbar, version history, scoped dictionary management, personal clipboard paste, desktop and compact SyncTeX, PDF and file downloads, cache recovery, storage breakdown, Trash lifecycle, annotations, AI conversation drafts, KaTeX preview, file sorting, online avatars, collaborator list, invitations, and moving projects');
 } finally {
   await browser.close();
 }

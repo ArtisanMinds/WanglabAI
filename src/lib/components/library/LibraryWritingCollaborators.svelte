@@ -17,13 +17,13 @@
 	let available = $state(0);
 	const candidateWidths = $state([0, 0, 0, 0]);
 	const names = $derived(members.map((member) => member.name || $i18n.t('Unknown user')));
-	const listFormat = $derived(new Intl.ListFormat($i18n.language, { type: 'unit', style: 'short' }));
+	const separator = $derived($i18n.language.startsWith('zh') ? '、' : ', ');
 	const counts = $derived([3, 2].filter((count) => count <= names.length));
 	const visible = $derived(counts.find((count) => candidateWidths[count] > 0 && candidateWidths[count] <= available) ?? 1);
 </script>
 
 {#snippet label(count: number)}
-	<span class="min-w-0 truncate">{listFormat.format(names.slice(0, count))}</span>
+	<span class="min-w-0 truncate">{names.slice(0, count).join(separator)}</span>
 	{#if names.length > count}<span class="shrink-0 tabular-nums">+{names.length - count}</span>{/if}
 {/snippet}
 

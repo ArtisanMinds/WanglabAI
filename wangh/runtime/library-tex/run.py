@@ -25,6 +25,7 @@ CJK = re.compile("[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 COMMENT = re.compile(r"(?<!\\)%.*")
 # TeX's default main memory is sized for small documents; large TikZ/pgfplots figures need more.
 TEX_ENV = {"openin_any": "p", "openout_any": "p", "extra_mem_bot": "20000000", "save_size": "200000"}
+TEXLIVE_ROOT = "/usr/local/texlive"
 # pdfTeX re-encodes PNG figures on every pass; megapixel figures cost seconds per pass at the default
 # level 9. Draft passes skip images and PDF output, and level 3 keeps the final PDF within ~10% of size.
 DRAFT_PNG_BYTES = 1024**2
@@ -48,6 +49,10 @@ def choose_engine(root, entry):
 def compile_project(root, entry, log, *, staged=False, engine="xelatex", force=False, draft=False):
     command = ["latexmk", "-norc", ENGINES[engine], "-no-shell-escape",
                "-interaction=nonstopmode", "-file-line-error"]
+    if engine == "lualatex":
+        # LuaLaTeX opens TeX Live's bundled files by absolute path. Set TEXMFOUTPUT
+        # for LuaLaTeX alone because latexmk sets it to the auxiliary directory for BibTeX.
+        command.append(f"-lualatex=env TEXMFOUTPUT={TEXLIVE_ROOT} lualatex %O %S")
     if not staged:
         command.append("-halt-on-error")
     else:

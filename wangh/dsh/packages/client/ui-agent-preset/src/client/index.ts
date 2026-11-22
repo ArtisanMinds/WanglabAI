@@ -21,7 +21,7 @@
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
+import { dshEmbedded, dshEmbeddedLibraryConversation } from '@deepseek-ai/dsh-client-connection/embed'
 import { WeakMapWithValues } from '@deepseek-ai/dsh-util-values'
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
 import type {} from '@deepseek-ai/dsh-client-locale/client'
@@ -241,7 +241,8 @@ export function apply(ctx: ClientContext): void {
       scope.uiWorkspace.startSession(undefined, { clearPreviousDraft: false, agentPreset: 'cordis' })
     }
 
-    scope.effect(() => {
+    // A Library conversation keeps its own fixed mode; the user's mode list stays with ordinary chats.
+    if (!dshEmbeddedLibraryConversation()) scope.effect(() => {
       creatorDraft = startCreatorDraft
       const chip = dshEmbedded() ? scope.slots.inject('conversation.input.left', () => scope.slots.register({
         name: 'conversation.input.left',

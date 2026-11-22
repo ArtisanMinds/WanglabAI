@@ -8874,7 +8874,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionSetToolsRequest',
-    declaration: 'export interface SessionSetToolsRequest {\n    readonly sessionId: SessionId;\n    readonly tools: SessionToolDefinition[];\n    readonly imageExecutor?: SessionToolDefinition[\'executor\'];\n    readonly professionalSearchExecutor?: SessionToolDefinition[\'executor\'];\n}',
+    declaration: 'export interface SessionSetToolsRequest {\n    readonly sessionId: SessionId;\n    readonly tools: SessionToolDefinition[];\n    readonly imageExecutor?: SessionToolDefinition[\'executor\'];\n    readonly professionalSearchExecutor?: SessionToolDefinition[\'executor\'];\n    readonly instructions?: string;\n}',
   },
   {
     name: 'SessionStartInput',
@@ -10190,7 +10190,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'WebSearchRequest',
-    declaration: 'export interface WebSearchRequest {\n    readonly query: string;\n    readonly route?: WebSearchRoute;\n    readonly maxResults?: number;\n}',
+    declaration: 'export interface WebSearchRequest {\n    readonly query: string;\n    readonly count?: number;\n    readonly route?: WebSearchRoute;\n    readonly maxResults?: number;\n}',
   },
   {
     name: 'WebSearchResult',

@@ -1,10 +1,13 @@
 import { writable } from 'svelte/store';
 import type { Socket } from 'socket.io-client';
-import { projectInvitations, respondToInvitation, type WritingInvitation } from '$lib/apis/library/writing';
+import { projectInvitations, respondToInvitation, type WritingInvitation, type WritingInvitationDecision } from '$lib/apis/library/writing';
 
 export const writingInvitationsContext = Symbol('writing-invitations');
 
-export function createWritingInvitations(onError: (reason: unknown) => void) {
+export function createWritingInvitations(
+	onError: (reason: unknown) => void,
+	onDecision: (decision: WritingInvitationDecision) => void = () => {}
+) {
 	const items = writable<WritingInvitation[]>([]);
 	let active: { id: string; loading: boolean; invalidated: boolean; resolved: Set<string> } | undefined;
 	// Open writing views re-check project access when sharing changes, so removed collaborators lose it at once.
@@ -49,9 +52,10 @@ export function createWritingInvitations(onError: (reason: unknown) => void) {
 		resolve(id);
 		return result;
 	}
-	function onChange({ invitation_id }: { invitation_id?: string }) {
+	function onChange({ invitation_id, decision }: { invitation_id?: string; decision?: WritingInvitationDecision }) {
 		if (!active) return;
 		accessListeners.forEach((listener) => listener());
+		if (decision) onDecision(decision);
 		if (invitation_id) resolve(invitation_id);
 		else {
 			if (active.loading) active.invalidated = true;

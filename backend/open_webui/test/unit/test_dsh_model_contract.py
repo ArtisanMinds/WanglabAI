@@ -2796,7 +2796,7 @@ def test_session_create_selects_model_but_applies_defaults_only_to_fresh_chats(m
         selected.append(True)
         return {"provider": "managed", "model": "flash-alias"}
 
-    async def apply_capabilities(_target, _user, session_id, mode_id):
+    async def apply_capabilities(_target, _user, session_id, mode_id, writing=False):
         applied.append((session_id, mode_id))
         if kind.startswith("retry") and len(applied) == 1:
             raise RuntimeError("temporary capability selection failure")

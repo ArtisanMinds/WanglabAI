@@ -4881,11 +4881,14 @@ class HarnessRunExecutor:
             from open_webui.utils.professional_search import load_professional_search
             professional_config = await asyncio.to_thread(load_professional_search)
             professional_enabled = professional_config.enabled and bool(professional_config.key.get_secret_value())
-            if professional_enabled and getattr(getattr(getattr(getattr(self, "request", None), "app", None), "state", None), "enable_library", False):
-                # Paper Q&A answers from the user's Library; it never offers paid professional search.
-                from open_webui.utils.library.service import paper_scope_for_chat
-                scope = await asyncio.to_thread(paper_scope_for_chat, str(self.user.id), self.run.chat_id)
-                professional_enabled = not scope.get("paper_ids")
+            library_link = None
+            if getattr(getattr(getattr(getattr(self, "request", None), "app", None), "state", None), "enable_library", False):
+                from open_webui.utils.library.service import library_link as find_library_link
+                library_link = await asyncio.to_thread(find_library_link, str(self.user.id), self.run.chat_id)
+            # Paper Q&A answers from the user's Library; it never offers paid professional search.
+            professional_enabled = professional_enabled and "paper_id" not in (library_link or {})
+            from open_webui.utils.library.tools import surface_instructions
+            instructions = surface_instructions(library_link)
             registered_tools = {} if preserve_session_binding else await self.client.rpc(
                 "session.setTools",
                 {
@@ -4909,6 +4912,7 @@ class HarnessRunExecutor:
                         "endpoint": f"{AGENT_HARNESS_PUBLIC_GATEWAY_URL.rstrip('/')}/internal/v1/tools/execute",
                     }} if professional_enabled and not is_image_model(self.model)
                         and self.metadata.get("dsh_native") is True else {}),
+                    **({"instructions": instructions} if instructions else {}),
                 },
                 rpc_id=f"agent-run:{self.run.id}:session-tools",
                 attempts=3,

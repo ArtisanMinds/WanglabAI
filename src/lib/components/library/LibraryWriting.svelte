@@ -9,6 +9,7 @@
 	import { toast } from 'svelte-sonner';
 	import { ArrowLeft, BookOpen, FolderTree, History, NotebookPen, Pencil, Plus, Save, Play, UserRoundPlus, SpellCheck, Sparkles, Trash2, Download, X } from 'lucide-svelte';
 	import ArrowRight from 'lucide-svelte/icons/arrow-right';
+	import Check from 'lucide-svelte/icons/check';
 	import FileText from 'lucide-svelte/icons/file-text';
 	import MessageSquareText from 'lucide-svelte/icons/message-square-text';
 	import { saveDownload } from '$lib/apis/files';
@@ -18,15 +19,12 @@
 	import * as api from '$lib/apis/library/writing';
 	import LibraryConversation from './LibraryConversation.svelte';
 	import { describeTexLint, texDiagnostics, texErrorSummary, texLintCorrections, texLintRange } from '$lib/utils/libraryTex';
-	import ChatModelPicker from '$lib/components/chat/ModelSelector/Selector.svelte';
-	import { reasoningEffortItems } from './LibraryGuideModelFields.svelte';
-	import { buildModelSelectorItems } from '$lib/components/chat/ModelSelector/catalog';
-	import ArrowUp from 'lucide-svelte/icons/arrow-up';
 	import Modal from '$lib/components/common/Modal.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import AttachmentUploadMenu from '$lib/components/common/AttachmentUploadMenu.svelte';
 	import WorkspaceFileDialog from '$lib/components/projects/WorkspaceFileDialog.svelte';
+	import WorkspaceFileMenu from '$lib/components/projects/WorkspaceFileMenu.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import UploadDropHint from '$lib/components/common/UploadDropHint.svelte';
 	import { uploadItemsFromDrop, uploadItemsFromFiles, type UploadItem } from '$lib/utils/workspaceUploadItems';
@@ -88,13 +86,15 @@
 	let treeEntry: TreeEntry | null = null;
 	let treeDirectory = '.';
 	let treeDialog = false, confirmEntryDelete = false;
+	let refreshingFiles = false;
 	let writingPane: 'source' | 'preview' = 'source';
 	let editorWidth = 0;
 	let previewWidth = 0;
 	let previewPane: HTMLDivElement;
 	let sourcePicker: HTMLInputElement;
-	let members: string[] = [];
+	let members: string[] = [], viewers: string[] = [];
 	let sharing: Awaited<ReturnType<typeof api.projectSharing>>;
+	let sharedUsers: Record<string, { id: string; name: string; email: string; detail?: string }> = {};
 	let busy = false, alive = true, error = '';
 	let proofreading: (ProofreadingSnapshot & { projectId: string }) | undefined;
 	let proofreadingUpdates = 0;
@@ -104,41 +104,12 @@
 	const proofreadingJobs = new Map<string, Promise<void>>();
 	let limits: api.WritingLimits | undefined;
 	let mounted = false;
-	let completion: {text: string; diff: string[]; start: number; end: number} | null = null;
-	let assistantOpen = false, instruction = '', range: 'selection' | 'file' = 'selection';
+	let assistantOpen = false;
 	let annotationsOpen = false, proofreadingOpen = false;
 	let annotationItems: api.WritingAnnotation[] = [], activeAnnotation = '';
 	const annotationMarks = writingAnnotations((id) => activeAnnotation = id);
-	let intent: 'edit' | 'ask' = 'edit', answer = '', reasoningEffort: string | null = null;
-	let assistantInput: HTMLTextAreaElement;
 	let writingConversation: LibraryConversation;
-	let previousQuestion = '';
 	let selection = {start: 0, end: 0};
-	// AI writing ranges follow edits made by the writer or collaborators while a request or suggestion is open.
-	let writingRange: {start: number; end: number} | null = null, writingDraft = '';
-	$: followWritingEdits(draft);
-	function followWritingEdits(next: string) {
-		const previous = writingDraft;
-		writingDraft = next;
-		if (previous === next) return;
-		const follow = (range: {start: number; end: number}) => {
-			let head = 0;
-			const shortest = Math.min(previous.length, next.length);
-			while (head < shortest && previous[head] === next[head]) head++;
-			let tail = 0;
-			while (tail < shortest - head && previous[previous.length - 1 - tail] === next[next.length - 1 - tail]) tail++;
-			if (previous.length - tail <= range.start) {
-				const shift = next.length - previous.length;
-				return {start: range.start + shift, end: range.end + shift};
-			}
-			return head >= range.end ? range : null;
-		};
-		if (writingRange) writingRange = follow(writingRange);
-		if (completion) {
-			const moved = follow(completion);
-			completion = moved && {...completion, ...moved};
-		}
-	}
 	let selectionFrom = 1, selectionTo = 1;
 	function updateWritingSelection() {
 		selection = editorSelection();
@@ -146,14 +117,11 @@
 		selectionTo = selectionFrom + draft.slice(selection.start, selection.end).split('\n').length - 1;
 	}
 	let storageRevision = 0;
-	let models: api.WritingModel[] = [], model = '', modelProject = '';
-	$: modelItems = buildModelSelectorItems(models.map(item => ({id: item.value, name: item.label})));
-	$: activeReasoning = models.find(item => item.value === model);
-	$: effortItems = reasoningEffortItems(activeReasoning, $i18n.t('Model default'));
 	let selectedTemplateId = '', selectedTemplate: api.WritingTemplate | undefined, templateError = '';
 	let diagnostics: ReturnType<typeof texDiagnostics> = [];
 	let compileError = '', compileLog = '';
 	let showLog = false, attemptedCompile = false, compiling = false, compileQueued = false;
+	let activeCompile: Promise<true | string | undefined> | undefined;
 	$: severeCount = diagnostics.filter(item => item.severe).length + Number(!!compileError);
 	$: ordinaryCount = diagnostics.filter(item => !item.severe).length;
 	let pdf: Blob | null = null, url = '', previewEntry = '', previewKey = '';
@@ -163,6 +131,7 @@
 		return JSON.stringify([...project.files, ...project.figures].map(f => [f.path, f.revision]).sort(([a],[b]) => String(a).localeCompare(String(b))));
 	}
 	let pdfViewer: PDFViewer;
+	let syncRequest = 0;
 	let syncHighlight: PdfHighlight[] = [];
 	let pdfHighlightTimer: ReturnType<typeof setTimeout>;
 	let sourceHighlightTimer: ReturnType<typeof setTimeout>;
@@ -177,6 +146,7 @@
 	let peerJump: (WritingPosition & { projectId: string }) | undefined;
 	let recoveredDrafts = new Map<string, string>();
 	let showRecoveredDraft = false;
+	let recoveredDraftKey = '';
 	$: selected = current?.files.find(f => f.path === path);
 	$: activeFigure = current?.figures?.find(f => f.path === path);
 	$: loadFigure(current?.id, activeFigure);
@@ -188,7 +158,7 @@
 	$: sharedEditing = Boolean(current?.group_id || current?.shared);
 	const focusableSource = EditorView.contentAttributes.of({ tabindex: '0' });
 	const deferredPaste = deferredWritingPaste(() => !!activeCollaboration && !collaborationEditable && collaborationStatus !== 'unavailable');
-	$: sourceReadOnly = busy || !editable || !sourceLoaded || (!!activeCollaboration && !collaborationEditable);
+	$: sourceReadOnly = (busy && !refreshingFiles) || !editable || !sourceLoaded || (!!activeCollaboration && !collaborationEditable);
 	$: writingExtensions = [focusableSource, deferredPaste, writingCursors, writingProofreading, annotationMarks, ...(/\.tex$/i.test(path) ? writingMath : [])];
 	$: if (editor && !sourceReadOnly) void finishDeferredPaste(editor, current?.id, path);
 	$: ownWritingPresence = writingPeers.find(peer => peer.id === $user?.id);
@@ -206,6 +176,11 @@
 		(proofreading?.projectId !== current.id || proofreading?.path !== path))
 		void loadProofreading(current.id, path, selected.revision);
 	$: recoveredDraft = recoveredDrafts.get(collaborationKey);
+	$: displayedRecoveredDraft = recoveredDrafts.get(recoveredDraftKey);
+	$: removedDraftPaths = current ? [...recoveredDrafts.keys()].flatMap(key => {
+		const [id, filePath] = JSON.parse(key) as [string, string];
+		return id === current.id && !current.files.some(file => file.path === filePath) ? [filePath] : [];
+	}) : [];
 	$: if (editor) editor.dispatchEffect(setWritingCursors.of(
 		writingPeers.filter(peer => peer.id !== $user?.id && peer.position?.path === path)));
 	$: if (editor) editor.dispatchEffect(setAnnotations.of(annotationsOpen ? annotationAnchors(annotationItems) : []));
@@ -228,6 +203,7 @@
 	});
 	function clearPreview() {
 		previewRestore?.abort(); previewRestore = undefined; previewRevisions = '';
+		activeCompile = undefined; compiling = false; compileQueued = false; syncRequest++;
 		compileLog = ''; compileError = ''; diagnostics = [];
 		showLog = false; attemptedCompile = false;
 		if (url) URL.revokeObjectURL(url);
@@ -248,6 +224,8 @@
 	}
 	const stopAccessWatch = invitations.onAccessChange(() => {
 		syncAccess().catch((reason) => { if (alive) error = api.writingErrorMessage(reason, $i18n); });
+		if (showing && modal === 'share' && managedProject) refreshSharing(managedProject.id)
+			.catch((reason) => { if (alive) error = api.writingErrorMessage(reason, $i18n); });
 	});
 	onDestroy(() => {
 		stopAccessWatch();
@@ -302,8 +280,7 @@
 		if (path !== tab?.path) presencePosition = null;
 		if (tab && !tabs.some(item => item.path === tab.path)) tabs = [...tabs, tab];
 		if (path !== tab?.path) proofreading = undefined;
-		path = tab?.path ?? ''; resetEditActions(); assistantOpen = false;
-		answer = ''; instruction = ''; previousQuestion = '';
+		path = tab?.path ?? ''; assistantOpen = false;
 		writingPane = 'source';
 	}
 	function select(file?: api.Source) {
@@ -406,9 +383,9 @@
 		showRecoveredDraft = false;
 		collaborationEditable = false;
 		collaborationStatus = 'connecting';
+		collaborationSaving = false;
 		if (!source) return;
 		const sameFile = () => alive && current?.id === source.id && path === source.path && !templatesPage;
-		collaborationSaving = false;
 		const session = new WritingCollaboration(token(), source.id, source.path, {
 			saving: (pending) => { if (sameFile()) collaborationSaving = pending; },
 			getSelection: () => editor?.hasFocus() ? editorSelection() : undefined,
@@ -562,9 +539,9 @@
 		if (templatesPage) void goto(writingHref);
 	}
 	function closeProject() {
+		if (showHistory) clearHistoryLocation();
 		current = null;
 		showDictionary = false;
-		modelProject = '';
 		autosave?.dispose(); autosave = undefined;
 		tabs = []; cursors.clear(); path = ''; treeFolder = '';
 		draft = '';
@@ -579,10 +556,14 @@
 			return;
 		}
 		managedProject = project;
-		if (action === 'share') {
+		if (action === 'dictionary') {
+			showDictionary = true;
+		} else if (action === 'share') {
 			void run(async () => {
 				sharing = await api.projectSharing(token(), project.id, '', 0, 30);
 				members = sharing.members;
+				viewers = sharing.selected.filter((item) => item.permission === 'read').map((item) => item.user_id);
+				sharedUsers = Object.fromEntries(sharing.selected.map((item) => [item.user_id, sharedUser(item)]));
 				openDialog('share');
 			});
 		} else if (action === 'rename') {
@@ -605,6 +586,20 @@
 	}
 	function shareUser({ user_id: id, name, email }: api.WritingShareUser) {
 		return { id, name, email };
+	}
+	function sharedUser(selection: api.WritingShareSelection) {
+		return { ...shareUser(selection), detail: tr(selection.status === 'pending' ? 'Awaiting acceptance' : 'Accepted') };
+	}
+	// An invitee's answer updates the open dialog; members the owner added or removed meanwhile stay as chosen.
+	async function refreshSharing(id: string) {
+		const result = await api.projectSharing(token(), id, '', 0, 1);
+		if (!showing || modal !== 'share' || managedProject?.id !== id) return;
+		const answered = new Set(result.members);
+		members = members.filter((uid) => answered.has(uid) || !sharedUsers[uid]?.detail);
+		for (const item of result.selected) if (members.includes(item.user_id)) sharedUsers[item.user_id] = sharedUser(item);
+	}
+	function setPermission(id: string, permission: api.WritingSharePermission) {
+		viewers = permission === 'read' ? [...viewers, id] : viewers.filter((uid) => uid !== id);
 	}
 	async function sharingPage(query: string, page: number, perPage: number) {
 		const result = await api.projectSharing(token(), managedProject!.id, query, (page - 1) * perPage, perPage);
@@ -630,7 +625,10 @@
 	}
 	async function persist(file: api.Source, projectId = current.id) {
 		const saved = await api.save(token(), projectId, file);
-		return alive && current?.id === projectId ? applySavedSource(file, saved) : { ...file, revision: saved.revision };
+		if (alive && current?.id === projectId &&
+			(!file.revision || current.files.some(item => item.path === file.path && item.revision <= saved.revision)))
+			return applySavedSource(file, saved);
+		return { ...file, revision: saved.revision };
 	}
 	function openHistory() {
 		error = '';
@@ -639,14 +637,14 @@
 		pushState(url, { ...$page.state, writingHistoryId: current.id, writingHistoryFromEditor: true });
 	}
 	function closeHistory() {
-		if ($page.state.writingHistoryFromEditor) {
-			window.history.back();
-		} else {
-			const url = new URL(location.href);
-			url.searchParams.delete('history');
-			const { writingHistoryId, writingHistoryFromEditor, ...state } = $page.state;
-			replaceState(url, state);
-		}
+		if ($page.state.writingHistoryFromEditor) window.history.back();
+		else clearHistoryLocation();
+	}
+	function clearHistoryLocation() {
+		const url = new URL(location.href);
+		url.searchParams.delete('history');
+		const { writingHistoryId, writingHistoryFromEditor, ...state } = $page.state;
+		replaceState(url, state);
 	}
 	function restoreHistory(file: api.Source) {
 		if (!current) return;
@@ -678,6 +676,73 @@
 	}
 	const parentFolder = (path: string) => path.split('/').slice(0, -1).join('/');
 	const withinEntry = (path: string, item: TreeEntry) => path === item.path || (item.directory && path.startsWith(item.path + '/'));
+	function openRecoveredDraft(filePath: string) {
+		recoveredDraftKey = JSON.stringify([current?.id, filePath]);
+		showRecoveredDraft = true;
+	}
+	function refreshFiles() {
+		if (!current) return;
+		const id = current.id;
+		void run(async () => {
+			refreshingFiles = true;
+			try {
+				const snapshot = await api.project(token(), id);
+				if (!alive || current?.id !== id) return;
+				const previousSources = new Map(current.files.map(file => [file.path, file]));
+				const latestPaths = new Set(snapshot.files.map(file => file.path));
+				const figurePaths = new Set(snapshot.figures.map(figure => figure.path));
+				const previousActive = previousSources.get(path);
+				const activeTab = tabs.findIndex(tab => tab.path === path);
+				const survives = (tab: FileTab) => (tab.figure ? figurePaths : latestPaths).has(tab.path);
+				const fallbackTab = tabs.slice(activeTab + 1).find(survives) ?? tabs.slice(0, activeTab).reverse().find(survives);
+				for (const file of current.files) {
+					if (latestPaths.has(file.path)) continue;
+					const key = JSON.stringify([id, file.path]);
+					const pending = key === collaborationKey ? collaboration?.pendingEdits : collaborationEdits.get(key);
+					const unsaved = file.path === path && dirty ? draft :
+						autosave?.isDirty(file.path) ? autosave.content(file) : pending?.at(-1)?.after;
+					if (unsaved !== undefined) recoveredDrafts = new Map(recoveredDrafts).set(key, unsaved);
+					if (key === collaborationKey) syncCollaboration();
+					collaborationEdits.delete(key);
+					autosave?.forget(file.path);
+					cursors.delete(file.path);
+				}
+				let size = snapshot.size_bytes;
+				const files = snapshot.files.map(file => {
+					const old = previousSources.get(file.path);
+					if (!old) return file;
+					if (old.revision > file.revision) size += (old.size_bytes ?? 0) - (file.size_bytes ?? 0);
+					if (old.revision > file.revision || (old.revision === file.revision && old.content !== null) ||
+						(old === previousActive && sourceLoaded && (activeCollaboration || dirty)) || autosave?.isDirty(file.path))
+						return old;
+					return file;
+				});
+				current = { ...current, files, figures: snapshot.figures, folders: snapshot.folders,
+					annotation_counts: snapshot.annotation_counts, size_bytes: size, updated_at: Math.max(current.updated_at, snapshot.updated_at) };
+				updateRow(current);
+				storageRevision++;
+				tabs = tabs.filter(survives);
+				const folderPaths = new Set<string>();
+				for (const filePath of [...latestPaths, ...figurePaths, ...(snapshot.folders ?? []).map(folder => folder + '/')]) {
+					for (let folder = parentFolder(filePath); folder; folder = parentFolder(folder)) folderPaths.add(folder);
+				}
+				while (treeFolder && !folderPaths.has(treeFolder)) treeFolder = parentFolder(treeFolder);
+				if (!latestPaths.has(entry)) entry = snapshot.entry || '';
+				if (path && !latestPaths.has(path) && !figurePaths.has(path)) {
+					const pane = writingPane;
+					if (fallbackTab?.figure) { activateTab(fallbackTab); draft = ''; }
+					else select(files.find(file => file.path === (fallbackTab?.path ?? entry)) ?? files[0]);
+					writingPane = pane;
+				} else {
+					const active = files.find(file => file.path === path);
+					if (active && active !== previousActive) {
+						if (active.content === null) void loadSource(id, active);
+						else draft = active.content;
+					}
+				}
+			} finally { refreshingFiles = false; }
+		});
+	}
 	async function downloadTreeFile(filePath: string) {
 		const project = current;
 		if (!project) return;
@@ -845,7 +910,7 @@
 		else if (managedProject && modal === 'share') {
 			const openProject = current?.id === managedProject.id;
 			if (openProject && autosave) await autosave.saveAll();
-			await api.shareProject(token(), managedProject.id, members);
+			await api.shareProject(token(), managedProject.id, members, viewers.filter((id) => members.includes(id)));
 			if (openProject) adopt(await api.project(token(), managedProject.id), path);
 			else await list();
 		} else if (managedProject && modal === 'rename') {
@@ -889,12 +954,17 @@
 			if (result && !controller.signal.aborted && current?.id === item.id && entry === mainFile) displayPDF(result,item,mainFile);
 		} catch (reason) { if (!controller.signal.aborted && current?.id === item.id) error = api.writingErrorMessage(reason,$i18n); }
 	}
-	async function compile(download = false) {
-		if (!current || !entry || busy || compiling) return;
+	function compile(download = false, forSync = false) {
+		if (activeCompile) return activeCompile;
+		if (!current || !entry || busy) return;
+		const task = activeCompile = compilePreview(current.id, entry, download, forSync);
+		void task.then(() => { if (activeCompile === task) activeCompile = undefined; });
+		return task;
+	}
+	async function compilePreview(projectId: string, mainFile: string, download: boolean, forSync: boolean) {
 		compiling = true; error = '';
 		previewRestore?.abort();
 		const controller = previewRestore = new AbortController();
-		const projectId = current.id, mainFile = entry;
 		const stillCompiling = () => !controller.signal.aborted && alive && current?.id === projectId && mainFile === entry;
 		let saved = false;
 		try {
@@ -910,23 +980,25 @@
 				const queue = setInterval(() => api.compileQueued(token(), projectId, mainFile, controller.signal)
 					.then(queued => { if (waiting && stillCompiling()) compileQueued = queued; }, () => {}), 2000);
 				const result = await api.compile(token(), item, mainFile, cachedKey, controller.signal)
-					.finally(() => { waiting = false; compileQueued = false; clearInterval(queue); });
+					.finally(() => { waiting = false; if (stillCompiling()) compileQueued = false; clearInterval(queue); });
 				if (!stillCompiling()) return;
 				if (result) displayPDF(result, item, mainFile);
 			}
 			if (download && pdf) await saveDownload(pdf, item.title + '.pdf');
+			return true as const;
 		} catch (cause) {
 			if (!stillCompiling() || !current) return;
 			const message = api.writingErrorMessage(cause, $i18n);
-			if (!saved) { error = message; return; }
+			if (!saved) { if (!forSync) error = message; return message; }
 			compileLog = message.includes('\n') ? message : '';
 			diagnostics = texDiagnostics(message, current.files.map(f => f.path));
 			compileError = diagnostics.some(d => d.severe) ? '' : tr(texErrorSummary(message));
 			previewKey = '';
 			if (download) showLog = true;
+			return compileError || tr('TeX compilation failed');
 		} finally {
-			compiling = false;
-			if (saved && stillCompiling()) {
+			if (previewRestore === controller) compiling = false;
+			if (saved && stillCompiling() && current) {
 				attemptedCompile = true;
 				const source = current.files.find(file => file.path === path && /\.tex$/i.test(path)) ??
 					current.files.find(file => file.path === mainFile);
@@ -959,70 +1031,108 @@
 			error = failures.join('\n');
 		});
 	}
-	async function jumpToSource(filePath: string, line: number, temporary = false) {
+	async function jumpToSource(filePath: string, line: number, expected?: {revision: number; active: () => boolean}) {
 		if (!current) return;
 		const project = current.id;
+		const active = () => alive && current?.id === project && (expected?.active() ?? true);
 		const source = current.files.find(file => file.path === filePath);
-		if (!source) return;
-		if (source.content === null) {
+		if (!source && !expected) return;
+		if (source?.content == null || (expected && source.revision !== expected.revision)) {
 			const loaded = await api.source(token(), project, filePath);
-			if (!alive || current?.id !== project || !current.files.includes(source)) return;
-			if (loaded.revision !== source.revision && temporary) {
+			if (!active() || (source && !current.files.includes(source))) return;
+			if (expected && loaded.revision !== expected.revision) {
 				toast.warning(tr('Compile to update source and PDF positions'));
 				return;
 			}
-			current = {...current, files: current.files.map(file => file === source ? loaded : file)};
-			select(loaded);
+			current = {...current, files: source ? current.files.map(file => file === source ? loaded : file) : [...current.files, loaded]};
+			if (path === filePath) select(loaded);
 		}
 		openTreeSource(filePath);
 		await tick();
-		if (!editor || path !== filePath) return;
+		if (!active() || !editor || path !== filePath) return;
 		const lines = draft.replace(/\r\n?/g, '\n').split('\n');
 		const target = Math.min(Math.max(1, line), lines.length);
 		const start = lines.slice(0, target - 1).reduce((offset, text) => offset + text.length + 1, 0);
 		const end = start + lines[target - 1].length;
 		editor.focusRange(start, end);
-		if (temporary) {
-			clearTimeout(sourceHighlightTimer);
-			sourceHighlightTimer = setTimeout(() => {
-				const range = editor?.getSelection();
-				if (range?.start === start && range.end === end && path === filePath && editor.hasFocus())
-					editor.focusRange(start, start);
-			}, 1800);
-		}
+		clearTimeout(sourceHighlightTimer);
+		sourceHighlightTimer = setTimeout(() => {
+			const range = editor?.getSelection();
+			if (active() && range?.start === start && range.end === end && path === filePath && editor.hasFocus())
+				editor.focusRange(start, start);
+		}, 1800);
 	}
-	async function locateInPDF() {
+	type SyncRequest = {path: string; line: number; text: string} | {page: number; x: number; y: number};
+	function locateInPDF(line?: number) {
+		if (!sourceLoaded || !selected?.path.toLowerCase().endsWith('.tex')) return;
 		const range = editor?.getSelection();
-		if (!range || !current || !previewKey || !selected) return;
-		if (dirty || autosave?.isDirty(selected.path)) { toast.warning(tr('Compile to update source and PDF positions')); return; }
-		const offset = range.direction === 'backward' ? range.start : range.end;
-		const line = draft.replace(/\r\n?/g, '\n').slice(0, offset).split('\n').length;
-		const {position} = await api.locateWritingPDF(token(), current.id, previewEntry, previewKey, {path: selected.path, line}, selected.revision);
-		if (!position) { toast.info(tr('No matching PDF position')); return; }
-		writingPane = 'preview';
-		showLog = false;
-		await tick();
-		const rect = await pdfViewer?.pagePointRect(position.page, position.left, position.bottom - position.height,
-			Math.max(8, position.width), Math.max(6, position.height));
-		if (!rect) return;
-		clearTimeout(pdfHighlightTimer);
-		syncHighlight = [{id: 'synctex', rects: [rect], color: 'blue', interactive: false}];
-		pdfHighlightTimer = setTimeout(() => syncHighlight = [], 1800);
-		await pdfViewer.revealRegion(rect);
-	}
-	async function locateInSource(point: {page: number; x: number; y: number}) {
-		if (!current || !previewKey) return;
-		const {position} = await api.locateWritingSource(token(), current, previewEntry, previewKey, point);
-		if (!position) { toast.info(tr('No matching TeX source position')); return; }
-		if ((path === position.path && dirty) || autosave?.isDirty(position.path)) {
-			toast.warning(tr('Compile to update source and PDF positions'));
-			return;
+		if (line === undefined && range) {
+			const offset = range.direction === 'backward' ? range.start : range.end;
+			line = draft.replace(/\r\n?/g, '\n').slice(0, offset).split('\n').length;
 		}
-		await jumpToSource(position.path, position.line, true);
+		if (line !== undefined) void locate({path: selected.path, line, text: draft});
 	}
-	async function locateVisibleSource() {
+	function locateVisibleSource() {
 		const point = pdfViewer?.currentPdfPoint();
-		if (point) await locateInSource(point);
+		if (point) void locate(point);
+	}
+	async function locate(request: SyncRequest) {
+		if (!current || !entry || busy || showHistory) return;
+		const projectId = current.id, mainFile = entry, sequence = ++syncRequest;
+		const active = () => alive && current?.id === projectId && entry === mainFile && syncRequest === sequence && !showHistory &&
+			(!('path' in request) || (path === request.path && draft === request.text));
+		const dirtySources = () => dirty || autosave?.dirty;
+		const ensureCompiled = async (task = compile(false, true)) => {
+			const result = await task;
+			if (!active()) return false;
+			if (typeof result === 'string') toast.error(result);
+			return result === true;
+		};
+		const lookup = () => 'path' in request
+			? api.locateWritingPDF(token(), projectId, mainFile, previewKey, {path: request.path, line: request.line},
+				current.files.find(file => file.path === request.path)!.revision)
+			: api.locateWritingSource(token(), current, mainFile, previewKey, request);
+		try {
+			let rebuilt = !!activeCompile;
+			if (activeCompile && !await ensureCompiled(activeCompile)) return;
+			if (dirtySources() || !previewKey) {
+				if (!await ensureCompiled()) return;
+				rebuilt = true;
+			}
+			if (!active() || dirtySources()) return;
+			let matchedUrl = url;
+			let response: Awaited<ReturnType<typeof lookup>>;
+			try { response = await lookup(); }
+			catch (reason) {
+				if (reason?.status !== 409 || rebuilt) throw reason;
+				if (!active() || !await ensureCompiled() || dirtySources()) return;
+				matchedUrl = url;
+				response = await lookup();
+			}
+			if (!active() || dirtySources() || url !== matchedUrl) return;
+			const {position} = response;
+			if (!position) {
+				toast.info(tr('path' in request ? 'No matching PDF position' : 'No matching TeX source position'));
+				return;
+			}
+			if ('path' in position) {
+				await jumpToSource(position.path, position.line, {revision: position.revision, active: () => active() && !dirtySources()});
+				return;
+			}
+			writingPane = 'preview';
+			showLog = false;
+			await tick();
+			if (!active() || !await pdfViewer?.waitForDocument(matchedUrl) || !active() || url !== matchedUrl) return;
+			const rect = await pdfViewer.pagePointRect(position.page, position.left, position.bottom - position.height,
+				Math.max(8, position.width), Math.max(6, position.height));
+			if (!rect || !active() || url !== matchedUrl) return;
+			clearTimeout(pdfHighlightTimer);
+			syncHighlight = [{id: 'synctex', rects: [rect], color: 'blue', interactive: false}];
+			pdfHighlightTimer = setTimeout(() => syncHighlight = [], 1800);
+			await pdfViewer.revealRegion(rect);
+		} catch (reason) {
+			if (active()) toast.error(api.writingErrorMessage(reason, $i18n));
+		}
 	}
 	function sameProofreadingFile(projectId: string, file: string, revision: number) {
 		return alive && !templatesPage && current?.id === projectId && path === file &&
@@ -1141,24 +1251,17 @@
 		editor.focus();
 		await save();
 	}
-	async function openAssistant() {
-		if (assistantOpen) { assistantOpen = false; return; }
+	function openAssistant() {
+		assistantOpen = !assistantOpen;
+		if (assistantOpen) annotationsOpen = false;
+	}
+	/** Add the editor selection, with its file and lines, to the writing conversation's draft. */
+	async function addSelection() {
 		updateWritingSelection();
-		range = selection.start !== selection.end || intent === 'edit' ? 'selection' : 'file';
-		assistantOpen = true;
-		annotationsOpen = false;
-		if (intent === 'ask') { await openWritingDraft(); return; }
-		if (modelProject !== current.id) {
-			const id = current.id;
-			models = []; model = ''; reasoningEffort = null;
-			const catalog = await api.writingModels(token(), id);
-			if (!alive || current?.id !== id) return;
-			models = catalog.items;
-			model = catalog.preferred ?? '';
-			modelProject = id;
-		}
-		await tick();
-		assistantInput?.focus();
+		const text = draft.slice(selection.start, selection.end);
+		if (!text) return;
+		const lines = selectionTo === selectionFrom ? `L${selectionFrom}` : `L${selectionFrom}-${selectionTo}`;
+		await writingConversation?.openDraft(`\`${path}\` ${lines}\n\`\`\`latex\n${text}\n\`\`\`\n`);
 	}
 	function toggleAnnotations() {
 		annotationsOpen = !annotationsOpen;
@@ -1200,55 +1303,13 @@
 		}
 		editor.focusRange(editorOffset(start), editorOffset(start + item.quote.length));
 	}
-	function setIntent(next: typeof intent) {
-		if (intent === next) return;
-		intent = next;
-		completion = null;
-		if (next === 'ask' && selection.start === selection.end) range = 'file';
-		if (next === 'ask') void openWritingDraft();
-	}
-	async function openWritingDraft() {
-		const text = draft.slice(selection.start, selection.end);
-		await tick();
-		await writingConversation?.openDraft(text);
-	}
-	async function requestWriting(direct = false) {
-		const id = current.id, file = path, wholeFile = range === 'file', question = instruction.trim();
-		const followUp = answer ? {previous_question:previousQuestion, previous_answer:answer.slice(0, 24000)} : {};
-		const changed = () => new Error('The document changed. Start the task again.');
-		completion = null;
-		writingRange = {start: selection.start, end: selection.end};
-		try {
-			await save();
-			if (!writingRange || id !== current?.id || file !== path) throw changed();
-			const sent = draft, {start, end} = wholeFile ? {start: 0, end: sent.length} : writingRange;
-			writingRange = {start, end};
-			const result = await api.suggest(token(), current, file, {
-				start: [...sent.slice(0,start)].length, end: [...sent.slice(0,end)].length, model,
-				instruction: question, intent, reasoning_effort: reasoningEffort ?? activeReasoning?.default ?? null,
-				...followUp
-			});
-			if (!alive || id !== current?.id || file !== path) return;
-			if ('answer' in result) { previousQuestion = question; answer = result.answer; instruction = ''; return; }
-			if (!writingRange) throw changed();
-			completion = {text: result.replacement, diff: result.diff, ...writingRange};
-		} finally { writingRange = null; }
-		if (direct) await applyCompletion();
-	}
-	async function applyCompletion() {
-		if (!completion) return;
-		const {text, start, end} = completion;
-		completion = null;
-		await correct(text, editorOffset(start), editorOffset(end));
-	}
-	function resetEditActions() { completion = null; }
 	function edited() {
 		if (selected && autosave) autosave.edit(selected, draft);
 		else collaboration?.setValue(draft);
 	}
 </script>
 
-<div class="flex h-full min-h-0" class:hidden={showHistory}>
+<div class="flex h-full min-h-0">
 	<LibraryWritingSidebar {group} templatesHref={templateLibraryHref} {templatesPage} {rows}
 		projectId={current?.id} projectBytes={current?.size_bytes} {folderBytes} {busy} {storageRevision} {showOverview} {openProject}
 		openTrash={() => { compactOpen.set(false); showTrash = true; }}>
@@ -1259,7 +1320,7 @@
 				{#key current.id}
 					<div class="relative h-full min-h-0" bind:this={treeAnchor} data-writing-drop="tree" use:projectDrop>
 						<LibraryWritingFileTree files={current.files} figures={current.figures} folders={current.folders} selected={path} folder={treeFolder} {editable} disabled={busy}
-							portal={treePortal} openSource={openTreeSource} openFigure={openTreeFigure} onFolder={(folder) => treeFolder = folder}
+							refreshing={refreshingFiles} onRefresh={refreshFiles} portal={treePortal} openSource={openTreeSource} openFigure={openTreeFigure} onFolder={(folder) => treeFolder = folder}
 							onDownload={downloadTreeFile} onAction={beginTreeAction}>
 							<input type="file" multiple hidden accept=".tex,.bib,.bst,.sty,.cls,.txt,.csv,.dat,.clo,.def,.rtx,.bbl,.png,.jpg,.jpeg,.pdf" bind:this={sourcePicker}
 								on:change={e => importPicked(e.currentTarget, treeFolder)} />
@@ -1314,12 +1375,22 @@
 					<div class="flex shrink-0 items-center gap-1">
 						<button class="tool" disabled={busy || compiling || !entry} title={tr('Download PDF')} aria-label={tr('Download PDF')} on:click={() => compile(true)}><Download size={16}/></button>
 						{#if owner}<button class="tool" disabled={busy} title={tr('Invite collaborators')} aria-label={tr('Invite collaborators')} on:click={() => { if (current) manageProject(current, 'share'); }}><UserRoundPlus size={16}/></button>{/if}
-						{#if owner}<button class="tool" disabled={busy} title={tr('Move to Trash')} aria-label={tr('Move to Trash')} on:click={() => { if (current) manageProject(current, 'delete'); }}><Trash2 size={15}/></button>{/if}
+						<WorkspaceFileMenu name={current.title} triggerLabel={'Project actions for {{name}}'} baseActions={false} disabled={busy}
+							extraActions={[{id:'dictionary', label:'Dictionary', icon:BookOpen}, ...(owner ? [{id:'delete', label:'Move to Trash', icon:Trash2}] : [])]}
+							on:action={(event) => { if (current) manageProject(current, event.detail); }} />
 					</div>
 		</div>{/if}
 		<div class="flex min-h-0 min-w-0 flex-1 flex-col px-4 pb-3 md:px-6" class:overflow-auto={!current}>
-		{#if error}<pre role="alert" class="mb-2 max-h-44 shrink-0 overflow-auto whitespace-pre-wrap rounded-lg bg-red-50 p-2 text-xs text-red-800 dark:bg-red-950 dark:text-red-200">{error}</pre>{/if}
+		{#if error && !showHistory}<pre role="alert" class="mb-2 max-h-44 shrink-0 overflow-auto whitespace-pre-wrap rounded-lg bg-red-50 p-2 text-xs text-red-800 dark:bg-red-950 dark:text-red-200">{error}</pre>{/if}
 		{#if current}
+			<div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
+			<div class="flex min-h-0 min-w-0 flex-1 flex-col" class:invisible={showHistory} inert={showHistory}>
+			{#each removedDraftPaths as filePath (filePath)}
+				<div class="mb-2 flex shrink-0 items-center gap-2 text-xs text-gray-600 dark:text-gray-400">
+					<span class="truncate" title={filePath}>{filePath}</span>
+					<button type="button" class="control shrink-0" on:click={() => openRecoveredDraft(filePath)}>{tr('View recovered draft')}</button>
+				</div>
+			{/each}
 			{#if $compact}
 				<div class="flex shrink-0 flex-wrap items-center gap-1 border-t border-gray-100 py-2 dark:border-gray-850">
 					<button type="button" class="tool" title={$i18n.t('File tree')} aria-label={$i18n.t('File tree')}
@@ -1331,9 +1402,9 @@
 						<button type="button" aria-pressed={writingPane === 'preview'} on:click={() => writingPane = 'preview'}>{$i18n.t('PDF preview')}</button>
 					</SegmentedControl>
 					{#if writingPane === 'source'}
-						<button type="button" class="tool" aria-label={tr('Locate in PDF')} title={tr('Locate in PDF')} disabled={busy || !previewKey || !sourceLoaded || !path.toLowerCase().endsWith('.tex')} on:click={() => run(locateInPDF)}><ArrowRight size={16}/></button>
+						<button type="button" class="tool" aria-label={tr('Locate in PDF')} title={tr('Locate in PDF')} disabled={busy || !entry || !sourceLoaded || !path.toLowerCase().endsWith('.tex')} on:click={() => locateInPDF()}><ArrowRight size={16}/></button>
 					{:else}
-						<button type="button" class="tool" aria-label={tr('Locate in TeX source')} title={tr('Locate in TeX source')} disabled={busy || !previewKey || showLog} on:click={() => run(locateVisibleSource)}><ArrowLeft size={16}/></button>
+						<button type="button" class="tool" aria-label={tr('Locate in TeX source')} title={tr('Locate in TeX source')} disabled={busy || !url || showLog} on:click={locateVisibleSource}><ArrowLeft size={16}/></button>
 					{/if}
 				</div>
 			{/if}
@@ -1371,15 +1442,9 @@
 							disabled={!proofreadingOpen && (busy || !sourceLoaded || !path.toLowerCase().endsWith('.tex') ||
 								(!editable && !proofreadingList) || (!proofreadingList && !!activeCollaboration && collaborationStatus !== 'connected'))}
 							on:click={proofread}><SpellCheck size={16} aria-hidden="true" /></button>
-						<Tooltip content={tr('Writing dictionaries')} className="flex shrink-0">
-							<button type="button" class="tool" aria-label={tr('Writing dictionaries')} aria-haspopup="dialog"
-								aria-expanded={showDictionary} disabled={busy} on:click={() => showDictionary = true}>
-								<BookOpen size={16} aria-hidden="true" />
-							</button>
-						</Tooltip>
 						<Tooltip content={tr('AI writing')} className="flex shrink-0">
 							<button type="button" class="tool" aria-label={tr('AI writing')} aria-expanded={assistantOpen}
-								aria-controls="writing-assistant" disabled={busy || !editable || !sourceLoaded} on:click={() => run(openAssistant)}>
+								aria-controls="writing-assistant" disabled={!editable || !sourceLoaded} on:click={openAssistant}>
 								<Sparkles size={16} aria-hidden="true" />
 							</button>
 						</Tooltip>
@@ -1390,7 +1455,7 @@
 								{#if collaborationStatus === 'connecting'}{$i18n.t('Connecting to collaboration')}
 								{:else if collaborationStatus === 'reconnecting'}{$i18n.t('Reconnecting to collaboration')}
 								{:else if collaborationStatus === 'unavailable'}{$i18n.t('Collaboration access is unavailable')}{/if}
-								{#if recoveredDraft !== undefined}<button type="button" class="control" on:click={() => showRecoveredDraft = true}>{$i18n.t('View recovered draft')}</button>{/if}
+								{#if recoveredDraft !== undefined}<button type="button" class="control" on:click={() => openRecoveredDraft(path)}>{tr('View recovered draft')}</button>{/if}
 							</div>
 						{/if}
 					{/if}
@@ -1411,6 +1476,7 @@
 								caretColor={ownWritingPresence ? presenceColor(ownWritingPresence.color) : undefined}
 								onCursorPosition={(position) => { presencePosition = { path, ...position }; if (assistantOpen || annotationsOpen) updateWritingSelection(); }}
 								onChange={(value) => { draft = value; edited(); }}
+								onDoubleClick={locateInPDF}
 								onCompositionStart={() => collaboration?.startComposition()}
 								onCompositionEnd={(value) => collaboration?.endComposition(value)} />
 						{/key}
@@ -1438,9 +1504,9 @@
 							onCommit={(width) => previewWidth = width} />
 						<div role="group" aria-label="SyncTeX" class="absolute left-0 top-1/2 z-[31] flex w-7 -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-full border border-gray-200 bg-gray-50 text-gray-600 shadow-sm dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300">
 							<button type="button" class="sync-arrow" aria-label={tr('Locate in PDF')} title={tr('Locate in PDF')}
-								disabled={busy || !previewKey || !sourceLoaded || !path.toLowerCase().endsWith('.tex')} on:click={() => run(locateInPDF)}><ArrowRight size={15}/></button>
+								disabled={busy || !entry || !sourceLoaded || !path.toLowerCase().endsWith('.tex')} on:click={() => locateInPDF()}><ArrowRight size={15}/></button>
 							<button type="button" class="sync-arrow" aria-label={tr('Locate in TeX source')} title={tr('Locate in TeX source')}
-								disabled={busy || !previewKey || showLog} on:click={() => run(locateVisibleSource)}><ArrowLeft size={15}/></button>
+								disabled={busy || !url || showLog} on:click={locateVisibleSource}><ArrowLeft size={15}/></button>
 						</div>
 					{/if}
 					<div class="flex flex-wrap items-center gap-1 pb-2">
@@ -1452,7 +1518,7 @@
 							<button type="button" class="tool relative" title={tr('Compilation logs')} aria-label={tr('Compilation logs')} aria-pressed={showLog} disabled={!attemptedCompile} on:click={() => showLog = !showLog}>
 								<FileText size={16} aria-hidden="true"/>{#if severeCount || ordinaryCount}<span class="writing-count {severeCount ? 'bg-red-700' : 'bg-amber-700'}">{severeCount || ordinaryCount}</span>{/if}
 							</button>
-							<button type="button" class="tool" bind:this={historyButton} title={tr('Version history')} aria-label={tr('Version history')} disabled={busy} on:click={openHistory}><History size={16} aria-hidden="true" /></button>
+							<button type="button" class="tool" bind:this={historyButton} title={tr('Version history')} aria-label={tr('Version history')} aria-controls={showHistory ? 'writing-history' : undefined} aria-expanded={showHistory} disabled={busy} on:click={openHistory}><History size={16} aria-hidden="true" /></button>
 						</div>
 					</div>
 					{#if showLog}
@@ -1465,7 +1531,7 @@
 									{#each items as issue}
 										<details class="border-b border-gray-200 py-1 text-xs dark:border-gray-800">
 											<summary class="cursor-pointer break-words {severe ? 'text-red-700 dark:text-red-300' : 'text-amber-800 dark:text-amber-300'}">{issue.message}</summary>
-											{#if issue.path && issue.line}<button class="my-1 underline" on:click={() => jumpToSource(issue.path,issue.line,true)}>{issue.path}:{issue.line}</button>{/if}
+											{#if issue.path && issue.line}<button class="my-1 underline" on:click={() => jumpToSource(issue.path,issue.line)}>{issue.path}:{issue.line}</button>{/if}
 											<pre class="whitespace-pre-wrap break-words">{issue.raw}</pre>
 										</details>
 									{/each}
@@ -1477,61 +1543,40 @@
 						</div>
 					{/if}
 					{#if url}<div class="min-h-0 w-full flex-1 overflow-hidden rounded-lg border border-gray-200 dark:border-gray-800" class:hidden={showLog} aria-label={tr('PDF preview')}>
-						<PDFViewer bind:this={pdfViewer} {url} documentId={previewKey} className="h-full w-full" highlights={syncHighlight}
-							onPdfPoint={(point) => void run(() => locateInSource(point))} />
+						<PDFViewer bind:this={pdfViewer} {url} documentId={JSON.stringify([current.id, previewEntry])} preserveViewOnReload className="h-full w-full" highlights={syncHighlight}
+							onPdfPoint={(point) => void locate(point)} />
 					</div>
 					{:else if !showLog}<div class="grid min-h-56 flex-1 place-items-center rounded-lg bg-gray-50 text-sm text-gray-500 dark:bg-gray-900">{tr('PDF preview')}</div>{/if}
 				</div>
 					{#if assistantOpen}
-						<section id="writing-assistant" aria-label={tr('AI writing')} class="writing-assistant flex h-full min-h-0 shrink-0 flex-col gap-3 overflow-y-auto border-l border-gray-200 bg-white px-3 py-2 text-xs dark:border-gray-800 dark:bg-gray-900">
-							<div class="flex items-center justify-between"><h2 class="text-sm font-medium">{tr('AI writing')}</h2><button type="button" class="tool" aria-label={tr('Close')} on:click={() => assistantOpen = false}><X size={15}/></button></div>
-							<div class="flex flex-wrap items-center gap-2">
-								<SegmentedControl>
-									<button type="button" aria-pressed={intent === 'edit'} disabled={busy} on:click={() => setIntent('edit')}>{tr('Edit')}</button>
-									<button type="button" aria-pressed={intent === 'ask'} disabled={busy} on:click={() => setIntent('ask')}>{tr('Ask')}</button>
-								</SegmentedControl>
-								{#if intent === 'edit'}<select class="control" bind:value={range} disabled={busy} aria-label={tr('Edit scope')}>
-									<option value="selection">{tr(selection.start === selection.end ? 'At cursor' : 'Selected text')}</option>
-									<option value="file">{tr('Current file')}</option>
-								</select>{/if}
+						<section id="writing-assistant" aria-label={tr('AI writing')} class="writing-assistant flex h-full min-h-0 shrink-0 flex-col border-l border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900">
+							<div class="flex h-9 shrink-0 items-center gap-1 border-b border-gray-100 px-2 dark:border-gray-850">
+								<h2 class="min-w-0 flex-1 truncate text-sm font-medium">{tr('AI writing')}</h2>
+								<button type="button" class="tool text-xs" disabled={selection.start === selection.end} on:click={() => run(addSelection)}>{tr('Add selection')}</button>
+								<button type="button" class="tool" aria-label={tr('Close')} on:click={() => assistantOpen = false}><X size={15}/></button>
 							</div>
-							{#if intent === 'ask'}
-								{#key current.id}<LibraryConversation bind:this={writingConversation} title={current.title}
-									open={(m) => api.openWritingConversation(token(), current!.id, m)} />{/key}
-							{:else}
-							<form class="flex min-h-0 flex-1 flex-col gap-3" on:submit|preventDefault={() => run(requestWriting)}>
-							<span class="truncate text-gray-500" title={path}>{path}{range === 'selection' ? ` · L${selectionFrom}${selectionTo === selectionFrom ? '' : `–${selectionTo}`}` : ''}</span>
-							<div class="min-h-12 flex-1 overflow-y-auto">
-							{#if completion}
-								<div class="overflow-auto rounded-md border border-gray-200 font-mono text-xs dark:border-gray-800" aria-label={tr('Changes')}>
-									{#each completion.diff as line}<pre class="whitespace-pre-wrap break-all px-2 py-0.5" class:diff-add={line.startsWith('+')} class:diff-remove={line.startsWith('-')}>{line}</pre>{:else}<p class="p-2">{tr('No changes')}</p>{/each}
-								</div>
-								<div class="flex gap-2"><button type="button" class="control" disabled={busy || !completion.diff.length} on:click={() => run(applyCompletion)}>{tr('Apply changes')}</button><button type="button" class="tool" on:click={() => completion = null}>{tr('Discard')}</button></div>
-							{/if}
-							</div>
-							<div class="chat-composer-surface mb-1 flex shrink-0 flex-col gap-2 p-2">
-								<textarea bind:this={assistantInput} bind:value={instruction} maxlength="2000" rows="5" class="block min-h-28 max-h-56 w-full resize-y bg-transparent px-2 py-1 text-sm leading-5 outline-none"
-									aria-label={tr(intent === 'edit' ? 'Editing instruction' : 'Question')} placeholder={tr(intent === 'edit' ? 'Editing instruction' : 'Question')}></textarea>
-								<div class="flex min-w-0 items-center gap-1.5">
-									<fieldset disabled={busy || !models.length} class="min-w-0 flex-1 px-1">
-										<ChatModelPicker id="writing" value={model} items={modelItems} className="w-72" triggerClassName="items-center text-xs font-medium"
-											placeholder={tr(models.length ? 'Select a model' : 'No models available')} onSelect={(id) => { model = id; reasoningEffort = null; }} />
-									</fieldset>
-									{#if activeReasoning?.levels.length}
-										<fieldset disabled={busy} class="max-w-[40%]">
-											<Selector ariaLabel={tr('Thinking level')} value={reasoningEffort ?? activeReasoning.default ?? ''} items={effortItems} searchEnabled={false}
-												triggerClassName="bg-transparent! px-1! py-1! [&_[data-select-value]]:text-xs" onSelect={(value) => reasoningEffort = value || null} />
-										</fieldset>
-									{/if}
-									<button type="submit" title={tr(intent === 'edit' ? 'Generate suggestion' : 'Send')} aria-label={tr(intent === 'edit' ? 'Generate suggestion' : 'Send')}
-										class="grid size-8 shrink-0 place-items-center rounded-full bg-black text-white disabled:bg-gray-200 disabled:text-gray-500 dark:bg-white dark:text-black dark:disabled:bg-gray-700 dark:disabled:text-gray-400" disabled={busy || !model || !instruction.trim()}><ArrowUp size={18}/></button>
-								</div>
-							</div>
-							{#if intent === 'edit'}<button type="button" class="tool self-end text-xs" disabled={busy || !model || !instruction.trim()} on:click={() => run(() => requestWriting(true))}>{tr('Edit directly')}</button>{/if}
-							</form>
-							{/if}
+							{#key current.id}<LibraryConversation bind:this={writingConversation} title={current.title}
+								open={(m, fresh) => api.openWritingConversation(token(), current!.id, m, fresh)}
+								history={() => api.writingConversations(token(), current!.id)} />{/key}
 						</section>
 					{/if}
+			</div>
+			</div>
+			{#if showHistory}
+				<div class="absolute inset-0">
+					<LibraryWritingHistory project={current} peers={writingPeers} {busy} {editable} restoreError={error} onRestore={restoreHistory} onBack={closeHistory}
+						onExit={() => tick().then(() => historyButton?.focus({ preventScroll: true }))}>
+						<svelte:fragment slot="leading">
+							{#if $compact}
+								<button type="button" class="tool" title={tr('File tree')} aria-label={tr('File tree')}
+									aria-controls="library-writing-sidebar" aria-expanded={$compactOpen} on:click={() => compactOpen.set(true)}>
+									<FolderTree size={16} aria-hidden="true" />
+								</button>
+							{/if}
+						</svelte:fragment>
+					</LibraryWritingHistory>
+				</div>
+			{/if}
 			</div>
 		{:else}
 			{#if $invitations.length}
@@ -1545,8 +1590,10 @@
 									<div class="break-words text-xs text-gray-500">{invitation.owner_name || tr('Unknown user')}</div>
 								</div>
 								<div class="flex shrink-0 gap-1">
-									<button type="button" class="rounded-lg px-2.5 py-1 text-xs hover:bg-gray-100 disabled:opacity-40 dark:hover:bg-gray-850" disabled={busy} on:click={() => run(() => answerInvitation(invitation, 'reject'))}>{tr('Reject')}</button>
-									<button type="button" class="inline-flex items-center gap-1 rounded-lg bg-gray-900 px-2.5 py-1 text-xs text-white disabled:opacity-50 dark:bg-white dark:text-gray-900" disabled={busy} on:click={() => run(() => answerInvitation(invitation, 'accept'))}>{#if decidingInvitation === invitation.id}<Spinner className="size-3" />{/if}{tr('Accept')}</button>
+									<Tooltip content={tr('Reject')}><button type="button" class="tool" aria-label={tr('Reject')} disabled={busy}
+										on:click={() => run(() => answerInvitation(invitation, 'reject'))}><X size={16} aria-hidden="true" /></button></Tooltip>
+									<Tooltip content={tr('Accept')}><button type="button" class="tool" aria-label={tr('Accept')} disabled={busy}
+										on:click={() => run(() => answerInvitation(invitation, 'accept'))}>{#if decidingInvitation === invitation.id}<Spinner className="size-4" />{:else}<Check size={16} aria-hidden="true" />{/if}</button></Tooltip>
 								</div>
 							</li>
 						{/each}
@@ -1566,24 +1613,20 @@
 {#if showTrash}
 	<LibraryWritingTrash {group} bind:show={showTrash} onChange={(restored) => { storageRevision++; if (restored) void run(list); }} />
 {/if}
-{#if showHistory && current}
-	<LibraryWritingHistory project={current} peers={writingPeers} {busy} {editable} restoreError={error} onRestore={restoreHistory} onBack={closeHistory}
-		onExit={() => tick().then(() => historyButton?.focus({ preventScroll: true }))} />
-{/if}
-{#if showDictionary && current}
-	{#key current.id}
-		<LibraryWritingDictionary bind:show={showDictionary} projectId={current.id} projectName={current.title}
-			groupName={current.group_id ? $researchGroups.find(item => item.id === current.group_id)?.name ?? tr('Research group') : undefined}
+{#if showDictionary && managedProject}
+	{#key managedProject.id}
+		<LibraryWritingDictionary bind:show={showDictionary} projectId={managedProject.id} projectName={managedProject.title}
 			onChange={refreshDictionaryProofreading} />
 	{/key}
 {/if}
-{#if showRecoveredDraft && recoveredDraft !== undefined}
+{#if showRecoveredDraft && displayedRecoveredDraft !== undefined}
 	<Modal bind:show={showRecoveredDraft} size="md">
 		<div class="space-y-3 p-5">
-			<h2 class="text-base font-medium">{$i18n.t('Recovered draft')}</h2>
-			<textarea readonly value={recoveredDraft} aria-label={$i18n.t('Recovered draft')} class="h-56 w-full rounded-lg border border-gray-200 bg-transparent p-3 font-mono text-sm dark:border-gray-800"></textarea>
+			<h2 class="text-base font-medium">{tr('Recovered draft')}</h2>
+			<textarea readonly value={displayedRecoveredDraft} aria-label={tr('Recovered draft')}
+				class="h-56 w-full rounded-lg border border-gray-200 bg-transparent p-3 font-mono text-sm dark:border-gray-800"></textarea>
 			<div class="flex justify-end gap-2">
-				<button type="button" class="control" on:click={() => showRecoveredDraft = false}>{$i18n.t('Close')}</button>
+				<button type="button" class="control" on:click={() => showRecoveredDraft = false}>{tr('Close')}</button>
 			</div>
 		</div>
 	</Modal>
@@ -1602,15 +1645,21 @@
 		<h2 class="font-semibold">{tr(modal === 'create' ? 'Create project' : modal === 'move' ? 'Move to research group' : modal === 'rename' ? 'Rename project' : 'Invite collaborators')}</h2>
 		{#if modal === 'share'}
 			<p>{managedProject?.title}</p>
-			<MemberSelector includeGroups={false} bind:userIds={members} loadUsers={sharingPage}
+			<MemberSelector includeGroups={false} bind:userIds={members} bind:selectedUsers={sharedUsers} loadUsers={sharingPage}
 				initialUserPage={{
 					users: sharing.candidates.map(shareUser),
 					total: sharing.total,
-					selected: sharing.selected.map((selection) => ({
-						...shareUser(selection),
-						detail: tr(selection.status === 'pending' ? 'Awaiting acceptance' : 'Accepted')
-					}))
-				}} />
+					selected: sharing.selected.map(sharedUser)
+				}}>
+				<svelte:fragment slot="selectedUserAction" let:user>
+					<select class="control" aria-label={tr('Permissions') + ' · ' + user.name}
+						value={viewers.includes(user.id) ? 'read' : 'edit'}
+						on:change={(event) => setPermission(user.id, event.currentTarget.value === 'read' ? 'read' : 'edit')}>
+						<option value="edit">{tr('Can edit')}</option>
+						<option value="read">{tr('Can view')}</option>
+					</select>
+				</svelte:fragment>
+			</MemberSelector>
 		{:else if modal === 'move'}
 			<p>{managedProject?.title}</p>
 			<Selector bind:value={destinationGroup} items={destinations} ariaLabel={tr('Research group')}
@@ -1644,14 +1693,12 @@
 </Modal>
 <style>
 	:global(.dark) .writing-workspace { --writing-presence-lightness: 72%; --writing-presence-tint: 16%; --writing-owner-color-weight: 100%; }
-	.writing-assistant { width: clamp(16rem, 27%, 23rem); }
+	.writing-assistant { width: clamp(20rem, 32%, 28rem); }
 	.writing-count { position:absolute; top:-.25rem; right:-.25rem; min-width:1rem; border-radius:999px; padding:0 .25rem; text-align:center; font-size:10px; font-weight:600; line-height:1rem; color:white; }
 	@container writing (max-width: 1079px) {
-		.writing-assistant { position:absolute; z-index:31; inset-block:0; right:0; width:min(23rem,100%); box-shadow:-4px 0 12px rgb(0 0 0/.07); }
+		.writing-assistant { position:absolute; z-index:31; inset-block:0; right:0; width:min(28rem,100%); box-shadow:-4px 0 12px rgb(0 0 0/.07); }
 	}
 	[data-writing-drop="editor"] { container:writing / inline-size; }
-	.diff-add { background:rgb(34 197 94/.12); }
-	.diff-remove { background:rgb(239 68 68/.12); }
 	.tool,.control { border-radius:.5rem; padding:.35rem .5rem; }
 	.tool { display:inline-flex; align-items:center; justify-content:center; min-height:32px; min-width:32px; }
 	.control { background:rgb(128 128 128/.09); font-size:.8rem; }

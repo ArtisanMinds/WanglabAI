@@ -29,6 +29,7 @@
 	export let className = 'w-full h-[70vh]';
 	export let initialPage = 1;
 	export let initialView: Partial<PdfViewState> | null = null;
+	export let preserveViewOnReload = false;
 	export let highlights: PdfHighlight[] = [];
 	export let sourceRegions: PdfSourceRegion[] = [];
 	export let sourceTextLines: PdfSourceTextLine[] = [];
@@ -239,6 +240,9 @@
 	let previousUrl: typeof url;
 	let previousData: typeof data;
 	let previousId: string;
+	type RetainedView = PdfViewState & { page: number };
+	let retainedView: RetainedView | null = null;
+	let readyDocument: { url: typeof url; promise: Promise<boolean>; resolve: (ready: boolean) => void } | null = null;
 	let requestedPage: number | undefined;
 	let resize: ResizeObserver | null = null;
 	let resizeFrame = 0;
@@ -340,6 +344,13 @@
 			}
 		}
 	};
+	const captureView = (): RetainedView | null => {
+		if (!viewer || !lastLocation) return null;
+		return {
+			page: lastLocation.pageNumber, left: lastLocation.left, top: lastLocation.top,
+			scale: viewer.currentScaleValue === 'page-width' ? 'page-width' : viewer.currentScale
+		};
+	};
 	const jump = (number: number) => {
 		resumeProgress();
 		if (viewer && pageCount) viewer.currentPageNumber = pdfPageNumber(number, pageCount);
@@ -396,6 +407,11 @@
 			page, x: left / (x2 - x1), y: top / (y2 - y1),
 			width: width / (x2 - x1), height: height / (y2 - y1), coordinateSpace: 'pdf'
 		};
+	}
+	/** Wait for the specified PDF to finish initializing and restoring its view. */
+	export async function waitForDocument(expectedUrl: string): Promise<boolean> {
+		const pending = readyDocument;
+		return pending?.url === expectedUrl && await pending.promise && readyDocument === pending;
 	}
 	/** Scroll a bilingual partner position without publishing it back to the partner. */
 	export const syncPosition = async (position: PdfReadingPosition): Promise<void> => {
@@ -643,10 +659,13 @@
 		try { await previous?.destroy(); } catch { /* A superseded loading worker may already be destroyed. */ }
 	};
 
-	const load = async () => {
+	const load = async (view: RetainedView | null = null) => {
 		const current = ++generation;
+		readyDocument?.resolve(false);
+		const ready = Promise.withResolvers<boolean>();
+		readyDocument = { url, ...ready };
 		positionRequest++; deferredPosition = null;
-		const source = { url, data, documentId, page: page ?? initialPage, view: initialView };
+		const source = { url, data, page: page ?? view?.page ?? initialPage, view: view ?? initialView };
 		loading = true;
 		restoringView = true;
 		lastProgress = '';
@@ -659,7 +678,7 @@
 		query = '';
 		await dispose();
 		if (current !== generation) return;
-		if (!source.url && !source.data) { loading = false; return; }
+		if (!source.url && !source.data) { loading = false; ready.resolve(false); return; }
 		try {
 			const engine = await import('pdfjs-dist');
 			const library = await import('pdfjs-dist/web/pdf_viewer.mjs');
@@ -706,7 +725,12 @@
 				} catch {
 					if (current === generation) error = $i18n.t('Failed to load file');
 				} finally {
-					if (current === generation) { viewWidth = container.clientWidth; restoringView = false; nextViewer.update(); }
+					if (current === generation) {
+						viewWidth = container.clientWidth;
+						restoringView = false;
+						nextViewer.update();
+						ready.resolve(!error);
+					}
 				}
 			});
 			bus.on('pagerendered', renderHighlights);
@@ -757,14 +781,16 @@
 			if (current !== generation) return;
 			error = $i18n.t('Failed to load file');
 			loading = false;
+			ready.resolve(false);
 		}
 	};
 
 	$: if (mounted && (url !== previousUrl || data !== previousData || documentId !== previousId)) {
+		retainedView = preserveViewOnReload && documentId === previousId ? captureView() ?? retainedView : null;
 		previousUrl = url;
 		previousData = data;
 		previousId = documentId;
-		void load();
+		void load(retainedView);
 	}
 	$: if (mounted && viewer && readingMode !== appliedReadingMode) {
 		appliedReadingMode = readingMode;
@@ -830,6 +856,8 @@
 	});
 	onDestroy(() => {
 		generation++;
+		readyDocument?.resolve(false);
+		readyDocument = null;
 		resize?.disconnect();
 		cancelAnimationFrame(resizeFrame);
 		void dispose();
@@ -898,7 +926,7 @@
 				</div>
 			{/if}
 			{#if loading}<div class="pdf-status" role="status"><Spinner className="size-5" /></div>
-			{:else if error}<div class="pdf-status" role="alert"><span>{error}</span><button class="rounded-lg px-3 py-1.5 text-sm hover:bg-gray-100 dark:hover:bg-gray-800" on:click={load}>{$i18n.t('Retry')}</button></div>{/if}
+			{:else if error}<div class="pdf-status" role="alert"><span>{error}</span><button class="rounded-lg px-3 py-1.5 text-sm hover:bg-gray-100 dark:hover:bg-gray-800" on:click={() => load(retainedView)}>{$i18n.t('Retry')}</button></div>{/if}
 		</div>
 	</div>
 </div>

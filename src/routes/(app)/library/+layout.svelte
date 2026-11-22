@@ -22,7 +22,9 @@
 	let catalog: LibraryCatalog;
 	const groups = writable<LibraryGroup[]>([]);
 	setContext('libraryResearchGroups', groups);
-	const invitations = createWritingInvitations((reason) => toast.error(writingErrorMessage(reason, $i18n)));
+	const invitations = createWritingInvitations((reason) => toast.error(writingErrorMessage(reason, $i18n)), ({ name, project_title, status }) =>
+		toast.info($i18n.t(status === 'accepted' ? '{{name}} accepted your invitation to “{{title}}”' : '{{name}} declined your invitation to “{{title}}”',
+			{ name, title: project_title })));
 	setContext(writingInvitationsContext, invitations);
 	let stopWatchingInvitations: (() => void) | undefined;
 	function refreshInvitationsWhenVisible() {

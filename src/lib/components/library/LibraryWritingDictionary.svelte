@@ -5,30 +5,25 @@
 	import { Trash2, X } from 'lucide-svelte';
 	import * as api from '$lib/apis/library/writing';
 	import Modal from '$lib/components/common/Modal.svelte';
-	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 
 	export let show: boolean;
 	export let projectId: string;
 	export let projectName: string;
-	export let groupName: string | undefined = undefined;
 	export let onChange: (projectId: string) => void;
 
 	const i18n = getContext<Writable<I18n>>('i18n');
-	const labels = { personal: 'Personal dictionary', project: 'Project dictionary', group: 'Research group dictionary' };
 	const field = 'h-9 w-full min-w-0 rounded-md border border-gray-200 bg-transparent px-2.5 text-sm dark:border-gray-750';
-	let scope: api.DictionaryScope = 'project';
 	let dictionary: api.WritingDictionary | undefined;
 	let search = '';
 	let input = '';
 	let pending = false;
 	let error = '';
 	let requestId = 0;
-	$: scopes = Object.keys(labels).filter(key => key !== 'group' || groupName !== undefined) as api.DictionaryScope[];
 	$: words = (dictionary?.words ?? []).filter(word => word.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
 
 	onMount(() => {
-		void selectScope(scope);
+		void load();
 		return () => { requestId++; };
 	});
 
@@ -46,18 +41,14 @@
 		}
 		return false;
 	}
-	function selectScope(next: api.DictionaryScope) {
-		scope = next;
-		dictionary = undefined;
-		search = '';
-		input = '';
-		return request(() => api.readDictionary(localStorage.token, projectId, next));
+	function load() {
+		return request(() => api.readDictionary(localStorage.token, projectId));
 	}
 	async function change(method: 'POST' | 'DELETE', word: string) {
 		const value = word.trim();
 		if (!dictionary?.editable || pending || !value) return;
 		const changed = await request(async () => {
-			const result = await api.changeDictionary(localStorage.token, projectId, scope, method, value);
+			const result = await api.changeDictionary(localStorage.token, projectId, method, value);
 			onChange(projectId);
 			return result;
 		});
@@ -68,29 +59,18 @@
 <Modal bind:show size="sm" labelledby="writing-dictionary-title">
 	<div class="flex max-h-[78dvh] min-h-0 flex-col gap-3 p-5 text-sm">
 		<div class="flex shrink-0 items-center justify-between gap-2">
-			<h2 id="writing-dictionary-title" class="font-medium">{$i18n.t('Writing dictionaries')}</h2>
+			<h2 id="writing-dictionary-title" class="font-medium">{$i18n.t('Dictionary')}</h2>
 			<button type="button" aria-label={$i18n.t('Close')} class="rounded-md p-1.5 hover:bg-gray-100 dark:hover:bg-gray-850"
 				on:click={() => show = false}><X size={16} /></button>
 		</div>
-		<SegmentedControl labelledby="writing-dictionary-title">
-			{#each scopes as item}
-				<button type="button" aria-pressed={scope === item} on:click={() => { if (scope !== item) void selectScope(item); }}>
-					{$i18n.t(labels[item])}
-				</button>
-			{/each}
-		</SegmentedControl>
-		{#if scope !== 'personal' || (dictionary && !dictionary.editable)}
-			<div class="flex items-center justify-between gap-2 text-xs text-gray-500 dark:text-gray-400">
-				<span class="truncate" title={scope === 'group' ? groupName : scope === 'project' ? projectName : undefined}>
-					{scope === 'group' ? groupName : scope === 'project' ? projectName : ''}
-				</span>
-				{#if dictionary && !dictionary.editable}<span class="shrink-0">{$i18n.t('Read-only')}</span>{/if}
-			</div>
-		{/if}
+		<div class="flex items-center justify-between gap-2 text-xs text-gray-500 dark:text-gray-400">
+			<span class="truncate" title={projectName}>{projectName}</span>
+			{#if dictionary && !dictionary.editable}<span class="shrink-0">{$i18n.t('Read-only')}</span>{/if}
+		</div>
 		{#if error}
 			<div class="flex items-center justify-between gap-2">
 				<p role="alert" class="break-words text-red-700 dark:text-red-300">{error}</p>
-				{#if !dictionary}<button type="button" class="shrink-0 underline" on:click={() => selectScope(scope)}>{$i18n.t('Retry')}</button>{/if}
+				{#if !dictionary}<button type="button" class="shrink-0 underline" on:click={load}>{$i18n.t('Retry')}</button>{/if}
 			</div>
 		{/if}
 		{#if dictionary}
@@ -106,7 +86,7 @@
 			{/if}
 			<div class="min-h-0 overflow-y-auto" aria-busy={pending || undefined}>
 				{#if words.length}
-					<ul aria-label={$i18n.t(labels[scope])} class="divide-y divide-gray-100 dark:divide-gray-850">
+					<ul aria-label={$i18n.t('Dictionary')} class="divide-y divide-gray-100 dark:divide-gray-850">
 						{#each words as word (word)}
 							<li class="flex min-h-9 items-center justify-between gap-2">
 								<span class="min-w-0 break-words">{word}</span>

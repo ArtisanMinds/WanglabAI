@@ -68,6 +68,18 @@
 	import HotkeyHint from '../common/HotkeyHint.svelte';
 	import { LocateFixed } from 'lucide-svelte';
 
+	export let chatRoute = false;
+
+	let mounted = false;
+	let desktopPreference: string | null;
+	const syncSidebarVisibility = (inChat: boolean, compact: boolean) => {
+		const preference = compact ? null : inChat ? 'chatSidebarOpen' : 'sidebar';
+		if (preference === desktopPreference) return;
+		desktopPreference = preference;
+		showSidebar.set(preference !== null && localStorage.getItem(preference) !== 'false');
+	};
+	$: if (mounted) syncSidebarVisibility(chatRoute, $mobile);
+
 	let scrollTop = 0;
 
 	let navElement;
@@ -568,19 +580,11 @@
 			document.documentElement.style.setProperty('--sidebar-width', `${w}px`);
 		});
 
+		mounted = true;
+		syncSidebarVisibility(chatRoute, $mobile);
 		const unsubscribers = [
-			mobile.subscribe((value) => {
-				showSidebar.set(!value && localStorage.getItem('sidebar') !== 'false');
-
-				if ($showSidebar && !value) {
-					const navElement = document.getElementsByTagName('nav')[0];
-					if (navElement) {
-						navElement.style['-webkit-app-region'] = 'drag';
-					}
-				}
-			}),
 			showSidebar.subscribe(async (value) => {
-				if (!$mobile) localStorage.setItem('sidebar', String(value));
+				if (desktopPreference !== null) localStorage.setItem(desktopPreference, String(value));
 
 				// nav element is not available on the first render
 				const navElement = document.getElementsByTagName('nav')[0];

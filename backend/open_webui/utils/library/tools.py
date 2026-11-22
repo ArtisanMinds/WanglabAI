@@ -90,22 +90,16 @@ def initialize_library_session_context(user_id: str, chat_id: str, session):
     from open_webui.utils.library import service
 
     scope = service.paper_scope_for_chat(user_id, chat_id)
-    if not scope.get("paper_ids") and "library" not in (session.context_state or {}):
+    state = dict(session.context_state or {})
+    if not scope["paper_ids"] and "library" not in state or state.get("library") == scope:
         return session
-    for _ in range(2):
-        state = dict(session.context_state or {})
-        if state.get("library") == scope:
-            return session
-        saved = Agents.update_context(
-            session.id, state={**state, "library": scope},
-            source_seq=session.context_source_seq,
-            expected_version=session.context_version,
-        )
-        if saved is not None:
-            return saved
-        session = Agents.get_session_by_chat(chat_id, user_id)
-        if session is None:
-            break
+    saved = Agents.update_context(
+        session.id, state={**state, "library": scope},
+        source_seq=session.context_source_seq,
+        expected_version=session.context_version,
+    )
+    if saved is not None:
+        return saved
     raise HTTPException(409, "Library conversation settings changed; try again")
 
 
@@ -209,6 +203,25 @@ EDITABLE_BIB = ("title", "title_translation", "authors", "venue", "venue_short",
                 "item_type", "language", "url", "affiliations", "funding")
 PAPER_SECTIONS = ("record", "summary", "guide", "materials", "references", "graph", "index")
 LIBRARY_TOOL_NAMES = ("library_search", "library_paper", "library_update_paper", "library_graph")
+
+PAPER_QA_PROMPT = """
+This conversation is about one paper in the reader's Library. Answer from that paper: use
+library_search for what it says and library_paper for its record, reading guide, figures,
+tables and references. Passages the reader adds to the message carry their page links; start
+from them. Support each claim with a returned source link, keep exact numbers, equations,
+units and the authors' qualifications, and separate the paper's findings from your own
+interpretation. When the paper does not answer the question, say what is missing instead of
+guessing. Answer in the reader's language.
+""".strip()
+
+
+def surface_instructions(link: dict | None) -> str | None:
+    """The dedicated prompt of a paper Q&A or writing conversation."""
+    from open_webui.utils.library.writing_prompt import WRITING_AGENT_PROMPT
+
+    if not link:
+        return None
+    return PAPER_QA_PROMPT if "paper_id" in link else WRITING_AGENT_PROMPT
 
 
 class LibraryPaperArguments(BaseModel):

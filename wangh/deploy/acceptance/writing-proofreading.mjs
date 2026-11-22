@@ -394,7 +394,29 @@ End`;
   }));
   assert.equal(await closingBraces.count(),2);
   assert.notEqual(braceStyles[0],braceStyles[1]);
-  assert.match(braceStyles[1],/^rgb\((255|240|248), /);
+  const [red, green, blue] = braceStyles[1].match(/\d+/g).map(Number);
+  assert.ok(red > green * 2 && red > blue * 2);
+  const checkTheme = async dark => {
+    await first.evaluate(value => document.documentElement.classList.toggle('dark', value), dark);
+    await first.waitForFunction(value => {
+      const editor = document.querySelector('.cm-content');
+      const luminance = css => {
+        const [r,g,b] = css.match(/\d+/g).slice(0,3).map(Number).map(v => v / 255)
+          .map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+        return r * .2126 + g * .7152 + b * .0722;
+      };
+      const background = luminance(getComputedStyle(editor.closest('.cm-scroller')).backgroundColor);
+      const command = editor.querySelector('.cm-line span');
+      return command && (background < .5) === value && [editor,command].every(node => {
+        const text = luminance(getComputedStyle(node).color);
+        return (Math.max(text, background) + .05) / (Math.min(text, background) + .05) >= 4.5;
+      });
+    }, dark);
+  };
+  const originalDraft = await texEditor.innerText();
+  await checkTheme(true);
+  await checkTheme(false);
+  assert.equal(await texEditor.innerText(), originalDraft);
   const literalBraceLines = texEditor.locator('.cm-line').filter({hasText:/ignored|escaped/});
   for (const line of await literalBraceLines.all()) {
     const color = await line.evaluate(element => {

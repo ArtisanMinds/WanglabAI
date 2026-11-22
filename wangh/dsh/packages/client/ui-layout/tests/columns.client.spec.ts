@@ -58,7 +58,7 @@ describe('computeColumns', () => {
 })
 
 it('lets embedded panels fill the frame and restores the conversation when narrowed', () => {
-  expect(computeColumns(1200, 0, 850, 0, false, true)).toEqual({ sidebar: 0, center: 0, rightbar: 1200 })
+  expect(computeColumns(1200, 0, 850, 0, false, true)).toEqual({ sidebar: 0, center: 400, rightbar: 800 })
   expect(computeColumns(1200, 0, 700, 0, false, true)).toEqual({ sidebar: 0, center: 500, rightbar: 700 })
   expect(computeColumns(600, 0, 500, 0, false, true)).toEqual({ sidebar: 0, center: 0, rightbar: 600 })
   expect(computeColumns(1200, 0, 0, 0, false, true)).toEqual({ sidebar: 0, center: 1200, rightbar: 0 })
