@@ -309,6 +309,8 @@ def _auto_guide(request, user, db, paper, document, *, uploader=None, group_id: 
                      terms=terms, reasoning_effort=cache_effort, group_id=share_group_id)
     credit = balance(str(payer.id) if payer else user_id)
     if over_budget(cost, credit):
+        if str((payer or user).id) != reader:
+            return {"guide": "skipped", "guide_reason": "group_funding_required"}
         return {"guide": "skipped", "guide_reason": "insufficient_balance", "estimate": cost, "balance": credit}
     paper.metadata_json = {**(paper.metadata_json or {}), "auto_guide": {
         "model_id": model_id, "target_language": language, "mode": "parallel",

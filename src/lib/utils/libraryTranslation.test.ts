@@ -6,6 +6,9 @@ const block = (id: string, kind: string, text: string, bbox: [number, number, nu
 describe('source-preserving translation flow', () => {
 	it('formats the printed footnote marker and preserves math inside the translation', () => {
 		expect(translatedNoteText('$^{12}$C++ 计算 $x^{2}$')).toBe('¹² C++ 计算 $x^{2}$');
+		expect(translatedNoteText('$^2$对齐')).toBe('² 对齐');
+		expect(translatedNoteText('^4 对齐')).toBe('⁴ 对齐');
+		expect(translatedNoteText('', '4')).toBe('');
 		expect(translatedNoteText('单核计算', '1')).toBe('¹ 单核计算');
 		expect(translatedNoteText('保留 $^{1}$ 形式')).toBe('保留 $^{1}$ 形式');
 	});

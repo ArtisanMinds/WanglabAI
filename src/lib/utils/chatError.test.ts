@@ -27,12 +27,12 @@ describe('readChatErrorMessage', () => {
 describe('userChatErrorKey', () => {
 	it('maps balance, credential, quota and transient provider failures to safe copy', () => {
 		expect(userChatErrorKey('Insufficient balance')).toBe(
-			'Insufficient balance. Please contact the administrator to add credit or refresh your allowance.'
+			'Insufficient balance. Contact the administrator or use a reset card in Settings → Subscription.'
 		);
 		expect(userChatErrorKey({ error: { code: 'MISSING_CREDENTIAL', message: 'apiKeyEnv SECRET is not set' } })).toBe(
 			'Model credentials are not configured. Please contact the administrator.'
 		);
-		expect(userChatErrorKey({ error: { code: 'insufficient_quota', message: 'upstream private details' } })).toBe(
+		expect(userChatErrorKey({ error: { code: 'insufficient_quota', message: 'Insufficient balance' } })).toBe(
 			'Model service quota is insufficient. Please contact the administrator.'
 		);
 		expect(userChatErrorKey('HTTP 429: provider rate limit')).toBe(

@@ -1,5 +1,6 @@
 """Source-page author information and notes for the reader."""
 
+from difflib import SequenceMatcher
 from functools import lru_cache
 import re
 from statistics import median
@@ -16,7 +17,7 @@ AFFILIATION = re.compile(r"\b(?:university|institute|department|laboratory|schoo
 CORRESPONDENCE = re.compile(r"\b(?:correspondence(?: should be addressed to)?|corresponding author|e-?mail)\s*[:\u2014]", re.I)
 CONTRIBUTION = re.compile(r"\b(?:contributed equally|equal contribution|co-first authors?)\b", re.I)
 FOOTNOTE_MARKER = re.compile(r"^([*\u2020\u2021\u00a7]+|[\u00b9\u00b2\u00b3\u2070\u2074-\u2079]+|\[\d{1,3}\]|\d{1,3}[.)])\s*\S")
-TEX_NOTE_MARKER = re.compile(r"^\$\s*(?:\{\})?\^\{(\d{1,3})\}\s*\$")
+TEX_NOTE_MARKER = re.compile(r"^(?:\$\s*)?(?:\{\})?\^(?:\{(\d{1,3})\}|(\d{1,3})(?!\d))\s*\$?\s*")
 PRINTED_FOOTER = re.compile(r"(?:\d{1,6}\s*\|.*\bvol\.?\s*\d|\bvol\.?\s*\d.*\|\s*\d{1,6}$|^(?:page\s+)?\d{1,6}(?:\s+of\s+\d{1,6})?$)", re.I)
 _NATIVE_LOCK = Lock()
 
@@ -89,6 +90,7 @@ def _native_page_notes(path, sha256, parse_version, page_index):
             if chunks[-1] and (numbered or value in {"\u2709", "\u2020", "\u2021"}):
                 chunks.append([])
             chunks[-1].append(span)
+        block_notes = []
         for index, chunk in enumerate(chunks):
             first = chunk[0]["text"].strip()
             has_number = first.isdecimal() and chunk[0]["size"] < .8 * note_size
@@ -99,10 +101,39 @@ def _native_page_notes(path, sha256, parse_version, page_index):
                 continue
             bounds = _union([_bbox(span["bbox"], width, height) for span in chunk])
             identity = f"page-{page_index + 1}-note-{block['number']}-{index}"
-            notes.append(_note(identity, page_index, value, kind="metadata" if metadata_type else "footnote",
+            block_notes.append(_note(identity, page_index, value, kind="metadata" if metadata_type else "footnote",
                                bbox=bounds, metadata_type=metadata_type,
                                marker=first if has_number else marker[1] if marker and index == 0 else None))
+        # Within one numbered address list, keep the source text of intervening
+        # addresses even when the saved affiliation region spells them differently.
+        anchors = [i for i, n in enumerate(block_notes) if n.get("metadata_type") == "affiliations" or AFFILIATION.search(n["text"])]
+        if len(anchors) >= 2 and all(n.get("marker") == str(i + 1) for i, n in enumerate(block_notes)):
+            for n in block_notes[anchors[0] + 1:anchors[-1]]:
+                if n["kind"] == "footnote":
+                    n["affiliation_candidate"] = True
+        notes.extend(block_notes)
     return tuple(notes)
+
+
+def _covered(key, source):
+    """A PDF fragment may span stored regions or differ by a few OCR glyphs."""
+    if not key or not source:
+        return False
+    if key in source:
+        return True
+    if len(key) < 24:
+        return False
+    # An identical edge locates a short comparison even on bibliography pages.
+    for offset in (0, len(key) - 12):
+        start = source.find(key[offset:offset + 12])
+        if start < 0:
+            continue
+        start = max(0, start - offset)
+        window = source[max(0, start - 4):start + len(key) + 4]
+        matches = SequenceMatcher(None, key, window, autojunk=False).get_matching_blocks()
+        if sum(m.size for m in matches) >= .95 * len(key):
+            return True
+    return False
 
 
 def partition_page(document, page_index, blocks, page_meta):
@@ -111,42 +142,54 @@ def partition_page(document, page_index, blocks, page_meta):
     except (OSError, RuntimeError, ValueError):
         native = ()
     metadata = []
-    native_types = {item.get("metadata_type") for item in native}
     for region in page_meta.get("metadata_regions") or []:
         kind = region.get("metadata_type")
         text = region.get("text")
         identity = region.get("region_id") or region.get("id")
-        if kind in AUTHOR_METADATA and kind not in native_types and identity and isinstance(text, str) and text.strip():
+        if kind in AUTHOR_METADATA and identity and isinstance(text, str) and text.strip():
             bbox = region.get("bbox") if region.get("bbox_source") in {"text_layer", "ocr"} else None
             metadata.append(_note(identity, page_index, text.strip(), kind="metadata", bbox=bbox, metadata_type=kind))
 
     body, stored_notes, matched = [], [], set()
-    native_by_text = {_key(note["text"]): note for note in native}
-    metadata_keys = {_key(note["text"]) for note in metadata}
+    blocks = list(blocks)
+    metadata_text = "".join(_key(note["text"]) for note in metadata)
+    references = "".join(_key(block.text) for block in blocks if block.kind == "reference") if native else ""
+    native = [note for note in native if not any(_covered(_key(note["text"]), source)
+                                                 for source in (metadata_text, references))]
     for block in blocks:
         text = block.text.strip()
         if block.kind in {"paragraph", "footnote", "header", "footer"} and _native_footer(text, block.bbox):
             continue
-        key = _key(text)
-        note = native_by_text.get(key)
-        marker = (TEX_NOTE_MARKER.match(text) if block.kind == "footnote" else None) or FOOTNOTE_MARKER.match(text)
-        if note is None and marker:
-            body_start = marker.end() if marker.re is TEX_NOTE_MARKER else marker.end(1)
-            candidates = [item for item in native if item["id"] not in matched
-                          and _key(item["text"]) == _key(text[body_start:])
-                          and (not item.get("marker") or _key(item["marker"]) == _key(marker[1]))]
-            if len(candidates) == 1:
-                note = candidates[0]
-        if note is None and block.kind == "footnote" and key in metadata_keys:
+        if block.kind not in {"paragraph", "footnote"}:
+            body.append(block)
             continue
+        key = _key(text)
+        if (block.kind == "footnote" or len(key) >= 24) and _covered(key, metadata_text):
+            continue
+        tex = TEX_NOTE_MARKER.match(text) if block.kind == "footnote" else None
+        marker = FOOTNOTE_MARKER.match(text) if not tex else None
+        label = (tex[1] or tex[2]) if tex else marker[1] if marker else (block.meta or {}).get("label")
+        unmarked = _key(text[tex.end() if tex else marker.end(1) if marker else 0:])
+        candidates = [note for note in native if note["id"] not in matched
+                      and (not label or not note.get("marker") or _key(str(label)) == _key(note["marker"]))
+                      and _key(note["text"]) in (key, unmarked)]
+        note = candidates[0] if len(candidates) == 1 else None
         if note and note["kind"] == "metadata":
             continue
-        if block.kind == "footnote" or note and block.kind == "paragraph":
+        if block.kind == "footnote" or note:
             bbox = note.get("bbox") if note else block.bbox if (block.meta or {}).get("bbox_source") != "page" else None
-            label = (note or {}).get("marker") or (marker[1] if marker else (block.meta or {}).get("label"))
-            stored_notes.append(_note(block.id, page_index, text, bbox=bbox, marker=label))
+            stored_notes.append(_note(block.id, page_index, text, bbox=bbox, marker=(note or {}).get("marker") or label))
             if note:
                 matched.add(note["id"])
         else:
             body.append(block)
-    return body, [*metadata, *stored_notes, *(note for note in native if note["id"] not in matched)]
+    remaining = []
+    has_affiliations = any(n.get("metadata_type") == "affiliations" for n in metadata)
+    for item in native:
+        if item["id"] in matched:
+            continue
+        note = item.copy()
+        if note.pop("affiliation_candidate", False) and has_affiliations:
+            note.update(kind="metadata", metadata_type="affiliations")
+        remaining.append(note)
+    return body, [*metadata, *stored_notes, *remaining]

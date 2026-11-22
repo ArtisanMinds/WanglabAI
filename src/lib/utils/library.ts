@@ -3,7 +3,8 @@ import type { LibraryAuthor, LibraryBib, LibraryPaper } from '$lib/apis/library'
 export function libraryTaskError(code: string | null | undefined): string {
 	const messages: Record<string, string> = {
 		interrupted: 'The task was interrupted. Saved results are available.',
-		insufficient_credit: 'Insufficient balance. Finished pages are saved; add credit, then retry.',
+		insufficient_credit: 'Insufficient balance. Contact the administrator or use a reset card in Settings → Subscription.',
+		group_funding_required: 'This group request cannot start. Contact the group PI.',
 		no_source_blocks: 'Recognize the text in this PDF first',
 		select_saved_translations: 'Translate a page before exporting',
 		document_revision_changed: 'The document changed. Start the task again.',

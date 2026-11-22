@@ -661,6 +661,11 @@ async def get_my_subscription_status(request: Request, user=Depends(get_verified
     return _compute_status(sub, now, _get_lang_from_request(request), user_id=user.id)
 
 
+@router.post("/me/low-balance-notice", response_model=bool)
+def claim_my_low_balance_notice(user=Depends(get_verified_user)):
+    return SubscriptionEvents.claim_low_balance_notice(str(user.id), _epoch_now())
+
+
 @router.get("/me/events", response_model=list[SubscriptionEventModel])
 async def list_my_subscription_events(
     user=Depends(get_verified_user), limit: int = 50, offset: int = 0

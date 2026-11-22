@@ -1372,7 +1372,8 @@ async def run_job(request, user, job_id: str) -> None:
         if isinstance(error, HTTPException):
             from open_webui.utils.credit.utils import DEFAULT_NO_CREDIT_MESSAGE_EN, DEFAULT_NO_CREDIT_MESSAGE_ZH
             if error.detail in {DEFAULT_NO_CREDIT_MESSAGE_ZH, DEFAULT_NO_CREDIT_MESSAGE_EN}:
-                code = "insufficient_credit"
+                code = ("group_funding_required" if job["options"].get("_payer_id") not in (None, job["user_id"])
+                        else "insufficient_credit")
         log.warning("Library task %s failed (%s)", job_id, type(error).__name__)
         await asyncio.to_thread(service.finish_job, job_id, str(user.id), token, "failed", error=code,
                                 apply=_fail_guide_pipeline(job, code) if job["kind"] == "guide" else None,

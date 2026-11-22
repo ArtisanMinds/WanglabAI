@@ -471,6 +471,32 @@ class SubscriptionEventModel(BaseModel):
 
 
 class SubscriptionEventsTable:
+    def claim_low_balance_notice(self, user_id: str, now: int) -> bool:
+        from open_webui.models.credits import Credit
+        from open_webui.utils.subscription_schedule import get_balance_reset_info
+
+        with get_db() as db:
+            row = (db.query(UserSubscription, Credit.credit)
+                   .join(Credit, Credit.user_id == UserSubscription.user_id)
+                   .filter(UserSubscription.user_id == user_id, UserSubscription.starts_at <= now,
+                           UserSubscription.ends_at > now).first())
+            if not row or row.credit is None:
+                return False
+            sub, balance = row
+            period = get_balance_reset_info(sub, now)
+            if not period or balance >= period["reset_credit"] / 10:
+                return False
+            start = period["period_start_at"]
+            if sub.balance_reset_last_at is not None and sub.balance_reset_last_at < start <= now:
+                return False  # Rollover has not yet applied this period’s balance.
+            identity = uuid.uuid5(uuid.NAMESPACE_URL, f"wanglab:low-balance:{user_id}:{start}").hex
+            insert = {"sqlite": sqlite_insert, "postgresql": pg_insert}[db.get_bind().dialect.name]
+            stmt = insert(SubscriptionEvent).values(id=identity, user_id=user_id, action="low_balance_notice",
+                                                    created_at=now)
+            claimed = db.execute(stmt.on_conflict_do_nothing(index_elements=["id"])).rowcount
+            db.commit()
+            return claimed == 1
+
     def _apply_event_filters(
         self,
         query,
@@ -483,7 +509,8 @@ class SubscriptionEventsTable:
     ):
         from open_webui.models.users import User
 
-        query = query.filter(SubscriptionEvent.user_id.in_(sa.select(User.id)))
+        query = query.filter(SubscriptionEvent.user_id.in_(sa.select(User.id)),
+                             SubscriptionEvent.action != "low_balance_notice")
         if user_ids is not None and note_query:
             query = query.filter(sa.or_(
                 SubscriptionEvent.user_id.in_(user_ids),

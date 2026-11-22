@@ -13,7 +13,6 @@
 	import Modal from '$lib/components/common/Modal.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Sparkles from '$lib/components/icons/Sparkles.svelte';
-	import LibraryBudgetDialog from './LibraryBudgetDialog.svelte';
 	import LibraryGuideStartDialog from './LibraryGuideStartDialog.svelte';
 	import LibraryUsage from './LibraryUsage.svelte';
 
@@ -29,7 +28,6 @@
 
 	let status: LibraryGuideStatus | null = null;
 	let controller: AbortController | null = null;
-	let showBudget = false;
 	// Starting always goes through the dialog: model, language and term tables for this run.
 	let showStart = false;
 	let startPages: number[] | null = null;
@@ -55,10 +53,6 @@
 		controller?.abort(); const request = new AbortController(); controller = request;
 		try { status = await getGuideStatus(localStorage.token, paperId, null, request.signal); }
 		catch (reason) { if (!request.signal.aborted) toast.error(reason instanceof Error ? reason.message : String(reason)); }
-	}
-	let warnedJob = '';
-	$: if (status?.job?.status === 'failed' && status.job.error === 'insufficient_credit' && warnedJob !== status.job.id) {
-		warnedJob = status.job.id; showBudget = true;
 	}
 	async function cancel() {
 		if (!running) return;
@@ -128,7 +122,6 @@
 		<div class="flex justify-end border-t border-gray-100 pt-2 dark:border-gray-800"><LibraryUsage result={displayUsage} model={running?.model_id ?? status?.job?.model_id ?? ''} /></div>
 	{/if}
 </div>
-<LibraryBudgetDialog bind:show={showBudget} balance={status?.balance ?? null} />
 <Modal bind:show={showStart} size="sm">{#if showStart}<LibraryGuideStartDialog paperIds={[paperId]} pageIndices={startPages}
 	subtitle={startPages ? $i18n.t('Pages {{pages}} are not finished', { pages: pageList(startPages) }) : ''} onClose={() => showStart = false} onStarted={started} />{/if}</Modal>
 

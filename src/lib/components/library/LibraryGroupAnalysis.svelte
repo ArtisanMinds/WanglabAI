@@ -102,8 +102,8 @@
 		else result.push(...(conditions.entities ?? []).slice(0, 3));
 		return result;
 	}
-	function errorText(code = '') {
-		if (code === 'insufficient_credit') return $i18n.t('Your balance is not enough for this analysis. Add credit, then retry.');
+	function errorText(code = '', payer: string) {
+		if (code === 'insufficient_credit') return $i18n.t(payer === $user?.id ? 'Insufficient balance. Contact the administrator or use a reset card in Settings → Subscription.' : 'This group request cannot start. Contact the group PI.');
 		if (code === 'interrupted') return $i18n.t('The analysis was interrupted. Please retry.');
 		return $i18n.t('The analysis failed ({{code}}).', { code });
 	}
@@ -291,7 +291,7 @@
 			</div>
 		{:else if latest?.status === 'failed'}
 			<div class="flex h-full flex-col justify-center gap-1.5">
-				<p class="text-sm text-red-600 dark:text-red-400">{errorText(latest.error)}</p>
+				<p class="text-sm text-red-600 dark:text-red-400">{errorText(latest.error, latest.created_by)}</p>
 				<div class="flex items-center gap-3 text-xs">
 					<span class="truncate text-gray-500">{beijingTime(latest.created_at)} · {chips(latest.conditions).join(' · ')}</span>
 					<button type="button" class="shrink-0 font-medium text-blue-600 hover:underline dark:text-blue-400" on:click={() => openConditions(latest.conditions)}>{$i18n.t('Retry')}</button>
@@ -433,7 +433,7 @@
 				</div>
 			</div>
 			<div class="min-h-0 flex-1 space-y-6 overflow-y-auto px-5 py-4">
-				{#if report.status === 'failed'}<p class="text-sm text-red-600 dark:text-red-400">{errorText(report.error)}</p>{/if}
+				{#if report.status === 'failed'}<p class="text-sm text-red-600 dark:text-red-400">{errorText(report.error, report.created_by)}</p>{/if}
 				{#if report.report?.summary}<p class="text-sm leading-relaxed">{report.report.summary}</p>{/if}
 				{#if report.report?.changes_since_previous?.findings?.length}
 					<section class="rounded-xl bg-blue-50/70 p-3 dark:bg-blue-500/10">
@@ -447,7 +447,7 @@
 						{#if part.skipped}
 							<p class="text-xs text-gray-500">{$i18n.t('Not applicable to these conditions.')}</p>
 						{:else if part.error}
-							<p class="text-xs text-red-600 dark:text-red-400">{errorText(part.error)}</p>
+							<p class="text-xs text-red-600 dark:text-red-400">{errorText(part.error, report.created_by)}</p>
 						{:else}
 							{#if part.key === 'trajectory' && report.signals?.trajectory.periods?.length}
 								<div class="mb-3 flex gap-2 overflow-x-auto pb-1">
@@ -526,7 +526,7 @@
 	</div>
 </Modal>
 
-<ConfirmDialog bind:show={showBudget} title={$i18n.t('Insufficient balance')}
+<ConfirmDialog bind:show={showBudget} title={$i18n.t('Estimated cost exceeds balance')}
 	message={budget ? $i18n.t('Estimated {{low}}–{{high}} credits; your balance is {{balance}}. Start the analysis anyway?', { low: formatCredit(budget.low, 2), high: formatCredit(budget.high, 2), balance: formatCredit(budget.balance, 2) }) : ''}
 	confirmLabel={$i18n.t('Continue anyway')} cancelLabel={$i18n.t('Cancel')} onConfirm={() => start(true)} />
 <ConfirmDialog bind:show={confirmRemove} title={$i18n.t('Delete analysis')} message={$i18n.t('Delete this analysis report?')}

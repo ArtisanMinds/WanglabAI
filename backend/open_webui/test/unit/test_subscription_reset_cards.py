@@ -1088,3 +1088,25 @@ def test_adjustment_can_set_a_balance_to_zero_without_touching_the_others(db_env
     replay = test_client.post('/alice/adjustments', json=payload)
     assert replay.status_code == 200 and replay.json()['replayed']
     assert len(_events(db_env.get_db, 'alice', 'balance_adjusted')) == 1
+
+
+@pytest.mark.parametrize("plan", ["trial", "subscription"])
+def test_low_balance_notice_belongs_to_active_payer_once_per_period(db_env, plan):
+    claim = subscriptions.SubscriptionEvents.claim_low_balance_notice
+    _subscription(db_env.get_db, plan=plan, credit="1", reset_credit="10")
+    assert not claim("bob", NOW)
+    assert not claim("alice", NOW)  # Exactly ten percent.
+    with db_env.get_db() as db:
+        db.query(credits.Credit).filter_by(user_id="alice").update({"credit": Decimal("0.9999")})
+        db.commit()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert sum(pool.map(lambda _: claim("alice", NOW), range(4))) == 1
+    assert not claim("alice", NOW + DAY)  # New boundary, previous balance still visible.
+    with db_env.get_db() as db:
+        db.query(subscriptions.UserSubscription).filter_by(user_id="alice").update(
+            {"balance_reset_last_at": PERIOD_START + DAY})
+        db.commit()
+    assert claim("alice", NOW + DAY)
+    assert not claim("alice", NOW + 20 * DAY)
+    assert not claim("alice", ANCHOR - 2 * DAY)
+    assert subscriptions.SubscriptionEvents.list_events_by_user_id("alice") == []

@@ -42,7 +42,9 @@ export const readChatErrorMessage = (error: unknown, fallback: string): string =
 };
 
 export type UserChatErrorKey =
-	| 'Insufficient balance. Please contact the administrator to add credit or refresh your allowance.'
+	| 'Insufficient balance. Contact the administrator or use a reset card in Settings → Subscription.'
+	| 'This group request cannot start. Contact the group PI.'
+	| 'Your subscription has ended. Contact the administrator to renew it.'
 	| 'Model service quota is insufficient. Please contact the administrator.'
 	| 'Model credentials are not configured. Please contact the administrator.'
 	| 'Model authentication failed. Please contact the administrator.'
@@ -65,8 +67,11 @@ export const userChatErrorKey = (error: unknown): UserChatErrorKey => {
 		.toLowerCase();
 	const signal = `${code} ${detail}`;
 
-	if (/insufficient[_\s-]*balance|余额不足|balance.{0,24}(?:low|insufficient|exhausted)|not enough credits?/.test(signal)) {
-		return 'Insufficient balance. Please contact the administrator to add credit or refresh your allowance.';
+	if (detail.includes('group request cannot start') || detail.includes('课题组任务暂时无法开始')) return 'This group request cannot start. Contact the group PI.';
+	if (detail.includes('subscription has ended') || detail.includes('订阅已到期')) return 'Your subscription has ended. Contact the administrator to renew it.';
+	if (/insufficient[_-]quota|account[_-]quota/.test(signal) || /模型(?:服务|账号).*额度不足|model service quota/.test(detail)) return 'Model service quota is insufficient. Please contact the administrator.';
+	if (/insufficient[_\s-]*balance|余额不足|额度不足|balance.{0,24}(?:low|insufficient|exhausted)|not enough credits?/.test(signal)) {
+		return 'Insufficient balance. Contact the administrator or use a reset card in Settings → Subscription.';
 	}
 	if (/missing[_\s-]*credential|no credential|credential.{0,24}(?:not set|missing)|apikeyenv|credential.*not configured/.test(signal)) {
 		return 'Model credentials are not configured. Please contact the administrator.';

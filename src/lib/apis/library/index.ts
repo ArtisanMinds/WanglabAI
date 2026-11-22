@@ -577,7 +577,7 @@ export const saveUserResearchGroup = (
 export const removeUserResearchGroup = (token: string, userId: string, groupId: string) =>
 	request<{ removed: boolean }>(token, `${adminUserResearchGroups(userId)}/${id(groupId)}`, { method: 'DELETE' });
 /** An AI guide asked for while adding a paper: started (after parsing), skipped with a reason, or already there. */
-export type LibraryGuideStart = { guide?: 'started' | 'skipped' | 'ready'; guide_reason?: 'no_model' | 'insufficient_balance' };
+export type LibraryGuideStart = { guide?: 'started' | 'skipped' | 'ready'; guide_reason?: 'no_model' | 'insufficient_balance' | 'group_funding_required' };
 export const shareToGroup = (token: string, groupId: string, input: { paper_id: string; note: string; include_translations: boolean; include_annotations: boolean; tags?: string[]; duplicate_policy?: 'confirm' | 'add'; supplement_ids?: string[];
 	/** Attribute the share to another member; it is also added to their bookshelf. */
 	sharer_id?: string;

@@ -19,8 +19,9 @@ export function pageNoteText(block: LibraryBlock): string {
 
 /** Keep a printed footnote number readable while Markdown loads and after rendering. */
 export function translatedNoteText(text: string, label?: string): string {
-	const tex = /^\s*\$\s*(?:\{\})?\^\{(\d{1,3})\}\s*\$\s*/.exec(text);
-	const digits = tex?.[1] ?? label?.trim();
+	if (!text.trim()) return '';
+	const tex = /^\s*(?:\$\s*)?(?:\{\})?\^(?:\{(\d{1,3})\}|(\d{1,3})(?!\d))\s*\$?\s*/.exec(text);
+	const digits = tex?.[1] ?? tex?.[2] ?? label?.trim();
 	if (!digits || !/^\d{1,3}$/.test(digits)) return text;
 	const marker = Array.from(digits, digit => '⁰¹²³⁴⁵⁶⁷⁸⁹'[Number(digit)]).join('');
 	if (!tex && (text.startsWith(marker) || text.startsWith(digits + ' '))) return text;

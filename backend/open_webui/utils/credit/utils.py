@@ -17,9 +17,9 @@ from open_webui.models.credits import Credits
 
 
 MINIMUM_CHAT_BALANCE = Decimal("0.001")
-DEFAULT_NO_CREDIT_MESSAGE_ZH = "余额不足，请联系管理员充值或刷新额度。"
+DEFAULT_NO_CREDIT_MESSAGE_ZH = "额度不足，请联系管理员或在设置 → 订阅中使用重置卡。"
 DEFAULT_NO_CREDIT_MESSAGE_EN = (
-    "Insufficient balance. Please contact the administrator to add credit or refresh your allowance."
+    "Insufficient balance. Contact the administrator or use a reset card in Settings → Subscription."
 )
 
 
@@ -56,13 +56,17 @@ def _iter_locale_candidates(
 def get_no_credit_message(
     request: Optional[Request] = None, metadata: Optional[dict] = None
 ) -> str:
+    return _credit_message(request, metadata, DEFAULT_NO_CREDIT_MESSAGE_ZH, DEFAULT_NO_CREDIT_MESSAGE_EN)
+
+
+def _credit_message(request, metadata, zh, en):
     for locale in _iter_locale_candidates(request=request, metadata=metadata):
         if locale.startswith("zh") or "chinese" in locale or "中文" in locale:
-            return DEFAULT_NO_CREDIT_MESSAGE_ZH
+            return zh
         if locale:
-            return DEFAULT_NO_CREDIT_MESSAGE_EN
+            return en
 
-    return DEFAULT_NO_CREDIT_MESSAGE_ZH
+    return zh
 
 
 def check_credit_by_user_id(
@@ -72,31 +76,22 @@ def check_credit_by_user_id(
 ) -> None:
     form_data = _coerce_dict(form_data)
 
-    ensure_sufficient_credit(
-        user_id=user_id,
-        request=request,
-        metadata=_coerce_dict(form_data.get("metadata")) or form_data,
-    )
-
-    # Hard subscription expiry check:
-    # If user has a subscription record and it is expired, block regardless of balance.
-    # Users without any subscription (e.g. supervisors with manual balance) are allowed.
+    metadata = _coerce_dict(form_data.get("metadata")) or form_data
     import time
     from open_webui.models.subscriptions import UserSubscriptions
     sub = UserSubscriptions.get_subscription_by_user_id(user_id=user_id)
     if sub and sub.ends_at <= int(time.time()):
-        metadata = _coerce_dict(form_data.get("metadata")) or form_data
-        no_credit_message = get_no_credit_message(request=request, metadata=metadata)
-        if isinstance(metadata, dict) and metadata:
-            chat_id = metadata.get("chat_id")
-            message_id = metadata.get("message_id") or metadata.get("id")
-            if chat_id and message_id:
-                Chats.upsert_message_to_chat_by_id_and_message_id(
-                    chat_id,
-                    message_id,
-                    {"error": {"content": no_credit_message}},
-                )
-        raise HTTPException(status_code=403, detail=no_credit_message)
+        _deny_credit(metadata, _credit_message(request, metadata, "订阅已到期，请联系管理员续订。", "Your subscription has ended. Contact the administrator to renew it."))
+    ensure_sufficient_credit(user_id, request=request, metadata=metadata)
+
+
+def _deny_credit(metadata, message):
+    chat_id = metadata.get("chat_id")
+    message_id = metadata.get("message_id") or metadata.get("id")
+    if chat_id and message_id:
+        Chats.upsert_message_to_chat_by_id_and_message_id(chat_id, message_id, {"error": {"content": message}})
+    raise HTTPException(status_code=403, detail=message)
+
 
 def ensure_sufficient_credit(
     user_id: str,
@@ -113,8 +108,9 @@ def ensure_sufficient_credit(
     """
     from open_webui.utils.library.funding import chat_payer
 
-    user_id = chat_payer(_coerce_dict(metadata).get("chat_id"), user_id) or user_id
-    credit = Credits.get_credit_by_user_id(user_id=user_id)
+    metadata = _coerce_dict(metadata)
+    payer = chat_payer(metadata.get("chat_id"), user_id) or user_id
+    credit = Credits.get_credit_by_user_id(user_id=payer)
     try:
         balance = Decimal(str(credit.credit)) if credit is not None else Decimal(0)
         sufficient = balance.is_finite() and balance > MINIMUM_CHAT_BALANCE
@@ -122,17 +118,9 @@ def ensure_sufficient_credit(
         sufficient = False
     if sufficient:
         return
-    metadata = _coerce_dict(metadata)
-    message = get_no_credit_message(request=request, metadata=metadata)
-    chat_id = metadata.get("chat_id")
-    message_id = metadata.get("message_id") or metadata.get("id")
-    if chat_id and message_id:
-        Chats.upsert_message_to_chat_by_id_and_message_id(
-            chat_id,
-            message_id,
-            {"error": {"content": message}},
-        )
-    raise HTTPException(status_code=403, detail=message)
+    message = (get_no_credit_message(request, metadata) if payer == user_id else
+               _credit_message(request, metadata, "课题组任务暂时无法开始，请联系 PI。", "This group request cannot start. Contact the group PI."))
+    _deny_credit(metadata, message)
 
 
 class ImageURL(BaseModel):

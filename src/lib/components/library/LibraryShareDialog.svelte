@@ -257,9 +257,8 @@
 		if (result.guide === 'skipped' && result.guide_reason === 'no_model') return source === 'upload' && pi
 			? 'Added. AI guide not started: the group PI has no AI guide model in Library settings.'
 			: 'Added. AI guide not started: choose an AI guide model in Library settings.';
-		if (result.guide === 'skipped') return pi
-			? 'Added. AI guide not started: the group PI’s balance is below the estimate.'
-			: 'Added. AI guide not started: your balance is below the estimate.';
+		if (result.guide_reason === 'group_funding_required') return 'Added. Contact the group PI to start the AI guide.';
+		if (result.guide_reason === 'insufficient_balance') return 'Added. AI guide not started: your balance is below the estimate.';
 		return output ? 'Added to group papers' : 'Shared with the group';
 	}
 	async function sendSupplements(shareId: string) {

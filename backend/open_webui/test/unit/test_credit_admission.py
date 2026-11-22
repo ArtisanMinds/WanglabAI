@@ -53,3 +53,15 @@ def test_insufficient_balance_preserves_localized_message_error(monkeypatch, loc
         )
     assert refused.value.detail == message
     update.assert_called_once_with("chat-a", "message-a", {"error": {"content": message}})
+
+
+def test_group_credit_refusal_addresses_member_without_disclosing_pi_balance(monkeypatch):
+    from open_webui.utils.library import funding
+
+    monkeypatch.setattr(funding, "chat_payer", lambda chat, member: "pi")
+    wallet = Mock(return_value=SimpleNamespace(credit=0))
+    monkeypatch.setattr(utils.Credits, "get_credit_by_user_id", wallet)
+    with pytest.raises(HTTPException) as error:
+        utils.ensure_sufficient_credit("member", metadata={"chat_id": "shared"})
+    wallet.assert_called_once_with(user_id="pi")
+    assert error.value.detail == "课题组任务暂时无法开始，请联系 PI。"

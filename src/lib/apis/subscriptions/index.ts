@@ -32,6 +32,11 @@ const parseJSON = async (res: Response) => {
 	return payload;
 };
 
+export const claimMyLowBalanceNotice = async (token: string): Promise<boolean> =>
+	fetch(`${WEBUI_API_BASE_URL}/subscriptions/me/low-balance-notice`, {
+		method: 'POST', headers: { Authorization: `Bearer ${token}` }
+	}).then(parseJSON);
+
 export const getMySubscriptionStatus = async (token: string) => {
 	let error = null;
 

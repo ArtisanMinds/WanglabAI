@@ -8,6 +8,7 @@
 	import { page } from '$app/stores';
 	import { toast } from 'svelte-sonner';
 
+	import { claimMyLowBalanceNotice } from '$lib/apis/subscriptions';
 	import { getModels } from '$lib/apis';
 	import { getBanners, markBannersLoaded, resetBannersLoaded } from '$lib/apis/configs';
 	import { getUserSettings, sanitizeUserSettings } from '$lib/apis/users';
@@ -192,6 +193,23 @@
 		});
 
 		let disposed = false;
+		let nextNoticeCheck = 0;
+		const checkAllowance = async () => {
+			if (document.hidden || Date.now() < nextNoticeCheck) return;
+			nextNoticeCheck = Date.now() + 120_000;
+			const token = localStorage.token;
+			try {
+				if (await claimMyLowBalanceNotice(token) && !disposed && localStorage.token === token) {
+					toast.warning($i18n.t('Less than 10% of your allowance remains for this period.'), {
+						duration: 12000,
+						action: { label: $i18n.t('Subscription'), onClick: () => showSettings.set('credit') }
+					});
+				}
+			} catch (error) { console.error('Failed to check subscription allowance:', error); }
+		};
+		void checkAllowance();
+		const noticeTimer = setInterval(checkAllowance, 120_000);
+		document.addEventListener('visibilitychange', checkAllowance);
 		void setUserSettings()
 			.catch((e) => console.error('Failed to load user settings:', e))
 			.then(() => {
@@ -201,6 +219,8 @@
 			});
 		return () => {
 			disposed = true;
+			clearInterval(noticeTimer);
+			document.removeEventListener('visibilitychange', checkAllowance);
 			unsubscribeControls();
 			DB?.close();
 		};

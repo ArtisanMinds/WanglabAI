@@ -188,6 +188,31 @@ def test_legacy_tex_footnote_marker_matches_native_note_without_merging_another_
     assert not body and [(n["id"], n["marker"]) for n in notes] == [("editable", "1"), ("native-2", "2")]
 
 
+def test_reader_uses_saved_regions_and_preserves_numbered_scientific_notes(monkeypatch):
+    from types import SimpleNamespace
+    from open_webui.utils.library import reader_notes
+
+    def note(id, text, marker):
+        return dict(id=id, page_index=0, kind="footnote", text=text, marker=marker)
+
+    a, b = "Two numbered scientific results.", "A second scientific measurement."
+    ref = "[1] A. Author. The shape of a field. Journal (2026)."
+    meta = [{"region_id": "address", "metadata_type": "affiliations", "text": "¹X. ²Centre de recherche, Lyon."},
+            {"region_id": "email", "metadata_type": "correspondence", "text": "*Contact: x@example.org"}]
+    native = (note("joined", "Centre de recherche, Lyon. *Contact: x@example.org", "2"),
+              note("bibliography", ref[:37], "[1]"), note("pdf-a", a, "2"), note("pdf-b", b, "4"))
+    monkeypatch.setattr(reader_notes, "get_document_path", lambda _: "fixture")
+    monkeypatch.setattr(reader_notes, "_native_page_notes", lambda *args: native)
+    rows = [SimpleNamespace(id=id, kind=kind, text=text, bbox=None, meta={})
+            for id, kind, text in [("ref", "reference", ref), ("a", "footnote", "$^2$" + a),
+                                   ("b", "footnote", "^4 " + b)]]
+    body, notes = reader_notes.partition_page(SimpleNamespace(sha256="a", parse_version="v"), 0,
+                                             iter(rows), {"metadata_regions": meta})
+    assert [r.id for r in body] == ["ref"]
+    assert [(n["id"], n["kind"]) for n in notes] == [
+        ("address", "metadata"), ("email", "metadata"), ("a", "footnote"), ("b", "footnote")]
+
+
 def test_native_vector_panels_follow_a_side_caption_without_taking_the_prose(tmp_path):
     path = tmp_path / "side-caption.pdf"
     with pymupdf.open() as pdf:
