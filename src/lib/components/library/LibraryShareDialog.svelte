@@ -21,7 +21,8 @@
 	import {
 		addGroupOutput, getOutputSuggestion, getPaper, getSuggestedGroupTags, listGroupMembers, isLibraryDuplicate, listGroupTags, listPapers, shareToGroup,
 		uploadSupplement, uploadToGroup,
-		type LibraryGroup, type LibraryGuideStart, type LibraryOutputRole, type LibraryPaper, type LibrarySupplementProcessing
+		type LibraryGroup, type LibraryGuideStart, type LibraryOutputRole, type LibraryPaper, type LibrarySupplementProcessing,
+		type LibraryUploadCitationRepair
 	} from '$lib/apis/library';
 	const i18n = getContext<Writable<I18n>>('i18n');
 
@@ -44,6 +45,7 @@
 	let pdfInput: HTMLInputElement;
 	// An upload is guided automatically; a bookshelf paper only when asked and it has no guide yet.
 	let autoGuide = source === 'upload';
+	let uploadRepairQuote: LibraryUploadCitationRepair | undefined;
 	let hasGuide = false;
 	let paperId = paper?.id ?? '';
 	let papers: { value: string; label: string }[] = [];
@@ -286,7 +288,8 @@
 			if (source === 'upload' && submittedFile) {
 				uploadPercent = 0;
 				result = await uploadToGroup(localStorage.token, submittedGroupId, submittedFile, { collection: output ? 'output' : 'shared',
-					...fields, tags: submittedTags, note, auto_guide: autoGuide, duplicate_policy: policy, ...(sharerId && !output ? { sharer_id: sharerId } : {}) }, fraction => uploadPercent = Math.round(100 * fraction));
+					...fields, tags: submittedTags, note, auto_guide: autoGuide, duplicate_policy: policy,
+					...(autoGuide ? uploadRepairQuote : undefined), ...(sharerId && !output ? { sharer_id: sharerId } : {}) }, fraction => uploadPercent = Math.round(100 * fraction));
 				uploadPercent = null;
 				await sendSupplements(result.id);
 			} else {
@@ -348,7 +351,7 @@
 			{#if source === 'library' && hasGuide}<span class="text-gray-400">{$i18n.t('AI guide ready; it is shared with the paper.')}</span>
 			{:else}<span id="share-auto-guide-label">{$i18n.t(source === 'upload' ? 'AI guide after the PDF is read' : 'Run AI guide on this paper')}</span><Switch bind:state={autoGuide} ariaLabelledbyId="share-auto-guide-label" />{/if}
 		</div>
-		{#if source === 'upload' && file && groupId}<LibraryUploadGuideEstimate files={[file]} {groupId} enabled={autoGuide} />{/if}
+		{#if source === 'upload' && file && groupId}<LibraryUploadGuideEstimate files={[file]} {groupId} enabled={autoGuide} bind:repairQuote={uploadRepairQuote} />{/if}
 		<p class="text-gray-400">{$i18n.t(source === 'upload' ? 'Title, authors, venue and date are read from the PDF by AI; edit them in the paper information.' : 'Uses the paper information from your bookshelf.')}{#if pi}{$i18n.t('Processing is paid by PI {{name}}.', { name: pi })}{/if}</p>
 	</div>
 	{#if source === 'library'}

@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import re
 import time
 import uuid
@@ -233,7 +234,7 @@ def _save_artifact(job, document, key, kind, data, *, progress, reviewed_from=No
         elif kind == "guide_page":
             # Page caches contain AI source data, never a reader's manual edits.
             exists.data = data
-        elif kind == "guide_paper_repair" and exists.data["status"] == "attempted":
+        elif kind in {"guide_paper_repair", "guide_citation_repair"} and exists.data["status"] == "attempted":
             exists.data = data
         elif kind == "guide_paper" and (exists.document_id != source.id or exists.source_version != source_version):
             exists.document_id = source.id
@@ -580,7 +581,7 @@ def _saved_reference_items(db, job, document_id, version):
 async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ensure_active):
     """Save reusable page evidence before full-paper synthesis and local indexing."""
     from open_webui.internal.db import get_db
-    from open_webui.utils.library import byline, groups, guide, metadata
+    from open_webui.utils.library import byline, groups, guide, guide_citation_repair, metadata
     from open_webui.utils.library.parse import parse_pdf_isolated
     from open_webui.utils.library.service import GUIDE_TRANSIENT_PAGE_ERRORS, require_paper
 
@@ -590,6 +591,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
     instructions = str(options.get("instructions") or "").strip()[:8000]
     glossary_hash, instructions_hash = cache_key(glossary), cache_key(instructions)
     cache_effort = options.get("_guide_cache_effort")
+    step_parse_version = options.get("_guide_step_parse_version", document["parse_version"])
     from open_webui.utils.library.usage import add_receipt
 
     def completion(**kwargs):
@@ -601,7 +603,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
     usage = {}
     billed_cost = [0.0]
 
-    async def save_completion(receipt, *, paper):
+    def record_completion(receipt, *, paper):
         add_receipt(usage, receipt)
         cost = guide.cost_of(receipt)
         billed_cost[0] += cost
@@ -609,15 +611,16 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             spent["cost"] += cost
             spent["paper_cost"] += cost
             spent["tokens"] += guide.tokens_of(receipt)
-        await checkpoint(save_usage)
 
     async def complete(*args, provider=provider_complete, paper=False, **kwargs):
         try:
             receipt = await provider(*args, **kwargs)
         except OutputTruncated as error:
-            await save_completion({"usage": error.usage}, paper=paper)
+            record_completion({"usage": error.usage}, paper=paper)
+            await checkpoint(save_usage)
             raise
-        await save_completion(receipt, paper=paper)
+        record_completion(receipt, paper=paper)
+        await checkpoint(save_usage)
         return receipt
     pages = (document.get("meta") or {}).get("pages") or []
     page_count = document.get("page_count")
@@ -632,6 +635,13 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
     all_pages = list(pages)
     everything = len(pages)
     cached_pages_only = options.get("_guide_cache_only", False)
+    repair_budget = options.get("citation_repair_budget")
+    repair_quote = (guide_citation_repair.quote(model_id)
+                    if not cached_pages_only and type(repair_budget) in (int, float)
+                    and 0 <= repair_budget < math.inf else None)
+    repair_provider = (openwebui_complete(request, payer, job_id=job["id"], purpose="guide", reasoning_effort="off",
+                                          max_output_tokens=guide_citation_repair.MAX_OUTPUT_TOKENS)
+                       if repair_quote is not None and repair_quote <= repair_budget else None)
     requested = options.get("page_indices")
     if requested is not None:
         if (not isinstance(requested, list) or not requested or any(type(index) is not int
@@ -657,6 +667,9 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
     failed = {int(index): code for index, code in (options.get("_guide_retry_previous_errors") or {}).items()}
     spent = {"cost": 0.0, "tokens": 0, "reused": 0, "paper_cost": 0.0}
     slots = asyncio.Semaphore(1 if serial else guide.PAGE_CONCURRENCY)
+    repair_slot = asyncio.Lock()
+    repair_key = cache_key("guide-citation-translation-repair", guide.GUIDE_VERSION, document["sha256"],
+                           model_id, language, glossary_hash, instructions_hash, cache_effort)
 
     stage = ["pages"]
 
@@ -675,11 +688,107 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
     def save_usage(db, current):
         current.result = {**(current.result or {}), **progress()}
 
+    async def repair_citation(value, index, printed, *, allow_paid):
+        from sqlalchemy import func
+
+        from open_webui.models.library import LibraryArtifact
+
+        issues = value["quality"]["citation_issues"]
+        candidates = {issue["region_id"] for issue in issues if issue["status"] == "translation_mismatch"}
+        if not candidates:
+            return
+        async with repair_slot:
+            saved = await asyncio.to_thread(_cached, job, repair_key)
+            data = saved["data"] if saved else None
+            for position, region in enumerate(value["regions"]):
+                if (region["region_id"] not in candidates or region.get("bbox_source") != "text_layer"
+                        or not region.get("source_lines")):
+                    continue
+                source = {"page_index": index, "region_id": region["region_id"], "source": region["text"]}
+                if data is None and allow_paid:
+                    attempted = False
+                    manually_edited = False
+                    receipt = {}
+
+                    async def bounded_complete(model, system, prompt):
+                        nonlocal attempted
+                        if attempted or len(system.encode()) + len(prompt.encode()) > guide_citation_repair.MAX_INPUT_BYTES:
+                            raise ValueError("guide_citation_repair_limit")
+
+                        def claim(db, current):
+                            nonlocal attempted, manually_edited
+                            require_paper(db, job["user_id"], job["paper_id"], lock=True)
+                            if db.query(LibraryArtifact.id).filter_by(user_id=job["user_id"], paper_id=job["paper_id"],
+                                                                      cache_key=repair_key).first():
+                                return
+                            fields = LibraryArtifact.data
+                            manually_edited = db.query(LibraryArtifact.id).filter_by(
+                                user_id=job["user_id"], paper_id=job["paper_id"], document_id=document["id"],
+                                source_version=f"{document['sha256']}:{document['parse_version']}", kind="translation",
+                            ).filter(fields["page_index"].as_integer() == index,
+                                fields["target_language"].as_string() == language,
+                                fields["manually_edited"].as_boolean().is_(True),
+                                fields["translation_stale"].as_boolean().is_not(True),
+                                func.coalesce(fields["source_block_text"].as_string(), fields["source"].as_string()) == region["text"],
+                            ).first() is not None
+                            if manually_edited:
+                                return
+                            _save_artifact(job, document, repair_key, "guide_citation_repair",
+                                           {**source, "status": "attempted", "job_id": job["id"]}, progress=progress())(db, current)
+                            attempted = True
+
+                        await ensure_active()
+                        await checkpoint(claim)
+                        if not attempted:
+                            raise ValueError("guide_citation_repair_reserved")
+                        try:
+                            result = await repair_provider(model, system, prompt)
+                        except OutputTruncated as error:
+                            receipt["usage"] = error.usage
+                            raise
+                        receipt.update({k: result[k] for k in ("provider_response_id", "usage") if k in result})
+                        return result
+
+                    try:
+                        translated = await guide_citation_repair.translate(region, index, model_id=model_id, language=language,
+                            glossary=glossary, instructions=instructions, styles=styles, complete=bounded_complete)
+                        _, quality = guide.check_page_citations([{**region, "translation": translated["translation"]}],
+                                                                styles, printed_lines=printed)
+                        if quality["citation_issues"]:
+                            raise ValueError("translation_citations_changed")
+                        data = {**source, "status": "ready", "translation": translated["translation"], "receipt": receipt}
+                    except (ValueError, HTTPException, OSError, ClientConnectionError, ClientPayloadError) as error:
+                        if not attempted:
+                            if manually_edited or str(error) == "guide_citation_repair_limit":
+                                continue
+                            return
+                        code = _guide_provider_failure(error, "page") or (
+                            str(error) if isinstance(error, ValueError) and str(error).replace("_", "").isalnum()
+                            else "translation_repair_failed")
+                        data = {**source, "status": "failed", "error": code, "receipt": receipt}
+                    if not attempted:
+                        return
+                    data["job_id"] = job["id"]
+                    if receipt:
+                        record_completion(receipt, paper=False)
+                    await checkpoint(_save_artifact(job, document, repair_key, "guide_citation_repair", data, progress=progress()))
+                if data is None or data["status"] != "ready":
+                    return
+                if any(data[field] != expected for field, expected in source.items()):
+                    continue
+                checked, quality = guide.check_page_citations([{**region, "translation": data["translation"]}],
+                                                               styles, printed_lines=printed)
+                if not quality["citation_issues"]:
+                    value["regions"][position] = checked[0]
+                    value["quality"]["citation_issues"] = [issue for issue in issues if issue["region_id"] != region["region_id"]]
+                return
+
     async def read(page, *, cache_only=False):
         index = page["page_index"]
         key = guide.page_key(document["sha256"], model_id, language, glossary, index, instructions,
                              reasoning_effort=cache_effort)
         value = await asyncio.to_thread(guide.find_shared, key, page=page)
+        newly_read = value is None
         if value:
             # Geometry repairs reuse the billed recognition and its paper record.
             # Keep the original content fingerprint before coordinates are calibrated.
@@ -690,7 +799,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             return
         if not value:
             def step_key(step):
-                return cache_key(key, document["parse_version"], "recognition_step", step)
+                return cache_key(key, step_parse_version, "recognition_step", step)
 
             async def load_step(step):
                 saved = await asyncio.to_thread(_cached, job, step_key(step))
@@ -741,10 +850,12 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
 
             await checkpoint(save_failed_progress)
             return
-        from open_webui.utils.library.citation_style import printed_superscript_lines
-        printed = await asyncio.to_thread(printed_superscript_lines, path, index) if "superscript" in styles else ()
+        from open_webui.utils.library.citation_style import printed_citation_lines
+        printed = await asyncio.to_thread(printed_citation_lines, path, index, styles)
         value["regions"], value["quality"] = guide.check_page_citations(
             value["regions"], styles, value.get("quality", {}).get("citation_issues", ()), printed_lines=printed)
+        if options.get("citation_repair_budget") is not None:
+            await repair_citation(value, index, printed, allow_paid=bool(repair_provider and newly_read and not cache_only))
         value["regions"] = await asyncio.to_thread(guide.prepare_page_materials, path, page, value["regions"])
         done[index] = value
         failed.pop(index, None)
@@ -1413,7 +1524,7 @@ async def run_job(request, user, job_id: str) -> None:
                 language = str(job["options"].get("target_language") or "zh-CN")
                 glossary = job["options"].get("glossary") or {}
                 instructions = str(job["options"].get("instructions") or "")[:8000]
-                from open_webui.utils.library.citation_style import anchored_citation_source, citation_styles, printed_superscript_lines
+                from open_webui.utils.library.citation_style import anchored_citation_source, citation_styles, printed_citation_lines
                 styles = await asyncio.to_thread(citation_styles, str(path), document["sha256"])
                 if not isinstance(glossary, dict) or len(glossary) > 600 or any(
                         not isinstance(k, str) or not isinstance(v, str) or max(len(k), len(v)) > 500
@@ -1424,8 +1535,8 @@ async def run_job(request, user, job_id: str) -> None:
                 for block in blocks:
                     await ensure_active()
                     index = block["page_index"]
-                    if "superscript" in styles and index not in printed:
-                        printed[index] = await asyncio.to_thread(printed_superscript_lines, path, index)
+                    if index not in printed and (block.get("meta") or {}).get("source_lines"):
+                        printed[index] = await asyncio.to_thread(printed_citation_lines, path, index, styles)
                     source = anchored_citation_source(block, styles, printed_lines=printed.get(index, ()))
                     translation_block = {**block, "text": source} if source != block.get("text") else block
                     key = translation_key(translation_block, user_id=str(user.id), revision=document["sha256"],

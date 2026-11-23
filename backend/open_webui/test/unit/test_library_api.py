@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from decimal import Decimal
 import asyncio
 import hashlib
 import json
@@ -254,6 +255,51 @@ async def test_guide_effort_persists_for_its_model_and_allows_single_run_overrid
         assert (await client.get(settings)).json()["guide_reasoning_effort"] == "medium"
         changed = await client.put(settings, json={"translation_model_id": "vision"})
         assert changed.json()["guide_reasoning_effort"] is None
+
+
+@pytest.mark.asyncio
+async def test_guide_estimate_reserves_citation_repair_only_for_new_pages(setup, monkeypatch):
+    from open_webui.routers import library_metadata
+    from open_webui.utils import billing_policy, billing_settings, model_prices
+    from open_webui.utils.library import group_analysis, guide, model_gateway
+
+    monkeypatch.setattr(library_metadata, "get_db", setup.db)
+    monkeypatch.setattr(model_gateway, "library_model_catalog", lambda *_: {"vision": {}})
+    monkeypatch.setattr(group_analysis, "balance", lambda _: 10)
+    monkeypatch.setattr(model_prices, "published_price", lambda _: {"mode": "tokens", "input": 1, "output": 2})
+    monkeypatch.setattr(billing_settings, "load_billing_settings", lambda: (None, 1))
+    monkeypatch.setattr(billing_policy, "billing_model_metadata", lambda *args, **kwargs: {})
+    monkeypatch.setattr(billing_policy, "model_cost_multiplier", lambda *args, **kwargs: Decimal("1.5"))
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        uploaded = await upload(client)
+        path = f"/library/papers/{uploaded['id']}/guide/estimate"
+        form = {"model_id": "vision", "target_language": "zh-CN", "page_indices": [0]}
+        with setup.db() as db:
+            document = db.query(models.LibraryDocument).one()
+            document.page_count, document.status, document.parse_version = 2, "ready", "test-parser"
+            db.commit()
+
+        response = await client.post(path, json=form)
+        assert response.status_code == 200
+        estimate = response.json()["estimate"]
+        assert estimate["available"] and estimate["reusable"] == 0
+        assert estimate["total"] == .0195 and estimate["low"] == .0156
+        assert estimate["citation_repair_cost"] == .018528 and estimate["high"] == .043878
+
+        with setup.db() as db:
+            document = db.query(models.LibraryDocument).one()
+            db.add(models.LibraryArtifact(id="cached-guide", user_id="alice", paper_id=uploaded["id"],
+                document_id=document.id, kind="guide_page", cache_key=guide.page_key(document.sha256, "vision", "zh-CN", {}, 0),
+                model_id="vision", source_version=f"{document.sha256}:{document.parse_version}",
+                data={"regions": [], "recognition_key": "cached-page"}, created_at=1))
+            db.commit()
+
+        response = await client.post(path, json=form)
+        assert response.status_code == 200
+        estimate = response.json()["estimate"]
+        assert estimate["available"] and estimate["reusable"] == 1 and estimate["high"] == 0
+        assert "citation_repair_cost" not in estimate
 
 
 @pytest.mark.asyncio
@@ -626,6 +672,7 @@ async def test_guide_page_retry_checks_original_request_and_group_payer(setup):
         assert response.status_code == 200, response.text
         retry = response.json()
         assert retry["options"] == {**original.options, "page_indices": [2], "_parse_version": "recognized-v1",
+                                    "_guide_step_parse_version": "native-v1",
                                     "_guide_timeout_retries": ["pages"]}
 
 

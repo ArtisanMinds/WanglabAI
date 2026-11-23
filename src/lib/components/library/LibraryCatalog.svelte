@@ -46,13 +46,15 @@
 	import { getFolders } from '$lib/apis/folders';
 	import { folders as sharedFolders, user } from '$lib/stores';
 	import { listLibraryJobs, citationFormats, exportCitations, type LibraryGroup as ResearchGroup } from '$lib/apis/library';
-	import type { LibraryGuideStart } from '$lib/apis/library';
+	import type { LibraryGuideStart, LibraryUploadCitationRepair } from '$lib/apis/library';
 	import { libraryPaperTags } from '$lib/utils/library';
 	import { listPapers, uploadPaper, isLibraryDuplicate, libraryDuplicate, type LibraryGroupCopy, updatePaper, deletePaper, searchLibrary, listLibraryFolders, listLibraryTags, createLibraryFolder, updateLibraryFolder, deleteLibraryFolder, type LibraryPaper, type LibrarySearchHit, type LibraryFolder } from '$lib/apis/library';
 	const i18n = getContext<Writable<I18n>>('i18n');
 	export let active = true;
+	export let onPaperOpened: (id: string) => void = () => {};
 	let changedInReader = false;
 	export function markChanged() { changedInReader = true; }
+	export function markPaperNotificationsRead(shareId?: string) { groupView?.markPaperNotificationsRead(shareId); }
 	$: if (active && changedInReader) {
 		changedInReader = false;
 		if (groupId) void groupView?.refreshPapers();
@@ -72,6 +74,7 @@
 	let selectedUploads: File[] = [];
 	let confirmUploadSelection = false;
 	let uploadAutoGuide = false;
+	let uploadRepairQuote: LibraryUploadCitationRepair | undefined;
 	let uploadPercent = 0;
 	let uploadIndex = 0;
 	let uploadTotal = 0;
@@ -369,7 +372,7 @@
 		uploadAutoGuide = false;
 		confirmUploadSelection = true;
 	}
-	async function upload(selectedFiles: File[], autoGuide: boolean) {
+	async function upload(selectedFiles: File[], autoGuide: boolean, repairQuote?: LibraryUploadCitationRepair) {
 		if (!selectedFiles.length || uploading) return;
 		selectedUploads = [];
 		const targetFolder = folderId ?? rootId;
@@ -384,7 +387,7 @@
 				try {
 					let result: LibraryGuideStart;
 					try {
-						result = await uploadPaper(token, file, targetFolder, 'confirm', uploadProgress, autoGuide);
+						result = await uploadPaper(token, file, targetFolder, 'confirm', uploadProgress, autoGuide, repairQuote);
 					} catch (reason) {
 						if (!isLibraryDuplicate(reason)) throw reason;
 						if (disposed) break;
@@ -394,7 +397,7 @@
 						const keep = await new Promise<boolean>((resolve) => { resolveDuplicateUpload = resolve; });
 						if (!keep || disposed) continue;
 						uploadPercent = 0;
-						result = await uploadPaper(token, file, targetFolder, 'add', uploadProgress, autoGuide);
+						result = await uploadPaper(token, file, targetFolder, 'add', uploadProgress, autoGuide, repairQuote);
 					}
 					added++;
 					if (result.guide === 'skipped' && !disposed) {
@@ -452,10 +455,10 @@
 
 <ConfirmDialog bind:show={confirmDelete} title={$i18n.t('Remove paper')} message={$i18n.t('Remove this paper and its saved notes from your library?')} confirmLabel={$i18n.t('Delete')} onConfirm={remove} />
 <ConfirmDialog bind:show={confirmUploadSelection} title={$i18n.t('Upload PDF')} confirmLabel={$i18n.t('Upload')}
-	onConfirm={() => upload(selectedUploads, uploadAutoGuide)} on:cancel={() => selectedUploads = []}>
+	onConfirm={() => upload(selectedUploads, uploadAutoGuide, uploadRepairQuote)} on:cancel={() => selectedUploads = []}>
 	<div class="space-y-3 text-sm">
 		<div class="flex items-center justify-between gap-3 text-xs"><span id="bookshelf-auto-guide-label">{$i18n.t('AI guide after the PDF is read')}</span><Switch bind:state={uploadAutoGuide} ariaLabelledbyId="bookshelf-auto-guide-label" /></div>
-		<LibraryUploadGuideEstimate files={selectedUploads} enabled={uploadAutoGuide} listFiles />
+		<LibraryUploadGuideEstimate files={selectedUploads} enabled={uploadAutoGuide} listFiles bind:repairQuote={uploadRepairQuote} />
 	</div>
 </ConfirmDialog>
 <ConfirmDialog bind:show={confirmUpload} title={$i18n.t(duplicateOwn ? 'Already in your library' : 'Already in a research group')} cancelLabel={$i18n.t('Skip')} confirmLabel={$i18n.t('Upload anyway')} onConfirm={() => finishDuplicateUpload(true)} on:cancel={() => finishDuplicateUpload(false)}>
@@ -507,7 +510,7 @@
 		{researchGroups} selectedGroup={groupId} {groupTab} onGroupTab={(tab) => groupTab = tab}
 		groupTags={groupTagOptions} groupSelectedTags={groupTags} {groupPeople} {groupSharers} onGroupFilter={(next) => groupView?.filter(next)} selected={folderId} busy={mutating || uploading} bind:dropTarget dragging={Boolean(dragged)} onSelect={selectFolder} onCreate={() => createFolder(rootId)} onAction={folderAction} onDragStart={(event, folder) => dragStart(event, { kind: 'folder', id: folder.id })} onDragEnd={() => { dragged = null; dropTarget = null; }} onDrop={drop} />
 	{#if groupId}
-	<div class="flex min-h-0 min-w-0 flex-1 flex-col">{#key groupId}{#await import('./LibraryGroup.svelte')}<div class="flex justify-center py-12"><Spinner /></div>{:then groupModule}<svelte:component this={groupModule.default} bind:this={groupView} {groupId} {active} groups={researchGroups} currentUserId={$user?.id ?? ''} onChanged={groupChanged} sidebar
+	<div class="flex min-h-0 min-w-0 flex-1 flex-col">{#key groupId}{#await import('./LibraryGroup.svelte')}<div class="flex justify-center py-12"><Spinner /></div>{:then groupModule}<svelte:component this={groupModule.default} bind:this={groupView} {groupId} {active} groups={researchGroups} currentUserId={$user?.id ?? ''} onChanged={groupChanged} {onPaperOpened} sidebar
 			bind:tab={groupTab} bind:selectedTags={groupTags} bind:sharers={groupSharers} bind:tagOptions={groupTagOptions} bind:sharerOptions={groupPeople} />{:catch reason}<p role="alert">{message(reason)}</p>{/await}{/key}</div>
 	{:else}
 	<div class="catalog-main flex min-h-0 min-w-0 flex-1 flex-col">

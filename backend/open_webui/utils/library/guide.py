@@ -41,7 +41,7 @@ PAPER_SECTION_REQUIRED = {
     "paper_guide": (("summary", str),),
     "paper_graph": (("graph", dict),),
 }
-PAGE_CONCURRENCY = 4  # parallel mode; serial mode reads one page at a time with the previous page's end
+PAGE_CONCURRENCY = 6  # parallel mode; serial mode reads one page at a time with the previous page's end
 MAX_PAPER_CHARS = 160_000
 KINDS = {"paragraph", "heading", "caption", "table", "formula", "algorithm", "figure", "footnote", "reference", "header", "metadata"}
 MATERIAL_KINDS = ("figure", "table", "algorithm", "formula")
@@ -466,8 +466,8 @@ def material_stage(items, page_indices, *, covered, pages=()):
 
 
 def references(pages: dict[int, dict], *, path=None, sha256: str = "") -> list[dict]:
-    from open_webui.utils.library.bibliography import clean_doi, find_identifiers
-    from open_webui.utils.library.references import bibliography_indices, printed_references, reconcile_printed_numbers
+    from open_webui.utils.library.bibliography import clean_doi
+    from open_webui.utils.library.references import bibliography_indices, printed_reference_doi, printed_references, reconcile_printed_numbers
 
     items = []
     for index in sorted(pages):
@@ -485,7 +485,7 @@ def references(pages: dict[int, dict], *, path=None, sha256: str = "") -> list[d
     numbered = {item["number"] for item in items}
     additions = [item for item in native if item["page_index"] in pages and item["number"] not in numbered]
     for item in additions:
-        doi = find_identifiers(item["text"])["doi"]
+        doi = printed_reference_doi(item)
         entry = {**item, **({"doi": doi, "doi_source": "printed"} if doi else {})}
         before = next((index for index, existing in enumerate(items)
                        if existing["page_index"] > item["page_index"]
@@ -692,7 +692,7 @@ def calibrate_page_regions(path, page: dict, regions: list[dict]) -> list[dict]:
 def check_page_citations(regions: list[dict], styles: tuple[str, ...], previous_issues=(), *, printed_lines=()):
     """Check translated passages after native geometry has aligned their source lines."""
     from open_webui.utils.library.citation_style import (
-        citation_sequence, correct_printed_citations, native_citation_text, printed_citation_line,
+        align_bracketed_citations, citation_sequence, correct_printed_citations, native_citation_text, printed_citation_line,
     )
     from open_webui.utils.library.paragraphs import join_lines
 
@@ -719,6 +719,7 @@ def check_page_citations(regions: list[dict], styles: tuple[str, ...], previous_
                 continue
             translation = draft
         if native:
+            text, translation = align_bracketed_citations(text, translation, native, styles)
             native = native_citation_text(text, native)
             text, translation = correct_printed_citations(text, translation, native, styles)
         expected = citation_sequence(text, styles)

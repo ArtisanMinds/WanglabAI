@@ -1569,6 +1569,52 @@ async def test_compile_preview_removes_temporary_pdf_on_disconnect(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_compiler_image_lookup_does_not_reuse_result_after_disconnect(monkeypatch):
+    started = asyncio.Event()
+    release = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def first_lookup():
+        started.set()
+        await release.wait()
+        finished.set()
+        return {"image_id": "old-compiler"}
+
+    responses = iter([first_lookup, AsyncMock(return_value={"image_id": "new-compiler"})])
+
+    async def broker_request(method, endpoint):
+        assert (method, endpoint) == ("GET", "/image")
+        return await next(responses)()
+
+    monkeypatch.setattr(library_tex_tools, "broker_request", broker_request)
+    disconnected = asyncio.create_task(library_tex_tools.compiler_image_id())
+    await started.wait()
+    disconnected.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await disconnected
+    release.set()
+    await finished.wait()
+    assert await library_tex_tools.compiler_image_id() == "new-compiler"
+
+
+def test_compiled_pdf_cache_budget_counts_only_retained_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(library_tex_tools, "TEX_STAGING_DIR", tmp_path)
+    monkeypatch.setattr(library_tex_tools, "PDF_CACHE_BYTES", 10)
+    now = time.time()
+    previews = tmp_path / "previews"
+    previews.mkdir()
+    for name, size, age in [("recent", 6, 1), ("overflow", 5, 2), ("fits", 4, 3),
+                            ("expired", 2, library_tex_tools.SYNCTEX_MAX_AGE + 1)]:
+        path = previews / f"compiled-{name}.pdf"
+        path.write_bytes(b"x" * size)
+        os.utime(path, (now - age, now - age))
+
+    library_tex_tools._prune_cached_pdfs()
+
+    assert {path.name for path in previews.iterdir()} == {"compiled-recent.pdf", "compiled-fits.pdf"}
+
+
+@pytest.mark.asyncio
 async def test_compiler_broker_unix_socket_and_service_errors(monkeypatch):
     async def image(request):
         return web.json_response({"image_id": "current-compiler"})

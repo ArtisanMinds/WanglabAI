@@ -11,7 +11,7 @@ import uuid
 from open_webui.internal.db import get_db
 from open_webui.models.library import LibraryArtifact, LibraryBlock, LibraryDocument, LibraryGroupShare, LibraryJob, LibraryPaper
 from open_webui.utils.library import guide
-from open_webui.utils.library.citation_style import citation_styles, numeric_citations, printed_superscript_lines
+from open_webui.utils.library.citation_style import citation_styles, numeric_citations, printed_citation_lines
 from open_webui.utils.library.model_gateway import cache_key
 from open_webui.utils.library.storage import get_document_path
 
@@ -40,7 +40,7 @@ def recover_regions(db, plan, paper, document, path):
                 or region["translation"] or not region.get("citation_draft") for region in regions):
             raise ValueError(f"Page {index + 1} does not have the exact cached source and drafts")
         verified, quality = guide.check_page_citations(regions, styles, issues,
-            printed_lines=printed_superscript_lines(path, index))
+            printed_lines=printed_citation_lines(path, index, styles))
         if quality["citation_issues"]:
             raise ValueError(f"Page {index + 1} failed native citation verification")
         for original, checked in zip(regions, verified, strict=True):

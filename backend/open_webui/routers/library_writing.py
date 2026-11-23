@@ -451,7 +451,9 @@ def list_projects(request: Request, group_id: str | None = None, include_storage
         elif group_id:
             rows = rows.filter_by(group_id=group_id)
         else:
-            invited = writing_sharing.accepted_grants(db).filter(AccessGrant.principal_id == uid).exists()
+            invited = writing_sharing.accepted_grants(db).filter(
+                AccessGrant.principal_id == uid, WritingProject.group_id.is_(None)
+            ).exists()
             rows = rows.filter(or_((WritingProject.group_id.is_(None) & (WritingProject.owner_id == uid)), invited))
         rows = rows.outerjoin(User, User.id == WritingProject.owner_id).add_columns(User.name)
         order = WritingProject.deleted_at if trashed else WritingProject.updated_at

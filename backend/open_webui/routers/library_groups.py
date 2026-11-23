@@ -509,15 +509,19 @@ async def upload_to_group(request: Request, group_id: str, background_tasks: Bac
                           sharer_id: str | None = Query(None, min_length=1, max_length=200),
                           links: list[str] | None = Query(None, max_length=groups.MAX_SHARE_LINKS),
                           auto_guide: bool = True, duplicate_policy: Literal["confirm", "add"] = "confirm",
+                          citation_repair_model_id: str | None = Query(None, min_length=1, max_length=300),
+                          citation_repair_budget: float | None = Query(None, ge=0, allow_inf_nan=False),
                           user=Depends(get_verified_user)):
     return await publish_group_upload(request, group_id, background_tasks, file, user, collection=collection,
         role=role, published=published, tags=tags, tags_edited=tags_edited, note=note, sharer_id=sharer_id,
-        links=links, auto_guide=auto_guide, duplicate_policy=duplicate_policy)
+        links=links, auto_guide=auto_guide, duplicate_policy=duplicate_policy,
+        citation_repair_model_id=citation_repair_model_id, citation_repair_budget=citation_repair_budget)
 
 
 async def publish_group_upload(request, group_id, background_tasks, file, user, *, collection="shared",
                                role=None, published=None, tags=None, tags_edited=False, note="", sharer_id=None,
-                               links=None, auto_guide=True, duplicate_policy="confirm", archive_as_group=False):
+                               links=None, auto_guide=True, duplicate_policy="confirm", archive_as_group=False,
+                               citation_repair_model_id=None, citation_repair_budget=None):
     """Publish a direct group upload using the payer's source paper and queue its processing."""
     from open_webui.routers.library import _auto_guide, _parse_job
 
@@ -540,7 +544,8 @@ async def publish_group_upload(request, group_id, background_tasks, file, user, 
                 paper, document = service.group_upload_paper(db, payer.id, stored, group_id)
                 job = _parse_job(db, payer.id, paper, document)
                 guide = _auto_guide(request, payer, db, paper, document, uploader=None if archive_as_group else user,
-                                    group_id=group_id) if auto_guide else {}
+                                    group_id=group_id, citation_repair_model_id=citation_repair_model_id,
+                                    citation_repair_budget=citation_repair_budget) if auto_guide else {}
                 output = {"collection": "output", "output": {"role": role, "published": published}} if collection == "output" else {}
                 result, synced, member, jobs = _publish(db, user, group_id, paper.id, guide=guide, note=note,
                     include_translations=True, include_annotations=False, tags=tags, duplicate_policy=duplicate_policy,

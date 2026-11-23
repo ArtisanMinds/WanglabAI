@@ -39,13 +39,18 @@ describe('Library reading guide retry', () => {
 		}
 	});
 
-	it.each(['guide_page_timeout', 'guide_page_disconnected', 'guide_page_unavailable', 'recognition_failed'])(
+	it.each(['guide_page_timeout', 'guide_page_disconnected', 'guide_page_unavailable', 'recognition_failed', 'invalid_model_result'])(
 		'offers manual recovery for saved page failures after %s', (code) => {
 		const result = { errors: { 1: code } };
 		const job = { status: 'failed', error: 'recognition_incomplete', result };
 		expect(libraryGuideRetry(job)?.label).toBe('Retry unfinished pages');
 		expect(libraryGuideRetry({ ...job, result: { ...result, timeout_retry_stages: ['pages'] } })?.label).toBe('Retry unfinished pages');
 		expect(libraryGuideRetry({ ...job, error: 'guide_summary_timeout', result: { timeout_retry_stages: ['paper'] } })).toBeNull();
+	});
+
+	it('retries the page stage when its only page could not be recognized', () => {
+		const job = { status: 'failed', error: 'invalid_model_result', result: { stage: 'pages', errors: { 0: 'invalid_model_result' } } };
+		expect(libraryGuideRetry(job)?.label).toBe('Retry unfinished pages');
 	});
 
 	it.each(['model_output_truncated', 'invalid_model_result'])('offers a segmented retry after %s', (error) => {

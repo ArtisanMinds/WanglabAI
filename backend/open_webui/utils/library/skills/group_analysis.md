@@ -2,7 +2,7 @@
 name: group-analysis
 title: 课题组分析
 description: Interpret reproducible signals computed from a research group's published papers and shared reading, one section at a time, then write a short report.
-version: 1
+version: 2
 ---
 
 The Library host reads this file. It selects papers with the reader's conditions, computes the
@@ -29,6 +29,8 @@ Describe associations, not causes ("appears after", not "led to"). When the sign
 too thin for a conclusion, return no findings and set "insufficient_data": true. Keep each finding
 to one or two sentences. Use calm, neutral wording without praise or exaggeration. Return only the
 JSON object for the stage, with no Markdown fence or commentary.
+Keep year or month statistics within the collection they measure. Never compare the timing of
+sharing with the timing of the group's publications. Do not analyze which works were cited.
 
 ## trajectory
 
@@ -59,8 +61,7 @@ Return {"findings": [{"text": "...", "evidence": [...]}], "insufficient_data": f
 ## collaboration
 
 Stage: collaboration network of the group's papers. Signals: external institutions and co-authors
-(affiliations matching the group's own keywords are excluded; `configured` false means the group has
-not set them, so some listed institutions may be the group's own), new partners per period, partners
+from each paper's published byline and member affiliations, new partners per period, partners
 recurring across periods, joint paper counts and whether each partnership yields led or
 participated papers. Describe stable partners, new partners and the balance of led versus
 participated work with them. Cite institutions by name and the papers involved.
@@ -69,14 +70,11 @@ Return {"findings": [{"text": "...", "evidence": [...]}], "insufficient_data": f
 
 ## reading_vs_publishing
 
-Stage: what the group reads (shared papers) beside what it publishes (group papers). Signals:
-`bridges` (themes holding both), `opportunities` (themes read repeatedly but absent from the group's
-papers), `blind_spots` (themes the group publishes but does not read in this window), top shared
-entities with their count in group papers, `read_to_publish` (entities first seen in a shared paper
-that later appear in a group paper, with lag in months) and `cited` (shared papers the group's papers
-cite, matched by DOI or normalized title; `before_publication` says the share came first).
-Describe how reading relates to publishing, the read-to-publish lags, the shared papers that were
-later cited, and the open opportunities and blind spots.
+Stage: themes in the selected shared papers and group papers. Each graph paper count specifies
+the coverage of the corresponding collection. Describe `bridges` with named examples from both
+collections, and `opportunities` or `blind_spots` as gaps in the available graphs. Use specific
+entities and the associated `share_ids` to identify papers the group can inspect. Sharing a paper
+does not establish that it was read. Unrepresented themes may be present in papers with no graph.
 
 Return {"findings": [{"text": "...", "evidence": [...]}], "insufficient_data": false} with at most 6 findings.
 
@@ -107,9 +105,10 @@ Return {"findings": [{"text": "...", "evidence": [...]}], "insufficient_data": f
 Stage: report synthesis. The input holds the section results already checked against the signals,
 with their evidence. Write a title (at most 30 words) and a summary of three to five sentences
 that states the main conclusions across sections, mentions the selection's time range and notes
-sections with insufficient data. Then give up to 5 recommendations: concrete next steps for the
-group (topics to read, collaborations to continue, opportunities to publish), each grounded in
-evidence ids that appear in the section results. Do not introduce new facts.
+sections with insufficient data. Give up to five next steps. Each names the paper, theme or
+collaboration to work on, states one specific task and gives an observable result to deliver.
+Cite the evidence ids used by the section results. Only include actions that follow from the
+accepted findings. Do not introduce new facts.
 
 Return {"title": "...", "summary": "...", "recommendations": [{"text": "...", "evidence": [...]}]}.
 

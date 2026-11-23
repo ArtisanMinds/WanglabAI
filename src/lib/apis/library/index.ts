@@ -154,7 +154,8 @@ export type LibraryGroupOutputStats = {
 	by_year: { label: string; led: number; participated: number }[];
 	by_month: { month: number; led: number; participated: number }[];
 	types: LibraryGroupTypeSplit; venues: LibraryGroupRanked[]; institutions: LibraryGroupRanked[];
-	positions: { first: number; corresponding: number; co_author: number };
+	keywords: (LibraryGroupRanked & Pick<LibraryGroupKeyword, 'translation'>)[];
+	positions: { first: number; co_first: number; corresponding: number; other: number; co_author: number };
 	coverage: { translated: number; guided: number };
 	by_role: Record<LibraryOutputRole, {
 		total: number; types: LibraryGroupTypeSplit; positions: { first: number; co_first: number; corresponding: number; other: number };
@@ -165,13 +166,9 @@ export type LibraryGroupOutputStats = {
 	latest: { share_id: string; title: string; role: LibraryOutputRole | null; published: string | null; venue: string; member_authors: LibraryAuthorMark[] }[];
 };
 export type LibraryGroupKeywordPair = { name: string; translation: string; shared: number; ours: number };
-/** All time: keywords both read and published, ours the group rarely reads, shared papers our papers cite,
- * and shares beside group papers per year and over the last 24 months. */
+/** All-time keywords in shared papers and group publications. */
 export type LibraryGroupRelation = {
 	overlap: LibraryGroupKeywordPair[]; unread: LibraryGroupKeywordPair[];
-	cited: { share_id: string; title: string; outputs: number }[];
-	years: { year: number; shares: number; outputs: number }[];
-	months: { month: string; shares: number; outputs: number }[];
 };
 /** What was shared in one window of Beijing days; members ranked by shares in the window. */
 export type LibraryGroupStats = {
@@ -323,9 +320,13 @@ export const libraryDuplicate = (error: unknown): { own: boolean; groups: Librar
 export const isLibraryDuplicate = (error: unknown, group = false) =>
 	typeof error === 'object' && error !== null && 'code' in error && error.code === (group ? 'library_group_duplicate' : 'library_duplicate');
 
-export function uploadPaper(token: string, file: File, folderId?: string | null, duplicatePolicy?: LibraryDuplicatePolicy, onProgress?: (fraction: number) => void, autoGuide = false) {
+export function uploadPaper(token: string, file: File, folderId?: string | null, duplicatePolicy?: LibraryDuplicatePolicy, onProgress?: (fraction: number) => void, autoGuide = false, repairQuote?: LibraryUploadCitationRepair) {
 	const body = new FormData(); body.append('file', file);
 	const query = new URLSearchParams({ ...(folderId ? { folder_id: folderId } : {}), ...(duplicatePolicy ? { duplicate_policy: duplicatePolicy } : {}), ...(autoGuide ? { auto_guide: 'true' } : {}) });
+	if (autoGuide && repairQuote) {
+		query.set('citation_repair_model_id', repairQuote.citation_repair_model_id);
+		query.set('citation_repair_budget', String(repairQuote.citation_repair_budget));
+	}
 	return uploadBody<LibraryPaper & LibraryGuideStart>(token, `/papers${query.size ? `?${query}` : ''}`, body, onProgress);
 }
 /** An earlier PDF of a paper, newest last; `metadata.versions` on the paper. */
@@ -563,8 +564,6 @@ export type LibraryAnalysis = LibraryAnalysisSummary & {
 	signals?: {
 		trajectory: { subject?: 'group_papers' | 'shared_papers'; periods?: { period: string; outputs: number; themes: LibraryAnalysisTheme[] }[]; transitions?: LibraryAnalysisTransition[] };
 		participated_to_led?: LibraryAnalysisCarried[] | null; led_to_participated?: LibraryAnalysisCarried[] | null;
-		read_to_publish?: LibraryAnalysisCarried[] | null;
-		cited?: { share_id: string; shared: string; cited_by: LibraryAnalysisPaperRef[]; before_publication: boolean }[] | null;
 		members: { member: string; name: string; shared: number; entities: string[]; distinctive: { entity: string; ratio: number }[] }[];
 		papers: Record<string, { title: string; when: string; kind: 'output' | 'shared'; role?: LibraryOutputRole }>;
 	};
@@ -618,7 +617,7 @@ export const shareToGroup = (token: string, groupId: string, input: { paper_id: 
 	request<LibraryGroupShare & LibraryGuideStart>(token, `/groups/${id(groupId)}/shares`, { method: 'POST', body: JSON.stringify(input) });
 export const addGroupOutput = (token: string, groupId: string, input: Parameters<typeof shareToGroup>[2] & LibraryOutputChanges) =>
 	request<LibraryGroupShare & LibraryGuideStart>(token, `/groups/${id(groupId)}/outputs`, { method: 'POST', body: JSON.stringify(input) });
-export type LibraryGroupUpload = {
+export type LibraryGroupUpload = Partial<LibraryUploadCitationRepair> & {
 	collection: 'shared' | 'output'; role?: LibraryOutputRole; published?: string; tags?: string[]; note?: string;
 	sharer_id?: string; auto_guide: boolean; duplicate_policy?: 'confirm' | 'add';
 	/** Links shown with the paper in the group, such as the group's WeChat article. */
@@ -721,20 +720,22 @@ export type LibraryNotification = {
 	/** Request messages: the decision, or `other` for a reply without one. */
 	outcome?: 'approved' | 'rejected' | 'stale' | 'pending' | 'other';
 };
-export const listLibraryNotifications = (token: string, unread = false) =>
-	request<Items<LibraryNotification> & { unread: number }>(token, `/notifications?unread=${unread}`);
+export const listLibraryNotifications = (token: string, unread = false, signal?: AbortSignal) =>
+	request<Items<LibraryNotification> & { unread: number }>(token, `/notifications?unread=${unread}`, { signal });
 export const markLibraryNotificationsRead = (token: string, ids?: string[]) =>
 	request<{ updated: number }>(token, '/notifications/read', { method: 'POST', body: JSON.stringify({ ids: ids ?? null }) });
 export type LibraryGuideEstimate = {
 	pages: number; reusable?: number; available: boolean; page_cost?: number; paper_cost?: number;
-	graph_cost?: number | null; total?: number; low?: number; high?: number; samples?: number;
+	graph_cost?: number | null; total?: number; low?: number; high?: number; samples?: number; citation_repair_cost?: number;
 };
 export type LibraryUploadGuideEstimate = {
 	estimate: LibraryGuideEstimate;
 	model_id: string | null;
 	model_name: string | null;
 	payer_name: string | null;
+	citation_repair_cost_per_pdf?: number;
 };
+export type LibraryUploadCitationRepair = { citation_repair_model_id: string; citation_repair_budget: number };
 export const estimateUploadGuide = (token: string, pages: number[], groupId: string, signal: AbortSignal) =>
 	request<LibraryUploadGuideEstimate>(token, '/papers/upload-estimate', {
 		method: 'POST', body: JSON.stringify({ pages, ...(groupId ? { group_id: groupId } : {}) }), signal

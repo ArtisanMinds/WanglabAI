@@ -64,10 +64,11 @@ async def run_parse(lab, job):
 
 @pytest.mark.asyncio
 async def test_upload_guide_estimate_uses_payer_model_and_prices_each_pdf(guided, monkeypatch):
-    from open_webui.utils.library import model_gateway
+    from open_webui.utils.library import guide_citation_repair, model_gateway
 
     catalog = {"vision-model": {"name": "Vision guide"}, "personal-model": {"name": "Personal guide"}}
     monkeypatch.setattr(model_gateway, "library_model_catalog", lambda _request, user: catalog)
+    monkeypatch.setattr(guide_citation_repair, "quote", lambda model: .025 if model == "vision-model" else None)
     with guided.db() as db:
         for model_id, pages_cost, paper_cost in (("vision-model", 2.0, 0.5), ("personal-model", 1.0, 0.25)):
             db.add(models.LibraryJob(id=model_id, user_id="root", paper_id="finished-paper", kind="guide",
@@ -81,10 +82,12 @@ async def test_upload_guide_estimate_uses_payer_model_and_prices_each_pdf(guided
         endpoint = "/library/papers/upload-estimate"
         quote = (await http.post(endpoint, json={"group_id": "lab", "pages": [4, 6]})).json()
         assert (quote["model_name"], quote["payer_name"]) == ("Vision guide", "Root")
-        assert quote["estimate"] == {"pages": 10, "available": True, "total": 3.0, "low": 2.4, "high": 3.9}
+        assert quote["estimate"] == {"pages": 10, "available": True, "total": 3.0, "low": 2.4, "high": 3.95}
+        assert quote["citation_repair_cost_per_pdf"] == .025
         personal = (await http.post(endpoint, json={"pages": [4, 6]})).json()
         assert (personal["model_name"], personal["payer_name"]) == ("Personal guide", "Alice")
         assert personal["estimate"] == {"pages": 10, "available": True, "total": 1.5, "low": 1.2, "high": 1.95}
+        assert "citation_repair_cost_per_pdf" not in personal
         assert (await http.post(endpoint, json={"pages": [0]})).status_code == 422
         act(guided, "carol")
         assert (await http.post(endpoint, json={"group_id": "lab", "pages": [4]})).status_code == 404
@@ -93,6 +96,54 @@ async def test_upload_guide_estimate_uses_payer_model_and_prices_each_pdf(guided
     with guided.db() as db:
         assert db.query(models.LibraryPaper).count() == 0
         assert db.query(models.LibraryJob).count() == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("group_upload, quote_kind", [(True, "matched"), (False, "matched"), (True, "different_model"),
+                                                       (True, "too_low"), (False, "unquoted")])
+async def test_upload_starts_citation_repair_only_with_matching_quote(lab, monkeypatch, group_upload, quote_kind):
+    from open_webui.routers import library_metadata
+    from open_webui.utils.library import group_analysis, guide_citation_repair, model_gateway
+
+    monkeypatch.setattr("open_webui.internal.db.get_db", lab.db)
+    monkeypatch.setattr(model_gateway, "library_model_catalog", lambda *_: {"vision-model": {}, "personal-model": {}})
+    monkeypatch.setattr(guide_citation_repair, "quote", lambda _: .025)
+    monkeypatch.setattr(library_metadata, "_guide_cost_estimates", lambda _db, _model, work:
+                        [{"available": True, "total": 1, "low": .8, "high": 1.3} for _ in work])
+    monkeypatch.setattr(group_analysis, "balance", lambda _: 100)
+    with lab.db() as db:
+        group = db.get(Group, "lab")
+        group.data = {**group.data, "library": {**group.data["library"], "main_manager_id": "root"}}
+        db.commit()
+
+    async with client(lab) as http:
+        await fund(lab, http)
+        await http.put("/library/settings", json={"translation_model_id": "personal-model"})
+        quote = (await http.post("/library/papers/upload-estimate", json={
+            "pages": [1], **({"group_id": "lab"} if group_upload else {})})).json()
+        assert quote["estimate"]["high"] == 1.325
+        model_id = quote["model_id"]
+        assert model_id == ("vision-model" if group_upload else "personal-model")
+        params = {"auto_guide": True}
+        if quote_kind != "unquoted":
+            params.update(citation_repair_model_id="other-model" if quote_kind == "different_model" else model_id,
+                          citation_repair_budget=.02 if quote_kind == "too_low" else quote["citation_repair_cost_per_pdf"])
+        if group_upload:
+            response = await direct_upload(http, pdf_bytes(), **params)
+        else:
+            response = await http.post("/library/papers", params=params, files={"file": ("paper.pdf", pdf_bytes(), "application/pdf")})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["guide"] == "started"
+        with lab.db() as db:
+            paper_id = db.get(models.LibraryGroupShare, result["id"]).paper_id if group_upload else result["id"]
+            auto_guide = db.get(models.LibraryPaper, paper_id).metadata_json["auto_guide"]
+            assert auto_guide.get("citation_repair_budget") == (.025 if quote_kind == "matched" else None)
+        [parse] = [job for job in lab.scheduled if job["kind"] == "parse"]
+        await run_parse(lab, parse)
+        [job] = guide_jobs(lab, paper_id)
+        assert (job.model_id, job.user_id) == (model_id, "root" if group_upload else "alice")
+        assert job.options.get("citation_repair_budget") == (.025 if quote_kind == "matched" else None)
 
 
 @pytest.mark.asyncio

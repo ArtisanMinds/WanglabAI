@@ -2,7 +2,7 @@
 name: ai-guide
 title: AI 导读
 description: Read a research paper from its page images with one vision model, translate it page by page, then write its record, a short summary and a reading guide.
-version: 25
+version: 26
 ---
 
 The Library host reads this file. It sends the shared model rules and one stage prompt to each
@@ -132,7 +132,9 @@ Use kind="heading" and plain translated text for each standalone heading, includ
 availability, Data availability and References. The reader styles these uniformly. Inside a
 paragraph mark only the words visibly emphasized in the source. Keep a citation list distinct
 from a range: preserve the printed commas or range dash and keep the whole marker together.
-The translation must cite the same numbers as the source at the same claim, including both ends of a range.
+Keep each citation attached to its translated claim, including a claim ending in a measurement.
+Copy the original marker, brackets, list order and both ends of a range. Read a marker split at
+the crop boundary from the continuation when available.
 
 Kinds: paragraph, heading, caption, table, formula, algorithm, figure, footnote, reference, header, metadata.
 - header: running heads, page numbers, journal banners, copyright, licence and download notices.
@@ -243,6 +245,8 @@ claims to their stated source, and avoid inferring the original paper's findings
 - keywords_en and keywords_zh: explicit JSON arrays of matching English and Chinese keyword
   strings. Prefer author-provided index terms that describe the body. Fill gaps with concrete
   topics, methods or study subjects central to the document and visible in the supplied text.
+  Keep each concept at the same index in both languages. Use one keyword for singular and
+  plural variants of the same term and preserve the original wording of named methods.
   Aim for 4 to 8 distinct concepts and use fewer when the text supports fewer. Ignore filename
   labels, publication types, publisher boilerplate, and terms mentioned only in passing. Translate
   the same concepts between the two arrays, independent of the reader's target language. Never mix

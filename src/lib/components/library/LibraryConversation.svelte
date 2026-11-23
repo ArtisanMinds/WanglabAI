@@ -17,8 +17,9 @@
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import PencilSquare from '$lib/components/icons/PencilSquare.svelte';
 	import ClockRotateRight from '$lib/components/icons/ClockRotateRight.svelte';
+	import GarbageBin from '$lib/components/icons/GarbageBin.svelte';
 	import { openPaperConversation, paperConversations, type LibraryConversationItem } from '$lib/apis/library';
-	import { getChatList } from '$lib/apis/chats';
+	import { deleteChatById, getChatList } from '$lib/apis/chats';
 	import { chats, currentChatPage, settings, config } from '$lib/stores';
 	import type { LibraryPassage } from '$lib/utils/libraryConversation';
 
@@ -32,8 +33,7 @@
 		() => paperConversations(localStorage.token, paperId);
 	export let title = '';
 	const i18n = getContext<Writable<I18n>>('i18n');
-	const itemClass = 'flex w-full cursor-pointer select-none items-center gap-2 rounded-md px-2.5 py-2 text-sm outline-none data-[highlighted]:bg-gray-100 dark:data-[highlighted]:bg-gray-800';
-	let Surface: typeof DshSurface | null = null;
+let Surface: typeof DshSurface | null = null;
 	let surface: DshSurface;
 	let conversation: Conversation | null = null;
 	let items: LibraryConversationItem[] = [];
@@ -70,6 +70,14 @@
 		if (!conversation || item.id === conversation.chat_id) return;
 		conversation = { ...conversation, chat_id: item.id, model_id: item.model_id || conversation.model_id };
 	}
+	async function deleteItem(item: LibraryConversationItem) {
+		await deleteChatById(localStorage.token, item.id);
+		items = items.filter((i) => i.id !== item.id);
+		if (conversation?.chat_id === item.id) {
+			const next = items[0];
+			conversation = next ? { ...conversation, chat_id: next.id, model_id: next.model_id || conversation.model_id } : null;
+		}
+	}
 	/**
 	 * Show the conversation and, with text, append it to the draft without sending.
 	 * Resolves once the composer holds the text (waiting through startup), or false if it could not.
@@ -105,10 +113,17 @@
 			<DropdownMenu.Content align="end" sideOffset={4}
 				class="z-[9999] max-h-80 w-64 overflow-y-auto rounded-lg border border-gray-100 bg-white p-1 shadow-lg dark:border-gray-800 dark:bg-gray-850 dark:text-white">
 				{#each items as item (item.id)}
-					<DropdownMenu.Item class={itemClass} on:click={() => pick(item)} aria-current={item.id === conversation?.chat_id ? 'true' : undefined}>
-						<span class="min-w-0 flex-1 truncate" class:font-medium={item.id === conversation?.chat_id}>{item.title || $i18n.t('Untitled')}</span>
-						<span class="shrink-0 text-xs text-gray-400">{dayjs(item.updated_at * 1000).format('MM-DD HH:mm')}</span>
-					</DropdownMenu.Item>
+					<div class="group/hist flex items-center gap-1 rounded-md data-[highlighted]:bg-gray-100 dark:data-[highlighted]:bg-gray-800">
+						<DropdownMenu.Item class="flex min-w-0 flex-1 cursor-pointer select-none items-center gap-2 rounded-md px-2.5 py-2 text-sm outline-none"
+							on:click={() => pick(item)} aria-current={item.id === conversation?.chat_id ? 'true' : undefined}>
+							<span class="min-w-0 flex-1 truncate" class:font-medium={item.id === conversation?.chat_id}>{item.title || $i18n.t('Untitled')}</span>
+							<span class="shrink-0 text-xs text-gray-400">{dayjs(item.updated_at * 1000).format('MM-DD HH:mm')}</span>
+						</DropdownMenu.Item>
+						<button type="button" class="mr-1 shrink-0 rounded p-1 text-gray-400 opacity-0 hover:bg-gray-100 hover:text-red-500 focus-visible:opacity-100 group-hover/hist:opacity-100 dark:hover:bg-gray-700 dark:hover:text-red-400"
+							aria-label={$i18n.t('Delete')} title={$i18n.t('Delete')} on:click|stopPropagation={() => deleteItem(item)}>
+							<GarbageBin className="size-3.5" />
+						</button>
+					</div>
 				{:else}
 					<p class="px-2.5 py-2 text-sm text-gray-500">{$i18n.t('No conversations yet')}</p>
 				{/each}

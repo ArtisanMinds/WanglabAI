@@ -471,18 +471,6 @@
 							{#if part.key === 'led_vs_participated'}
 								<h4 class="mb-1.5 mt-3 text-xs font-medium text-gray-500">{$i18n.t('Collaboration → own direction')}</h4>
 								{@render carriedRows(report.signals?.participated_to_led, $i18n.t('No topic moved from a participated paper to a led paper.'))}
-							{:else if part.key === 'reading_vs_publishing'}
-								<h4 class="mb-1.5 mt-3 text-xs font-medium text-gray-500">{$i18n.t('Read, then published')}</h4>
-								{@render carriedRows(report.signals?.read_to_publish, $i18n.t('No shared topic appeared in a later group paper.'))}
-								{#if report.signals?.cited?.length}
-									<h4 class="mb-1.5 mt-3 text-xs font-medium text-gray-500">{$i18n.t('Cited shared papers')}</h4>
-									<ul class="space-y-1 text-xs">
-										{#each report.signals.cited as item (item.share_id)}
-											<li class="flex gap-2"><button type="button" class="min-w-0 truncate text-left hover:underline" on:click={() => openShare(item.share_id)}>{title(item.share_id)}</button>
-												<span class="shrink-0 text-gray-500">{$i18n.t('cited by {{count}}', { count: item.cited_by.length })}</span></li>
-										{/each}
-									</ul>
-								{/if}
 							{:else if part.key === 'member_topics'}
 								<ul class="mt-3 divide-y divide-gray-100 dark:divide-gray-850">
 									{#each report.signals?.members ?? [] as member (member.member)}

@@ -31,6 +31,15 @@ _MATH = re.compile(r"\$\$[\s\S]*?\$\$|(?<!\\)\$(?:\\.|[^$\n])+\$|\\\([\s\S]*?\\\
 _BARE_SUPERSCRIPT = re.compile(rf"\s*(?:\{{\}})?\^\{{{_NUMBERS}\}}\s*")
 _ID_SEPARATORS = str.maketrans("，；、–—−", ",;,---")
 _PRINTED_CHARS = str.maketrans("（）［］０１２３４５６７８９", "()[]0123456789")
+_OPEN_BRACKET = re.compile(rf"\[\s*{_NUMBERS}$")
+_CLOSE_BRACKET = re.compile(rf"^{_NUMBERS}\s*\]")
+_RAISED_CONTENTS = rf"(?:\[\s*{_NUMBERS}\s*\]|{_NUMBERS})"
+_SUPERSCRIPT_WRAPPER = re.compile(
+    rf"(?<!\$)\$(?:\{{\}})?\^\{{\s*(?P<math>{_RAISED_CONTENTS})\s*\}}\$(?!\$)"
+    rf"|(?<![\d^])\^\{{\s*(?P<tex>{_RAISED_CONTENTS})\s*\}}"
+    rf"|<sup>\s*(?P<html>{_RAISED_CONTENTS})\s*</sup>"
+    rf"|(?<![\d^])\^(?P<caret>{_NUMBERS})(?!\w)"
+    rf"|(?P<unicode>[{_DIGITS}]+(?:\s*[,;–—−-]\s*[{_DIGITS}]+)*)", re.I)
 
 
 def _printed_span_text(spans):
@@ -39,8 +48,10 @@ def _printed_span_text(spans):
                    and re.fullmatch(r"[\d\s,;–—−-]+", span["text"]) else span["text"] for span in spans)
 
 
-def printed_superscript_lines(path, page_index):
-    """Pair native line bounds and plain text with their printed superscripts."""
+def printed_citation_lines(path, page_index, styles):
+    """Read complete citation glyphs from the original lines already matched by geometry."""
+    if not ({"superscript", "bracketed"} & set(styles)):
+        return ()
     import pymupdf
 
     result = []
@@ -51,8 +62,8 @@ def printed_superscript_lines(path, page_index):
         for block in page.get_text("dict", flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)["blocks"]:
             for line in block.get("lines", []):
                 text = "".join(span["text"] for span in line["spans"])
-                printed = _printed_span_text(line["spans"])
-                if text != printed:
+                printed = _printed_span_text(line["spans"]) if "superscript" in styles else text
+                if text != printed or ("bracketed" in styles and _MARKER.search(text.translate(_PRINTED_CHARS))):
                     box = [value / (width if axis % 2 == 0 else height) for axis, value in enumerate(line["bbox"])]
                     result.append((box, " ".join(text.split()), " ".join(printed.split())))
     return result
@@ -70,12 +81,22 @@ def printed_citation_line(line, printed_lines):
             continue
         start = plain.find(text)
         if start >= 0 and plain.find(text, start + 1) < 0:
-            matches.add(marked[start:start + len(text)])
+            end = start + len(text)
+            glyphs = marked[start:end]
+            normalized = text.translate(_PRINTED_CHARS)
+            if _OPEN_BRACKET.search(normalized) and (closing := re.match(r"\s*[\]］]", marked[end:])):
+                glyphs += closing[0]
+            if _CLOSE_BRACKET.match(normalized) and (opening := re.search(r"[\[［]\s*$", marked[:start])):
+                glyphs = opening[0] + glyphs
+            matches.add(glyphs)
     return matches.pop() if len(matches) == 1 else line["text"]
 
 
-def _usable_marker(prefix, suffix):
+def _usable_marker(prefix, suffix, style):
     prefix, suffix = prefix.rstrip("*_ \t\n"), suffix.lstrip()
+    if style == "bracketed":
+        # Bracketed citations can open a sentence or follow a measured quantity.
+        return not (_LOCAL.search(prefix) or _STRUCTURAL.search(prefix))
     return (prefix and not (_LOCAL.search(prefix) or _STRUCTURAL.search(prefix) or _UNIT.search(prefix))
             and re.search(r"(?:[^\W\d_]\w+|[\u3400-\u9fff]|[)\]”’$⟫])$", prefix)
             and not re.match(r"^(?:[+*/=<>]|(?:mm|cm|kg|Hz|kPa)\b)", suffix))
@@ -105,7 +126,7 @@ def _citation_markers(text, styles):
         if style == "author-year":
             yield match, style, re.sub(r"\s+", "", match[0].replace("’", "'").casefold())
         elif ((previous_end is not None and not normalized[previous_end:start].strip())
-              or _usable_marker(normalized[:start], normalized[end:])):
+              or _usable_marker(normalized[:start], normalized[end:], style)):
             yield match, style, re.sub(r"\s+", "", match[match.lastgroup].translate(_LOWER))
         else:
             continue
@@ -174,6 +195,57 @@ def _replace_markers(text, markers, replacements):
     return text
 
 
+def _aligned_citation_context(source, original, native, printed):
+    from open_webui.utils.library.geometry import _key
+
+    def segments(text, markers):
+        ends = [0] + [match.end() for match, _, _ in markers]
+        starts = [match.start() for match, _, _ in markers] + [len(text)]
+        return [_key(text[lo:hi]) for lo, hi in zip(ends, starts, strict=True)]
+
+    return all(a == b or SequenceMatcher(None, a, b, autojunk=False).ratio() >= .97
+               for a, b in zip(segments(source, original), segments(native, printed), strict=True))
+
+
+def _bracketed_wrappers(text):
+    math = list(_MATH.finditer(text))
+    parts, converted = [], set()
+    cursor, offset = 0, 0
+    for match in _SUPERSCRIPT_WRAPPER.finditer(text.translate(_ID_SEPARATORS)):
+        enclosing = next((span for span in math if span.start() <= match.start() < span.end()), None)
+        if enclosing and match.span() != enclosing.span():
+            continue
+        literal = text[match.start(match.lastgroup):match.end(match.lastgroup)]
+        replacement = f"[{literal.strip('[]').strip().translate(_LOWER)}]"
+        prefix = text[cursor:match.start()]
+        converted.add(offset + len(prefix))
+        parts.extend((prefix, replacement))
+        cursor, offset = match.end(), offset + len(prefix) + len(replacement)
+    result = "".join([*parts, text[cursor:]])
+    markers = list(_citation_markers(result, ("bracketed",)))
+    if converted - {match.start() for match, _, _ in markers}:
+        return text, list(_citation_markers(text, ("bracketed",)))
+    return result, markers
+
+
+def align_bracketed_citations(source, translation, native, styles):
+    """Use printed brackets when the source OCR read the same citation as a raised number."""
+    if "bracketed" not in styles or "superscript" in styles or not _SUPERSCRIPT_WRAPPER.search(source):
+        return source, translation
+
+    normalized, original = _bracketed_wrappers(source)
+    printed = list(_citation_markers(native, ("bracketed",)))
+    numbers = [number for _, _, number in printed]
+    if not numbers or [number for _, _, number in original] != numbers:
+        return source, translation
+    if not _aligned_citation_context(normalized, original, native, printed):
+        return source, translation
+    translated, translation_markers = _bracketed_wrappers(translation)
+    if [number for _, _, number in translation_markers] == numbers:
+        translation = translated
+    return normalized, translation
+
+
 def correct_printed_citations(source, translation, native, styles):
     """Apply an unambiguous OCR number replacement without changing surrounding words."""
     numeric_styles = tuple(style for style in styles if style != "author-year")
@@ -185,15 +257,7 @@ def correct_printed_citations(source, translation, native, styles):
     numbers = [number for _, _, number in printed]
     if orig_numbers == numbers:
         return source, translation
-    from open_webui.utils.library.geometry import _key
-
-    def segments(text, markers):
-        ends = [0] + [match.end() for match, _, _ in markers]
-        starts = [match.start() for match, _, _ in markers] + [len(text)]
-        return [_key(text[lo:hi]) for lo, hi in zip(ends, starts, strict=True)]
-
-    if any(a != b and SequenceMatcher(None, a, b, autojunk=False).ratio() < .97
-           for a, b in zip(segments(source, original), segments(native, printed), strict=True)):
+    if not _aligned_citation_context(source, original, native, printed):
         return source, translation
     translated = list(_citation_markers(translation, numeric_styles))
     if [(style, number) for _, style, number in translated] == [(style, number) for _, style, number in original]:
@@ -212,6 +276,7 @@ def anchored_citation_source(region: dict, styles: tuple[str, ...], *, printed_l
     from open_webui.utils.library.paragraphs import join_lines
 
     native = join_lines([printed_citation_line(line, printed_lines) for line in lines])
+    text, _ = align_bracketed_citations(text, "", native, styles)
     text, _ = correct_printed_citations(text, "", native_citation_text(text, native), styles)
     native_styles = tuple(style for style in styles if style in {"parenthesized", "bracketed"})
     if numeric_citations(text, native_styles) == numeric_citations(native, native_styles):

@@ -28,6 +28,9 @@
 </script>
 
 <Tooltip as="span" className="inline-flex shrink-0 items-baseline gap-1.5 text-[11px]" content={summary} allowHTML={false}>
-	<span class="font-medium text-blue-600 dark:text-blue-400">{$i18n.t('Ours')}</span>
-	{#if role}<span class={role === 'led' ? 'font-medium text-gray-700 dark:text-gray-300' : 'text-gray-500'}>{$i18n.t(outputRoleLabels[role])}</span>{/if}
+	{#if role}
+		<span class={role === 'led' ? 'font-medium text-gray-800 dark:text-gray-200' : 'text-gray-500 dark:text-gray-400'}>{$i18n.t(outputRoleLabels[role])}</span>
+	{:else}
+		<span class="font-medium text-gray-700 dark:text-gray-300">{$i18n.t('Ours')}</span>
+	{/if}
 </Tooltip>

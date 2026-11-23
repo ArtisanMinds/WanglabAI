@@ -3,13 +3,14 @@
 	import type { Writable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
 	import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
-	import { estimateUploadGuide, type LibraryUploadGuideEstimate } from '$lib/apis/library';
+	import { estimateUploadGuide, type LibraryUploadCitationRepair, type LibraryUploadGuideEstimate } from '$lib/apis/library';
 	import { formatCreditEstimate } from '$lib/utils/subscription';
 
 	export let files: File[];
 	export let groupId = '';
 	export let enabled: boolean;
 	export let listFiles = false;
+	export let repairQuote: LibraryUploadCitationRepair | undefined = undefined;
 	const i18n = getContext<Writable<I18n>>('i18n');
 	let pageController: AbortController | undefined;
 	let quoteController: AbortController | undefined;
@@ -20,6 +21,8 @@
 	$: if (typeof window !== 'undefined') void loadQuote(pageCounts, groupId);
 	$: totalPages = pageCounts?.every((count) => count !== null)
 		? pageCounts.reduce<number>((total, count) => total + (count ?? 0), 0) : null;
+	$: repairQuote = enabled && quote?.estimate.available && quote.model_id && quote.citation_repair_cost_per_pdf !== undefined
+		? { citation_repair_model_id: quote.model_id, citation_repair_budget: quote.citation_repair_cost_per_pdf } : undefined;
 
 	onDestroy(() => {
 		pageController?.abort();
@@ -92,5 +95,6 @@
 				{:else}{$i18n.t('Cost estimate unavailable')}{/if}
 			</dd>
 		</dl>
+		{#if repairQuote}<p>{$i18n.t('Includes up to {{count}} citation translation repairs', { count: files.length })}</p>{/if}
 	</div>
 {/if}

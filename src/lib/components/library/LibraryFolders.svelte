@@ -59,7 +59,7 @@
 	$: groupMode = Boolean(selectedGroup);
 	$: currentGroup = researchGroups.find((group) => group.id === selectedGroup);
 	$: groupSections = currentGroup ? [
-		{ id: 'papers', label: 'Papers', icon: FileText, count: (currentGroup.share_count ?? 0) + (currentGroup.output_count ?? 0), unread: currentGroup.unread ?? 0 },
+		{ id: 'papers', label: 'Papers', icon: FileText, count: (currentGroup.share_count ?? 0) + (currentGroup.output_count ?? 0) },
 		{ id: 'overview', label: 'Overview', icon: ChartNoAxesColumn },
 		{ id: 'members', label: 'Members', icon: Users, count: currentGroup.member_count, pending: currentGroup.pending_joins ?? 0 },
 		{ id: 'terms', label: 'Terms', icon: Languages },
@@ -105,8 +105,8 @@
 	{#if value}<span class="ml-auto shrink-0 text-xs tabular-nums text-gray-400">{value}</span>{/if}
 {/snippet}
 
-{#snippet badge(value: number, tone: 'amber' | 'blue', label: string)}
-	<span class="ml-auto shrink-0 rounded-full px-1.5 text-[11px] leading-4 tabular-nums text-white {tone === 'amber' ? 'bg-amber-500' : 'bg-blue-500'}" aria-label={label}>{value}</span>
+{#snippet pendingBadge(value: number, label: string)}
+	<span class="ml-auto shrink-0 rounded-full bg-amber-500 px-1.5 text-[11px] leading-4 tabular-nums text-white" aria-label={label}>{value}</span>
 {/snippet}
 
 {#snippet clearTags(chosen: string[], onChange: (next: string[]) => void)}
@@ -140,8 +140,8 @@
 						<button type="button" class="{rowClass} {active ? activeClass : ''}" aria-current={active ? 'page' : undefined} on:click={() => { onGroupTab(section.id); compactOpen.set(false); }}>
 							<svelte:component this={section.icon} class="size-[15px] shrink-0 text-gray-500 dark:text-gray-400" strokeWidth={1.75} />
 							<span class="truncate">{$i18n.t(section.label)}</span>
-							{#if 'unread' in section && section.unread}{@render badge(section.unread, 'blue', $i18n.t('{{count}} unread', { count: section.unread }))}
-							{:else if 'pending' in section && section.pending}{@render badge(section.pending, 'amber', $i18n.t(section.id === 'members' ? '{{count}} pending members' : '{{count}} pending requests', { count: section.pending }))}
+							{#if section.id === 'papers'}<span class="ml-auto shrink-0 text-xs tabular-nums text-gray-400">{section.count}</span>
+							{:else if 'pending' in section && section.pending}{@render pendingBadge(section.pending, $i18n.t(section.id === 'members' ? '{{count}} pending members' : '{{count}} pending requests', { count: section.pending }))}
 							{:else if 'count' in section}{@render tally(section.count)}{/if}
 						</button>
 						{#if section.id === 'papers'}{@render notesLink()}{/if}

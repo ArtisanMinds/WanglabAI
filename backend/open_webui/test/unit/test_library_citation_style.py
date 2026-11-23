@@ -8,6 +8,7 @@ from open_webui.utils.library.citation_style import (
     citation_styles,
     correct_printed_citations,
     numeric_citations,
+    printed_citation_lines,
 )
 
 
@@ -145,3 +146,49 @@ def test_page_preserves_latex_wrapped_superscript_citations_and_inline_math():
     checked, quality = guide.check_page_citations([region], ("superscript",), printed_lines=[(box, plain, printed)])
     assert checked == [region]
     assert quality == {"citation_issues": []}
+
+
+@pytest.mark.parametrize(("clipped", "source"), [
+    ("A published result [ 81", "A published result [81]."),
+    ("164, 165, 202 ]. Several follow-up studies confirm this.", "[164, 165, 202]. Several follow-up studies confirm this."),
+])
+def test_saved_fragment_recovers_only_brackets_present_on_its_original_pdf_line(tmp_path, clipped, source):
+    path = tmp_path / "citations.pdf"
+    full = ("A published result [ 81 ]." if clipped.startswith("A published")
+            else "[ 164, 165, 202 ]. Several follow-up studies confirm this.")
+    styles = ("bracketed",)
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((50, 80), full)
+        pdf.save(path)
+    glyphs = printed_citation_lines(path, 0, styles)
+    (bbox, _, _), = glyphs
+    draft = next(number for _, number in citation_sequence(source, styles))
+    region = {"region_id": "paragraph", "kind": "paragraph", "bbox_source": "text_layer", "text": source,
+              "translation": "", "citation_draft": f"已发表的证据 [{draft}]。",
+              "source_lines": [{"text": clipped, "bbox": bbox}]}
+    checked, quality = guide.check_page_citations([region], styles, printed_lines=glyphs)
+    assert checked[0]["translation"] == region["citation_draft"] and not quality["citation_issues"]
+    region["source_lines"][0]["bbox"] = [0, .5, 1, .6]
+    checked, quality = guide.check_page_citations([region], styles, printed_lines=glyphs)
+    assert not checked[0]["translation"]
+    assert quality["citation_issues"] == [{"region_id": "paragraph", "status": "source_unconfirmed"}]
+
+
+@pytest.mark.parametrize("wrapper", ("$^{[49]}$", "$^{49}$", "^{49}", "^49", "⁴⁹", "<sup>49</sup>"))
+def test_bracketed_citation_restores_printed_notation_without_rewriting_equations(wrapper):
+    source = f"Evidence supports the conclusion.{wrapper} The value $Re^{{2}}$ matters."
+    printed = "Evidence supports the conclusion.[49] The value Re2 matters."
+    translation = f"证据支持此结论。{wrapper} 数值 $Re^{{2}}$ 很重要。"
+    region = {"region_id": "paragraph", "kind": "paragraph", "text": source, "translation": "",
+              "bbox_source": "text_layer", "citation_draft": translation, "source_lines": [{"text": printed}]}
+    styles = ("bracketed",)
+    checked, quality = guide.check_page_citations([region], styles)
+    assert not quality["citation_issues"]
+    assert checked[0]["text"] == source.replace(wrapper, "[49]")
+    assert checked[0]["translation"] == translation.replace(wrapper, "[49]")
+
+    region["source_lines"][0]["text"] = "Evidence supports the conclusion. The value Re2 [49] matters."
+    checked, quality = guide.check_page_citations([region], styles)
+    assert checked[0]["text"] == source and not checked[0]["translation"]
+    assert quality["citation_issues"] == [{"region_id": "paragraph", "status": "source_unconfirmed"}]

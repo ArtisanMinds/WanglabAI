@@ -2,7 +2,7 @@ import type { LibraryJob } from '$lib/apis/library';
 import { libraryTaskError } from './library';
 
 const paperOutputPolicy = 'segmented-30000-v1';
-const retryablePageErrors = ['guide_page_timeout', 'guide_page_disconnected', 'guide_page_unavailable', 'recognition_failed'];
+const retryablePageErrors = ['guide_page_timeout', 'guide_page_disconnected', 'guide_page_unavailable', 'recognition_failed', 'invalid_model_result'];
 
 export function libraryGuideRetry(job: Pick<LibraryJob, 'status' | 'error' | 'result'> | null, pageCount?: number | null) {
 	if (job?.status !== 'failed') return null;
@@ -13,7 +13,8 @@ export function libraryGuideRetry(job: Pick<LibraryJob, 'status' | 'error' | 're
 	}
 	const pageError = errors && typeof errors === 'object'
 		? retryablePageErrors.find(code => Object.values(errors).includes(code)) : undefined;
-	if (job.error === 'guide_page_timeout' || (job.error === 'recognition_incomplete' && pageError)) {
+	if (job.error === 'guide_page_timeout' || (pageError && (job.error === 'recognition_incomplete' ||
+		(job.error === 'invalid_model_result' && stage === 'pages')))) {
 		return { label: 'Retry unfinished pages', message: libraryTaskError(pageError === 'recognition_failed' ? job.error : pageError || job.error) };
 	}
 	const splitRetry = (job.error === 'model_output_truncated' || job.error === 'invalid_model_result')

@@ -436,7 +436,8 @@ def start_auto_guides(user_id: str, document_id: str) -> list[dict]:
                 effective = options if "glossary" in options else effective_translation(db, user_id, paper.id)
                 job = enqueue_job(db, user_id, paper.id, "guide", options["model_id"], {
                     "target_language": options.get("target_language") or "zh-CN", "mode": options.get("mode") or "parallel",
-                    "glossary": effective["glossary"], "instructions": effective.get("instructions") or ""},
+                    "glossary": effective["glossary"], "instructions": effective.get("instructions") or "",
+                    **({"citation_repair_budget": options["citation_repair_budget"]} if "citation_repair_budget" in options else {})},
                     key, reasoning_effort=options.get("reasoning_effort"), payer_id=options.get("payer_id"),
                     guide_cache_effort=options.get("guide_cache_effort"), guide_group_id=options.get("share_group_id"))
                 jobs.append(record_dict(job))
@@ -887,7 +888,8 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
                and (split_retry or original.error in GUIDE_TRANSIENT_SUMMARY_ERRORS | {"library_task_failed", "task_failed"})
                and done == pages and not result.get("failed") and not result.get("failed_pages"))
     errors = result.get("errors") or {}
-    retryable = GUIDE_TRANSIENT_PAGE_ERRORS if automatic else GUIDE_TRANSIENT_PAGE_ERRORS | {"recognition_failed"}
+    retryable = (GUIDE_TRANSIENT_PAGE_ERRORS if automatic else
+                 GUIDE_TRANSIENT_PAGE_ERRORS | {"recognition_failed", "invalid_model_result"})
     retry_pages = {index for index in requested - done if errors.get(str(index)) in retryable}
     if not summary and (result.get("stage") not in {None, "pages", "references", "saving_pages"} or not retry_pages
                         or (original.status == "completed" and result.get("status") != "partial")):
@@ -941,6 +943,11 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
             timeout_retries = [*timeout_retries, timeout_stage]
         job.options = {**job.options, "_guide_timeout_retries": timeout_retries}
     if not summary:
+        # A partial guide changes the reader's parse version when it saves finished pages.
+        # The retry still belongs to the original page recognition checkpoints.
+        step_parse_version = options.get("_guide_step_parse_version", options["_parse_version"])
+        if step_parse_version != document.parse_version:
+            job.options = {**job.options, "_guide_step_parse_version": step_parse_version}
         previous_errors = {str(index): errors[str(index)] for index in requested - done - retry_pages
                            if str(index) in errors}
         if previous_errors:

@@ -19,7 +19,8 @@ def at(month):
 def paper(identity, when, *entities, output=True, role="led", sharer="alice", bib=None, members=(0,), references=()):
     return {"id": identity, "title": f"Paper {identity}", "output": output, "at": at(when if len(when) > 4 else f"{when}-01"),
             "sharer": sharer, "role": role if output else None, "when": when, "bib": bib or {},
-            "members": set(members), "entities": set(entities), "terms": set(entities), "references": list(references)}
+            "members": [mark for mark in groups.author_marks(bib or {}) if mark["index"] in members],
+            "entities": set(entities), "terms": set(entities), "references": list(references)}
 
 
 def graph(*papers):
@@ -75,18 +76,17 @@ def test_led_vs_participated_finds_collaboration_that_became_our_direction():
     assert analysis.led_vs_participated(papers, papers, graph(*papers), at("2023-12"))["participated_to_led"] == []
 
 
-def test_reading_vs_publishing_links_reading_to_later_papers_and_citations():
+def test_reading_vs_publishing_compares_available_graphs_without_dates_or_citations():
     shared = [paper("s1", "2022-01", "workload", "nasa tlx", output=False, bib={"doi": "10.1145/ABC.1"}),
               paper("s2", "2022-02", "trust", output=False, bib={"title": "Trust in Automation: A Review"}),
               paper("s3", "2024-06", "fatigue", output=False)]
     outputs = [paper("o1", "2023-04", "workload", "fatigue", references=[{"doi": "https://doi.org/10.1145/abc.1"},
                                                                           {"title": "trust in automation a review"}])]
-    result = analysis.reading_vs_publishing(shared, outputs, shared, outputs, graph(*shared, *outputs), 0)
-    pair, = result["read_to_publish"]
-    assert (pair["from"]["share_id"], pair["to"]["share_id"], pair["lag_months"], pair["entities"]) == ("s1", "o1", 15, ["workload"])
-    assert {item["share_id"]: item["before_publication"] for item in result["cited"]} == {"s1": True, "s2": True}
-    # Published before it was shared: not a read-to-publish signal.
-    assert all("fatigue" not in item["entities"] for item in result["read_to_publish"])
+    result = analysis.reading_vs_publishing(shared, outputs, graph(*shared, *outputs))
+    assert result["shared_graph_papers"] == 3 and result["output_graph_papers"] == 1
+    assert {row["entity"]: row["share_ids"] for row in result["shared_entities"]} == {
+        "fatigue": ["s3", "o1"], "nasa tlx": ["s1"], "trust": ["s2"], "workload": ["s1", "o1"]}
+    assert "cited" not in result and "read_to_publish" not in result
     assert result["opportunities"] == [] and result["bridges"]
 
 
@@ -164,13 +164,16 @@ def model(calls, *, first="valid", fail=None):
         body = json.loads(prompt)
         if "sections" in body:
             value = {"title": "Group report", "summary": "Summary.",
-                     "recommendations": [{"text": "Read more.", "evidence": [{"type": "share", "id": "s1"}]}]}
+                     "recommendations": [{"text": "Read more.", "evidence": [{"type": "share", "id": "s1"}]},
+                                         {"text": "Outside synthesis.", "evidence": [{"type": "share", "id": "elsewhere"}]}]}
         elif first == "broken" and len(calls) == 1:
             return {"text": "not json", "usage": {"total_cost": 0.01, "total_tokens": 5}}
         else:
             shares = list(body["papers"]) or ["s1"]
             value = {"findings": [{"text": f"About {body['section']}.", "evidence": [{"type": "share", "id": shares[0]}]},
                                   {"text": "Made up.", "evidence": [{"type": "share", "id": "elsewhere"}]}]}
+            if body["section"] == "collaboration":
+                value["findings"].append({"text": "From another section.", "evidence": [{"type": "share", "id": "s1"}]})
         return {"text": json.dumps(value), "usage": {"total_cost": 0.01, "prompt_tokens": 10, "completion_tokens": 5}}
     return lambda *args, **kwargs: complete
 
@@ -182,7 +185,8 @@ def reports(lab, monkeypatch):
     with lab.db() as db:
         add_share(db, "s1", "2024-01", tags=["hf"], bib={"doi": "10.1145/x.1"})
         add_share(db, "s2", "2024-02", user_id="bob")
-        add_share(db, "o1", "2024-05", collection="output", role="led", bib={"references": [{"doi": "10.1145/x.1"}]})
+        add_share(db, "o1", "2024-05", collection="output", role="led",
+                  bib={"authors": [{"name": "External Example", "affiliation": ["MIT"]}], "references": [{"doi": "10.1145/x.1"}]})
         db.add(models.LibraryGroupSetting(group_id="lab", data={"glossary": {"workload": "负荷"}}, updated_at=1))
         db.commit()
     return lab
@@ -208,11 +212,14 @@ async def test_analysis_runs_sections_bills_and_drops_uncited_findings(reports, 
         assert item["created_by_name"] == "Alice" and item["conditions"]["collection"] == "all"
         report = (await http.get(f"/library/groups/lab/analyses/{item['id']}")).json()
     sections = {part["key"]: part for part in report["report"]["sections"]}
-    assert sections["collaboration"]["findings"][0]["text"] == "About collaboration."
+    assert [finding["text"] for finding in sections["collaboration"]["findings"]] == ["About collaboration."]
     assert all(f["evidence"][0]["id"] != "elsewhere" for part in sections.values() for f in part.get("findings", []))
-    assert report["report"]["changes_since_previous"]["skipped"] and report["report"]["recommendations"][0]["evidence"][0]["id"] == "s1"
+    assert report["report"]["changes_since_previous"]["skipped"]
+    recommendation, = report["report"]["recommendations"]
+    assert recommendation["evidence"][0]["id"] == "s1"
     assert report["cost"] == pytest.approx(0.01 * len(calls)) and "snapshot" not in report
-    assert report["signals"]["read_to_publish"] == [] and report["pack_summary"]["total"] == 3
+    assert "read_to_publish" not in report["signals"] and "cited" not in report["signals"]
+    assert sections["reading_vs_publishing"]["insufficient_data"] and report["pack_summary"]["total"] == 3
     with reports.db() as db:
         assert groups.group_settings(db, "lab")["glossary"] == {"workload": "负荷"}
     # The same conditions over another range compare against this report.

@@ -23,7 +23,7 @@ EDGE_VIEWS = (("knowledge",), ("authorship", "affiliation"), ("citation",), ("co
 # A merged relation keeps a few quotes; the reader opens the rest from the papers.
 MAX_EDGE_EVIDENCE, MAX_NODE_EVIDENCE, MAX_QUOTE = 6, 3, 300
 MAX_COMMUNITIES, MAX_COMMUNITY_ENTITIES = 40, 12
-REFERENCE_FIELDS = ("doi", "title", "page_index")  # what the map and group analysis read
+REFERENCE_FIELDS = ("doi", "title", "page_index")  # what the map reads
 PROOF_KEYS = ("source_id", "paper_id", "share_id", "title", "page", "viewer_url")
 
 
@@ -194,7 +194,8 @@ def _published_items(db, share_ids, kinds=("graph", "references")):
 
     items = published_artifact_values(db)
     kind = items.c.value["kind"].as_string()
-    entry = type_coerce(case((kind == "references", _slim_references(db, items.c.value)), else_=items.c.value), JSON)
+    entry = (type_coerce(case((kind == "references", _slim_references(db, items.c.value)), else_=items.c.value), JSON)
+             if "references" in kinds else items.c.value)
     found = defaultdict(list)
     for share_id, item in db.query(LibraryGroupShare.id, entry).join(items, true()).filter(
             LibraryGroupShare.id.in_(share_ids), kind.in_(kinds)):
@@ -202,7 +203,8 @@ def _published_items(db, share_ids, kinds=("graph", "references")):
     return found
 
 
-def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, sharer, days, collection="shared", role=None):
+def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, sharer, days, collection="shared", role=None,
+                 published_only=False):
     """A group's graph reads only what each active share published, never a sharer's private library.
 
     Work identifiers are share IDs: the member opens a paper through its share, which creates
@@ -225,7 +227,7 @@ def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, share
     data = LibraryGroupShare.data
     total = rows.count()
     chosen = [identity for identity, in rows.with_entities(LibraryGroupShare.id).limit(MAX_PAPERS)]
-    if chosen:
+    if chosen and not published_only:
         groups._settle_legacy_guides(db, group_id, chosen)
         groups.settle_publications(db, group_id, chosen)
     # Only the publication keys the map reads.
@@ -239,7 +241,8 @@ def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, share
     # The revision columns only: a document's parse metadata is large and the map never reads it.
     documents = {row.id: row for row in db.query(LibraryDocument.id, LibraryDocument.user_id, LibraryDocument.sha256,
         LibraryDocument.parse_version).filter(LibraryDocument.id.in_({share.document_id for share in shares}))}
-    items = _published_items(db, chosen) if chosen else {}
+    kinds = ("graph",) if published_only else ("graph", "references")
+    items = _published_items(db, chosen, kinds) if chosen else {}
     works, published, references, revisions = [], [], {}, []
     for share in shares:
         works.append({"id": share.id, "share_id": share.id, "title": share.title, "url": "",
@@ -254,7 +257,8 @@ def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, share
         for item in items.get(share.id, []):
             if item.get("source_version") == version:
                 artifacts.setdefault(item.get("kind"), item.get("data") or {})
-        references[share.id] = list((artifacts.get("references") or {}).get("items") or [])
+        if not published_only:
+            references[share.id] = list((artifacts.get("references") or {}).get("items") or [])
         graph = artifacts.get("graph") or {}
         if (graph.get("user_id") == source.user_id and graph.get("document_id") == source.id
                 and graph.get("parse_version") == source.parse_version and _saved_graph(graph)):

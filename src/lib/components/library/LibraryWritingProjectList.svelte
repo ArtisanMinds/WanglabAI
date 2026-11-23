@@ -30,9 +30,9 @@
 	type ColumnKey = 'title' | 'owner' | 'sharing' | 'modified';
 	const columns = [
 		{ key: 'title', label: 'Title', min: 128, weight: 0 },
-		{ key: 'owner', label: 'Owner', min: 80, weight: 1 },
-		{ key: 'sharing', label: 'Project sharing', min: 102, weight: 1 },
-		{ key: 'modified', label: 'Last modified', min: 120, weight: 1.15 }
+		{ key: 'owner', label: 'Owner', min: 64, weight: 0.4 },
+		{ key: 'sharing', label: 'Project sharing', min: 80, weight: 0.4 },
+		{ key: 'modified', label: 'Last modified', min: 108, weight: 0.6 }
 	] as const;
 	$: visibleColumns = columns.filter(column => !trash || column.key !== 'sharing');
 	let query = '', selected = new Set<string>(), confirmTrash = false, mounted = false, available = 0;
@@ -68,7 +68,7 @@
 	function columnTracks(active: typeof visibleColumns, saved: Record<string, number>, tableWidth: number, fixedWidth: number) {
 		const minimum = active.reduce((sum, column) => sum + column.min, 0);
 		const total = Math.max(minimum, tableWidth - fixedWidth);
-		const titleDefault = Math.min(448, tableWidth * .35);
+		const titleDefault = Math.min(480, tableWidth * .44);
 		let remaining = total - minimum;
 		const increments = active.map(column => Math.max(0, (saved[column.key] ?? (column.key === 'title' ? titleDefault : column.min)) - column.min));
 		const preferred = increments.reduce((sum, width) => sum + width, 0);

@@ -9,6 +9,7 @@ import pymupdf
 import pytest
 
 from open_webui.utils.library import guide, layout, source_text
+from open_webui.utils.library.geometry import repair_material_crops
 
 
 def _region(kind, text, *, label="", bbox=None):
@@ -69,6 +70,50 @@ async def test_byline_uses_both_sources_once_before_synthesis(tmp_path, monkeypa
     assert not changed and resolved[0]["byline_source"] == "vision_review"
     assert await byline.resolve(path, 0, resolved, review=review) == (resolved, False)
     assert calls == ["10.1000/example", "review"]
+
+
+@pytest.mark.asyncio
+async def test_byline_uses_printed_affiliation_marks_and_matching_correspondence(tmp_path, monkeypatch):
+    from open_webui.utils.library import byline
+
+    path = tmp_path / "byline.pdf"
+    title = "Measured motion along a curved path"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((50, 40), title)
+        page.insert_htmlbox((50, 60, 500, 100),
+                            "Marta Blake<sup>a,*</sup>, Rowan Vega<sup>b,c</sup>, J. K. Wu<sup>a</sup>")
+        page.insert_text((50, 110), "Correspondence: Marta Blake ( marta.blake@example.org)")
+        page.insert_text((50, 130), "Rowan Vega ( rowan.vega@example.org)")
+        page.insert_text((50, 150), "doi:10.1000/example")
+        lines = [source_text.source_line(line, page.cropbox.width, page.cropbox.height) for block in
+                 source_text.raw_source_blocks(page) for line in block.get("lines", [])]
+        pdf.save(path)
+
+    calls = []
+
+    async def lookup(doi):
+        calls.append(doi)
+        return {"title": title, "authors": [{"name": name} for name in ("Marta Blake", "Rowan Vega", "J. K. Wu")]}
+
+    async def review(choices):
+        pytest.fail(f"unexpected review for {choices}")
+
+    monkeypatch.setattr(byline.bibliography, "crossref_lookup", lookup)
+    authors = {**_region("metadata", "Marta Blake^a,*, Rowna Vega^b,c, J. K. Wu^a"),
+               "metadata_type": "authors", "bbox_source": "text_layer", "source_lines": lines[1:2]}
+    contact = {**_region("metadata", "Correspondence: Marta Blake (mrta.blake@example.org) | Rowan Vega (rowan.vega@example.org)"),
+               "metadata_type": "correspondence", "bbox_source": "text_layer", "source_lines": lines[2:4]}
+    resolved, changed = await byline.resolve(path, 0, [authors, contact], review=review)
+    assert changed and calls == ["10.1000/example"]
+    assert resolved[0]["text"] == "Marta Blake^{a,*}, Rowan Vega^{b,c}, J. K. Wu^{a}"
+    assert resolved[1]["text"] == "Correspondence: Marta Blake ( marta.blake@example.org) Rowan Vega ( rowan.vega@example.org)"
+    assert [region["byline_source"] for region in resolved] == ["crossref", "pdf"]
+
+    numbered = {**authors, "text": "Marta Blake¹ (Member, IEEE), and Rowan Vega²–⁴",
+                "source_lines": [{"text": "Marta Blake 1 (Member, IEEE), and Rowan Vega 2–4"}]}
+    assert await byline.resolve(path, 0, [numbered], review=review) == ([numbered], False)
+    assert calls == ["10.1000/example"]
 
 
 def test_two_column_caption_recovers_cached_figure_from_printed_lines(tmp_path):
@@ -395,6 +440,90 @@ def test_equation_numbers_select_source_formulas_even_when_model_order_is_wrong(
     assert [r["label"] for r in aligned] == ["(1)", "(2)"]
     assert aligned[0]["bbox"][1] == .22 and aligned[1]["bbox"][1] == .50
     assert all(r["crop_available"] and r["bbox"][2] > .8 for r in aligned)
+
+
+def test_printed_equation_numbers_recover_wide_and_shared_formula_crops(tmp_path):
+    path = tmp_path / "numbered-formulas.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        page.insert_text((364, 150), "(1)")
+        page.insert_text((364, 270), "(2)")
+        page.insert_text((364, 283), "(3)")
+        page.insert_text((60, 410), "For details see (1).")
+        pdf.save(path)
+    structure = [
+        {"kind": "formula", "bbox": [.12, .27, .39, .305]},
+        {"kind": "formula", "bbox": [.12, .51, .43, .572]},
+        {"kind": "caption", "label": "formula_caption", "bbox": [.9, .27, .96, .31]},
+        {"kind": "caption", "label": "formula_caption", "bbox": [.9, .516, .96, .543]},
+        {"kind": "caption", "label": "formula_caption", "bbox": [.9, .545, .96, .573]},
+    ]
+    regions = [_region("formula", r"\frac{a}{b} \tag{1}", label="(1)"),
+               _region("formula", r"\begin{aligned} x=y\\a=b \end{aligned}", label="(2), (3)")]
+    for item in _align(path, regions, structure):
+        assert item["crop_available"]
+        assert item["bbox"][0] == .12 and item["bbox"][2] > .93
+    saved = [{**item, "page_index": 0, "bbox_source": "page"} for item in regions]
+    assert repair_material_crops(path, [{"page_index": 0, "structure_regions": structure}], saved)
+    assert all(item["geometry_status"] == "verified" for item in saved)
+    assert not repair_material_crops(path, [{"page_index": 0, "structure_regions": structure}], saved)
+
+
+def test_equation_number_cannot_take_another_columns_formula(tmp_path):
+    path = tmp_path / "two-column-formulas.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        page.insert_text((178, 150), "(1)")
+        page.insert_text((364, 150), "(2)")
+        pdf.save(path)
+    structure = [
+        {"kind": "formula", "bbox": [.08, .27, .32, .305]},
+        {"kind": "caption", "label": "formula_caption", "bbox": [.44, .27, .5, .31]},
+        {"kind": "caption", "label": "formula_caption", "bbox": [.9, .27, .96, .31]},
+    ]
+    regions = [_region("formula", r"x=z \tag{1}", label="(1)"), _region("formula", r"a=b \tag{2}", label="(2)")]
+    found = {item["label"]: item for item in _align(path, regions, structure)}
+    assert found["(1)"]["crop_available"]
+    assert found["(2)"]["geometry_status"] == "page_only"
+
+
+def test_disordered_native_caption_blocks_recover_the_labelled_figure(tmp_path):
+    path = tmp_path / "split-figure-caption.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        page.draw_rect(pymupdf.Rect(40, 70, 175, 195), fill=(1, 0, 0))
+        page.draw_rect(pymupdf.Rect(218, 70, 373, 195), fill=(0, 0, 1))
+        page.insert_text((252, 211), "Comparison of two paths.", fontsize=8)
+        page.insert_text((218, 212), "Fig. 8.", fontsize=9)
+        pdf.save(path)
+    structure = [
+        {"kind": "figure", "bbox": [.1, .14, .438, .39]},
+        {"kind": "figure", "bbox": [.545, .14, .933, .39]},
+        {"kind": "caption", "label": "figure_caption", "bbox": [.542, .4, .88, .43]},
+    ]
+    figure = {**_region("figure", "", label="Fig. 8"), "page_index": 0, "bbox_source": "page", "crop_repair": "figure-crops-v4",
+              "caption": "Fig. 8. Comparison of two paths.", "caption_page_index": 0, "caption_bbox": [0, 0, 1, 1]}
+    assert repair_material_crops(path, [{"page_index": 0, "structure_regions": structure}], [figure])
+    assert figure["bbox"] == structure[1]["bbox"]
+
+
+def test_saved_algorithm_crop_includes_a_wrapped_native_heading(tmp_path):
+    path = tmp_path / "algorithm-heading.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        for y in [48, 86, 132]:
+            page.draw_line((55, y), (280, y))
+        page.insert_text((60, 57), "Algorithm 1: A heading that wraps", fontsize=8)
+        page.insert_text((60, 69), "over two lines", fontsize=8)
+        page.insert_text((67, 96), "1: Initialise x", fontsize=8)
+        page.insert_text((67, 111), "2: Compute y", fontsize=8)
+        page.insert_text((67, 130), "3: Return x + y", fontsize=8)
+        pdf.save(path)
+    algorithm = {**_region("algorithm", "", label="Algorithm 1"), "page_index": 0,
+                 "bbox_source": "page", "crop_repair": "algorithm-crops-v1"}
+    assert repair_material_crops(path, [{"page_index": 0}], [algorithm])
+    assert algorithm["geometry_status"] == "verified"
+    assert algorithm["bbox"] == [.1375, .096, .7, .264]
 
 
 def test_unmatched_or_ambiguous_materials_use_page_links_without_unverified_crops(tmp_path):

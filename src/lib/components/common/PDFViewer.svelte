@@ -974,4 +974,7 @@
 	:global(.dark) .pdf-toolbar, :global(.dark) .pdf-search, :global(.dark) .pdf-outline { background: rgb(32 32 35 / 0.96); border-color: rgb(75 85 99 / 0.6); }
 	:global(.dark) .pdf-action:hover:not(:disabled), :global(.dark) .pdf-action.active, :global(.dark) .pdf-scale:hover:not(:disabled), :global(.dark) .pdf-outline button:hover { background: rgb(55 65 81); color: rgb(229 231 235); }
 	:global(.dark) .pdf-divider { background: rgb(75 85 99); }
+	/* In dark mode the PDF page canvases are inverted so white pages read as dark;
+	   hue-rotate keeps colored figures roughly intact. Overlays are separate DOM and unaffected. */
+	:global(.dark) .pdf-reader :global(.page canvas) { filter: invert(0.92) hue-rotate(180deg); }
 </style>

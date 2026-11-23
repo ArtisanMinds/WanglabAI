@@ -1417,17 +1417,19 @@
 					{#if tabs.length}
 						<div role="group" aria-label={tr('Open files')} class="flex shrink-0 items-stretch gap-1 overflow-x-auto border-b border-gray-200 dark:border-gray-800">
 							{#each tabs as tab (tab.path)}
-								<div class="flex h-8 shrink-0 items-center rounded-t-md text-xs text-gray-500 dark:text-gray-400"
-									class:bg-gray-100={path === tab.path} class:dark:bg-gray-850={path === tab.path}>
-									<button type="button" class="flex h-full max-w-48 items-center gap-1.5 rounded-tl-md px-2 hover:bg-gray-100 dark:hover:bg-gray-850"
+								<div class="group/tab flex h-8 shrink-0 items-center rounded-t-md text-xs hover:bg-gray-100 dark:hover:bg-gray-850"
+									class:bg-gray-100={path === tab.path} class:dark:bg-gray-850={path === tab.path}
+									class:text-gray-900={path === tab.path} class:dark:text-white={path === tab.path}
+									class:text-gray-500={path !== tab.path} class:dark:text-gray-400={path !== tab.path}>
+									<button type="button" class="flex h-full max-w-48 items-center gap-1.5 rounded-tl-md px-2"
 										aria-current={path === tab.path || undefined} aria-label={tab.path} title={tab.path} disabled={busy}
 										on:click={() => tab.figure ? openTreeFigure(tab.path) : openTreeSource(tab.path)}>
 										<LibraryWritingFileIcon path={tab.path} figure={tab.figure} />
-										<span class="truncate" class:font-semibold={path === tab.path}>{tab.path.split('/').at(-1)}</span>
+										<span class="truncate">{tab.path.split('/').at(-1)}</span>
 										{#if dirtyTabs.has(tab.path) || (path === tab.path && dirty)}<span title={tr('Unsaved changes')} class="size-1.5 shrink-0 rounded-full bg-current"></span>{/if}
 									</button>
-									<button type="button" class="tool h-full shrink-0 px-1.5" title={tr('Close')}
-										aria-label={tr('Close') + ' ' + tab.path} disabled={busy} on:click={() => closeTab(tab.path)}><X size={13} /></button>
+									<button type="button" class="flex h-full shrink-0 items-center px-1.5 opacity-0 hover:text-gray-900 focus-visible:opacity-100 group-hover/tab:opacity-100 dark:hover:text-white"
+										title={tr('Close')} aria-label={tr('Close') + ' ' + tab.path} disabled={busy} on:click={() => closeTab(tab.path)}><X size={13} /></button>
 								</div>
 							{/each}
 						</div>

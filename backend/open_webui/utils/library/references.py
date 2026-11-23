@@ -35,9 +35,9 @@ import time
 
 
 def from_document(document):
-    from open_webui.utils.library import bibliography, storage
+    from open_webui.utils.library import storage
 
-    return [{**item, **({"doi": doi} if (doi := bibliography.find_identifiers(item["text"])["doi"]) else {})}
+    return [{**item, **({"doi": doi} if (doi := printed_reference_doi(item)) else {})}
             for item in printed_references(str(storage.get_document_path(document)), document.sha256)]
 
 
@@ -117,7 +117,7 @@ class RateLimiter:
         return 0.0
 import unicodedata
 import xml.etree.ElementTree as ET
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -157,7 +157,7 @@ _paused: dict[str, float] = {}  # source -> monotonic time its rate limit ends
 _keys: contextvars.ContextVar[dict] = contextvars.ContextVar("library_reference_keys", default={})
 
 _SECTION = re.compile(r"^\s*(?:references(?: and notes)?|bibliography|参考文献)\s*$", re.I)
-_ENTRY = re.compile(r"^\s*(?:\[\s*(\d{1,4})\s*\]|(\d{1,4})\s*\.)\s*(?!\d)(.*)$")
+_ENTRY = re.compile(r"^\s*(?P<label>\[\s*\d{1,4}\s*\]|\(\s*\d{1,4}\s*\)|\d{1,4}\s*\.(?!\d))\s*(?P<text>.*)$")
 _END_SECTION = re.compile(
     r"^\s*(?:acknowledg(?:e)?ments?|author contributions?|competing interests?|"
     r"additional information|supplementary materials?|supporting online material|"
@@ -165,6 +165,32 @@ _END_SECTION = re.compile(
 _BIOGRAPHY = re.compile(
     r"^[^\n]{2,100}?\s+(?:\([^()\n]*IEEE\)\s+)?re-?\s*ceived (?:his|her|the)\s+"
     r"(?:[BM]\s*\.\s*[A-Z]|Ph\s*\.\s*D|bachelor|master)", re.I)
+_PAGE_FURNITURE = re.compile(r"\b(?:Page\s+)?\d+\s+of\s+\d+\b|\bDownloaded from\b|^Authorized licensed use\b"
+                             r"|\(\d{4}\)\s+\d+\s*:\s*\d+\s*[-–—−]\s*\d+\s*$", re.I)
+
+
+def _entry_number(match):
+    return int(match["label"].strip("[](). \t"))
+
+
+def _entry_style(match):
+    return match["label"].strip()[-1]
+
+
+def _numbered_run(blocks, expected, style):
+    for block in blocks:
+        for line in block["lines"]:
+            if _SECTION.fullmatch(line) and not expected:
+                expected = 1
+            match = _ENTRY.fullmatch(line)
+            if expected and match and _entry_number(match) == expected and _entry_style(match) == (style or _entry_style(match)):
+                style = _entry_style(match)
+                expected += 1
+    return expected
+
+
+def printed_reference_doi(item):
+    return item.get("doi") or bibliography.find_identifiers(item["text"])["doi"]
 
 
 @lru_cache(maxsize=48)
@@ -172,53 +198,88 @@ def printed_references(path: str, sha256: str) -> tuple[dict, ...]:
     """Read an explicitly headed and sequential numbered bibliography from the native text layer."""
     import pymupdf
 
+    from open_webui.utils.library.layout import reading_order
+    from open_webui.utils.library.paragraphs import join_lines
+
     entries = []
+    page_dois = defaultdict(set)
     current = None
     in_section = False
+    style = None
+
+    def finish_entries():
+        for entry in entries:
+            page = entry["page_index"]
+            possible = page_dois[page] | page_dois[page + 1]
+            if possible:
+                key = _reference_key(entry["text"])
+                matches = {doi for doi in possible if _reference_key(doi) in key}
+                if len(matches) == 1:
+                    entry["doi"] = matches.pop()
+        return tuple(entries)
+
     try:
         with pymupdf.open(path) as document:
             for page in document:
-                # Publisher reading order keeps the bibliographic columns together.
+                blocks = []
                 for block in page.get_text("blocks"):
                     if block[6] != 0:
                         continue
                     lines = block[4].splitlines()
-                    if entries and _BIOGRAPHY.match(" ".join(lines)):
-                        return tuple(entries)
                     # Running heads and page numbers cannot extend a reference across pages.
-                    if (block[3] < page.rect.height * .055 or block[1] > page.rect.height * .96) and not any(
-                        _SECTION.fullmatch(line) or _ENTRY.fullmatch(line) for line in lines
-                    ):
+                    bbox = [value / (page.rect.height if i % 2 else page.rect.width) for i, value in enumerate(block[:4])]
+                    if (bbox[3] < .04 or bbox[1] > .94 or (bbox[1] < .09 or bbox[1] > .87)
+                            and (bbox[2] - bbox[0] > .65 or re.fullmatch(r"\s*\d+(?:\s+\d+)*\s*", block[4])
+                                 or _PAGE_FURNITURE.search(block[4]))) and not any(
+                            _SECTION.fullmatch(line) or _ENTRY.fullmatch(line) for line in lines):
                         continue
-                    for line in lines:
+                    if bbox[2] - bbox[0] < .02 and bbox[3] - bbox[1] > .65:
+                        continue
+                    blocks.append({"bbox": bbox, "lines": lines})
+                # Choose geometric order when the numbered sequence confirms the PDF stream reverses the columns.
+                if in_section or any(_SECTION.fullmatch(line) for block in blocks for line in block["lines"]):
+                    ordered = reading_order(blocks, separate_footers=False)
+                    expected = len(entries) + 1 if in_section else 0
+                    native_run = _numbered_run(blocks, expected, style)
+                    ordered_run = _numbered_run(ordered, expected, style)
+                    if ordered_run > native_run:
+                        blocks = ordered
+                    if not in_section and max(native_run, ordered_run) < 2:
+                        continue
+                    for link in page.get_links():
+                        uri = link.get("uri", "")
+                        if re.match(r"^https?://(?:dx\.)?doi\.org/", uri, re.I):
+                            doi = bibliography.clean_doi(re.split(r"[?#]", uri, maxsplit=1)[0])
+                            if doi:
+                                page_dois[page.number].add(doi)
+                for block in blocks:
+                    if entries and _BIOGRAPHY.match(" ".join(block["lines"])):
+                        return finish_entries()
+                    for line in block["lines"]:
                         line = line.strip()
                         if _SECTION.fullmatch(line):
                             if entries:
-                                return tuple(entries)
+                                return finish_entries()
                             in_section = True
                             continue
                         if not in_section:
                             continue
                         if _END_SECTION.match(line) and entries:
-                            return tuple(entries)
+                            return finish_entries()
                         match = _ENTRY.fullmatch(line)
-                        if match:
-                            number = int(match[1] or match[2])
-                            if number == len(entries) + 1:
-                                label = f"[{number}]" if match[1] else f"{number}."
-                                current = {"label": label, "number": number, "page_index": page.number,
-                                           "text": match[3].strip()}
-                                entries.append(current)
-                            else:
-                                current = None
+                        if match and _entry_number(match) == len(entries) + 1 and _entry_style(match) == (style or _entry_style(match)):
+                            style = _entry_style(match)
+                            current = {"label": re.sub(r"\s+", "", match["label"]), "number": _entry_number(match),
+                                       "page_index": page.number, "text": match["text"].strip()}
+                            entries.append(current)
                             continue
-                        if current is not None and line and not re.match(
-                            r"^(?:Downloaded from|Authorized licensed use|Nature Biomedical Engineering\s*\|)", line, re.I
-                        ) and len(current["text"]) < 2000:
-                            current["text"] = " ".join(filter(None, [current["text"], line]))
+                        if (current is not None and line and not _PAGE_FURNITURE.search(line)
+                                and not re.match(r"^Nature Biomedical Engineering\s*\|", line, re.I)
+                                and len(current["text"]) < 2000):
+                            current["text"] = join_lines([current["text"], line])
     except (OSError, RuntimeError, ValueError):
         return ()
-    return tuple(entries)
+    return finish_entries()
 
 
 @lru_cache(maxsize=48)
@@ -315,45 +376,100 @@ def normalize_title(value) -> str:
     return " ".join(re.findall(r"[^\W_]+", value))
 
 
+def _reference_key(text):
+    return normalize_title(text).replace(" ", "")
+
+
 def reconcile_printed_numbers(items: list[dict], native: tuple[dict, ...]) -> list[dict]:
-    """Correct numbering only where the printed entry identifies an exact match."""
+    """Reconcile numbered entries against the original bibliography."""
     if not native:
         return items
 
-    def text_key(item):
+    def entry_text(item):
         text = " ".join(item["text"].split())
         match = _ENTRY.fullmatch(text)
-        if match and int(match[1] or match[2]) == item["number"]:
-            text = match[3]
-        return normalize_title(text)
+        return match["text"] if match and _entry_number(match) == item["number"] else text
 
-    printed = {item["number"]: (item["page_index"], text_key(item), item) for item in native}
+    def close(left, right):
+        return left == right or (min(len(left), len(right)) >= 40
+                                 and SequenceMatcher(None, left, right, autojunk=False).ratio() >= .97)
+
+    printed = {item["number"]: item for item in native}
     counts = Counter(item["number"] for item in items)
-    result, preceding = [], {}
+    result = []
     for item in items:
         number = item["number"]
         if number not in printed or item.get("edited") or item.get("manually_edited"):
             result.append(item)
             continue
-        page, original, _ = printed[number]
-        text = text_key(item)
+        original = printed[number]
+        text = _reference_key(entry_text(item))
         if (counts[number] == 1 and counts[number + 1] == 0 and number + 1 in printed
-                and text and text != original):
-            next_page, next_text, next_item = printed[number + 1]
-            if item["page_index"] == page == next_page and text == next_text:
+                and text and text != _reference_key(original["text"])):
+            next_item = printed[number + 1]
+            if item["page_index"] == original["page_index"] == next_item["page_index"] and text == _reference_key(next_item["text"]):
                 label = _ENTRY.fullmatch(" ".join(item["text"].split()))
                 item = {**item, "number": number + 1, "label": next_item["label"],
                         "text": next_item["text"] if label else item["text"]}
                 counts[number + 1] += 1
-
-        prior = preceding.get(number)
-        if (prior is not None and prior["page_index"] == page == item["page_index"] - 1
-                and len(text.split()) >= 5 and original.endswith(" " + text) and text_key(prior).endswith(" " + text)
-                and not _ENTRY.fullmatch(" ".join(item["text"].split()))):
-            continue
         result.append(item)
-        preceding[number] = item
-    return result
+
+    groups = defaultdict(list)
+    for index, item in enumerate(result):
+        if not item.get("edited") and not item.get("manually_edited"):
+            groups[item["number"]].append(index)
+
+    removed = set()
+    for number, original in printed.items():
+        page = original["page_index"]
+        source = _reference_key(original["text"])
+        indices = groups[number]
+        heads = [(i, _reference_key(entry_text(result[i]))) for i in indices if result[i]["page_index"] == page]
+        heads = [(i, text) for i, text in heads if len(text) >= 40 and close(text, source[:len(text)])]
+        if len(heads) != 1:
+            continue
+        index, head = heads[0]
+        for tail_index in (*indices, *groups[None]):
+            tail = result[tail_index]
+            if tail_index == index or tail_index in removed or tail["page_index"] not in (page, page + 1):
+                continue
+            fragment = entry_text(tail)
+            if (tail["page_index"] == page and len(fragment) == 1 and fragment.isalpha()
+                    and close(head, source) and not any(tail.get(key) for key in ("title", "authors", "doi"))):
+                removed.add(tail_index)
+                continue
+            suffix = _reference_key(fragment)
+            if len(suffix) < 35 or _ENTRY.fullmatch(tail["text"]) or not close(suffix, source[-len(suffix):]):
+                continue
+            # An unlabeled suffix belongs to this number only when both halves match the same printed entry.
+            first = result[index]
+            if close(head, source):
+                removed.add(tail_index)
+            elif close(head + suffix, source):
+                result[index] = _merge_reference_fragments(first, tail, original, fragment)
+                removed.add(tail_index)
+    return [item for index, item in enumerate(result) if index not in removed]
+
+
+def _merge_reference_fragments(first, tail, original, fragment):
+    merged = {**{key: tail[key] for key in ("venue", "year") if tail.get(key)}, **first}
+    merged["text"] = f"{first['text'].rstrip()} {fragment}"
+    first_title, tail_title = first.get("title"), tail.get("title")
+    if first_title and not tail_title and _reference_key(first["text"]).endswith(_reference_key(first_title)):
+        if tail_venue := tail.get("venue"):
+            tail_title = re.split(re.escape(tail_venue), fragment, maxsplit=1, flags=re.I)[0].rstrip(" ,.")
+    if first_title and tail_title:
+        title = f"{first_title} {tail_title}"
+        if _reference_key(title) in _reference_key(original["text"]):
+            merged["title"] = title
+    recognized_doi = bibliography.find_identifiers(fragment)["doi"]
+    printed_doi = printed_reference_doi(original)
+    if printed_doi:
+        if recognized_doi and printed_doi != recognized_doi:
+            merged["text"] = re.sub(re.escape(recognized_doi), lambda _: printed_doi, merged["text"], flags=re.I)
+        merged["doi"] = printed_doi
+        merged["doi_source"] = "printed"
+    return merged
 
 
 def same_title(a, b) -> bool:
@@ -496,13 +612,16 @@ def keep_known(items: list[dict], known: list[dict]) -> list[dict]:
             keys.append((item.get("page_index"), "text", item["text"]))
         return keys
 
-    found = {key: entry for entry in sorted(known, key=lambda r: (bool(r.get("abstract")), r.get("abstract_checked_at") or 0))
-             if entry.get("abstract") or entry.get("abstract_checked_at") or entry.get("abstract_ai_retry_at")
-             for key in identities(entry)}
+    reusable = [entry for entry in sorted(known, key=lambda r: (bool(r.get("abstract")), r.get("abstract_checked_at") or 0))
+                if entry.get("abstract") or entry.get("abstract_checked_at") or entry.get("abstract_ai_retry_at")]
+    found = {key: entry for entry in reusable for key in identities(entry)}
+    abstracts_by_doi = {entry["doi"]: entry for entry in reusable if entry.get("doi") and entry.get("abstract")}
     out = []
     for item in items:
         prior = next((found[key] for key in identities(item) if key in found and
                       all(not item.get(f) or not found[key].get(f) or item[f] == found[key][f] for f in ("doi", "title"))), None)
+        if item.get("doi_source") == "printed" and not (prior and prior.get("abstract")):
+            prior = abstracts_by_doi.get(item.get("doi"), prior)
         out.append(merge_found(item, prior) if prior and not item.get("abstract") and
                    (prior.get("abstract") or not item.get("abstract_checked_at")
                     or prior.get("abstract_checked_at", 0) > item.get("abstract_checked_at", 0)) else item)

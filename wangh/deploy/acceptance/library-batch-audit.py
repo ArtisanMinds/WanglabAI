@@ -82,9 +82,12 @@ def audit_paper(db, tables, share, profile):
     job_results = db.execute(sa.select(jobs.c.id, jobs.c.status, jobs.c.result).where(
         jobs.c.paper_id == share.paper_id, jobs.c.user_id == paper_owner, jobs.c.kind == "guide",
         jobs.c.result["source_version"].as_string() == version).order_by(jobs.c.updated_at.desc())).all()
-    job = next((row for row in job_results if row.id == current_state.get("job_id") or
-                row.id == original_state.get("job_id") and (not info.get("published_complete") or
-                current_state.get("created_at") == original_state.get("created_at"))), None)
+    settled_job = info.get("settled_guide_job") if info.get("published_complete") else None
+    job = next((row for row in job_results if row.id == settled_job and row.status == "completed"), None)
+    if job is None:
+        job = next((row for row in job_results if row.id == current_state.get("job_id") or
+                    row.id == original_state.get("job_id") and (not info.get("published_complete") or
+                    current_state.get("created_at") == original_state.get("created_at"))), None)
     result["guide_jobs"] = [{"id": row.id, "status": row.status} for row in job_results]
     stages = result["stages"] = {}
 

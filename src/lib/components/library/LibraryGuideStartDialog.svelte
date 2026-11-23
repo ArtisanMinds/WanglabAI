@@ -37,7 +37,7 @@
 	let mode: 'parallel' | 'serial' = localStorage.getItem('libraryGuideMode') === 'serial' ? 'serial' : 'parallel';
 	let personal = true;
 	let tablesOff = new Set<string>();
-	type Quote = Pick<LibraryGuideStatus, 'estimate' | 'balance'>;
+	type Quote = Pick<LibraryGuideStatus, 'estimate' | 'balance'> & { paperId: string };
 	let estimates: Quote[] = [];
 	let estimating = false;
 	let controller: AbortController | null = null;
@@ -76,7 +76,8 @@
 		const options = { model_id: id, reasoning_effort: effort, target_language: target, glossary_tables_off: [...off], personal_glossary: usePersonal, page_indices: indices };
 		for (let index = 0; index < ids.length && !request.signal.aborted; index += 6) {
 			results.push(...(await Promise.all(ids.slice(index, index + 6)
-				.map((paper) => estimateGuide(localStorage.token, paper, options, request.signal).catch(() => null))))
+				.map((paperId) => estimateGuide(localStorage.token, paperId, options, request.signal)
+					.then((value) => ({ ...value, paperId })).catch(() => null))))
 				.filter((item): item is Quote => item !== null));
 		}
 		if (request.signal.aborted) return;
@@ -86,6 +87,7 @@
 	$: pages = pageIndices?.length ?? estimates.reduce((sum, item) => sum + (item.estimate.pages ?? 0), 0);
 	$: reusable = estimates.reduce((sum, item) => sum + (item.estimate.reusable ?? 0), 0);
 	$: single = estimates.length === 1 ? estimates[0].estimate : null;
+	$: citationRepairs = priced.filter(({ estimate }) => estimate.citation_repair_cost !== undefined).length;
 	$: range = !priced.length || priced.length !== paperIds.length ? null
 		: { low: priced.reduce((sum, item) => sum + (item.estimate.low ?? 0), 0), high: priced.reduce((sum, item) => sum + (item.estimate.high ?? 0), 0) };
 	$: balance = estimates[0]?.balance ?? null;
@@ -112,9 +114,11 @@
 			};
 			const saved = Object.keys(changes).length ? await saveLibrarySettings(localStorage.token, changes, paperId) : settings;
 			for (const id of paperIds) {
+				const repairBudget = range ? priced.find((quote) => quote.paperId === id)?.estimate.citation_repair_cost : undefined;
 				await createLibraryJob(localStorage.token, id, 'guide', model, {
 					target_language: language, mode, reasoning_effort: reasoningEffort, glossary_tables_off: off, personal_glossary: personal,
-					...(pageIndices ? { page_indices: pageIndices } : {})
+					...(pageIndices ? { page_indices: pageIndices } : {}),
+					...(repairBudget === undefined ? {} : { citation_repair_budget: repairBudget })
 				});
 			}
 			await onStarted(saved);
@@ -163,6 +167,7 @@
 			{:else if range}
 				<div class="flex items-baseline justify-between"><span class="font-medium text-gray-900 dark:text-gray-100">{$i18n.t('Estimated cost')}</span><span class="text-sm font-medium tabular-nums text-gray-900 dark:text-gray-100">{formatCreditEstimate(range.low, range.high)} {$i18n.t('Credit')}</span></div>
 				<p class="mt-1.5 text-gray-500">{$i18n.t('{{count}} pages', { count: pages })}{#if reusable} · {$i18n.t('{{count}} reused free', { count: reusable })}{/if}{#if single?.page_cost} · {$i18n.t('about {{cost}} per page', { cost: credit(single.page_cost) })}{/if}</p>
+				{#if citationRepairs}<p class="mt-1 text-gray-500">{$i18n.t('Includes up to {{count}} citation translation repairs', { count: citationRepairs })}</p>{/if}
 				{#if overBudget(range.high, balance)}<p class="mt-1 text-amber-600 dark:text-amber-400">{$i18n.t('Balance {{balance}}', { balance: `${formatCredit(balance)} ${$i18n.t('Credit')}` })}</p>
 				{:else}<p class="mt-1 flex items-center gap-1 text-gray-400">{$i18n.t(single?.samples ? 'Based on what this model actually cost recently' : 'Based on the model’s published price')}
 					{#if single?.paper_cost}<Tooltip content={$i18n.t('Record, summary and graph about {{paper}}.', { paper: credit(single.paper_cost) })}><Info className="size-3.5" /></Tooltip>{/if}</p>{/if}

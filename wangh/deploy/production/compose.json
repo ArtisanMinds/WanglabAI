@@ -38,7 +38,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.10.1-rc3.2",
+      "image": "wanglabai-dsh-worker:0.10.1-rc4",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -77,7 +77,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.10.1-rc3.2",
+      "image": "wanglabai-dsh-worker:0.10.1-rc4",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -116,7 +116,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.10.1-rc3.2",
+      "image": "wanglabai-dsh-worker:0.10.1-rc4",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -155,7 +155,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.10.1-rc3.2",
+      "image": "wanglabai-dsh-worker:0.10.1-rc4",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -176,7 +176,7 @@
       ]
     },
     "library-languagetool": {
-      "image": "wanglabai-library-languagetool:0.10.1-rc3-lt6.6",
+      "image": "wanglabai-library-languagetool:0.10.1-rc4-lt6.6",
       "container_name": "wanglabai-library-languagetool",
       "cpus": 4,
       "mem_limit": "3g",
@@ -338,7 +338,7 @@
         "AGENT_RUNTIME_WORKER": "false",
         "AGENT_SHARED_CPU_CORES": "32",
         "AGENT_SHARED_MEMORY_BYTES": "137438953472",
-        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:0.10.1-rc3.2",
+        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:0.10.1-rc4",
         "AGENT_TERMINAL_POLICY_AUTOCONFIGURE": "true",
         "AGENT_TERMINAL_POLICY_ID": "wanglabai",
         "AGENT_USER_CPU_CORES": "16",
@@ -377,7 +377,7 @@
         "TERMINALS_DOCKER_NETWORK": "wanglabai",
         "TERMINALS_ENABLE_UI": "false",
         "TERMINALS_HOST": "127.0.0.1",
-        "TERMINALS_IMAGE": "wanglabai-executor:0.10.1-rc3.2",
+        "TERMINALS_IMAGE": "wanglabai-executor:0.10.1-rc4",
         "TERMINALS_INSTANCE_NAMESPACE": "wanglabai",
         "TERMINALS_MAX_CPU": "16",
         "TERMINALS_MAX_MEMORY": "32Gi",
@@ -392,12 +392,12 @@
         "WANGLAB_ROLE": "control-plane",
         "WEBSOCKET_REDIS_URL": "redis://redis:6379/0",
         "WEBUI_SECRET_KEY": "${WANGLAB_WEBUI_SECRET_KEY:?required in production .env}",
-        "DEPLOYMENT_ID": "0.10.1-rc3.2",
+        "DEPLOYMENT_ID": "0.10.1-rc4",
         "ENABLE_LIBRARY": "true",
         "LIBRARY_SEMANTIC_URL": "http://host.docker.internal:5178",
         "LIBRARY_TEX_BROKER_SOCKET": "/run/wanglabai-library-tex/broker.sock",
         "LIBRARY_TEX_CONCURRENCY": "8",
-        "LIBRARY_TEX_IMAGE": "wanglabai-library-tex:0.10.1-rc3-tl2024",
+        "LIBRARY_TEX_IMAGE": "wanglabai-library-tex:0.10.1-rc4-tl2024",
         "LIBRARY_TEX_PROOFREADING_URL": "http://library-languagetool:8080/lint",
         "LIBRARY_TEX_STAGING_DIR": "/home/SATA/WanglabAI/wanglab-harness/library-tex",
         "LIBRARY_EMBED_PROFILE": "qwen3-4b",
@@ -410,7 +410,7 @@
       "extra_hosts": [
         "host.docker.internal=host-gateway"
       ],
-      "image": "wanglabai:0.10.1-rc3.2",
+      "image": "wanglabai:0.10.1-rc4",
       "networks": {
         "wanglabai": null,
         "wanglabai-data": null,

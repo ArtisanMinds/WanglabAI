@@ -208,7 +208,8 @@ def _guide_cost_estimates(db, model_id: str, work: list[tuple[int, int, bool]]) 
 
 
 def _estimate(db, paper, document, model_id: str | None, target_language: str, pages: int | None = None,
-              *, terms=None, page_indices=None, reasoning_effort=None, group_id: str | None = None) -> dict:
+              *, terms=None, page_indices=None, reasoning_effort=None, group_id: str | None = None,
+              citation_repair_limit: float | None = None) -> dict:
     from open_webui.utils.library import guide
     from open_webui.utils.library.groups import effective_translation, guide_vocabulary
 
@@ -235,8 +236,14 @@ def _estimate(db, paper, document, model_id: str | None, target_language: str, p
         record_key = guide.paper_key(document.sha256, model_id, target_language, fingerprints,
                                      reasoning_effort=reasoning_effort, vocabulary=vocabulary)
         needs_record = db.query(LibraryArtifact.id).filter_by(kind="guide_paper", cache_key=record_key).first() is None
-    return {**base, "reusable": len(selected) - new_pages,
-            **_guide_cost_estimates(db, model_id, [(pages, new_pages, needs_record)])[0]}
+    estimate = {**base, "reusable": len(selected) - new_pages,
+                **_guide_cost_estimates(db, model_id, [(pages, new_pages, needs_record)])[0]}
+    if citation_repair_limit is not None and estimate["available"] and new_pages:
+        from open_webui.utils.library.guide_citation_repair import quote
+
+        if (cost := quote(model_id)) is not None and cost <= citation_repair_limit:
+            estimate.update(citation_repair_cost=cost, high=round(estimate["high"] + cost, 6))
+    return estimate
 
 
 class GuideEstimateOptions(BaseModel):
@@ -263,7 +270,8 @@ def estimate_guide(request: Request, paper_id: str, form: GuideEstimateOptions, 
         _, cache_effort = guide_reasoning_selection(catalog, service.settings_dict(db, reader), form.model_id,
             form.reasoning_effort, inherit_saved="reasoning_effort" not in form.model_fields_set)
         estimate = _estimate(db, paper, service.require_document(db, paper), form.model_id, form.target_language,
-                             terms=terms, page_indices=form.page_indices, reasoning_effort=cache_effort)
+                             terms=terms, page_indices=form.page_indices, reasoning_effort=cache_effort,
+                             citation_repair_limit=float("inf"))
         return {"estimate": estimate, "balance": balance(reader)}
 
 

@@ -433,6 +433,59 @@ def test_printed_bibliography_corrects_shifted_labels_and_cross_page_duplicates(
     assert guide.reference_stage(ambiguous, path=path, recognition_complete=True)["duplicate_numbers"] == [4]
 
 
+def test_parenthesized_reference_joins_pdf_page_boundary_and_keeps_same_doi_abstract(tmp_path):
+    import pymupdf
+
+    from open_webui.utils.library.references import keep_known
+
+    path = tmp_path / "parenthesized.pdf"
+    first_title = "A Microrobotic System Guided by Photoacoustic Computed"
+    second_title = "Tomography for Targeted Navigation in Intestines in Vivo"
+    head = f"(1) Wu, Z.; Li, L.; Yang, Y. {first_title}"
+    doi = "10.1126/scirobotics.aax0613"
+    suffix = f"{second_title}. Science Robotics 2019, DOI: {doi}."
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((72, 650), f"References\n{head}")
+        page.insert_text((420, 810), "https://doi.org/10.1111/footer")
+        page = pdf.new_page()
+        page.insert_text((72, 90), f"{suffix}\n(2) Next printed paper in the numbered bibliography.", fontsize=8)
+        pdf.save(path)
+
+    for suffix_label in ("(1)", ""):
+        entries = guide.references({
+            0: {"regions": [{"kind": "reference", "label": "(1)", "text": head, "ref": {"title": first_title}}]},
+            1: {"regions": [{"kind": "reference", "label": suffix_label, "text": suffix,
+                             "ref": {"title": second_title, "doi": doi, "year": "2019"}}]},
+        }, path=path)
+        assert [(row["number"], row["page_index"]) for row in entries] == [(1, 0), (2, 1)]
+        first = entries[0]
+        assert (first["text"], first["title"], first["doi"], first["doi_source"]) == (
+            f"{head} {suffix}", f"{first_title} {second_title}", doi, "printed")
+        known = {"number": 1, "page_index": 1, "text": suffix, "title": second_title, "doi": doi,
+                 "abstract": "Cached public abstract", "abstract_source": "crossref"}
+        assert keep_known(entries, [known])[0]["abstract"] == known["abstract"]
+
+
+def test_native_bibliography_uses_printed_sequence_to_confirm_reversed_pdf_columns(tmp_path):
+    import pymupdf
+
+    path = tmp_path / "reversed-columns.pdf"
+    native = "J. Smith. Complete title supported by the native source (2024)."
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((310, 75), f"2. {native}\n3. Third printed article.", fontsize=8)
+        page.insert_text((72, 350), "References\n1. First printed article.", fontsize=8)
+        pdf.save(path)
+
+    entries = guide.references({0: {"regions": [
+        {"kind": "reference", "label": "2.", "text": "2. X"},
+        {"kind": "reference", "label": "2.", "text": f"2. {native}"},
+    ]}}, path=path)
+    assert [row["number"] for row in entries] == [1, 2, 3]
+    assert entries[1]["text"] == f"2. {native}"
+
+
 def test_reference_stage_distinguishes_absent_unreadable_and_unnumbered_bibliographies(tmp_path):
     import pymupdf
 

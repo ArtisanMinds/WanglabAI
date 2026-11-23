@@ -30,7 +30,7 @@ const { listPapers, submitShareRequest, decideShareRequest, listShareRequests, u
 const { listJoinRequests, decideJoinRequest } = dependencies;
 ${instance}
 return {
- load, openTab, open, filterTag, toggleShareSort, filter,
+ load, openTab, open, filterTag, toggleShareSort, filter, markPaperNotificationsRead,
  changeGroup(id) { groupId = id; return load(id); },
  search(value) { query = value; return searchShares(); },
  filterPeople(nextAuthor, nextSharers) { author = nextAuthor; sharers = nextSharers; return searchShares(); },
@@ -70,7 +70,8 @@ function group() {
   listShareRequests: vi.fn(), updateShareVersion: vi.fn(), updateGroupShare: vi.fn(),
   listJoinRequests: vi.fn(async () => ({items: []})), decideJoinRequest: vi.fn()
  };
- return { view: createInstance(dependencies, {groupId: 'group-a', groups: [], currentUserId: 'member', onChanged: vi.fn(), initialTab:'papers', tab: 'papers', sidebar: true, selectedTags: [], sharers: [], tagOptions: [], sharerOptions: []}), dependencies };
+ const onPaperOpened = vi.fn();
+ return { view: createInstance(dependencies, {groupId: 'group-a', groups: [], currentUserId: 'member', onChanged: vi.fn(), onPaperOpened, initialTab:'papers', tab: 'papers', sidebar: true, selectedTags: [], sharers: [], tagOptions: [], sharerOptions: []}), dependencies, onPaperOpened };
 }
 afterEach(() => { vi.unstubAllGlobals(); });
 describe('Shared paper approvals', () => {
@@ -186,7 +187,7 @@ describe('Research group navigation and loading', () => {
   });
   await view.loadMore();
   expect(dependencies.listGroupShares).toHaveBeenLastCalledWith(
-   'synthetic-token', 'group-a', '', undefined, {tags: [], days: null, sort: 'newest', offset: 1}
+   'synthetic-token', 'group-a', '', expect.any(AbortSignal), {tags: [], days: null, sort: 'newest', offset: 1}
   );
   expect(view.state().shares).toHaveLength(2);
   expect(view.state().shareDayCounts).toEqual(dayCounts);
@@ -204,7 +205,7 @@ describe('Research group navigation and loading', () => {
   dependencies.listGroupShares.mockResolvedValueOnce(result('first', day));
   await view.seek(day, 10);
   expect(dependencies.listGroupShares).toHaveBeenLastCalledWith(
-   'synthetic-token', 'group-a', '', undefined, {tags: [], days: null, sort: 'newest', offset: 10}
+   'synthetic-token', 'group-a', '', expect.any(AbortSignal), {tags: [], days: null, sort: 'newest', offset: 10}
   );
   expect(view.state().shares[0].id).toBe('first');
   await view.seek(day, 10);
@@ -224,7 +225,7 @@ describe('Research group navigation and loading', () => {
  it('combines tag filters and changes sharing date order without leaving the group', async () => {
   const {view, dependencies}=group(); await view.load('group-a');
   view.filterTag('Methods'); view.filterTag('Review'); view.toggleShareSort();
-  expect(dependencies.listGroupShares).toHaveBeenLastCalledWith('synthetic-token', 'group-a', '', undefined, {tags:['Methods','Review'],days:null,sort:'oldest'});
+  expect(dependencies.listGroupShares).toHaveBeenLastCalledWith('synthetic-token', 'group-a', '', expect.any(AbortSignal), {tags:['Methods','Review'],days:null,sort:'oldest'});
   view.filterTag('Methods');
   expect(view.state().selectedTags).toEqual(['Review']);
  });
@@ -234,7 +235,7 @@ describe('Research group navigation and loading', () => {
   await view.load('group-a');
   expect(view.state().authorOptions).toEqual([{name: 'Ada Lovelace', count: 2}]);
   await view.filterPeople('Ada Lovelace', ['u1', 'u2']);
-  expect(dependencies.listGroupShares).toHaveBeenLastCalledWith('synthetic-token', 'group-a', '', undefined,
+  expect(dependencies.listGroupShares).toHaveBeenLastCalledWith('synthetic-token', 'group-a', '', expect.any(AbortSignal),
    {tags: [], days: null, author: 'Ada Lovelace', sharer: ['u1', 'u2'], sort: 'newest'});
   view.act({id: 'share-1', title: 'Paper'}, 'graph');
   expect(view.graph()).toMatchObject({showGraph: true, graphShare: {id: 'share-1'}, graphAuthor: 'Ada Lovelace', graphSharers: ['u1', 'u2']});
@@ -248,10 +249,10 @@ describe('Research group navigation and loading', () => {
   view.filter({sharers: ['u1']});
   expect(view.currentTab()).toBe('papers');
   view.filter({tags: ['Methods']});
-  expect(dependencies.listGroupShares).toHaveBeenLastCalledWith('synthetic-token', 'group-a', '', undefined,
+  expect(dependencies.listGroupShares).toHaveBeenLastCalledWith('synthetic-token', 'group-a', '', expect.any(AbortSignal),
    {tags: ['Methods'], days: null, sharer: ['u1'], sort: 'newest'});
   view.filter({sharers: []});
-  expect(dependencies.listGroupShares).toHaveBeenLastCalledWith('synthetic-token', 'group-a', '', undefined,
+  expect(dependencies.listGroupShares).toHaveBeenLastCalledWith('synthetic-token', 'group-a', '', expect.any(AbortSignal),
    {tags: ['Methods'], days: null, sort: 'newest'});
  });
  it('lets a manager approve a pending member once and refreshes the roster', async () => {
@@ -269,11 +270,31 @@ describe('Research group navigation and loading', () => {
   expect(view.approvalState().joinRequests.map((item) => item.status)).toEqual(['approved']);
  });
  it('clears the new-share dot once the share is opened', async () => {
-  const {view, dependencies}=group();
+  const {view, dependencies, onPaperOpened}=group();
   dependencies.listGroupShares.mockResolvedValueOnce({items: [{id: 'share-1', is_new: true}]});
   await view.load('group-a');
   await view.open(view.state().shares[0]);
   expect(view.state().shares[0].is_new).toBe(false);
+  expect(onPaperOpened).toHaveBeenCalledWith('share-1');
   expect(dependencies.goto).toHaveBeenCalledWith('/library/papers/paper-1?group=group-a&share=share-1');
+ });
+ it('keeps read papers cleared when an older catalog response finishes', async () => {
+  const {view, dependencies} = group();
+  const items = [{id: 'share-1', is_new: true}, {id: 'share-2', is_new: true}];
+  dependencies.listGroupShares.mockResolvedValueOnce({items});
+  await view.load('group-a');
+  for (const [read, expected] of [['share-1', [false, true]], [undefined, [false, false]]] as const) {
+   const stale = deferred<{items: typeof items}>();
+   dependencies.listGroupShares.mockReturnValueOnce(stale.promise);
+   const loading = view.search('new search');
+   view.markPaperNotificationsRead(read);
+   expect(view.state().shares.map((item) => item.is_new)).toEqual(expected);
+   stale.resolve({items});
+   await loading;
+   expect(view.state().shares.map((item) => item.is_new)).toEqual(expected);
+  }
+  dependencies.listGroupShares.mockResolvedValueOnce({items});
+  await view.search('fresh search');
+  expect(view.state().shares.map((item) => item.is_new)).toEqual([true, true]);
  });
 });

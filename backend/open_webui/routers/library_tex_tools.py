@@ -168,8 +168,24 @@ def broker_image(result):
     return result["image_id"]
 
 
+_image_id_pending: asyncio.Task | None = None
+
+
+def _finish_image_lookup(task):
+    global _image_id_pending
+    if _image_id_pending is task:
+        _image_id_pending = None
+    if not task.cancelled():
+        task.exception()
+
+
 async def compiler_image_id():
-    return broker_image(await broker_request("GET", "/image"))
+    # Share in-flight lookups and discover a redeployed image on the next lookup.
+    global _image_id_pending
+    if _image_id_pending is None or _image_id_pending.done():
+        _image_id_pending = asyncio.create_task(broker_request("GET", "/image"))
+        _image_id_pending.add_done_callback(_finish_image_lookup)
+    return broker_image(await asyncio.shield(_image_id_pending))
 
 
 async def run_lint(source, entry):
@@ -319,20 +335,6 @@ def cached_pdf_path(key):
     return TEX_STAGING_DIR / "previews" / f"compiled-{key}.pdf"
 
 
-def prune_cached_pdfs():
-    expires = time.time() - SYNCTEX_MAX_AGE
-    retained = []
-    for path in (TEX_STAGING_DIR / "previews").glob("compiled-*.pdf"):
-        info = path.stat()
-        retained.append((info.st_mtime, info.st_size, path))
-    total = 0
-    for modified, size, path in sorted(retained, reverse=True):
-        if modified < expires or total + size > PDF_CACHE_BYTES:
-            path.unlink()
-        else:
-            total += size
-
-
 def link_pdf(source):
     # An in-flight stream keeps its own link while the retained file can expire or be replaced.
     path = TEX_STAGING_DIR / "previews" / f"preview-{uuid.uuid4().hex}.pdf"
@@ -362,6 +364,33 @@ def retained_pdf_response(project_id, key):
     return None
 
 
+def _prune_old_logs():
+    expires = time.time() - SYNCTEX_MAX_AGE
+    for old in (TEX_STAGING_DIR / "previews").glob("*.log"):
+        try:
+            if old.stat().st_mtime < expires:
+                old.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _prune_cached_pdfs():
+    expires = time.time() - SYNCTEX_MAX_AGE
+    total = 0
+    paths = []
+    for path in (TEX_STAGING_DIR / "previews").glob("compiled-*.pdf"):
+        try:
+            info = path.stat()
+            paths.append((info.st_mtime, info.st_size, path))
+        except FileNotFoundError:
+            pass
+    for modified, size, path in sorted(paths, reverse=True):
+        if modified < expires or total + size > PDF_CACHE_BYTES:
+            path.unlink(missing_ok=True)
+        else:
+            total += size
+
+
 def compiled_response(output_dir, key, project_id):
     with open_compiler_file(output_dir / "result.json") as metadata:
         try:
@@ -379,14 +408,8 @@ def compiled_response(output_dir, key, project_id):
             if isinstance(result, dict) and result.get("error") and not result.get("pdf"):
                 failure = log.read().decode(errors="replace") or result["error"]
                 if result["error"] == "TeX compilation failed":
-                    # The same sources fail the same way, so a repeated compile returns this log at once.
                     failed_log_path(key).write_text(failure, encoding="utf-8")
-        for old in (TEX_STAGING_DIR / "previews").glob("*.log"):
-            try:
-                if old.stat().st_mtime < time.time() - SYNCTEX_MAX_AGE:
-                    old.unlink()
-            except FileNotFoundError:
-                pass
+        asyncio.get_running_loop().call_soon(_prune_old_logs)
         if failure:
             raise HTTPException(422, failure)
         log_file.replace(compilation_log_path(project_id, key))
@@ -405,7 +428,7 @@ def compiled_response(output_dir, key, project_id):
     try:
         if size <= PDF_CACHE_BYTES:
             source.replace(cached_pdf_path(key))
-        prune_cached_pdfs()
+        asyncio.get_running_loop().call_soon(_prune_cached_pdfs)
         return link, size
     except BaseException:
         os.unlink(link)
@@ -520,7 +543,7 @@ async def locate_preview(user, project_id, form, direction, position):
             or (direction == "view" and snapshot.revisions.get(form.path) != form.revisions[form.path])):
         raise HTTPException(409, "Compile to update source and PDF positions")
     mapping = sync_map(form.preview_key)
-    async with slots, compiler_job() as job:
+    async with compiler_job() as job:
         try:
             if not fresh_sync_map(form.preview_key):
                 raise FileNotFoundError

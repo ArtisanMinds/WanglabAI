@@ -290,7 +290,8 @@ def _auto_guide_model(request, user, db):
 
 
 def _auto_guide(request, user, db, paper, document, *, uploader=None, group_id: str | None = None,
-                share_group_id: str | None = None, payer=None) -> dict:
+                share_group_id: str | None = None, payer=None, citation_repair_model_id=None,
+                citation_repair_budget=None) -> dict:
     """Ask for the user's AI guide on a new paper, started once its text is ready (service.start_auto_guides).
 
     Uses the AI guide model from the payer's Library settings, and is skipped, like the reader's guide
@@ -315,7 +316,8 @@ def _auto_guide(request, user, db, paper, document, *, uploader=None, group_id: 
     language = service.settings_dict(db, reader).get("target_language") or "zh-CN"
     terms = effective_translation(db, reader, None if group_id else paper.id, group_id=group_id)
     cost = _estimate(db, paper, document, model_id, language, pages=document.page_count or _page_count(document),
-                     terms=terms, reasoning_effort=cache_effort, group_id=share_group_id)
+                     terms=terms, reasoning_effort=cache_effort, group_id=share_group_id,
+                     citation_repair_limit=citation_repair_budget if citation_repair_model_id == model_id else None)
     credit = balance(str(payer.id) if payer else user_id)
     if over_budget(cost, credit):
         if str((payer or user).id) != reader:
@@ -324,6 +326,7 @@ def _auto_guide(request, user, db, paper, document, *, uploader=None, group_id: 
     paper.metadata_json = {**(paper.metadata_json or {}), "auto_guide": {
         "model_id": model_id, "target_language": language, "mode": "parallel",
         "glossary": terms["glossary"], "instructions": terms["instructions"],
+        **({"citation_repair_budget": cost["citation_repair_cost"]} if "citation_repair_cost" in cost else {}),
         **({"payer_id": str(payer.id)} if payer else {}),
         **({"share_group_id": share_group_id or group_id} if share_group_id or group_id else {}),
         "reasoning_effort": effort, "guide_cache_effort": cache_effort}}
@@ -500,6 +503,7 @@ class UploadGuideEstimate(BaseModel):
 def estimate_upload(request: Request, form: UploadGuideEstimate, user=Depends(get_verified_user)):
     from open_webui.routers.library_groups import _payer
     from open_webui.routers.library_metadata import _guide_cost_estimates
+    from open_webui.utils.library.guide_citation_repair import quote
     from open_webui.utils.library.groups import require_member
 
     with get_db() as db:
@@ -509,13 +513,18 @@ def estimate_upload(request: Request, form: UploadGuideEstimate, user=Depends(ge
             payer = _payer(db, form.group_id, user)
         model_id, _, catalog = _auto_guide_model(request, payer, db)
         estimate = {"pages": sum(form.pages), "available": False}
+        repair_cost = None
         if model_id and form.pages:
             costs = _guide_cost_estimates(db, model_id, [(pages, pages, True) for pages in form.pages])
             if all(item["available"] for item in costs):
                 estimate.update(available=True, **{
                     key: round(sum(item[key] for item in costs), 6) for key in ("total", "low", "high")
                 })
+                repair_cost = quote(model_id)
+                if repair_cost is not None:
+                    estimate["high"] = round(estimate["high"] + len(form.pages) * repair_cost, 6)
         return {"estimate": estimate, "model_id": model_id,
+                **({"citation_repair_cost_per_pdf": repair_cost} if repair_cost is not None else {}),
                 "model_name": (catalog.get(model_id) or {}).get("name") or model_id,
                 "payer_name": getattr(payer, "name", None)}
 
@@ -525,9 +534,12 @@ async def upload_paper(request: Request, background_tasks: BackgroundTasks,
                        file: UploadFile = Depends(_composer_upload),
                        folder_id: str | None = Query(None, max_length=200),
                        duplicate_policy: Literal["reuse", "confirm", "add"] = "reuse", auto_guide: bool = False,
+                       citation_repair_model_id: str | None = Query(None, min_length=1, max_length=300),
+                       citation_repair_budget: float | None = Query(None, ge=0, allow_inf_nan=False),
                        user=Depends(get_verified_user)):
     stored = await asyncio.to_thread(storage.store_pdf, file.file, file.filename)
-    prepare_guide = partial(_auto_guide, request, user) if auto_guide else None
+    prepare_guide = partial(_auto_guide, request, user, citation_repair_model_id=citation_repair_model_id,
+                            citation_repair_budget=citation_repair_budget) if auto_guide else None
     result = await asyncio.to_thread(_retain, stored, str(user.id), folder_id=folder_id, duplicate_policy=duplicate_policy,
                                      prepare_guide=prepare_guide)
     result.update(await _mirror(request, user, result["id"]))

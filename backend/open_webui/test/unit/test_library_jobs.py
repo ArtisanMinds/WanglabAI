@@ -1384,6 +1384,56 @@ def test_guide_reuses_a_paid_crop_and_retries_only_the_missing_crop(store, monke
     assert requests == [*expected, "paper"]
 
 
+def test_guide_retries_invalid_byline_with_original_crop_checkpoint(store, monkeypatch):
+    from open_webui.utils.library import byline, guide, layout
+
+    reads, bylines = [], []
+    monkeypatch.setattr(layout, "vision_crop", lambda path, page, bounds: {"image": str(page)})
+    monkeypatch.setattr(guide, "calibrate_page_regions", lambda path, page, regions: regions)
+
+    async def complete(model, system, prompt, images=None):
+        if images is None:
+            return _paper_response()
+        index = json.loads(prompt)["page"] - 1
+        reads.append(index)
+        return {"text": json.dumps(_guide_page(index)), "usage": {"total_cost": .01}}
+
+    async def resolve(path, index, regions, *, review=None):
+        bylines.append(index)
+        if index == 0 and bylines.count(0) == 1:
+            raise ValueError("invalid_model_result")
+        return regions, False
+
+    monkeypatch.setattr(byline, "resolve", resolve)
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    task = _guide_task(store)
+    user = SimpleNamespace(id="owner")
+    asyncio.run(jobs.run_job(None, user, task))
+
+    with store.db() as db:
+        original = db.get(store.models.LibraryJob, task)
+        assert original.error == "recognition_incomplete"
+        assert original.result["errors"] == {"0": "invalid_model_result"}
+        assert "automatic_retry_id" not in original.result
+        assert original.result["parse_version"] != original.options["_parse_version"]
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_page_step").count() == 2
+        retry, created = store.service.retry_guide_job(db, "owner", task)
+        assert created and retry.options["page_indices"] == [0]
+        assert retry.options["_guide_step_parse_version"] == original.options["_parse_version"]
+        retry_id = retry.id
+        db.commit()
+
+    asyncio.run(jobs.run_job(None, user, retry_id))
+    with store.db() as db:
+        retry = db.get(store.models.LibraryJob, retry_id)
+        assert retry.status == "completed", retry.error
+        assert retry.result["pipeline"]["recognition"]["status"] == "ready"
+        assert retry.result["pages_cost"] == 0
+        assert retry.result["reused_pages"] == 1
+    assert sorted(reads) == [0, 1]
+    assert sorted(bylines) == [0, 0, 1, 1]
+
+
 def test_guide_retries_the_same_compact_summary(store, monkeypatch, guide_clock):
     from open_webui.utils.library import guide
 
@@ -1598,6 +1648,151 @@ def test_cached_guide_repairs_once_and_preserves_paid_outputs(store, monkeypatch
             if not repaired:
                 assert repair["error"] == ("guide_repair_timeout" if outcome == "timeout" else "invalid_guide_repair")
     assert sorted(reads) == [0, 1] and calls == ["paper", "repair"]
+
+
+@pytest.mark.parametrize("outcome", ["correct", "mismatch", "unquoted", "over_quote", "cached", "cache_only",
+                                     "interrupted", "truncated", "manual", "source_only", "resume_receipt"])
+def test_guide_citation_repair_is_quoted_and_not_billed_twice(store, monkeypatch, outcome):
+    from open_webui.utils.library import citation_style, guide, guide_citation_repair, layout
+
+    expected_source = "Additional data substantiate this conclusion [7]."
+    second_source = "Another confirmed sentence cites a study [8]."
+    body = [
+        {"kind": "paragraph", "text": expected_source, "translation": "其他数据支持该结论。"},
+        {"kind": "paragraph", "text": second_source, "translation": "另一句缺少引文。"},
+        {"kind": "paragraph", "text": "Last source citation is uncertain [2].", "translation": "论文引文错误 [3]。"},
+    ]
+    if outcome == "source_only":
+        body[0]["translation"], body[1]["translation"] = "其他数据支持该结论 [7]。", "另见文献 [8]。"
+    paid = []
+
+    def provider(*args, **kwargs):
+        repair = "max_output_tokens" in kwargs
+        if repair:
+            assert kwargs["max_output_tokens"] == guide_citation_repair.MAX_OUTPUT_TOKENS
+            assert kwargs["reasoning_effort"] == "off"
+
+        async def complete(model, system, prompt, images=None):
+            if repair:
+                source = json.loads(prompt)["paragraph"]
+                paid.append(source)
+                usage = {"total_cost": .013, "prompt_tokens": 10, "completion_tokens": 10}
+                with store.db() as db:
+                    repair_data = db.query(store.models.LibraryArtifact).filter_by(kind="guide_citation_repair").one().data
+                    assert repair_data["status"] == "attempted" and repair_data["source"] == source
+                if outcome == "interrupted":
+                    raise jobs.JobStopped()
+                if outcome == "truncated":
+                    raise model_gateway.OutputTruncated(usage)
+                translated = ("其他数据支持该结论 [7]。" if outcome in {"correct", "resume_receipt"} else
+                              "另见文献 [8]。" if outcome == "manual" else "其他数据支持该结论 [9]。")
+                return {"text": json.dumps({"translation": translated}), "provider_response_id": "repair-once", "usage": usage}
+            if images:
+                return {"text": json.dumps({"regions": body})}
+            return _paper_response()
+
+        return complete
+
+    def calibrate(path, page, regions):
+        return [{**r, "region_id": r.get("region_id", f"r{i}"), "bbox_source": "text_layer",
+                 "source_lines": [{"text": r["text"].replace("citation is uncertain [2]", "citation [4] is uncertain [5]")}]}
+                for i, r in enumerate(regions)]
+
+    monkeypatch.setattr(guide_citation_repair, "quote", lambda model: .02)
+    monkeypatch.setattr(citation_style, "citation_styles", lambda *_: ("bracketed",))
+    monkeypatch.setattr(citation_style, "printed_citation_lines", lambda *_: ())
+    monkeypatch.setattr(layout, "vision_crop", lambda *_: {"image": "page"})
+    monkeypatch.setattr(guide, "calibrate_page_regions", calibrate)
+    monkeypatch.setattr(jobs, "openwebui_complete", provider)
+    if outcome == "resume_receipt":
+        save = jobs._save_artifact
+
+        def interrupt_page(*args, **kwargs):
+            if args[3] == "guide_page":
+                monkeypatch.setattr(jobs, "_save_artifact", save)
+                raise jobs.JobStopped()
+            return save(*args, **kwargs)
+
+        monkeypatch.setattr(jobs, "_save_artifact", interrupt_page)
+    budget = .01 if outcome == "over_quote" else .02
+    options = {} if outcome in {"unquoted", "cached", "cache_only"} else {"citation_repair_budget": budget}
+    user = SimpleNamespace(id="owner")
+    first = _guide_task(store, pages=1, options=options)
+    if outcome == "manual":
+        with store.db() as db:
+            db.get(store.models.LibraryBlock, "b0").text = expected_source
+            db.add(store.models.LibraryArtifact(id="manual-repair-test", user_id="owner", paper_id="paper", document_id="doc",
+                kind="translation", cache_key="manual-repair-test", model_id="vision", source_version="hash:v1", created_at=1,
+                data={"block_id": "b0", "page_index": 0, "target_language": "zh-CN", "manually_edited": True,
+                      "source": expected_source, "translation": "我的修订 [7]。"}))
+            db.commit()
+    asyncio.run(jobs.run_job(None, user, first))
+    attempted = outcome in {"correct", "mismatch", "interrupted", "truncated", "manual", "resume_receipt"}
+    interrupted = outcome in {"interrupted", "resume_receipt"}
+    with store.db() as db:
+        task = db.get(store.models.LibraryJob, first)
+        assert task.status == ("running" if interrupted else "completed"), task.error
+        assert task.result["pages_cost"] == (.013 if attempted and outcome != "interrupted" else 0)
+        page = db.query(store.models.LibraryArtifact).filter_by(kind="guide_page").one_or_none()
+        repair = db.query(store.models.LibraryArtifact).filter_by(kind="guide_citation_repair").one_or_none()
+        if attempted:
+            assert repair.data["status"] == {"correct": "ready", "manual": "ready", "interrupted": "attempted",
+                                             "resume_receipt": "ready"}.get(outcome, "failed")
+            assert repair.data["job_id"] == first
+            if interrupted:
+                assert page is None
+                task.lease_until = 0
+            if outcome == "truncated":
+                assert repair.data["error"] == "model_output_truncated"
+                assert repair.data["receipt"]["usage"]["total_cost"] == .013
+            elif outcome != "interrupted":
+                assert repair.data["receipt"]["provider_response_id"] == "repair-once"
+            if outcome == "mismatch":
+                assert repair.data["error"] == "translation_citations_changed"
+            # Re-enter after a worker saved the repair receipt and lost the page publication.
+            if page is not None:
+                db.delete(page)
+            db.commit()
+        else:
+            assert repair is None
+        if not interrupted:
+            assert task.result["pipeline"]["translations"]["missing_block_ids"]
+
+    if interrupted:
+        with store.db() as db:
+            assert store.service.recover_interrupted_jobs(db, "owner", paper_id="paper") == 1
+            db.commit()
+    if outcome == "cache_only":
+        with store.db() as db:
+            second = store.service.enqueue_job(db, "owner", "paper", "guide", "vision", {"citation_repair_budget": .02},
+                                               guide_cache_only=True).id
+            db.commit()
+    else:
+        second = _guide_task(store, pages=1, options={"citation_repair_budget": .02})
+    asyncio.run(jobs.run_job(None, user, second))
+    with store.db() as db:
+        task = db.get(store.models.LibraryJob, second)
+        assert task.status == "completed", task.error
+        assert task.result["pages_cost"] == 0
+        if interrupted:
+            original = db.get(store.models.LibraryJob, first)
+            assert original.error == "interrupted"
+            assert original.result["pages_cost"] == (.013 if outcome == "resume_receipt" else 0)
+        page = db.query(store.models.LibraryArtifact).filter_by(kind="guide_page").one().data
+        issues = {issue["region_id"]: issue["status"] for issue in page["quality"]["citation_issues"]}
+        expected_issues = {"r2": "source_unconfirmed"}
+        if outcome not in {"manual", "source_only"}:
+            expected_issues["r1"] = "translation_mismatch"
+        first_translated = outcome in {"correct", "resume_receipt", "source_only"}
+        if not first_translated:
+            expected_issues["r0"] = "translation_mismatch"
+        assert issues == expected_issues
+        assert page["regions"][0]["translation"] == ("其他数据支持该结论 [7]。" if first_translated else "")
+        if outcome == "manual":
+            manual = db.query(store.models.LibraryArtifact).filter_by(kind="translation", source_version=(
+                f"hash:{db.get(store.models.LibraryDocument, 'doc').parse_version}")).all()
+            assert any(row.data.get("manually_edited") and row.data["translation"] == "我的修订 [7]。" for row in manual)
+    assert paid == ([second_source if outcome == "manual" else expected_source] if attempted else [])
 
 
 def test_guide_saves_native_citations_and_material_geometry_before_reader_access(store, monkeypatch):

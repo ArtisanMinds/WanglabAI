@@ -20,6 +20,7 @@
 	const i18n = getContext<Writable<I18n>>('i18n');
 	let loadedFor: string | undefined;
 	let catalog: LibraryCatalog;
+	let notifications: LibraryNotifications;
 	const groups = writable<LibraryGroup[]>([]);
 	setContext('libraryResearchGroups', groups);
 	const invitations = createWritingInvitations((reason) => toast.error(writingErrorMessage(reason, $i18n)), ({ name, project_title, status }) =>
@@ -128,7 +129,7 @@
 				{:else if $groups.length > 1}
 					<div class="w-36 max-w-[40vw]"><Selector value={scope || '@personal'} items={[{ value: '@personal', label: $i18n.t('My library') }, ...$groups.map(group => ({ value: group.id, label: group.name }))]} ariaLabel={$i18n.t('Library space')} searchPlaceholder={$i18n.t('Search research groups')} onSelect={(id) => selectScope(id === '@personal' ? '' : id)} /></div>
 				{/if}
-				{#if $groups.length}<div class="ml-auto">{#key account}<LibraryNotifications />{/key}</div>{/if}
+				{#if $groups.length}<div class="ml-auto">{#key account}<LibraryNotifications bind:this={notifications} onPaperRead={(shareId) => catalog?.markPaperNotificationsRead(shareId)} />{/key}</div>{/if}
 			{/if}
 		</header>
 		{#if $config?.features?.library_visible !== false}
@@ -137,7 +138,7 @@
 					{#key $user?.id}
 						<div hidden={!atCatalog} class="h-full">
 							{#await import('$lib/components/library/LibraryCatalog.svelte') then module}
-								<svelte:component this={module.default} bind:this={catalog} active={atCatalog} researchGroups={$groups} loadGroups={refreshGroups} />
+								<svelte:component this={module.default} bind:this={catalog} active={atCatalog} researchGroups={$groups} loadGroups={refreshGroups} onPaperOpened={(id) => notifications?.markPaperRead(id)} />
 							{:catch reason}<p role="alert">{String(reason)}</p>{/await}
 						</div>
 					{/key}

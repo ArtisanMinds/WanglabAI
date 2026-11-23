@@ -72,6 +72,7 @@
 	export let groups: LibraryGroup[] = [];
 	export let currentUserId = '';
 	export let onChanged: () => void = () => {};
+	export let onPaperOpened: (id: string) => void = () => {};
 	export let initialTab: 'papers' | 'overview' | 'members' | 'terms' | 'requests' = 'papers';
 	export let tab = initialTab;
 	/** The library sidebar shows the sections, tags, sharers and shared space on wide screens. */
@@ -197,6 +198,9 @@
 	}
 	let shareRequest = 0;
 	let loadRequest = 0;
+	let readVersion = 0;
+	let allReadVersion = 0;
+	const paperReadVersions = new Map<string, number>();
 	const sortFields = [['name', 'Name'], ['identity', 'Identity'], ['shares', 'Shared paper count'], ['topics', 'Top topics'], ['last', 'Last share']] as const;
 	type MemberSort = typeof sortFields[number][0];
 	let memberSort: MemberSort = 'identity', memberDescending = false;
@@ -267,12 +271,12 @@
 		searchController?.abort(); browsingPage = undefined; displayedScope = '';
 		query = ''; appliedQuery = ''; selectedTags = []; days = null; shareSort = 'newest';
 		author = ''; sharers = []; collection = ''; role = ''; authorOptions = [];
-		const scope = searchScope(), initialList = shareRequest;
+		const scope = searchScope(), initialList = shareRequest, readAtRequest = readVersion;
 		try {
 			const [detail, shareList] = await Promise.all([getResearchGroup(localStorage.token, id), listGroupShares(localStorage.token, id)]);
 			if (request !== loadRequest || id !== groupId) return;
 			group = detail;
-			if (initialList === shareRequest) showPage(shareList, 0, false, scope, '');
+			if (initialList === shareRequest) showPage(shareList, 0, false, scope, '', readAtRequest);
 			glossaries = detail.settings?.glossaries ?? [];
 		} catch (reason) { if (request === loadRequest) toast.error(message(reason)); }
 		finally { if (request === loadRequest) busy = false; }
@@ -288,12 +292,21 @@
 			browsingPage = {...browsingPage, page: {...page, items: page.items === visible ? shares : page.items.map(update)}};
 		}
 	}
-	function showPage(result: SharePage, offset: number, append: boolean, scope: string, keyword: string) {
+	export function markPaperNotificationsRead(shareId?: string) {
+		const version = ++readVersion;
+		if (shareId) paperReadVersions.set(shareId, version);
+		else { allReadVersion = version; paperReadVersions.clear(); }
+		updateRows((share) => (!shareId || share.id === shareId) && share.is_new ? { ...share, is_new: false } : share);
+	}
+	function showPage(result: SharePage, offset: number, append: boolean, scope: string, keyword: string, readAtRequest = readVersion) {
+		const items = readAtRequest === readVersion ? result.items : result.items.map((share) =>
+			share.is_new && (allReadVersion > readAtRequest || (paperReadVersions.get(share.id) ?? 0) > readAtRequest)
+				? { ...share, is_new: false } : share);
 		if (append) {
 			const loaded = new Set(shares.map(share => share.id));
-			shares = [...shares, ...result.items.filter(share => !loaded.has(share.id))];
+			shares = [...shares, ...items.filter(share => !loaded.has(share.id))];
 		} else {
-			shares = result.items; shareStart = offset;
+			shares = items; shareStart = offset;
 		}
 		tagOptions = result.tags ?? []; authorOptions = result.authors ?? []; sharerOptions = result.sharers ?? [];
 		shareDayCounts = result.day_counts ?? {}; shareTotal = result.total ?? shares.length;
@@ -318,7 +331,7 @@
 		if ((append || quiet) && sharesBusy) return;
 		const request = ++shareRequest, id = groupId;
 		const offset = append ? shareOffset : seekOffset;
-		const scope = searchScope(), keyword = appliedQuery;
+		const scope = searchScope(), keyword = appliedQuery, readAtRequest = readVersion;
 		searchController?.abort();
 		const controller = new AbortController();
 		searchController = controller;
@@ -335,7 +348,7 @@
 				result.items.push(...page.items);
 			}
 			if (request !== shareRequest || id !== groupId || (seekOffset && shareView !== 'timeline')) return;
-			showPage(result, offset, append, scope, keyword);
+			showPage(result, offset, append, scope, keyword, readAtRequest);
 		} catch (reason) { if (!controller.signal.aborted && request === shareRequest) { displayedScope = ''; toast.error(message(reason)); } }
 		finally { if (request === shareRequest) { sharesBusy = false; sharesRefreshing = false; } }
 	}
@@ -470,7 +483,8 @@
 		opening = share.id;
 		try {
 			const paperId = (await openGroupShare(localStorage.token, share.id)).id;
-			updateRows(item => item.id === share.id ? { ...item, is_new: false } : item);
+			markPaperNotificationsRead(share.id);
+			onPaperOpened(share.id);
 			const params = new URLSearchParams({ group: groupId, share: share.id, ...(panel ? { panel } : {}) });
 			if (supplement) {
 				params.set('supplement', supplement.id);

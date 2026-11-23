@@ -22,22 +22,23 @@
 		const right = index % 2 === 1;
 		const name = ($i18n.language.startsWith('zh') && keyword.translation) || keyword.name;
 		const selected = locked === keyword.name;
-		const opacity = !locked || selected || neighbors.has(keyword.name) ? 1 : .25;
+		const active = !locked || selected || neighbors.has(keyword.name);
+		const opacity = active ? 1 : .22;
 		return { id: keyword.name, name, value: keyword.count, x: right ? width * .36 : 0, y: Math.floor(index / 2) * 28,
 			symbolSize: 7 + Math.min(7, Math.sqrt(keyword.count)) + (selected ? 3 : 0),
-			itemStyle:{ opacity, borderWidth:selected ? 2 : 0, borderColor:dark ? '#d7f4ee' : '#235e63' },
+			itemStyle:{ opacity, borderWidth: selected ? 2 : 0, borderColor: dark ? '#93c5fd' : '#3b82f6' },
 			label: { opacity, fontWeight: selected ? 'bold' : 'normal', position: right ? 'right' : 'left', width: Math.max(40, width * .31 - 12) } };
 	});
 	$: if (chart && width && height) {
 		chart.resize({ width, height });
 		chart.setOption({
-			animation: false, tooltip: { show:!locked, trigger: 'item', renderMode: 'richText', confine: true },
+			animation: false, tooltip: { show: !locked, trigger: 'item', renderMode: 'richText', confine: true },
 			series: [{ type: 'graph', layout: 'none', left: '32%', right: '32%', top: 14, bottom: 14,
 				data: nodes, links: edges.map((edge) => ({ ...edge, value: edge.count,
-					lineStyle: { width: Math.min(4, 1 + Math.log2(edge.count)), opacity: !locked ? .55 : edge.source === locked || edge.target === locked ? .95 : .08 } })),
-				itemStyle: { color: dark ? '#80c8bf' : '#479a98' }, lineStyle: { color: dark ? '#9ebbc4' : '#86afbb', opacity: .55, curveness: .12 },
+					lineStyle: { width: Math.min(4, 1 + Math.log2(edge.count)), opacity: !locked ? .45 : edge.source === locked || edge.target === locked ? .9 : .05 } })),
+				itemStyle: { color: dark ? '#60a5fa' : '#3b82f6' }, lineStyle: { color: dark ? '#94a3b8' : '#cbd5e1', opacity: .45, curveness: .12 },
 				label: { show: true, overflow: 'truncate', fontSize: 11, color: getComputedStyle(element).color },
-				cursor:'pointer', emphasis: { disabled:!!locked, focus: 'adjacency', lineStyle: { opacity: 1 } }
+				cursor: 'pointer', emphasis: { disabled: !!locked, focus: 'adjacency', lineStyle: { opacity: 1 } }
 			}]
 		}, true);
 	}

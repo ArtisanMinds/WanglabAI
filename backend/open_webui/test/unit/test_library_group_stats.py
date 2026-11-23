@@ -46,6 +46,33 @@ def test_role_suggestion_reads_numbered_affiliations():
     assert groups.suggest_role(bib, ["wang lab"]) == "led"
 
 
+def test_collaborators_use_the_papers_primary_affiliations_and_printed_aliases():
+    kim = {"index": 0, "name": "Kim"}
+    bib = {"affiliations": [{"id": "1", "name": "School of Engineering, Metro Science University, Metro City"}],
+           "authors": [author("Kim", "Independent Research Institute", "MSU", affiliation_ids=["1"]),
+                       author("Lee", "Department of Medicine Metro Science University Metro City",
+                              "Teaching Hospital, Metro Science University"),
+                       author("Rao", "College of Engineering, Lakeside University, Lakeside City", "Lakeside University")]}
+    assert list(groups._output_institutions(bib, [kim], ["metro science university"]).values()) == [
+        "Independent Research Institute", "Lakeside University"]
+
+    bib = {"authors": [author("Kim", "Department of Robotics, Lakeside University, Lakeside City", "Lakeside University",
+                             "Independent Research Institute"),
+                       author("Lee", "LU Robotics Institute LU Lakeside City", "Lakeside University"),
+                       author("Rao", "Metro Science University")]}
+    assert list(groups._output_institutions(bib, [kim], ["metro science university"]).values()) == [
+        "Independent Research Institute", "Metro Science University"]
+
+
+def test_collaborating_hospital_and_its_university_count_once():
+    bib = {"authors": [author("Kim", "Department of Engineering, Metro University, Metro City", "Metro University"),
+                       author("Lee", "Department of Surgery Affiliated Hospital of Dentistry River Medical University River City",
+                              "Affiliated Dental Hospital of River Medical University"),
+                       author("Rao", "River Medical University")]}
+    assert groups._output_institutions(bib, [{"index": 0, "name": "Kim"}], []) == {
+        "river medical university": "River Medical University"}
+
+
 def test_year_histogram_fills_gaps_and_folds_older_years():
     pairs = [(2026, "count"), (2023, "count"), (2023, "count"), (2016, "count"), (1999, "count")]
     assert groups._year_rows(pairs, 2026) == [
@@ -64,6 +91,20 @@ def test_topics_merge_keywords_and_tags_case_insensitively():
     assert groups._share_topics(legacy) == {"situation awareness": ("Situation awareness", "")}
     chinese = SimpleNamespace(data={"bib": {"keywords_zh": ["工作负荷"]}})
     assert groups._share_topics(chinese) == {"工作负荷": ("工作负荷", "")}
+
+
+def test_bilingual_topic_index_counts_each_paper_once():
+    rows = [
+        SimpleNamespace(id="1", data={"bib": {"keywords_en": ["Collective behavior", "Magnetic actuation"],
+            "keywords_zh": ["集体行为", "磁驱动"]}}),
+        SimpleNamespace(id="2", data={"bib": {"keywords_en": ["Collective behaviors", "Magnetic actuation"],
+            "keywords_zh": ["集体行为", "磁驱动"]}, "tags": ["磁驱动", "Collective behavior"]}),
+        SimpleNamespace(id="3", data={"tags": ["磁驱动"]}),
+    ]
+    keys, labels = groups._topic_index(rows)
+    assert keys["1"] == keys["2"] == {"collective behavior", "magnetic actuation"}
+    assert keys["3"] == {"magnetic actuation"}
+    assert labels["collective behavior"][1] == "集体行为"
 
 
 @pytest.fixture
@@ -102,7 +143,9 @@ def activity(lab, monkeypatch):
                   bib={"item_type": "journalArticle", "venue": "ergonomics", "keywords_en": ["Own", "Workload"],
                        "references": [{"doi": "https://doi.org/10.1000/S1"}, {"title": "Paper  S3!"}, {"title": "Unknown"}, "Legacy text reference"],
                        "authors": [author("A", "Tsinghua University"), author("B", " mit", "Peking University")]},
-                  guide={"sections": [{"title": "Aim", "content": "x"}]},
+                  include_translations=True, parse_version="v1",
+                  guide={"sections": [{"title": "Aim", "content": "x"}], "pipeline": {
+                      "translations": {"status": "ready", "source_version": "o1:v1"}}},
                   published_artifacts=[{"kind": "translation", "data": {}}]),
             share("o2", "bob", "2026-03-02T10:00:00+08:00", collection="output", role="participated", published="2025",
                   member_authors=[{"index": 1, "name": "B", "first": False, "co_first": False, "corresponding": False}],
@@ -133,6 +176,25 @@ async def stats_for(lab, period=None):
         response = await http.get("/library/groups/lab/stats", params={"period": period} if period else None)
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def test_legacy_translation_coverage_uses_one_language_and_the_frozen_blocks(activity):
+    with activity.db() as db:
+        share = db.get(models.LibraryGroupShare, "o2")
+        share.data = {**share.data, "include_translations": True, "parse_version": "old", "published_complete": True}
+        def translation(i, lang, text):
+            return {"kind": "translation", "source_version": "o2:old", "data": {
+                "block_id": f"b{i}", "source": f"text {i}", "target_language": lang, "translation": text}}
+        for i in range(2):
+            db.add(models.LibraryBlock(id=f"b{i}", document_id=share.document_id, user_id="bob",
+                parse_version="old", page_index=0, block_index=i, text=f"text {i}"))
+        items = [translation(0, "zh-CN", "甲"), translation(1, "fr", "texte"), translation(1, "zh-CN", " ")]
+        share.published = {"published_artifacts": items}
+        db.flush()
+        assert groups._fully_translated_outputs(db, [share]) == 0
+        share.published = {"published_artifacts": [*items, translation(1, "zh-CN", "乙")]}
+        db.flush()
+        assert groups._fully_translated_outputs(db, [share]) == 1
 
 
 @pytest.mark.asyncio
@@ -236,11 +298,11 @@ async def test_group_papers_by_year_month_venue_and_collaborators(activity):
     assert [(item["name"], item["count"]) for item in stats["institutions"]] == [
         ("MIT", 3), ("Peking University", 1), ("Stanford", 1)]
     assert stats["coverage"] == {"translated": 1, "guided": 1}
-    assert stats["positions"] == {"first": 1, "corresponding": 1, "co_author": 1}
+    assert stats["positions"] == {"first": 1, "co_first": 0, "corresponding": 1, "other": 1, "co_author": 1}
     led, participated = stats["by_role"]["led"], stats["by_role"]["participated"]
     assert (led["total"], participated["total"]) == (3, 1)
     assert [(item["type"], item["share"]) for item in led["types"] if item["count"]] == [("journalArticle", 0.6667), ("preprint", 0.3333)]
-    assert led["positions"] == {"first": 1, "co_first": 0, "corresponding": 0, "other": 0}
+    assert led["positions"] == {"first": 1, "co_first": 0, "corresponding": 1, "other": 0}
     assert participated["positions"] == {"first": 0, "co_first": 0, "corresponding": 0, "other": 1}
     assert [item["name"] for item in led["institutions"]] == ["MIT", "Peking University"]
     assert [item["name"] for item in participated["institutions"]] == ["MIT", "Stanford"]
@@ -265,15 +327,7 @@ async def test_sharing_and_group_papers_relation(activity):
     relation = response.json()
     assert [(item["name"], item["shared"], item["ours"]) for item in relation["overlap"]] == [("Workload", 5, 1)]
     assert [(item["name"], item["ours"], item["shared"]) for item in relation["unread"]] == [("Own", 2, 0)]
-    assert relation["cited"] == [{"share_id": "s1", "title": "Paper s1", "outputs": 2},
-                                 {"share_id": "s3", "title": "Paper s3", "outputs": 1}]
-    years = {row["year"]: (row["shares"], row["outputs"]) for row in relation["years"]}
-    assert years[2012] == (0, 1) and years[2024] == (0, 2) and years[2025] == (1, 1) and years[2026] == (5, 0)
-    months = {row["month"]: row for row in relation["months"]}
-    assert len(months) == 12 and list(months)[0] == "2025-04"
-    assert list(months)[-4:] == ["2025-12", "2026-01", "2026-02", "2026-03"]
-    assert not any(row["outputs"] for month, row in months.items() if month.startswith("2025-"))
-    assert months["2026-03"] == {"month": "2026-03", "shares": 2, "outputs": 0}
+    assert set(relation) == {"overlap", "unread"}
 
 @pytest.mark.asyncio
 async def test_member_contributions_use_the_same_beijing_weeks_as_overview(activity):

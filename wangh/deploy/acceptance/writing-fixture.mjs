@@ -23,7 +23,7 @@ export const request=async(...args)=>(await libraryResponse(...args)).json();
 export const openPaperConversation=(token,id,model_id, fresh)=>request(token,'/papers/'+id+'/conversation',{method:'POST',body:JSON.stringify({model_id,new:fresh})});
 export const paperConversations=(token,id)=>request(token,'/papers/'+id+'/conversations');
 export const getLibraryStorage=(token,group,signal)=>request(token,'/storage'+(group?'?'+new URLSearchParams({group_id:group}):''),{signal});`,
-  '$lib/apis/chats': 'export const getChatList=async()=>[];',
+  '$lib/apis/chats': 'export const getChatList=async()=>[],deleteChatById=async()=>true;',
   '$lib/apis/users': 'export const searchUsers=()=>fetch("/api/users/search"),getUserInfoById=()=>fetch("/api/users/lookup");',
   '$lib/apis/groups': 'export const getPermissionGroups=()=>fetch("/api/groups");',
   '$lib/apis/projects': 'export const createWorkspaceDirectory=()=>{},uploadWorkspaceFile=()=>{},getWorkspaceFiles=()=>{},renameWorkspaceEntry=()=>{};',

@@ -12,10 +12,12 @@ import re
 import unicodedata
 
 GEOMETRY_VERSION = "source-geometry-v6"
-FIGURE_CROP_VERSION = "figure-crops-v4"
-ALGORITHM_CROP_VERSION = "algorithm-crops-v1"
+FIGURE_CROP_VERSION = "figure-crops-v5"
+ALGORITHM_CROP_VERSION = "algorithm-crops-v2"
+FORMULA_CROP_VERSION = "formula-crops-v1"
 MATERIAL_KINDS = {"figure", "table", "formula", "algorithm"}
 _FIGURE_CAPTION = re.compile(r"^(?:(?:Extended Data|Supplementary)\s+)?Fig(?:ure)?\.?\s*[A-Za-z]?\d+\s*[.:|]", re.I)
+_EQUATION_LABEL = re.compile(r"\(\d+[a-z]?\)(?:\s*,\s*\(\d+[a-z]?\))*", re.I)
 
 
 def _key(text):
@@ -62,6 +64,54 @@ def _equation_numbers(page, label, width, height, *, textpage=None):
     return boxes
 
 
+def _numbered_formula_match(page, label, regions, *, textpage=None):
+    """Join printed equation numbers to their detected formulas in reading columns."""
+    if not _EQUATION_LABEL.fullmatch(label):
+        return None
+    captions = [item["bbox"] for item in regions if item.get("label") == "formula_caption"
+                and item.get("confidence", 1) >= .5]
+    if not captions:
+        return None
+    width, height = page.cropbox.width, page.cropbox.height
+    labels = re.findall(r"\([^()]+\)", label)
+    numbers = []
+    for tag in labels:
+        evidence = [(index, native) for native in _equation_numbers(page, tag, width, height, textpage=textpage)
+                    for index, caption in enumerate(captions) if _intersection_fraction(native, caption) >= .5]
+        if len({index for index, _ in evidence}) != 1:
+            return None
+        index, _ = evidence[0]
+        numbers.append((index, _union([native for _, native in evidence])))
+
+    target_captions = {index for index, _ in numbers}
+
+    def lines_up(box, number):
+        height = number[3] - number[1]
+        middle = (number[1] + number[3]) / 2
+        return (box[0] < number[0] and box[2] <= number[2] + number[2] - number[0]
+                and box[1] - .8 * height <= middle <= box[3] + .8 * height)
+
+    matches = []
+    for item in regions:
+        if item["kind"] != "formula" or item.get("confidence", 1) < .35:
+            continue
+        box = item["bbox"]
+        if not all(lines_up(box, number) for _, number in numbers):
+            continue
+        if any(index not in target_captions and (
+                (lines_up(box, caption) and caption[0] >= min(captions[i][0] for i in target_captions) - .03)
+                or box[2] <= caption[0] + .03 < min(number[0] for _, number in numbers) - .08)
+                for index, caption in enumerate(captions)):
+            continue
+        matches.append(item)
+    matches.sort(key=lambda item: item.get("confidence", 1), reverse=True)
+    if not matches or any(min(_intersection_fraction(matches[0]["bbox"], other["bbox"]),
+                              _intersection_fraction(other["bbox"], matches[0]["bbox"])) < .65
+                          for other in matches[1:]):
+        return None
+    return {**matches[0], "bbox": _union([matches[0]["bbox"], *(number for _, number in numbers)])}
+
+
 def _caption_columns(candidates):
     """A printed figure caption can run across two native text blocks on the same baseline."""
     columns = [item for item in candidates if len(item["parts"]) >= 2
@@ -106,6 +156,9 @@ def _source_candidates(page, regions, *, textpage=None):
     for members in groups.values():
         if len(members) > 1:
             parts = [part for member in members for part in member["parts"]]
+            if members[0]["kind"] == "caption" and max(part["bbox"][1] for part in parts) < min(
+                    part["bbox"][3] for part in parts):
+                parts.sort(key=lambda part: part["bbox"][0])
             candidates.append({"text": join_lines([part["text"] for part in parts]), "parts": parts,
                                "bbox": _union([part["bbox"] for part in parts]), "kind": members[0]["kind"]})
     # Exact source matching can also span a publisher's adjacent DOI/open-access
@@ -272,6 +325,13 @@ def _figure_caption_distance(figure, caption):
 
 def _figure_match(page, region, caption, structural, images, peers, sources=()):
     if not caption or caption.get("bbox_source") not in {"text_layer", "ocr", "structure"}:
+        if not region.get("label") and len(peers) == 1:
+            supported = [candidate for candidate in structural if candidate["kind"] == "figure"
+                         and candidate.get("confidence", 1) >= .6 and any(
+                             min(_intersection_fraction(candidate["bbox"], item["bbox"]),
+                                 _intersection_fraction(item["bbox"], candidate["bbox"])) >= .85 for item in images)]
+            if len(supported) == 1:
+                return supported[0]
         distinct_images = [item for item in images if not any(
             candidate["kind"] == "figure" and _intersection_fraction(item["bbox"], candidate["bbox"]) > .85
             for candidate in structural)]
@@ -393,14 +453,14 @@ def saved_material_crops(db, row):
     if not row:
         return [], None
     # A partial guide can replace or reorder items on the same artifact row.
-    key = f"material_crops:{cache_key(row.id, FIGURE_CROP_VERSION, saved)}"
-    previous_key = f"material_crops:{cache_key(row.id, 'figure-crops-v3', saved)}"
+    keys = [f"material_crops:{cache_key(row.id, version, saved)}"
+            for version in ("figure-crops-v3", "figure-crops-v4", FIGURE_CROP_VERSION)]
     records = {record.cache_key: record.data.get("items", {})
                for record in db.query(LibraryArtifact.cache_key, LibraryArtifact.data)
                .filter_by(user_id=row.user_id, paper_id=row.paper_id)
-               .filter(LibraryArtifact.cache_key.in_((key, previous_key)))}
-    repairs = {**records.get(previous_key, {}), **records.get(key, {})}
-    return [{**item, **repairs.get(str(position), {})} for position, item in enumerate(saved)], key
+               .filter(LibraryArtifact.cache_key.in_(keys))}
+    repairs = {position: item for key in keys for position, item in records.get(key, {}).items()}
+    return [{**item, **repairs.get(str(position), {})} for position, item in enumerate(saved)], keys[-1]
 
 
 def _ruled_algorithms(page):
@@ -422,7 +482,7 @@ def _ruled_algorithms(page):
     for block in text["blocks"]:
         for line in block.get("lines", ()):
             heading = "".join(span["text"] for span in line["spans"]).strip()
-            number = re.match(r"Algorithm\s+(\d+)\s*[:.](?:\s|$)", heading, re.I)
+            number = re.match(r"Algorithm\s+(\d+)\b(?:[.:]\s*|\s+|$)", heading, re.I)
             if not number:
                 continue
             left, top, right, bottom = line["bbox"]
@@ -434,14 +494,15 @@ def _ruled_algorithms(page):
             border = above[0]
             below = [rule for rule in rules if abs(rule[0] - border[0]) <= 1 and abs(rule[2] - border[2]) <= 1
                      and rule[1] >= bottom]
-            if len(below) < 2 or below[0][1] - bottom > line_height or below[1][1] - below[0][3] < 2 * line_height:
+            if len(below) < 2 or below[1][1] - below[0][3] < 2 * line_height:
                 continue
             footer = below[1]
             # The step-number gutter confirms that the lower rule closes the algorithm body.
-            gutter = pymupdf.Rect(border[0] - 3, below[0][3], border[0] + line_height, footer[1])
+            gutter = pymupdf.Rect(border[0] - 3, below[0][3], border[0] + 1.8 * line_height, footer[1] + 1)
             steps = sorted((word for word in page.get_text("words", clip=gutter)
                             if re.fullmatch(r"\d+[.):]?", word[4])), key=lambda word: word[1])
-            if len(steps) < 2 or footer[1] - steps[-1][3] > 1.5 * line_height:
+            if (len(steps) < 2 or steps[0][1] - below[0][3] > 1.5 * line_height
+                    or footer[1] - steps[-1][3] > 1.5 * line_height):
                 continue
             numbers = [int(word[4].rstrip(".):")) for word in steps]
             if numbers != list(range(1, len(steps) + 1)):
@@ -487,7 +548,7 @@ def _saved_figure_caption(figure, sources, page_info):
 
 
 def repair_material_crops(path, pages, items) -> bool:
-    """Recheck figures and previously unverified algorithms once per crop version."""
+    """Recheck saved crops against the original PDF once per crop version."""
     from collections import defaultdict
 
     import pymupdf
@@ -496,14 +557,16 @@ def repair_material_crops(path, pages, items) -> bool:
     for item in items:
         if not (type(item.get("page_index")) is int and item["page_index"] >= 0):
             continue
-        if (item.get("kind") == "figure" and item.get("caption")
-                and item.get("crop_repair") != FIGURE_CROP_VERSION
-                and (item.get("crop_repair") != "figure-crops-v3" or item.get("bbox_source") == "page")
-                and item.get("caption_page_index") == item["page_index"]
-                and item.get("caption_bbox")):
+        if (item.get("kind") == "figure" and item.get("crop_repair") != FIGURE_CROP_VERSION
+                and (item.get("crop_repair") not in {"figure-crops-v3", "figure-crops-v4"} or item.get("bbox_source") == "page")
+                and ((item.get("caption") and item.get("caption_page_index") == item["page_index"] and item.get("caption_bbox"))
+                     or (not item.get("label") and item.get("bbox_source") == "page"))):
             missing[item["page_index"]].append(item)
         elif (item.get("kind") == "algorithm" and item.get("bbox_source") == "page"
               and item.get("crop_repair") != ALGORITHM_CROP_VERSION and _algorithm_number(item)):
+            missing[item["page_index"]].append(item)
+        elif (item.get("kind") == "formula" and item.get("bbox_source") == "page"
+              and item.get("crop_repair") != FORMULA_CROP_VERSION and _EQUATION_LABEL.fullmatch(item.get("label") or "")):
             missing[item["page_index"]].append(item)
     if not missing:
         return False
@@ -513,14 +576,22 @@ def repair_material_crops(path, pages, items) -> bool:
         for index, materials in missing.items():
             figures = [item for item in materials if item["kind"] == "figure"]
             algorithms = [item for item in materials if item["kind"] == "algorithm"]
+            formulas = [item for item in materials if item["kind"] == "formula"]
             for figure in figures:
                 figure["crop_repair"] = FIGURE_CROP_VERSION
             for algorithm in algorithms:
                 algorithm["crop_repair"] = ALGORITHM_CROP_VERSION
+            for formula in formulas:
+                formula["crop_repair"] = FORMULA_CROP_VERSION
             if index >= len(document):
                 continue
             page = document[index]
             page.set_rotation(0)
+            structural = page_info.get(index, {}).get("structure_regions", [])
+            for formula in formulas:
+                if match := _numbered_formula_match(page, formula["label"], structural):
+                    formula.update(bbox=match["bbox"], bbox_source="structure", crop_available=True,
+                                   geometry_status="verified", geometry_version=GEOMETRY_VERSION)
             if algorithms:
                 matches = _ruled_algorithms(page)
                 for algorithm in algorithms:
@@ -529,13 +600,13 @@ def repair_material_crops(path, pages, items) -> bool:
                                          geometry_status="verified", geometry_version=GEOMETRY_VERSION)
             if not figures:
                 continue
-            structural = page_info.get(index, {}).get("structure_regions", [])
             sources = _source_candidates(page, structural)
             images = _native_figure_regions(page)
             peers = [item for item in page_info.get(index, {}).get("regions", []) if item["kind"] == "figure"]
             for figure in figures:
-                caption = _saved_figure_caption(figure, sources, page_info.get(index, {}))
-                match = _figure_match(page, figure, caption, structural, images, peers, sources) if caption else None
+                caption = _saved_figure_caption(figure, sources, page_info.get(index, {})) if figure.get("caption_bbox") else None
+                match = (_figure_match(page, figure, caption, structural, images, peers, sources)
+                         if caption or not figure.get("label") and len(peers) == 1 else None)
                 # The first column can already establish that two artwork boxes
                 # belong together. Widening the caption first can bypass that check.
                 if not match and caption and (combined := caption.get("combined_bbox")):
@@ -594,11 +665,14 @@ def calibrate_regions(path, page_index, regions, *, page_info=None):
                 continue
             caption_match = _caption_for(region, page_index, {page_index: aligned}) if region["kind"] != "formula" else None
             caption = caption_match[1] if caption_match else None
+            numbered_formula = None
             if region["kind"] == "formula" and region.get("label"):
-                region["number_boxes"] = _equation_numbers(page, region["label"], width, height, textpage=textpage)
+                numbered_formula = _numbered_formula_match(page, region["label"], structural, textpage=textpage)
+                if numbered_formula is None:
+                    region["number_boxes"] = _equation_numbers(page, region["label"], width, height, textpage=textpage)
             peers = [item for item in aligned if item["kind"] == region["kind"]]
             visual_match = (_figure_match(page, region, caption, structural, images, peers, sources) if region["kind"] == "figure"
-                            else _structure_match(region, structural, caption, peers))
+                            else numbered_formula or _structure_match(region, structural, caption, peers))
             ruled = algorithms.get(_algorithm_number(region)) if region["kind"] == "algorithm" else None
             if ruled:
                 region.update(bbox=ruled["bbox"], bbox_source="structure")

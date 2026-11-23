@@ -1071,6 +1071,11 @@ async def test_inbox_limits_dates_and_visible_read_receipts(lab, monkeypatch):
         with lab.db() as db:
             assert db.get(models.LibraryGroupNotification, "new-10").read_at is None
             assert db.get(models.LibraryGroupNotification, "other-account").read_at is None
+        assert (await http.post("/library/notifications/read", json={"ids": None})).json()["updated"] == 4
+        with lab.db() as db:
+            assert db.get(models.LibraryGroupNotification, "new-10").read_at == now
+            assert db.get(models.LibraryGroupNotification, "previous-week").read_at == now
+            assert db.get(models.LibraryGroupNotification, "other-account").read_at is None
 
 
 @pytest.mark.asyncio

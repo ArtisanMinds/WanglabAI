@@ -291,7 +291,7 @@ async def _wait_for_completion(response, timeout_seconds: int, *, settle_late: b
 
 def openwebui_complete(request, user, *, job_id: str, purpose: str,
                       reasoning_effort: str | None = None,
-                      timeout_seconds: int = 180) -> Complete:
+                      timeout_seconds: int = 180, max_output_tokens: int = LIBRARY_MAX_OUTPUT_TOKENS) -> Complete:
     async def complete(model_id: str, system: str, prompt: str, *, images: list[str] | None = None) -> dict:
         from fastapi import HTTPException
         from starlette.requests import Request
@@ -349,7 +349,7 @@ def openwebui_complete(request, user, *, job_id: str, purpose: str,
                     reasoning["reasoning_effort"] = wire_effort
         from open_webui.utils.context_limits import apply_output_limits
 
-        payload = {"max_tokens": min(budget, LIBRARY_MAX_OUTPUT_TOKENS), **reasoning}
+        payload = {"max_tokens": min(budget, LIBRARY_MAX_OUTPUT_TOKENS, max_output_tokens), **reasoning}
         # Connection catalogs may declare limits outside the administrator's model record.
         for source in _model_sources(model):
             for field in ("max_output_tokens", "maxTokens", "maxOutputTokens"):
@@ -400,7 +400,7 @@ def protect_formulas(block: dict) -> tuple[str, dict[str, str]]:
 
 async def translate_block(block: dict, *, model_id: str, target_language: str,
                           glossary: dict, complete: Complete, instructions: str = "",
-                          citation_styles: tuple[str, ...] = ()) -> dict:
+                          citation_styles: tuple[str, ...] = (), allow_split: bool = True) -> dict:
     if not target_language.strip() or len(target_language) > 80:
         raise ValueError("invalid_target_language")
     text, formulas = protect_formulas(block)
@@ -414,7 +414,8 @@ async def translate_block(block: dict, *, model_id: str, target_language: str,
             glossary=relevant_glossary(glossary, text), complete=complete, instructions=instructions)
     else:
         value, receipt = await translate_passage(text, model_id=model_id, target_language=target_language,
-            glossary=glossary, complete=complete, instructions=instructions, kind=block.get("kind", "paragraph"))
+            glossary=glossary, complete=complete, instructions=instructions, kind=block.get("kind", "paragraph"),
+            allow_split=allow_split)
     if not isinstance(value, str) or not value.strip():
         raise ValueError("invalid_translation")
     for token in formulas:
@@ -478,21 +479,21 @@ def _combined_receipt(receipts: list[dict], model_id: str) -> dict:
 
 
 async def translate_passage(text: str, *, model_id: str, target_language: str, glossary: dict,
-                            complete: Complete, instructions: str, kind: str) -> tuple[str, dict]:
+                            complete: Complete, instructions: str, kind: str, allow_split: bool = True) -> tuple[str, dict]:
     receipts = []
     system = TRANSLATION_PROMPT + (GUIDANCE_RULE if instructions else "") + (
         ' Keep every numeric or formula placeholder in this passage unchanged. '
         'Return only JSON {"translation":"..."}, without commentary or a summary.')
 
     async def translate(source: str, depth: int = 0) -> str:
-        pieces = _split_passage(source) if estimate_tokens(source) > TRANSLATION_SEGMENT_TOKENS else None
+        pieces = _split_passage(source) if allow_split and estimate_tokens(source) > TRANSLATION_SEGMENT_TOKENS else None
         if pieces is None:
             try:
                 receipt = await complete(model_id, system, json.dumps({"target_language": target_language,
                     "glossary": relevant_glossary(glossary, source), **({"guidance": instructions} if instructions else {}),
                     "kind": kind, "paragraph": source}, ensure_ascii=False))
             except OutputTruncated as error:
-                pieces = _split_passage(source) if depth < TRANSLATION_SPLIT_DEPTH else None
+                pieces = _split_passage(source) if allow_split and depth < TRANSLATION_SPLIT_DEPTH else None
                 if pieces is None:
                     raise
                 receipts.append({"usage": error.usage})
