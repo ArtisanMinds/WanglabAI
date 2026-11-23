@@ -364,14 +364,6 @@ def apply_refresh(current: dict, record: dict | None, *, source: str | None, cou
     return with_metrics(clean(out))
 
 
-def parse_identifier(value: str) -> dict:
-    value = (value or "").strip()
-    doi = bibliography.clean_doi(value)
-    if doi and doi.startswith("10.48550/arxiv."):
-        return {"doi": None, "arxiv_id": bibliography.clean_arxiv(doi.split("arxiv.", 1)[1])}
-    return {"doi": doi, "arxiv_id": None if doi else bibliography.clean_arxiv(value)}
-
-
 def store(paper, document, bib: dict):
     """Save a fetched or suggested record on the paper."""
     from open_webui.utils.library.service import refresh_search

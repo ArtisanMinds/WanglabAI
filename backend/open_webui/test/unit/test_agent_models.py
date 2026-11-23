@@ -85,6 +85,7 @@ def _chat(chat_id: str, user_id: str) -> Chat:
 def test_chat_deletion_removes_only_owned_file_links(monkeypatch):
     monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True)
     engine = _database()
+    User.__table__.create(engine)
     ChatFile.__table__.create(engine)
     ChatMessage.__table__.create(engine)
     CleanupJob.__table__.create(engine)

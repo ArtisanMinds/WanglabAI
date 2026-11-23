@@ -367,26 +367,6 @@ export const createMermaidConfig = (
 	};
 };
 
-export const renderMermaidSvg = async (params: {
-	code: string;
-	id: string;
-	isDark: boolean;
-	themeId: MermaidThemeId;
-}) => {
-	const { code, id, isDark, themeId } = params;
-	const mermaidModule = await import('mermaid');
-	const mermaid = mermaidModule.default;
-
-	mermaid.initialize(createMermaidConfig(themeId, isDark));
-
-	if (await mermaid.parse(code)) {
-		const { svg } = await mermaid.render(id, code);
-		return svg;
-	}
-
-	return '';
-};
-
 export const getEditorChromeTheme = async (themeId: string, isDark: boolean) => {
 	const palette = getPalette(isDark);
 	const surface =

@@ -12,6 +12,7 @@
 	export let position: WritingPosition | null;
 	export let onPeers: (peers: WritingPeer[]) => void;
 	export let onJump: (position: WritingPosition) => void;
+	export let onAccessDenied: (projectId: string) => void;
 	const i18n = getContext<Writable<I18n>>('i18n');
 	let peers: WritingPeer[] = [];
 	let socket: WebSocket | undefined;
@@ -55,6 +56,7 @@
 			if (socket !== connection) return;
 			socket = undefined;
 			peers = [];
+			if (code === 4403) onAccessDenied(projectId);
 			if (code >= 4400 && code <= 4404) return;
 			retryTimer = window.setTimeout(connect, reconnectDelay);
 			reconnectDelay = Math.min(5000, reconnectDelay * 2);

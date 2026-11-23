@@ -18,7 +18,7 @@ from starlette.concurrency import run_in_threadpool
 from open_webui.models.library_writing import WritingFile, WritingProject
 from open_webui.routers import library_writing as writing
 from open_webui.models.users import User
-from open_webui.utils.auth import VERIFIED_USER_ROLES, get_verified_user_by_token
+from open_webui.utils.auth import get_verified_user_by_token
 from open_webui.utils.library import writing_proofreading
 
 router = APIRouter(prefix="/tex/projects")
@@ -69,6 +69,7 @@ class PresenceRoom:
     peers: dict = field(default_factory=dict)
     references: int = 0
     next_member_color: int = 1
+    checked_at: float = 0.0
 
 
 presence_rooms: dict[str, PresenceRoom] = {}
@@ -78,9 +79,13 @@ PRESENCE_MEMBER_COLORS = 13
 
 def _open(user_id, project_id, path):
     with writing.get_db() as db:
-        project = writing._project(db, user_id, project_id)
+        project = db.get(WritingProject, project_id)
+        if (not project or project.deleted_at is not None
+                or not writing._project_permissions(db, project, [user_id]).get(user_id)
+                or not (project.group_id or writing._member_ids(db, project))):
+            raise HTTPException(404, "Writing source not found")
         row = db.get(WritingFile, (project_id, path))
-        if not writing._can_edit(db, project, user_id) or not (project.group_id or writing._member_ids(db, project)) or not row or row.revision <= 0:
+        if not row or row.revision <= 0:
             raise HTTPException(404, "Writing source not found")
         return {**writing._source_payload(db, path, row.revision, row.blob_hash),
                 "size_bytes": project.size_bytes, "updated_at": project.updated_at}
@@ -93,13 +98,7 @@ def _access(project_id, path, users):
         row = db.get(WritingFile, (project_id, path))
         if not project or project.deleted_at is not None or not row or not (project.group_id or writing._member_ids(db, project)):
             return None, set()
-        if project.group_id and project.owner_id in users:
-            try:
-                writing.groups.require_member(db, project.owner_id, project.group_id)
-            except HTTPException:
-                users = set(users) - {project.owner_id}
-        verified = db.query(User.id).filter(User.id.in_(users), User.role.in_(VERIFIED_USER_ROLES))
-        return row.revision, {uid for uid, in verified if writing._can_edit(db, project, uid)}
+        return row.revision, {uid for uid, editable in writing._project_permissions(db, project, users).items() if editable}
 
 
 async def _close(ws, code):
@@ -135,24 +134,33 @@ async def _expire(room, code):
     room.peers.clear()
 
 
-async def _persist(room, ws, user, project_id, path, request_id=None):
-    if room.dirty and str(room.doc["source"]) == room.saved["content"]:
-        room.dirty = False
-        room.contributors.clear()
-        room.authorship = [(room.saved["content"].encode(), None, None)]
-    if room.dirty:
-        source = writing.SaveFile(path=path, revision=room.saved["revision"], content=str(room.doc["source"]))
-        context = {"line_authors": _line_authors(room.authorship)} if len(room.contributors) > 1 else None
+async def _persist(room, ws, user, project_id, path, request_id=None, *, candidate=None):
+    state = candidate or room
+    content = str(state.doc["source"])
+    if state.dirty and (candidate is not None or content != room.saved["content"]):
+        source = writing.SaveFile(path=path, revision=room.saved["revision"], content=content)
+        context = {"line_authors": _line_authors(state.authorship)} if len(state.contributors) > 1 else None
         room.saved = await run_in_threadpool(writing.save_source_content, ws, project_id, source, False, user,
-                                             participants=room.contributors, context=context)
+                                             participants=state.contributors, context=context)
+        update = candidate.doc.get_update(room.doc.get_state()) if candidate else None
+        if candidate:
+            room.doc.apply_update(update)
         room.dirty = False
         room.contributors.clear()
         room.authorship = [(room.saved["content"].encode(), None, None)]
+        await _validate_peers(room, project_id, path)
+        if update:
+            await _broadcast(room, update)
         await _broadcast(room, {**room.saved, "type": "saved", "requestId": request_id})
         if path.lower().endswith(".tex"):
             await _publish_room_proofreading(room, project_id, path, room.saved["revision"])
-    elif request_id:
-        await ws.send_json({**room.saved, "type": "saved", "requestId": request_id})
+    else:
+        if room.dirty and str(room.doc["source"]) == room.saved["content"]:
+            room.dirty = False
+            room.contributors.clear()
+            room.authorship = [(room.saved["content"].encode(), None, None)]
+        if request_id:
+            await ws.send_json({**room.saved, "type": "saved", "requestId": request_id})
 
 
 async def _validate_peers(room, project_id, path):
@@ -212,6 +220,10 @@ async def revalidate_project(project_id):
         if room_project == project_id and room.peers:
             async with room.lock:
                 await _validate_peers(room, project_id, path)
+    if (presence := presence_rooms.get(project_id)) is not None:
+        async with presence.lock:
+            if await _validate_presence(presence, project_id):
+                await _publish_presence(presence)
 
 
 async def _receive(room, ws, user, project_id, path, message):
@@ -241,13 +253,14 @@ async def _receive(room, ws, user, project_id, path, message):
     if not isinstance(request_id, str) or not 0 < len(request_id) <= 128:
         raise ValueError("Invalid save request")
     try:
-        if command["type"] == "correct":
-            await _correct(room, user, command)
-        await _persist(room, ws, user, project_id, path, request_id)
+        candidate = _correction(room, user, command) if command["type"] == "correct" else None
+        await _persist(room, ws, user, project_id, path, request_id, candidate=candidate)
     except HTTPException as exc:
         await ws.send_json({"type": "error", "status": exc.status_code, "detail": exc.detail, "requestId": request_id})
-        if exc.status_code in (403, 404) or (exc.status_code == 409 and command["type"] == "save"):
-            await _expire(room, 4400 + exc.status_code % 100)
+        if exc.status_code in (403, 404):
+            await _validate_peers(room, project_id, path)
+        elif exc.status_code == 409 and command["type"] == "save":
+            await _expire(room, 4409)
 
 
 def _edit(room, user, change):
@@ -340,7 +353,7 @@ def _line_authors(runs):
     return sides
 
 
-async def _correct(room, user, command):
+def _correction(room, user, command):
     before, replacement = command.get("content"), command.get("replacement")
     start, end = command.get("start"), command.get("end")
     if not (isinstance(before, str) and isinstance(replacement, str)
@@ -349,22 +362,24 @@ async def _correct(room, user, command):
     corrected = before[:start] + replacement + before[end:]
     if len(corrected.encode()) > writing.MAX_WORKSPACE_EDIT_BYTES:
         raise HTTPException(413, "Writing update is too large")
-    text = room.doc["source"]
-    current = str(text)
+    current = str(room.doc["source"])
     if current == corrected:
         return
     if current != before:
         raise HTTPException(409, "The source changed. Open the proofreading suggestion again.")
-    state = room.doc.get_state()
+    candidate = Room(doc=Y.Doc({"source": Y.Text()}), contributors=room.contributors.copy(),
+                     authorship=room.authorship.copy())
+    candidate.doc.apply_update(room.doc.get_update())
+    text = candidate.doc["source"]
     offset = len(before[:start].encode())
 
     def change():
-        with room.doc.transaction():
+        with candidate.doc.transaction():
             del text[offset:offset + len(before[start:end].encode())]
             if replacement:
                 text.insert(offset, replacement)
-    _edit(room, user, change)
-    await _broadcast(room, room.doc.get_update(state))
+    _edit(candidate, user, change)
+    return candidate
 
 
 async def _start_room(room, user_id, project_id, path):
@@ -408,11 +423,14 @@ async def collaborate(ws: WebSocket, project_id: str, path: str):
                     await _expire(room, 4409)
                     await _close(ws, 4409)
                     return
+            room.peers[ws] = str(user.id)
+            await _validate_peers(room, project_id, path)
+            if ws not in room.peers:
+                return
             await ws.send_json({**room.saved, "type": "ready", "epoch": room.epoch})
             await ws.send_bytes(room.doc.get_update())
             if path.lower().endswith(".tex"):
                 await ws.send_json(await proofreading_event(project_id, path, room.saved["revision"]))
-            room.peers[ws] = str(user.id)
         while ws in room.peers:
             try:
                 message = await asyncio.wait_for(ws.receive(), timeout=PRESENCE_ACCESS_INTERVAL)
@@ -455,12 +473,36 @@ async def collaborate(ws: WebSocket, project_id: str, path: str):
 
 
 def _presence_identity(project_id, user_id):
+    owner_id, names = _presence_members(project_id, [user_id])
+    if user_id not in names:
+        raise HTTPException(404, "Writing project not found")
+    return names[user_id], owner_id == user_id
+
+
+def _presence_members(project_id, user_ids):
     with writing.get_db() as db:
-        project = writing._project(db, user_id, project_id)
-        user = db.query(User.name).filter(User.id == user_id, User.role.in_(VERIFIED_USER_ROLES)).one_or_none()
-        if user is None:
-            raise HTTPException(404, "Writing project not found")
-        return user.name, project.owner_id == user_id
+        project = db.get(WritingProject, project_id)
+        if not project or project.deleted_at is not None:
+            return None, {}
+        allowed = writing._project_permissions(db, project, user_ids)
+        return project.owner_id, dict(db.query(User.id, User.name).filter(User.id.in_(list(allowed))).all())
+
+
+async def _validate_presence(room, project_id):
+    if not room.peers:
+        return False
+    _, allowed = await run_in_threadpool(_presence_members, project_id, {peer["id"] for peer in room.peers.values()})
+    room.checked_at = monotonic()
+    changed = False
+    for peer, entry in tuple(room.peers.items()):
+        if entry["id"] not in allowed:
+            del room.peers[peer]
+            await _close(peer, 4403)
+            changed = True
+        elif entry["name"] != allowed[entry["id"]]:
+            entry["name"] = allowed[entry["id"]]
+            changed = True
+    return changed
 
 
 def _presence_position(command):
@@ -521,27 +563,29 @@ async def writing_presence(ws: WebSocket, project_id: str):
                 color = room.next_member_color
                 room.next_member_color = color % PRESENCE_MEMBER_COLORS + 1
             room.peers[ws] = {"id": user_id, "name": name, "color": color, "position": None}
+            await _validate_presence(room, project_id)
             await _publish_presence(room)
-        check_at = monotonic() + PRESENCE_ACCESS_INTERVAL
         while ws in room.peers:
             command = None
             try:
-                command = await asyncio.wait_for(ws.receive_json(), timeout=max(0, check_at - monotonic()))
+                next_check = room.checked_at + PRESENCE_ACCESS_INTERVAL
+                command = await asyncio.wait_for(ws.receive_json(), timeout=max(0, next_check - monotonic()))
             except asyncio.TimeoutError:
                 pass
-            if monotonic() >= check_at:
-                name, _ = await run_in_threadpool(_presence_identity, project_id, user_id)
-                check_at = monotonic() + PRESENCE_ACCESS_INTERVAL
-            if command is not None:
-                position = _presence_position(command)
-                previous = room.peers.get(ws, {}).get("position")
-                if position and (not previous or previous["path"] != position["path"]):
-                    if not await run_in_threadpool(_presence_source, project_id, position["path"]):
-                        position = None
-                async with room.lock:
-                    if (entry := room.peers.pop(ws, None)) is None:
-                        break
-                    room.peers[ws] = {**entry, "name": name, "position": position}
+            position = _presence_position(command) if command is not None else None
+            async with room.lock:
+                if command is None and monotonic() < room.checked_at + PRESENCE_ACCESS_INTERVAL:
+                    continue
+                changed = await _validate_presence(room, project_id)
+                entry = room.peers.get(ws)
+                if entry is not None and command is not None:
+                    previous = entry["position"]
+                    if position and (not previous or previous["path"] != position["path"]):
+                        if not await run_in_threadpool(_presence_source, project_id, position["path"]):
+                            position = None
+                    entry["position"] = position
+                    changed = True
+                if changed:
                     await _publish_presence(room)
     except HTTPException:
         await _close(ws, 4403)
@@ -552,6 +596,7 @@ async def writing_presence(ws: WebSocket, project_id: str):
     finally:
         async with room.lock:
             if room.peers.pop(ws, None) is not None:
+                await _validate_presence(room, project_id)
                 await _publish_presence(room)
             room.references -= 1
             if not room.references:

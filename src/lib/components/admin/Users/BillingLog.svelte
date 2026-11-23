@@ -197,7 +197,7 @@
 	const formatCreditDesc = (log: any): string => {
 		const usage = log?.detail?.usage ?? {};
 		if (usage && usage.total_price !== undefined && usage.total_price !== null) {
-			return `-${Math.round(usage.total_price * 1e6) / 1e6}`;
+			return `${usage.total_price < 0 ? '+' : '-'}${formatCredit(Math.abs(usage.total_price))}`;
 		}
 		return localizeCreditDesc(log?.detail?.desc ?? '');
 	};

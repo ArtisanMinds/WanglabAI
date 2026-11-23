@@ -40,7 +40,6 @@ from open_webui.utils.dsh_presets import (
 
 log = logging.getLogger(__name__)
 
-_RESUME_CURSOR_UNSET = object()
 _API_INTERNAL_FORM_FIELDS = frozenset(
     {
         # WangH admission fields are persisted in the outer metadata object,
@@ -995,84 +994,6 @@ def load_agent_run_payload(run_id: str) -> dict:
     return payload
 
 
-def load_agent_resume_response(
-    run_id: str, *, resume_cursor: Any = _RESUME_CURSOR_UNSET
-) -> Optional[dict]:
-    replay = (
-        Agents.get_latest_replay_state(run_id)
-        if resume_cursor is _RESUME_CURSOR_UNSET
-        else resume_cursor
-    )
-    if not replay or replay.get("kind") not in (None, "response"):
-        return None
-    state = decrypt_json(replay["replay_state"])
-    if not isinstance(state, dict):
-        return None
-
-    if isinstance(state.get("response"), dict):
-        response = copy.deepcopy(state["response"])
-    elif isinstance(state.get("choices"), list):
-        response = copy.deepcopy(state)
-    elif isinstance(state.get("output"), list):
-        response = {
-            "choices": [
-                {
-                    "message": {
-                        "role": "assistant",
-                        "content": "",
-                        **(
-                            {"tool_calls": copy.deepcopy(state.get("tool_calls"))}
-                            if state.get("tool_calls")
-                            else {}
-                        ),
-                    }
-                }
-            ],
-            "output": copy.deepcopy(state["output"]),
-        }
-    else:
-        return None
-
-    event_data = replay.get("data") or {}
-    if event_data.get("usage") and not response.get("usage"):
-        response["usage"] = copy.deepcopy(event_data["usage"])
-    if event_data.get("provider_response_id"):
-        response["provider_response_id"] = str(event_data["provider_response_id"])
-    return {
-        "event_type": replay["type"],
-        "event_seq": replay["seq"],
-        "response": response,
-    }
-
-
-def load_agent_resume_request(
-    run_id: str, *, resume_cursor: Any = _RESUME_CURSOR_UNSET
-) -> Optional[dict]:
-    pending = (
-        Agents.get_pending_provider_request(run_id)
-        if resume_cursor is _RESUME_CURSOR_UNSET
-        else resume_cursor
-    )
-    if not pending or pending.get("kind") not in (None, "request"):
-        return None
-    state = decrypt_json(pending["replay_state"])
-    request_payload = state.get("request") if isinstance(state, dict) else None
-    if not isinstance(request_payload, dict):
-        return None
-    return {
-        "provider_call_id": pending["provider_call_id"],
-        "purpose": pending["purpose"],
-        "turn": pending["turn"],
-        "step": pending["step"],
-        "request": request_payload,
-        "resume_state": (
-            state.get("resume_state")
-            if isinstance(state.get("resume_state"), dict)
-            else {}
-        ),
-    }
-
-
 async def enqueue_agent_run(redis, run_id: str, *, attempt: int = 0) -> None:
     if redis is None:
         raise RuntimeError("Agent runtime requires Redis")
@@ -1117,27 +1038,6 @@ def attach_run_metadata(metadata: dict, run: AgentRunModel) -> None:
     if run.lease_owner:
         metadata["agent_lease_owner"] = run.lease_owner
         metadata["agent_lease_generation"] = run.lease_generation
-
-
-def record_request_snapshot(metadata: dict, form_data: dict) -> None:
-    run_id = metadata.get("agent_run_id")
-    turn = int(metadata.get("agent_turn") or 1)
-    if not run_id:
-        return
-    Agents.append_event(
-        run_id,
-        "request.snapshot",
-        {
-            "model": form_data.get("model"),
-            "messages": _json_value(form_data.get("messages") or []),
-            "tools": _json_value(form_data.get("tools") or []),
-            "context_budget": _json_value(metadata.get("context_budget") or {}),
-            "terminal_id": metadata.get("terminal_id"),
-        },
-        turn=turn,
-        dedupe_key=f"turn:{turn}:request",
-        **agent_lease_kwargs(metadata),
-    )
 
 
 def next_provider_step(

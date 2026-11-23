@@ -96,6 +96,7 @@
 	let sharing: Awaited<ReturnType<typeof api.projectSharing>>;
 	let sharedUsers: Record<string, { id: string; name: string; email: string; detail?: string }> = {};
 	let busy = false, alive = true, error = '';
+	let accessRequest = 0;
 	let proofreading: (ProofreadingSnapshot & { projectId: string }) | undefined;
 	let proofreadingUpdates = 0;
 	let markedProofreading: typeof proofreading;
@@ -154,7 +155,7 @@
 	$: sourceLoaded = !!selected && selected.content !== null;
 	$: dirty = sourceLoaded && draft !== selected.content;
 	$: fileSaving = collaborationSaving || (autosaveRevision >= 0 && autosave?.isSaving(path));
-	$: editable = current?.editable !== false;
+	$: editable = current?.editable === true;
 	$: sharedEditing = Boolean(current?.group_id || current?.shared);
 	const focusableSource = EditorView.contentAttributes.of({ tabindex: '0' });
 	const deferredPaste = deferredWritingPaste(() => !!activeCollaboration && !collaborationEditable && collaborationStatus !== 'unavailable');
@@ -175,7 +176,7 @@
 	$: if (mounted && !activeCollaboration && current && sourceLoaded && /\.tex$/i.test(path) &&
 		(proofreading?.projectId !== current.id || proofreading?.path !== path))
 		void loadProofreading(current.id, path, selected.revision);
-	$: recoveredDraft = recoveredDrafts.get(collaborationKey);
+	$: recoveredDraft = recoveredDrafts.get(JSON.stringify([current?.id, path]));
 	$: displayedRecoveredDraft = recoveredDrafts.get(recoveredDraftKey);
 	$: removedDraftPaths = current ? [...recoveredDrafts.keys()].flatMap(key => {
 		const [id, filePath] = JSON.parse(key) as [string, string];
@@ -211,19 +212,47 @@
 		syncHighlight = [];
 		clearTimeout(pdfHighlightTimer);
 	}
-	// Sharing changes refresh the list; a collaborator removed from the open project leaves it at once.
-	async function syncAccess() {
-		await list();
-		const open = current;
-		if (!open) return;
-		const project = await api.project(token(), open.id)
-			.catch((reason) => { if (reason?.status === 403 || reason?.status === 404) return null; throw reason; });
-		if (current?.id !== open.id) return;
-		if (!project) closeProject();
-		else if (project.editable !== open.editable) adopt(project, path);
+	async function readOpenProject(id: string) {
+		const request = ++accessRequest;
+		const stillOpen = () => alive && current?.id === id && request === accessRequest;
+		try {
+			const project = await api.project(token(), id);
+			return stillOpen() ? project : undefined;
+		} catch (reason) {
+			if (!stillOpen()) return;
+			if (reason?.status !== 403 && reason?.status !== 404) throw reason;
+			removeRow(id);
+		}
+	}
+	function applyAccess(project: api.WritingProject) {
+		if ((project.editable === true) === (current?.editable === true)) return false;
+		if (project.editable !== true) {
+			syncCollaboration();
+			for (const [key, edits] of collaborationEdits) {
+				if (JSON.parse(key)[0] !== project.id) continue;
+				const pending = edits.at(-1);
+				if (pending) recoveredDrafts = new Map(recoveredDrafts).set(key, pending.after);
+				collaborationEdits.delete(key);
+			}
+			assistantOpen = false;
+			showDictionary = false;
+			treeDialog = false;
+			confirmEntryDelete = false;
+		}
+		adopt(project, path);
+		return true;
+	}
+	async function syncOpenAccess(id: string) {
+		try {
+			const project = await readOpenProject(id);
+			if (project && !applyAccess(project) && project.editable !== true) updateOpenFiles(project);
+		} catch (reason) {
+			if (alive && current?.id === id) error = api.writingErrorMessage(reason, $i18n);
+		}
 	}
 	const stopAccessWatch = invitations.onAccessChange(() => {
-		syncAccess().catch((reason) => { if (alive) error = api.writingErrorMessage(reason, $i18n); });
+		if (current) void syncOpenAccess(current.id);
+		list().catch((reason) => { if (alive) error = api.writingErrorMessage(reason, $i18n); });
 		if (showing && modal === 'share' && managedProject) refreshSharing(managedProject.id)
 			.catch((reason) => { if (alive) error = api.writingErrorMessage(reason, $i18n); });
 	});
@@ -251,7 +280,7 @@
 			}
 		});
 		const saveAndCompile = (event: KeyboardEvent) => {
-			if (!current || templatesPage || showing || showHistory || showTrash || showDictionary || showRecoveredDraft || confirmTrash ||
+			if (!current || !editable || templatesPage || showing || showHistory || showTrash || showDictionary || showRecoveredDraft || confirmTrash ||
 				event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey ||
 				event.key.toLowerCase() !== 's' || (event.target instanceof Element && event.target.closest('[role="dialog"], dialog[open]'))) return;
 			event.preventDefault();
@@ -404,7 +433,10 @@
 				if (!sameFile()) return;
 				collaborationStatus = value;
 				collaborationEditable = session.canEdit;
-				if (value === 'unavailable') editor?.runCommand(clearDeferredWritingPaste);
+				if (value === 'unavailable') {
+					editor?.runCommand(clearDeferredWritingPaste);
+					void syncOpenAccess(source.id);
+				}
 			},
 			proofreading: (snapshot) => {
 				if (sameFile() && sameProofreadingFile(source.id, snapshot.path, snapshot.revision)) {
@@ -447,7 +479,7 @@
 		if (!sameProject) { tabs = []; cursors.clear(); path = ''; treeFolder = ''; }
 		else tabs = tabs.filter(tab => (tab.figure ? item.figures : item.files).some(f => f.path === tab.path));
 		autosave?.dispose();
-		autosave = item.group_id || item.shared || item.editable === false ? undefined : new PersonalWritingAutosave(
+		autosave = item.group_id || item.shared || item.editable !== true ? undefined : new PersonalWritingAutosave(
 			source => persist(source, item.id),
 			(reason, filePath) => { error = api.writingErrorMessage(reason, $i18n, filePath); },
 			() => { autosaveRevision++; }
@@ -539,6 +571,7 @@
 		if (templatesPage) void goto(writingHref);
 	}
 	function closeProject() {
+		accessRequest++;
 		if (showHistory) clearHistoryLocation();
 		current = null;
 		showDictionary = false;
@@ -671,6 +704,7 @@
 		});
 	}
 	async function save() {
+		if (current?.editable !== true) return;
 		if (collaboration) { await collaboration.save(); return; }
 		await autosave?.save(path);
 	}
@@ -686,62 +720,65 @@
 		void run(async () => {
 			refreshingFiles = true;
 			try {
-				const snapshot = await api.project(token(), id);
-				if (!alive || current?.id !== id) return;
-				const previousSources = new Map(current.files.map(file => [file.path, file]));
-				const latestPaths = new Set(snapshot.files.map(file => file.path));
-				const figurePaths = new Set(snapshot.figures.map(figure => figure.path));
-				const previousActive = previousSources.get(path);
-				const activeTab = tabs.findIndex(tab => tab.path === path);
-				const survives = (tab: FileTab) => (tab.figure ? figurePaths : latestPaths).has(tab.path);
-				const fallbackTab = tabs.slice(activeTab + 1).find(survives) ?? tabs.slice(0, activeTab).reverse().find(survives);
-				for (const file of current.files) {
-					if (latestPaths.has(file.path)) continue;
-					const key = JSON.stringify([id, file.path]);
-					const pending = key === collaborationKey ? collaboration?.pendingEdits : collaborationEdits.get(key);
-					const unsaved = file.path === path && dirty ? draft :
-						autosave?.isDirty(file.path) ? autosave.content(file) : pending?.at(-1)?.after;
-					if (unsaved !== undefined) recoveredDrafts = new Map(recoveredDrafts).set(key, unsaved);
-					if (key === collaborationKey) syncCollaboration();
-					collaborationEdits.delete(key);
-					autosave?.forget(file.path);
-					cursors.delete(file.path);
-				}
-				let size = snapshot.size_bytes;
-				const files = snapshot.files.map(file => {
-					const old = previousSources.get(file.path);
-					if (!old) return file;
-					if (old.revision > file.revision) size += (old.size_bytes ?? 0) - (file.size_bytes ?? 0);
-					if (old.revision > file.revision || (old.revision === file.revision && old.content !== null) ||
-						(old === previousActive && sourceLoaded && (activeCollaboration || dirty)) || autosave?.isDirty(file.path))
-						return old;
-					return file;
-				});
-				current = { ...current, files, figures: snapshot.figures, folders: snapshot.folders,
-					annotation_counts: snapshot.annotation_counts, size_bytes: size, updated_at: Math.max(current.updated_at, snapshot.updated_at) };
-				updateRow(current);
-				storageRevision++;
-				tabs = tabs.filter(survives);
-				const folderPaths = new Set<string>();
-				for (const filePath of [...latestPaths, ...figurePaths, ...(snapshot.folders ?? []).map(folder => folder + '/')]) {
-					for (let folder = parentFolder(filePath); folder; folder = parentFolder(folder)) folderPaths.add(folder);
-				}
-				while (treeFolder && !folderPaths.has(treeFolder)) treeFolder = parentFolder(treeFolder);
-				if (!latestPaths.has(entry)) entry = snapshot.entry || '';
-				if (path && !latestPaths.has(path) && !figurePaths.has(path)) {
-					const pane = writingPane;
-					if (fallbackTab?.figure) { activateTab(fallbackTab); draft = ''; }
-					else select(files.find(file => file.path === (fallbackTab?.path ?? entry)) ?? files[0]);
-					writingPane = pane;
-				} else {
-					const active = files.find(file => file.path === path);
-					if (active && active !== previousActive) {
-						if (active.content === null) void loadSource(id, active);
-						else draft = active.content;
-					}
-				}
+				const snapshot = await readOpenProject(id);
+				if (snapshot && !applyAccess(snapshot)) updateOpenFiles(snapshot);
 			} finally { refreshingFiles = false; }
 		});
+	}
+	function updateOpenFiles(snapshot: api.WritingProject) {
+		const id = snapshot.id;
+		const previousSources = new Map(current.files.map(file => [file.path, file]));
+		const latestPaths = new Set(snapshot.files.map(file => file.path));
+		const figurePaths = new Set(snapshot.figures.map(figure => figure.path));
+		const previousActive = previousSources.get(path);
+		const activeTab = tabs.findIndex(tab => tab.path === path);
+		const survives = (tab: FileTab) => (tab.figure ? figurePaths : latestPaths).has(tab.path);
+		const fallbackTab = tabs.slice(activeTab + 1).find(survives) ?? tabs.slice(0, activeTab).reverse().find(survives);
+		for (const file of current.files) {
+			if (latestPaths.has(file.path)) continue;
+			const key = JSON.stringify([id, file.path]);
+			const pending = key === collaborationKey ? collaboration?.pendingEdits : collaborationEdits.get(key);
+			const unsaved = file.path === path && dirty ? draft :
+				autosave?.isDirty(file.path) ? autosave.content(file) : pending?.at(-1)?.after;
+			if (unsaved !== undefined) recoveredDrafts = new Map(recoveredDrafts).set(key, unsaved);
+			if (key === collaborationKey) syncCollaboration();
+			collaborationEdits.delete(key);
+			autosave?.forget(file.path);
+			cursors.delete(file.path);
+		}
+		let size = snapshot.size_bytes;
+		const files = snapshot.files.map(file => {
+			const old = previousSources.get(file.path);
+			if (!old) return file;
+			if (old.revision > file.revision) size += (old.size_bytes ?? 0) - (file.size_bytes ?? 0);
+			if (old.revision > file.revision || (old.revision === file.revision && old.content !== null) ||
+				(old === previousActive && sourceLoaded && (activeCollaboration || dirty)) || autosave?.isDirty(file.path))
+				return old;
+			return file;
+		});
+		current = { ...current, files, figures: snapshot.figures, folders: snapshot.folders,
+			annotation_counts: snapshot.annotation_counts, size_bytes: size, updated_at: Math.max(current.updated_at, snapshot.updated_at) };
+		updateRow(current);
+		storageRevision++;
+		tabs = tabs.filter(survives);
+		const folderPaths = new Set<string>();
+		for (const filePath of [...latestPaths, ...figurePaths, ...(snapshot.folders ?? []).map(folder => folder + '/')]) {
+			for (let folder = parentFolder(filePath); folder; folder = parentFolder(folder)) folderPaths.add(folder);
+		}
+		while (treeFolder && !folderPaths.has(treeFolder)) treeFolder = parentFolder(treeFolder);
+		if (!latestPaths.has(entry)) entry = snapshot.entry || '';
+		if (path && !latestPaths.has(path) && !figurePaths.has(path)) {
+			const pane = writingPane;
+			if (fallbackTab?.figure) { activateTab(fallbackTab); draft = ''; }
+			else select(files.find(file => file.path === (fallbackTab?.path ?? entry)) ?? files[0]);
+			writingPane = pane;
+		} else {
+			const active = files.find(file => file.path === path);
+			if (active && active !== previousActive) {
+				if (active.content === null) void loadSource(id, active);
+				else draft = active.content;
+			}
+		}
 	}
 	async function downloadTreeFile(filePath: string) {
 		const project = current;
@@ -1157,7 +1194,7 @@
 			void loadProofreading(projectId, path, selected.revision);
 	}
 	function checkProofreading(project: api.WritingProject, source: api.Source) {
-		if (project.editable === false || !/\.tex$/i.test(source.path)) return;
+		if (project.editable !== true || !/\.tex$/i.test(source.path)) return;
 		const { id } = project, { path, revision } = source;
 		if (proofreading?.projectId === id && proofreading.path === path && proofreading.revision === revision && proofreading.items !== null) return;
 		const key = JSON.stringify([id, path, revision]);
@@ -1306,7 +1343,9 @@
 		}
 		editor.focusRange(editorOffset(start), editorOffset(start + item.quote.length));
 	}
-	function edited() {
+	function editDraft(value: string) {
+		if (current?.editable !== true || sourceReadOnly) return;
+		draft = value;
 		if (selected && autosave) autosave.edit(selected, draft);
 		else collaboration?.setValue(draft);
 	}
@@ -1371,7 +1410,7 @@
 					{#key current.id}
 						<LibraryWritingPresence projectId={current.id} userId={$user?.id}
 							position={sourceLoaded && presencePosition?.path === path ? presencePosition : null}
-							onPeers={(peers) => writingPeers = peers} onJump={navigateToPeer} />
+							onPeers={(peers) => writingPeers = peers} onJump={navigateToPeer} onAccessDenied={syncOpenAccess} />
 					{/key}
 				</div>
 			</div>
@@ -1437,7 +1476,7 @@
 					{#if selected}
 					<div class="flex flex-wrap items-center justify-end gap-1 py-1">
 						<span class="mr-auto text-xs text-gray-500">{tr(fileSaving ? 'Saving…' : dirty || dirtyTabs.has(path) ? 'Unsaved changes' : 'Saved')}</span>
-						<button class="tool" title={tr('Save')} aria-label={tr('Save')} disabled={busy || (!dirty && !dirtyTabs.has(path))} on:click={() => run(save)}><Save size={16}/></button>
+						<button class="tool" title={tr('Save')} aria-label={tr('Save')} disabled={!editable || busy || (!dirty && !dirtyTabs.has(path))} on:click={() => run(save)}><Save size={16}/></button>
 						<button type="button" class="tool relative" title={tr('Annotations')} aria-label={tr('Annotations')} aria-controls="writing-annotations"
 							aria-pressed={annotationsOpen} disabled={!sourceLoaded} on:click={toggleAnnotations}><MessageSquareText size={16}/>
 							{#if current.annotation_counts?.[path]}<span class="writing-count bg-gray-600 dark:bg-gray-600">{current.annotation_counts[path]}</span>{/if}
@@ -1454,15 +1493,15 @@
 							</button>
 						</Tooltip>
 					</div>
-					{#if activeCollaboration}
-						{#if collaborationStatus !== 'connected' || recoveredDraft !== undefined}
+					{#if (activeCollaboration && collaborationStatus !== 'connected') || recoveredDraft !== undefined}
 							<div class="mb-2 flex shrink-0 items-center gap-2 text-xs text-gray-600 dark:text-gray-400" role="status">
-								{#if collaborationStatus === 'connecting'}{$i18n.t('Connecting to collaboration')}
-								{:else if collaborationStatus === 'reconnecting'}{$i18n.t('Reconnecting to collaboration')}
-								{:else if collaborationStatus === 'unavailable'}{$i18n.t('Collaboration access is unavailable')}{/if}
+								{#if activeCollaboration}
+									{#if collaborationStatus === 'connecting'}{$i18n.t('Connecting to collaboration')}
+									{:else if collaborationStatus === 'reconnecting'}{$i18n.t('Reconnecting to collaboration')}
+									{:else if collaborationStatus === 'unavailable'}{$i18n.t('Collaboration access is unavailable')}{/if}
+								{/if}
 								{#if recoveredDraft !== undefined}<button type="button" class="control" on:click={() => openRecoveredDraft(path)}>{tr('View recovered draft')}</button>{/if}
 							</div>
-						{/if}
 					{/if}
 					{/if}
 					<div class="min-h-56 flex-1 overflow-hidden rounded-lg border border-gray-200 dark:border-gray-800">
@@ -1480,7 +1519,7 @@
 								extraExtensions={writingExtensions} caretWidth={3}
 								caretColor={ownWritingPresence ? presenceColor(ownWritingPresence.color) : undefined}
 								onCursorPosition={(position) => { presencePosition = { path, ...position }; if (assistantOpen || annotationsOpen) updateWritingSelection(); }}
-								onChange={(value) => { draft = value; edited(); }}
+								onChange={editDraft}
 								onDoubleClick={locateInPDF}
 								onCompositionStart={() => collaboration?.startComposition()}
 								onCompositionEnd={(value) => collaboration?.endComposition(value)} />

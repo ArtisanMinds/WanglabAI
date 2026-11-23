@@ -196,21 +196,6 @@ export const capitalizeFirstLetter = (string) => {
 	return string.charAt(0).toUpperCase() + string.slice(1);
 };
 
-export const splitStream = (splitOn) => {
-	let buffer = '';
-	return new TransformStream({
-		transform(chunk, controller) {
-			buffer += chunk;
-			const parts = buffer.split(splitOn);
-			parts.slice(0, -1).forEach((part) => controller.enqueue(part));
-			buffer = parts[parts.length - 1];
-		},
-		flush(controller) {
-			if (buffer) controller.enqueue(buffer);
-		}
-	});
-};
-
 export const convertMessagesToHistory = (messages) => {
 	const history = {
 		messages: {},
@@ -242,19 +227,6 @@ export const convertMessagesToHistory = (messages) => {
 
 	history.currentId = messageId;
 	return history;
-};
-
-export const getGravatarURL = (email) => {
-	// Trim leading and trailing whitespace from
-	// an email address and force all characters
-	// to lower case
-	const address = String(email).trim().toLowerCase();
-
-	// Create a SHA256 hash of the final string
-	const hash = sha256(address);
-
-	// Grab the actual image URL
-	return `https://www.gravatar.com/avatar/${hash}`;
 };
 
 export const canvasPixelTest = () => {
@@ -572,16 +544,6 @@ export const copyToClipboard = async (text, html = null, formatted = false) => {
 	}
 };
 
-export const compareVersion = (latest, current) => {
-	return current === '0.0.0'
-		? false
-		: current.localeCompare(latest, undefined, {
-				numeric: true,
-				sensitivity: 'case',
-				caseFirst: 'upper'
-			}) < 0;
-};
-
 export const extractCurlyBraceWords = (text) => {
 	const regex = /\{\{([^}]+)\}\}/g;
 	const matches = [];
@@ -598,133 +560,12 @@ export const extractCurlyBraceWords = (text) => {
 	return matches;
 };
 
-export const removeLastWordFromString = (inputString, wordString) => {
-	console.log('inputString', inputString);
-	// Split the string by newline characters to handle lines separately
-	const lines = inputString.split('\n');
-
-	// Take the last line to operate only on it
-	const lastLine = lines.pop();
-
-	// Split the last line into an array of words
-	const words = lastLine.split(' ');
-
-	// Conditional to check for the last word removal
-	if (words.at(-1) === wordString || (wordString === '' && words.at(-1) === '\\#')) {
-		words.pop(); // Remove last word if condition is satisfied
-	}
-
-	// Join the remaining words back into a string and handle space correctly
-	let updatedLastLine = words.join(' ');
-
-	// Add a trailing space to the updated last line if there are still words
-	if (updatedLastLine !== '') {
-		updatedLastLine += ' ';
-	}
-
-	// Combine the lines together again, placing the updated last line back in
-	const resultString = [...lines, updatedLastLine].join('\n');
-
-	// Return the final string
-	console.log('resultString', resultString);
-
-	return resultString;
-};
-
-export const removeFirstHashWord = (inputString) => {
-	// Split the string into an array of words
-	const words = inputString.split(' ');
-
-	// Find the index of the first word that starts with #
-	const index = words.findIndex((word) => word.startsWith('#'));
-
-	// Remove the first word with #
-	if (index !== -1) {
-		words.splice(index, 1);
-	}
-
-	// Join the remaining words back into a string
-	const resultString = words.join(' ');
-
-	return resultString;
-};
-
-export const transformFileName = (fileName) => {
-	// Convert to lowercase
-	const lowerCaseFileName = fileName.toLowerCase();
-
-	// Remove special characters using regular expression
-	const sanitizedFileName = lowerCaseFileName.replace(/[^\w\s]/g, '');
-
-	// Replace spaces with dashes
-	const finalFileName = sanitizedFileName.replace(/\s+/g, '-');
-
-	return finalFileName;
-};
-
-export const calculateSHA256 = async (file) => {
-	// Create a FileReader to read the file asynchronously
-	const reader = new FileReader();
-
-	// Define a promise to handle the file reading
-	const readFile = new Promise((resolve, reject) => {
-		reader.onload = () => resolve(reader.result);
-		reader.onerror = reject;
-	});
-
-	// Read the file as an ArrayBuffer
-	reader.readAsArrayBuffer(file);
-
-	try {
-		// Wait for the FileReader to finish reading the file
-		const buffer = await readFile;
-
-		// Convert the ArrayBuffer to a Uint8Array
-		const uint8Array = new Uint8Array(buffer);
-
-		// Calculate the SHA-256 hash using Web Crypto API
-		const hashBuffer = await crypto.subtle.digest('SHA-256', uint8Array);
-
-		// Convert the hash to a hexadecimal string
-		const hashArray = Array.from(new Uint8Array(hashBuffer));
-		const hashHex = hashArray.map((byte) => byte.toString(16).padStart(2, '0')).join('');
-
-		return `${hashHex}`;
-	} catch (error) {
-		console.error('Error calculating SHA-256 hash:', error);
-		throw error;
-	}
-};
-
 export const getImportOrigin = (_chats) => {
 	// Check what external service chat imports are from
 	if ('mapping' in _chats[0]) {
 		return 'openai';
 	}
 	return 'webui';
-};
-
-export const getUserPosition = async (raw = false) => {
-	// Get the user's location using the Geolocation API
-	const position = await new Promise((resolve, reject) => {
-		navigator.geolocation.getCurrentPosition(resolve, reject);
-	}).catch((error) => {
-		console.error('Error getting user location:', error);
-		throw error;
-	});
-
-	if (!position) {
-		return 'Location not available';
-	}
-
-	// Extract the latitude and longitude from the position
-	const { latitude, longitude } = position.coords;
-
-	if (raw) {
-		return { latitude, longitude };
-	} else {
-		return `${latitude.toFixed(3)}, ${longitude.toFixed(3)} (lat, long)`;
-	}
 };
 
 const convertOpenAIMessages = (convo) => {
@@ -876,10 +717,6 @@ export const removeFormattings = (str: string) => {
 	); // Multiple newlines
 };
 
-export const cleanText = (content: string) => {
-	return removeFormattings(removeEmojis(content.trim()));
-};
-
 export const removeDetails = (content, types) => {
 	return replaceOutsideCode(content, (segment) => {
 		for (const type of types) {
@@ -896,36 +733,6 @@ export const removeAllDetails = (content) => {
 	return replaceOutsideCode(content, (segment) => {
 		return segment.replace(/<details[^>]*>.*?<\/details>/gis, '');
 	});
-};
-
-export const processDetails = (content) => {
-	content = removeDetails(content, ['reasoning', 'code_interpreter']);
-
-	// This regex matches <details> tags with type="tool_calls" and captures their attributes to convert them to a string
-	const detailsRegex = /<details\s+type="tool_calls"([^>]*)>([\s\S]*?)<\/details>/gis;
-	const matches = content.match(detailsRegex);
-	if (matches) {
-		for (const match of matches) {
-			const attributesRegex = /(\w+)="([^"]*)"/g;
-			const attributes = {};
-			let attributeMatch;
-			while ((attributeMatch = attributesRegex.exec(match)) !== null) {
-				attributes[attributeMatch[1]] = attributeMatch[2];
-			}
-
-			if (attributes.result) {
-				content = content.replace(match, unescapeHtml(attributes.result));
-			}
-		}
-	}
-
-	return content;
-};
-
-export const blobToFile = (blob, fileName) => {
-	// Create a new File object from the Blob
-	const file = new File([blob], fileName, { type: blob.type });
-	return file;
 };
 
 /**
@@ -963,28 +770,6 @@ export const titleGenerationTemplate = (template: string, prompt: string): strin
 	);
 
 	return template;
-};
-
-export const approximateToHumanReadable = (nanoseconds: number) => {
-	const seconds = Math.floor((nanoseconds / 1e9) % 60);
-	const minutes = Math.floor((nanoseconds / 6e10) % 60);
-	const hours = Math.floor((nanoseconds / 3.6e12) % 24);
-
-	const results: string[] = [];
-
-	if (seconds >= 0) {
-		results.push(`${seconds}s`);
-	}
-
-	if (minutes > 0) {
-		results.push(`${minutes}m`);
-	}
-
-	if (hours > 0) {
-		results.push(`${hours}h`);
-	}
-
-	return results.reverse().join(' ');
 };
 
 export { getTimeRange } from './chatTime';
@@ -1059,22 +844,12 @@ export const getFormattedTime = () => {
 };
 
 // Get the current date and time in the format YYYY-MM-DD HH:MM:SS
-export const getCurrentDateTime = () => {
-	return `${getFormattedDate()} ${getFormattedTime()}`;
-};
-
 // Get the user's timezone
 export const getUserTimezone = () => {
 	return Intl.DateTimeFormat().resolvedOptions().timeZone;
 };
 
 // Get the weekday
-export const getWeekday = () => {
-	const date = new Date();
-	const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-	return weekdays[date.getDay()];
-};
-
 export const createMessagesList = (history, messageId) => {
 	const list = [];
 	let currentId = messageId;
@@ -1108,167 +883,6 @@ export const formatFileSize = (size) => {
 export const getLineCount = (text) => {
 	console.log(typeof text);
 	return text ? text.split('\n').length : 0;
-};
-
-export const slugify = (str: string): string => {
-	return (
-		str
-			// 1. Normalize: separate accented letters into base + combining marks
-			.normalize('NFD')
-			// 2. Remove all combining marks (the accents)
-			.replace(/[\u0300-\u036f]/g, '')
-			// 3. Replace any sequence of whitespace with a single hyphen
-			.replace(/\s+/g, '-')
-			// 4. Remove all characters except alphanumeric characters, hyphens, and underscores
-			.replace(/[^a-zA-Z0-9-_]/g, '')
-			// 5. Convert to lowercase
-			.toLowerCase()
-	);
-};
-
-export const extractInputVariables = (text: string): Record<string, any> => {
-	const regex = /{{\s*([^|}\s]+)\s*\|\s*([^}]+)\s*}}/g;
-	const regularRegex = /{{\s*([^|}\s]+)\s*}}/g;
-	const variables: Record<string, any> = {};
-	let match;
-	// Use exec() loop instead of matchAll() for better compatibility
-	while ((match = regex.exec(text)) !== null) {
-		const varName = match[1].trim();
-		const definition = match[2].trim();
-		variables[varName] = parseVariableDefinition(definition);
-	}
-	// Then, extract regular variables (without pipe) - only if not already processed
-	while ((match = regularRegex.exec(text)) !== null) {
-		const varName = match[1].trim();
-		// Only add if not already processed as custom variable
-		if (!variables.hasOwnProperty(varName)) {
-			variables[varName] = { type: 'text' }; // Default type for regular variables
-		}
-	}
-	return variables;
-};
-
-export const splitProperties = (str: string, delimiter: string): string[] => {
-	const result: string[] = [];
-	let current = '';
-	let depth = 0;
-	let inString = false;
-	let escapeNext = false;
-
-	for (let i = 0; i < str.length; i++) {
-		const char = str[i];
-
-		if (escapeNext) {
-			current += char;
-			escapeNext = false;
-			continue;
-		}
-
-		if (char === '\\') {
-			current += char;
-			escapeNext = true;
-			continue;
-		}
-
-		if (char === '"' && !escapeNext) {
-			inString = !inString;
-			current += char;
-			continue;
-		}
-
-		if (!inString) {
-			if (char === '{' || char === '[') {
-				depth++;
-			} else if (char === '}' || char === ']') {
-				depth--;
-			}
-
-			if (char === delimiter && depth === 0) {
-				result.push(current.trim());
-				current = '';
-				continue;
-			}
-		}
-
-		current += char;
-	}
-
-	if (current.trim()) {
-		result.push(current.trim());
-	}
-
-	return result;
-};
-
-export const parseVariableDefinition = (definition: string): Record<string, any> => {
-	// Use splitProperties for the main colon delimiter to handle quoted strings
-	const parts = splitProperties(definition, ':');
-	const [firstPart, ...propertyParts] = parts;
-
-	// Parse type (explicit or implied)
-	const type = firstPart.startsWith('type=') ? firstPart.slice(5) : firstPart;
-
-	// Parse properties; support both key=value and bare flags (e.g., ":required")
-	const properties = propertyParts.reduce(
-		(props, part) => {
-			const trimmed = part.trim();
-			if (!trimmed) return props;
-
-			// Use splitProperties for the equals sign as well, in case there are nested quotes
-			const equalsParts = splitProperties(trimmed, '=');
-
-			if (equalsParts.length === 1) {
-				// It's a flag with no value, e.g. "required" -> true
-				const flagName = equalsParts[0].trim();
-				if (flagName.length > 0) {
-					return { ...props, [flagName]: true };
-				}
-				return props;
-			}
-
-			const [propertyName, ...valueParts] = equalsParts;
-			const propertyValueRaw = valueParts.join('='); // Handle values with extra '='
-
-			if (!propertyName || propertyValueRaw == null) return props;
-
-			return {
-				...props,
-				[propertyName.trim()]: parseJsonValue(propertyValueRaw.trim())
-			};
-		},
-		{} as Record<string, any>
-	);
-
-	return { type, ...properties };
-};
-export const parseJsonValue = (value: string): any => {
-	// Remove surrounding quotes if present (for string values)
-	if (value.startsWith('"') && value.endsWith('"')) {
-		return value.slice(1, -1);
-	}
-
-	// Check if it starts with square or curly brackets (JSON)
-	if (/^[\[{]/.test(value)) {
-		try {
-			return JSON.parse(value);
-		} catch {
-			return value; // Return as string if JSON parsing fails
-		}
-	}
-
-	return value;
-};
-
-export const getAge = (birthDate) => {
-	const today = new Date();
-	const bDate = new Date(birthDate);
-	let age = today.getFullYear() - bDate.getFullYear();
-	const m = today.getMonth() - bDate.getMonth();
-
-	if (m < 0 || (m === 0 && today.getDate() < bDate.getDate())) {
-		age--;
-	}
-	return age.toString();
 };
 
 export const convertHeicToJpeg = async (file: File) => {
@@ -1381,73 +995,6 @@ export const createInlineOnlyVegaLoader = (vega: { loader: () => any }) => {
 	return loader;
 };
 
-export const getCodeBlockContents = (content: string): object => {
-	// Strip thinking/reasoning and other detail blocks before extracting code
-	// to prevent code inside <details type="reasoning"> from being treated as artifacts
-	content = removeAllDetails(content);
-
-	const codeBlockContents = content.match(/```[\s\S]*?```/g);
-
-	let codeBlocks = [];
-
-	let htmlContent = '';
-	let cssContent = '';
-	let jsContent = '';
-
-	if (codeBlockContents) {
-		codeBlockContents.forEach((block) => {
-			const lang = block.split('\n')[0].replace('```', '').trim().toLowerCase();
-			const code = block.replace(/```[\s\S]*?\n/, '').replace(/```$/, '');
-			codeBlocks.push({ lang, code });
-		});
-
-		codeBlocks.forEach((block) => {
-			const { lang, code } = block;
-
-			if (lang === 'html') {
-				htmlContent += code + '\n';
-			} else if (lang === 'css') {
-				cssContent += code + '\n';
-			} else if (lang === 'javascript' || lang === 'js') {
-				jsContent += code + '\n';
-			}
-		});
-	} else {
-		// Remove details tags from the content to check if there are any code blocks
-		// hidden in the details tags (e.g. reasoning, etc.)
-		content = removeAllDetails(content);
-
-		const inlineHtml = content.match(/<html>[\s\S]*?<\/html>/gi);
-		const inlineCss = content.match(/<style>[\s\S]*?<\/style>/gi);
-		const inlineJs = content.match(/<script>[\s\S]*?<\/script>/gi);
-
-		if (inlineHtml) {
-			inlineHtml.forEach((block) => {
-				const content = block.replace(/<\/?html>/gi, ''); // Remove <html> tags
-				htmlContent += content + '\n';
-			});
-		}
-		if (inlineCss) {
-			inlineCss.forEach((block) => {
-				const content = block.replace(/<\/?style>/gi, ''); // Remove <style> tags
-				cssContent += content + '\n';
-			});
-		}
-		if (inlineJs) {
-			inlineJs.forEach((block) => {
-				const content = block.replace(/<\/?script>/gi, ''); // Remove <script> tags
-				jsContent += content + '\n';
-			});
-		}
-	}
-
-	return {
-		codeBlocks: codeBlocks,
-		html: htmlContent.trim(),
-		css: cssContent.trim(),
-		js: jsContent.trim()
-	};
-};
 export const parseFrontmatter = (content) => {
 	const match = content.match(/^---\s*\n([\s\S]*?)\n---/);
 	if (match) {
@@ -1464,8 +1011,4 @@ export const parseFrontmatter = (content) => {
 		return frontmatter;
 	}
 	return {};
-};
-
-export const formatSkillName = (name) => {
-	return name.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 };

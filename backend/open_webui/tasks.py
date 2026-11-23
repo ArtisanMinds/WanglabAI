@@ -70,10 +70,6 @@ def _task_lease_key(task_id: str) -> str:
     return f"{REDIS_TASK_LEASE_KEY}:{task_id}"
 
 
-def _encode_task_metadata(item_id: Optional[str], user_id: Optional[str]) -> str:
-    return json.dumps({"item_id": item_id, "user_id": user_id})
-
-
 def _decode_task_metadata(value) -> Optional[dict]:
     if value is None:
         return None
@@ -128,7 +124,7 @@ async def redis_save_task(
     pipe.hset(
         REDIS_TASKS_KEY,
         task_id,
-        _encode_task_metadata(item_id, user_id),
+        json.dumps({"item_id": item_id, "user_id": user_id}),
     )
     if item_id:
         pipe.sadd(f"{REDIS_ITEM_TASKS_KEY}:{item_id}", task_id)
@@ -393,16 +389,6 @@ async def stop_item_tasks(redis: Redis, item_id: str):
             return result  # Return the first failure
 
     return {"status": True, "message": f"All tasks for item {item_id} stopped."}
-
-
-async def has_active_tasks(redis, chat_id: str) -> bool:
-    """Check if a chat has any active tasks."""
-    task_ids = await list_task_ids_by_item_id(redis, chat_id)
-    if task_ids:
-        return True
-    from open_webui.models.agents import Agents
-
-    return Agents.has_active_run_for_chat(chat_id)
 
 
 async def get_active_chat_ids(redis, chat_ids: List[str]) -> List[str]:

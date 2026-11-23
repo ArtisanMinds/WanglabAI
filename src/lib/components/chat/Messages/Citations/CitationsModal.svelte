@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { getContext, onMount, tick } from 'svelte';
+	import { getContext } from 'svelte';
 
 	const i18n = getContext('i18n');
 
@@ -15,11 +15,6 @@
 
 	let showCitationModal = false;
 	let selectedCitation: any = null;
-
-	export const showCitation = (citation) => {
-		selectedCitation = citation;
-		showCitationModal = true;
-	};
 
 	const decodeString = (str: string) => {
 		try {

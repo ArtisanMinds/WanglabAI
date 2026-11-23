@@ -5,8 +5,8 @@
   "upstream_commit": "9c31278f195ecc825c19e967b27389cabc77367a",
   "version": "0.17.13",
   "patch_level": "wanglab-1",
-  "patch_sha256": "63b2e6bebb9d0e0a5293104f2d5d9fa043b11a0d1b2e5cdc3447cf7ff29ae088",
-  "source_fingerprint": "91c934fa86442259010f1db4a509feafa07e5d2aedfd9145ada63ee889b8c0b2",
+  "patch_sha256": "6cf13a8ce713bdb8bca0cd09820759d0af57632178ae8163b5c9ae3fc23c6288",
+  "source_fingerprint": "07826f18f3bab1348a98bca4882683466fa35b2ac10d4027e2a0867ffe2b5e0c",
   "files": [
     ".github/workflows/docker.yml",
     ".github/workflows/release.yml",

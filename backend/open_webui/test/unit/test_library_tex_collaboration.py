@@ -6,15 +6,16 @@ from unittest.mock import AsyncMock
 
 import pycrdt as Y
 import pytest
+from fastapi import HTTPException
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from open_webui.models.groups import GroupMember
-from open_webui.models.library import LibraryGroupSetting, LibrarySetting, WRITING_DICTIONARY_KEY
+from open_webui.models.groups import Group, GroupMember
+from open_webui.models.library import LibraryGroupMember, LibraryGroupSetting, LibrarySetting, WRITING_DICTIONARY_KEY
 from open_webui.models.users import User
 from open_webui.routers import library_tex_collaboration as collaboration, library_tex_tools, library_writing
 from open_webui.test.unit.test_library_writing import INVITATIONS, act, lab, setup, writing  # noqa: F401
-from open_webui.utils.library import writing_proofreading
+from open_webui.utils.library import writing_proofreading, writing_tools
 
 
 def accept_invitation(client, project_id):
@@ -242,6 +243,86 @@ def test_shared_proofreading_updates_both_collaborators_and_reconnects(project, 
         assert http.get(endpoint, params={**params, "revision": 2}).json() == {"items": None}
         act(writing, "carol")
         assert http.get(endpoint, params={**params, "revision": 2}).status_code == 404
+
+
+def test_correction_updates_the_room_only_after_the_source_is_saved(project, monkeypatch):
+    http, base = project
+    socket = base + "/collaboration?path=chapter.tex"
+    save = library_writing.save_source_content
+
+    def reject_save(*args, **kwargs):
+        raise HTTPException(403, "You have read-only access to this project")
+
+    with http.websocket_connect(socket) as alice, http.websocket_connect(socket) as bob:
+        first, ready = open_doc(alice, "alice")
+        second, _ = open_doc(bob, "bob")
+        command = {"type": "correct", "requestId": "correct", "content": "ab", "replacement": "A", "start": 0, "end": 1}
+        monkeypatch.setattr(library_writing, "save_source_content", reject_save)
+        alice.send_json(command)
+        assert alice.receive_json()["status"] == 403
+        bob.send_json({"type": "save", "requestId": "current"})
+        saved = bob.receive_json()
+        assert (saved["revision"], saved["content"]) == (ready["revision"], "ab")
+
+        monkeypatch.setattr(library_writing, "save_source_content", save)
+        alice.send_json(command)
+        first.apply_update(alice.receive_bytes())
+        second.apply_update(bob.receive_bytes())
+        assert str(first["source"]) == str(second["source"]) == "Ab"
+        saved = alice.receive_json()
+        assert saved == bob.receive_json() and saved["revision"] == ready["revision"] + 1
+        assert http.get(base + "/files?path=chapter.tex").json()["content"] == "Ab"
+
+
+def test_writing_tools_recheck_access_for_the_bound_conversation(project, writing, monkeypatch):
+    http, base = project
+    project_id = base.rsplit("/", 1)[-1]
+    monkeypatch.setattr(writing_tools, "get_db", writing.db)
+    session = SimpleNamespace(context_state={"writing": {"project_id": project_id}})
+    app_request = SimpleNamespace(app=writing.app)
+    path = "chapter.tex"
+    socket = f"{base}/collaboration?path={path}"
+
+    def call(name, user_id, **arguments):
+        return http.portal.call(writing_tools.execute_writing_tool, app_request, name,
+                                SimpleNamespace(id=user_id, role="user"), session, arguments)
+
+    with http.websocket_connect(socket) as alice, http.websocket_connect(socket) as bob:
+        first, _ = open_doc(alice, "alice")
+        second, _ = open_doc(bob, "bob")
+        alice.send_bytes(insert(first, 0, "Draft "))
+        second.apply_update(bob.receive_bytes())
+        assert call("writing_read", "bob", path=path)["content"] == "1\tDraft ab"
+        assert call("writing_files", "bob")["editable"]
+        result = call("writing_edit", "bob", path=path, old_text="ab", new_text="AB")
+        assert result["revision"] == 2
+        first.apply_update(alice.receive_bytes())
+        second.apply_update(bob.receive_bytes())
+        assert str(first["source"]) == str(second["source"]) == "Draft AB"
+        assert alice.receive_json() == bob.receive_json()
+        assert alice.receive_json() == bob.receive_json()
+
+        assert http.put(base + "/members", json={"user_ids": ["bob"], "viewer_ids": ["bob"]}).is_success
+        with pytest.raises(WebSocketDisconnect) as closed:
+            bob.receive_json()
+        assert closed.value.code == 4403
+        alice.send_bytes(insert(first, 0, "Unsaved "))
+        assert call("writing_read", "bob", path=path)["content"] == "1\tDraft AB"
+        assert call("writing_files", "bob")["editable"] is False
+        with pytest.raises(HTTPException) as denied:
+            call("writing_edit", "bob", path=path, old_text="AB", new_text="EF")
+        assert denied.value.status_code == 403
+        with writing.db() as db:
+            db.delete(db.get(GroupMember, "m-bob"))
+            db.commit()
+        for name, arguments in (
+            ("writing_files", {}),
+            ("writing_read", {"path": path}),
+            ("writing_edit", {"path": path, "old_text": "AB", "new_text": "EF"}),
+        ):
+            with pytest.raises(HTTPException) as denied:
+                call(name, "bob", **arguments)
+            assert denied.value.status_code == 404
 
 
 def test_project_dictionary_persists_and_updates_other_open_files(project, writing, monkeypatch):
@@ -583,3 +664,48 @@ def test_account_invitee_can_edit_after_move_and_revocation_closes_idle_socket(p
         with pytest.raises(WebSocketDisconnect) as revoked:
             bob.receive_json()
         assert revoked.value.code == 4403
+
+
+def test_moving_a_shared_project_closes_connections_outside_the_destination_group(project, writing, monkeypatch):
+    http, _ = project
+    with writing.db() as db:
+        db.add(Group(id="writing-target", user_id="root", name="Target", data={"library": {"enabled": True}}))
+        for user_id in ("alice", "root"):
+            db.add(GroupMember(id=f"target-{user_id}", user_id=user_id, group_id="writing-target",
+                               created_at=10, updated_at=10))
+        db.add(LibraryGroupMember(id="target-manager", user_id="root", group_id="writing-target", role="manager",
+                                  profile={}, created_at=10, updated_at=10))
+        db.commit()
+    project_id = http.post("/library/tex/projects", json={"title": "Move shared project"}).json()["id"]
+    base = "/library/tex/projects/" + project_id
+    assert http.put(base + "/sharing", json={"user_ids": ["bob"]}).is_success
+    act(writing, "bob")
+    accept_invitation(http, project_id)
+    act(writing, "alice")
+    revalidate = AsyncMock(wraps=collaboration.revalidate_project)
+    monkeypatch.setattr(collaboration, "revalidate_project", revalidate)
+
+    with ExitStack() as sessions:
+        source = base + "/collaboration?path=main.tex"
+        alice = sessions.enter_context(http.websocket_connect(source))
+        bob = sessions.enter_context(http.websocket_connect(source))
+        alice_doc, ready = open_doc(alice, "alice")
+        open_doc(bob, "bob")
+        alice_presence = sessions.enter_context(http.websocket_connect(base + "/presence"))
+        bob_presence = sessions.enter_context(http.websocket_connect(base + "/presence"))
+        alice_presence.send_json({"token": "alice"})
+        assert [peer["id"] for peer in alice_presence.receive_json()["peers"]] == ["alice"]
+        bob_presence.send_json({"token": "bob"})
+        assert alice_presence.receive_json() == bob_presence.receive_json()
+
+        assert http.patch(base + "/group", json={"group_id": "writing-target"}).is_success
+        revalidate.assert_awaited_once_with(project_id)
+        for ws in (bob, bob_presence):
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_json()
+            assert closed.value.code == 4403
+        assert [peer["id"] for peer in alice_presence.receive_json()["peers"]] == ["alice"]
+        alice.send_bytes(insert(alice_doc, 0, "% moved\n"))
+        alice.send_json({"type": "save", "requestId": "moved"})
+        saved = alice.receive_json()
+        assert saved["revision"] == ready["revision"] + 1 and saved["content"].startswith("% moved\n")

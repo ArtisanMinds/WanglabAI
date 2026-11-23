@@ -16,24 +16,6 @@ export function isImageAttachment(file: any): boolean {
 	return file?.type === 'image' || getAttachmentContentType(file).startsWith('image/');
 }
 
-export function estimateFileTokens(file: any): number {
-	if (!file) return 0;
-	if (typeof file === 'string' || Array.isArray(file)) {
-		return estimateTokens(file);
-	}
-
-	const serverTokens = Number(file?.file?.data?.estimated_tokens ?? file?.estimated_tokens ?? 0);
-	if (Number.isFinite(serverTokens) && serverTokens > 0) {
-		return serverTokens;
-	}
-
-	if (isImageAttachment(file)) {
-		return DEFAULT_IMAGE_TOKEN_ESTIMATE;
-	}
-
-	return 0;
-}
-
 export function estimateTokens(content: string | Array<Record<string, any>>): number {
 	if (!content) return 0;
 

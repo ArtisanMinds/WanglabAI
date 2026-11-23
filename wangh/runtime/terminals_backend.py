@@ -89,10 +89,6 @@ def _instance_namespace() -> str:
     return namespace
 
 
-def _managed_by_value() -> str:
-    return _instance_namespace()
-
-
 def _agent_user_key(user_id: str) -> str:
     return hashlib.sha256(user_id.encode()).hexdigest()
 
@@ -1110,7 +1106,7 @@ def _agent_container_config(
         "HostConfig": host_config,
         "ExposedPorts": {"8000/tcp": {}},
         "Labels": {
-            _MANAGED_BY_LABEL: _managed_by_value(),
+            _MANAGED_BY_LABEL: _instance_namespace(),
             "openwebui.com/terminal-namespace": _instance_namespace(),
             "openwebui.com/user-id": user_id,
             "openwebui.com/policy": policy_id,
@@ -1497,7 +1493,7 @@ class DockerBackend(Backend):
             "HostConfig": host_config,
             "ExposedPorts": {"8000/tcp": {}},
             "Labels": {
-                _MANAGED_BY_LABEL: _managed_by_value(),
+                _MANAGED_BY_LABEL: _instance_namespace(),
                 "openwebui.com/terminal-namespace": _instance_namespace(),
                 "openwebui.com/user-id": user_id,
                 "openwebui.com/policy": policy_id,
@@ -1696,7 +1692,7 @@ class DockerBackend(Backend):
         docker = await self._get_docker()
         containers = await docker.containers.list(
             filters={
-                "label": [f"{_MANAGED_BY_LABEL}={_managed_by_value()}"],
+                "label": [f"{_MANAGED_BY_LABEL}={_instance_namespace()}"],
                 "status": ["running"],
             },
         )
@@ -1919,7 +1915,7 @@ class DockerBackend(Backend):
             all=True,
             filters={
                 "label": [
-                    f"{_MANAGED_BY_LABEL}={_managed_by_value()}",
+                    f"{_MANAGED_BY_LABEL}={_instance_namespace()}",
                     f"openwebui.com/user-id={user_id}",
                     f"openwebui.com/storage-mode={_AGENT_STORAGE_MODE}",
                 ]

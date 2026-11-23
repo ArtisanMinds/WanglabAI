@@ -10,6 +10,7 @@ from test_library_api import setup
 from test_library_management import _paper, _folder
 from test_library_groups import act, client, lab, parsed_paper  # noqa: F401
 from open_webui.models.library import LibraryPaper, LibraryBlock, LibraryDocument, LibraryArtifact
+from open_webui.utils.library import groups
 from open_webui.utils.library.graph_analysis import graph_evidence
 
 
@@ -161,6 +162,105 @@ async def test_graph_resolves_affiliation_ids_and_current_saved_reference_items(
             db.commit()
         result = (await client.post('/library/graph', json={})).json()
         assert [edge['target'] for edge in result['edges'] if edge['kind'] == 'citation'] == ['paper:' + second['id']]
+
+
+@pytest.mark.asyncio
+async def test_institution_graph_keeps_home_and_collaborators_with_printed_and_ror_names(lab):
+    home = 'School of Automation, Southeast University, Nanjing 210096, China'
+    harbin = 'Key Laboratory of Robotics, Harbin Institute of Technology, Harbin, China'
+    dhaka = 'Department of Engineering, Southeast University, Dhaka, Bangladesh'
+    generic = 'School of Engineering, Lakeside University, Lakeside City'
+    bib = {
+        'affiliations': [{'id': 'home', 'name': home}],
+        'authors': [
+            {'name': 'Ada', 'affiliation_ids': ['home'], 'affiliation': ['东南大学', harbin, 'HIT']},
+            {'name': 'Bina', 'affiliation': [dhaka, '香港中文大学', generic]},
+            {'name': 'Chen', 'affiliation': ['Southeast University', '香港中文大学（深圳）',
+                                             '南方医科大学', '南京医科大学']},
+        ],
+    }
+    overview = groups._output_institutions(bib, [{'index': 0, 'name': 'Ada'}], ['东南大学'])
+    assert set(overview.values()) == {
+        'Harbin Institute of Technology', 'Lakeside University',
+        'Chinese University of Hong Kong', 'Chinese University of Hong Kong, Shenzhen',
+        'Southeast University', 'Southern Medical University', 'Nanjing Medical University',
+    }
+    assert 'https://ror.org/04ct4d772' not in overview
+    assert overview['https://ror.org/00cf0ab87'] == 'Southeast University'
+    assert 'ambiguous:southeast university' in overview
+
+    async with client(lab) as http:
+        act(lab, 'alice')
+        paper = await parsed_paper(lab, http, translated=False)
+        with lab.db() as db:
+            db.get(LibraryPaper, paper['id']).metadata_json = {'bib': bib}
+            db.commit()
+        share = await http.post('/library/groups/lab/shares', json={'paper_id': paper['id']})
+        assert share.status_code == 200, share.text
+        response = await http.post('/library/graph', json={'group_id': 'lab'})
+        assert response.status_code == 200, response.text
+        graph = response.json()
+
+    nodes = {node['id']: node for node in graph['nodes']}
+    names = {name: [] for name in ('Ada', 'Bina', 'Chen')}
+    for edge in graph['edges']:
+        if edge['kind'] == 'affiliation':
+            names[nodes[edge['source']]['name']].append(nodes[edge['target']])
+            assert edge['weight'] == 1
+    assert {node['name'] for node in names['Ada']} == {'Southeast University', 'Harbin Institute of Technology'}
+    assert {node['name'] for node in names['Bina']} == {'Southeast University',
+                                                     'Chinese University of Hong Kong', 'Lakeside University'}
+    assert {node['name'] for node in names['Chen']} == {'Southeast University',
+        'Chinese University of Hong Kong, Shenzhen', 'Southern Medical University', 'Nanjing Medical University'}
+    local = next(node for node in names['Ada'] if node['name'] == 'Southeast University')
+    unidentified = next(node for node in names['Chen'] if node['name'] == 'Southeast University')
+    overseas = next(node for node in names['Bina'] if node['name'] == 'Southeast University')
+    assert len({local['id'], unidentified['id'], overseas['id']}) == 3
+    assert dhaka in overseas['aliases']
+    assert {home, '东南大学'} <= set(local['aliases'])
+    assert not unidentified.get('aliases')
+    harbin_node = next(node for node in names['Ada'] if node['name'] == 'Harbin Institute of Technology')
+    assert {'哈尔滨工业大学', harbin, 'HIT'} <= set(harbin_node['aliases'])
+    assert any(generic in node.get('aliases', []) for node in names['Bina'])
+
+
+def test_affiliations_with_missing_punctuation_do_not_merge_same_name_locations():
+    china = 'Southeast University Nanjing 210096 China'
+    dhaka = 'Department of Engineering Southeast University Dhaka Bangladesh'
+    unknown = 'Department of Engineering Southeast University'
+    authors = [{'name': 'Ada', 'affiliation': [china, dhaka, unknown]}]
+    _, resolved = groups.affiliation_institutions({'authors': authors})
+    assert resolved[china][0] == 'https://ror.org/04ct4d772'
+    assert resolved[dhaka][0] == 'https://ror.org/00cf0ab87'
+    assert resolved[unknown][0].startswith('ambiguous:')
+
+
+def test_institution_names_use_the_shared_registry_without_group_settings():
+    names = ['Université de Toronto', 'University of Toronto', 'Universidad Nacional Autónoma de México',
+             'National Autonomous University of Mexico', 'University of Montreal', 'Université de Montréal']
+    _, resolved = groups.affiliation_institutions({'authors': [{'name': 'Author', 'affiliation': names}]})
+    assert [resolved[name][0] for name in names] == [f'https://ror.org/{identity}' for identity in (
+        '03dbr7087', '03dbr7087', '01tmp8f25', '01tmp8f25', '0161xgx34', '0161xgx34')]
+
+
+def test_institution_limit_prioritizes_connections_to_visible_authors(monkeypatch):
+    from open_webui.utils.library import graph_analysis
+
+    # One institution and two authors fit in this view. The chosen authors
+    # each have several affiliations and are ranked by their total degree.
+    authors = [{'name': f'Early {i}', 'affiliation': ['Early Institute']} for i in range(4)]
+    authors += [{'name': f'Connected {i}', 'affiliation': ['Linked University', f'Individual Institute {i}']}
+                for i in range(2)]
+    paper = {'id': 'paper', 'title': 'Paper', 'url': '/paper', 'bib': {'authors': authors}}
+    monkeypatch.setattr(graph_analysis, 'MAX_NODES', 4)
+    monkeypatch.setattr(graph_analysis, '_personal_scope',
+                        lambda *args, **kwargs: (1, [paper],
+                            {'entities': [], 'relations': [], 'indexed_papers': []}, {}, None))
+    graph = graph_analysis.analyze(None, 'alice')
+    assert graph['summary']['truncated']
+    institution, = [node for node in graph['nodes'] if node['kind'] == 'institution']
+    assert institution['name'] == 'Linked University'
+    assert sum(edge['target'] == institution['id'] for edge in graph['edges']) == 2
 
 
 @pytest.mark.asyncio

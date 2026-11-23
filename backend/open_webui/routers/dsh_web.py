@@ -1715,8 +1715,15 @@ async def _materialize_dsh_draft(
             if link is not None and ENABLE_LIBRARY:
                 from open_webui.utils.library import workspace as lib_workspace
                 from open_webui.internal.db import get_db as _get_db
+                from open_webui.models.library import LibraryPaper
                 with _get_db() as _db:
-                    chat_folder_id = lib_workspace.ensure_library_folder(_db, str(user.id)).id
+                    if "paper_id" in link:
+                        paper_folder = _db.query(LibraryPaper.folder_id).filter_by(
+                            id=link["paper_id"], user_id=str(user.id)
+                        ).scalar()
+                        chat_folder_id = paper_folder or lib_workspace.ensure_library_folder(_db, str(user.id)).id
+                    else:
+                        chat_folder_id = lib_workspace.ensure_library_folder(_db, str(user.id)).id
                     _db.commit()
             payload = {
                 "title": "New Chat",
@@ -3895,43 +3902,6 @@ async def _target_rpc(
     return value
 
 
-async def rename_dsh_chat_title(
-    request: Request,
-    user,
-    chat_id: str,
-    title: str,
-) -> str:
-    """Commit a user title through DSH before OpenWebUI projects it."""
-
-    context = _resolve_chat_context(user, chat_id)
-    target = await _resolve_target(
-        request,
-        user,
-        context_id=context.terminal_context_id,
-        affinity_key=context.harness_session_id,
-        agent_session=context.session,
-    )
-    try:
-        value = await _target_rpc(
-            target,
-            "session.rename",
-            {"sessionId": context.harness_session_id, "title": title},
-            rpc_id=f"wangh-title-rename:{chat_id}:{uuid.uuid4().hex}",
-        )
-    except RuntimeError as error:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="WanglabAI could not rename this conversation",
-        ) from error
-    normalized = str(value.get("title") or "").strip()
-    if not normalized:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="DSH returned an invalid conversation title",
-        )
-    return normalized
-
-
 def _prepare_managed_model_routes(
     request: Request, user, *, shared: bool
 ) -> tuple[dict[str, dict], str]:
@@ -4233,13 +4203,6 @@ def _prompt_content(
     if not text.strip() and image_count + file_count == 0:
         return "", [], "PROMPT_EMPTY"
     return text, normalized, None
-
-
-def _prompt_text(content: object) -> tuple[str, Optional[str]]:
-    """Compatibility projection for callers that only need prompt text."""
-
-    text, _normalized, reason = _prompt_content(content)
-    return text, reason
 
 
 def _dsh_scope_key(context: DshChatContext) -> tuple[str, str]:

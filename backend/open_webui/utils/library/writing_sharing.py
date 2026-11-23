@@ -143,7 +143,7 @@ def clear_project_grants(db, project):
     db.query(WritingViewer).filter_by(project_id=project.id).delete(synchronize_session=False)
 
 
-def update_sharing(db, project, user_ids, viewer_ids=()):
+def update_sharing(db, project, user_ids, viewer_ids=None):
     requested = set(user_ids) - {project.owner_id}
     memberships = candidate_memberships(db, project).join(User, User.id == GroupMember.user_id).filter(
         User.id.in_(requested), User.id != "*", User.role.in_(VERIFIED_USER_ROLES),
@@ -173,10 +173,14 @@ def update_sharing(db, project, user_ids, viewer_ids=()):
         db.add(grant)
         _add_scope(db, grant, by_recipient[uid])
     revoked = (set(pending.values()) | set(legacy.values()) | accepted) - requested
-    read_only = set(viewer_ids) & requested
-    changed = (viewers(db, project) ^ read_only) & requested
-    db.query(WritingViewer).filter_by(project_id=project.id).delete(synchronize_session=False)
-    db.add_all(WritingViewer(project_id=project.id, user_id=uid) for uid in read_only)
+    previous_viewers = viewers(db, project)
+    read_only = (previous_viewers if viewer_ids is None else set(viewer_ids)) & requested
+    removed_viewers = previous_viewers - read_only
+    if removed_viewers:
+        db.query(WritingViewer).filter(WritingViewer.project_id == project.id,
+            WritingViewer.user_id.in_(removed_viewers)).delete(synchronize_session=False)
+    db.add_all(WritingViewer(project_id=project.id, user_id=uid) for uid in read_only - previous_viewers)
+    changed = (previous_viewers ^ read_only) & requested
     return sorted(requested), newly_invited | revoked | changed
 
 

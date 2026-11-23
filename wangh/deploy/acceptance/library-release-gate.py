@@ -18,6 +18,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 CHECKS = json.loads(Path(__file__).with_name("library-gate-checks.json").read_text())
+COMMIT_ID = re.compile(r"[a-f0-9]{40}")
+RELEASE_TAG = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?")
 BUILD_PATHS = (
     "src", "backend", "static", "agent-runtime", "wangh/dsh", "wangh/terminals",
     "wangh/open-terminal", "wangh/runtime", "wangh/deploy/upstreams.json",
@@ -54,13 +56,83 @@ FRONTEND_TESTS = [
     "src/lib/apis/chats/index.test.ts",
 ]
 
+IMAGE_COMPARISON = r"""
+import filecmp
+import json
+import os
+from pathlib import Path
+import sys
 
-def run(name: str, command: list[str], env: dict[str, str], output: Path) -> dict:
+
+def inventory(root, backend=False):
+    files = {}
+    for directory, subdirs, names in os.walk(root):
+        directory = Path(directory)
+        for name in sorted(subdirs + names):
+            path = directory / name
+            relative = path.relative_to(root)
+            if backend and (
+                relative.parts[:1] == ("data",)
+                or relative.parts[:2] == ("open_webui", "test")
+                or name in {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
+                or path.suffix == ".pyc"
+            ):
+                if name in subdirs:
+                    subdirs.remove(name)
+                continue
+            if path.is_symlink():
+                files[relative] = ("symlink", os.readlink(path))
+            elif path.is_file():
+                files[relative] = ("file", path)
+    return files
+
+
+matches = True
+for kind in ("build", "backend"):
+    local_root = Path("/gate") / kind
+    image_root = Path("/app") / kind
+    if not local_root.is_dir() or not image_root.is_dir():
+        raise SystemExit(f"Missing comparison directory for {kind}")
+    local = inventory(local_root, backend=kind == "backend")
+    image = inventory(image_root, backend=kind == "backend")
+    if not local or not image:
+        raise SystemExit(f"Empty comparison directory for {kind}")
+    missing = sorted(local.keys() - image.keys())
+    extra = image.keys() - local.keys()
+    # Deployment overlays retain content-addressed files used by open browser tabs.
+    retained = {path for path in extra if kind == "build" and path.parts[:2] == ("_app", "immutable")}
+    unexpected = sorted(extra - retained)
+    different = []
+    for path in sorted(local.keys() & image.keys()):
+        local_type, local_value = local[path]
+        image_type, image_value = image[path]
+        if local_type != image_type or (
+            local_type == "file" and not filecmp.cmp(local_value, image_value, shallow=False)
+        ) or (local_type == "symlink" and local_value != image_value):
+            different.append(path)
+    print(json.dumps({
+        "tree": kind, "compared_files": len(local), "retained_static_files": len(retained),
+        "missing": list(map(str, missing)), "unexpected": list(map(str, unexpected)),
+        "different": list(map(str, different)),
+    }))
+    matches &= not (missing or unexpected or different)
+expected = sys.argv[1]
+local_manifest = json.loads(Path("/gate/build/webui-build.json").read_bytes())
+image_manifest = json.loads(Path("/app/build/webui-build.json").read_bytes())
+matches &= local_manifest == image_manifest and image_manifest["build_hash"] == expected
+matches &= image_manifest["version"] == sys.argv[2]
+print(json.dumps({"candidate_manifest": image_manifest, "matched": matches}))
+raise SystemExit(0 if matches else 1)
+"""
+
+
+def run(name: str, command: list[str], env: dict[str, str], output: Path, *, input_text=None) -> dict:
     started = time.monotonic()
     with output.open("w") as stream:
         try:
             result = subprocess.run(command, cwd=ROOT, env=env, stdout=stream,
-                                    stderr=subprocess.STDOUT, check=False, timeout=300)
+                                    stderr=subprocess.STDOUT, check=False, timeout=300,
+                                    input=input_text, text=True)
             exit_code = result.returncode
         except (OSError, subprocess.TimeoutExpired) as error:
             print(str(error), file=stream)
@@ -69,11 +141,44 @@ def run(name: str, command: list[str], env: dict[str, str], output: Path) -> dic
             "seconds": round(time.monotonic() - started, 2), "log": str(output)}
 
 
+def check_candidate(image: str, build_hash: str, build_dir: Path, version: str,
+                    env: dict[str, str], log: Path) -> dict:
+    started = time.monotonic()
+    try:
+        repository, separator, tag = image.rpartition(":")
+        if not repository or not separator or tag != build_hash or "@" in image:
+            raise ValueError("Candidate image tag must match the expected build identity")
+        result = subprocess.run(
+            ["docker", "image", "inspect", image], cwd=ROOT, env=env, check=True,
+            capture_output=True, text=True, timeout=30,
+        )
+        (info,) = json.loads(result.stdout)
+        image_id = info["Id"]
+        labels = info["Config"]["Labels"]
+        if labels["org.opencontainers.image.revision"] != build_hash:
+            raise ValueError("Candidate image revision does not match the expected build identity")
+        if labels["org.opencontainers.image.version"] != version:
+            raise ValueError("Candidate image version does not match the build manifest")
+    except (OSError, subprocess.SubprocessError, TypeError, KeyError, ValueError) as error:
+        log.write_text(f"{error}\n")
+        return {"name": "build-source", "exit_code": 1,
+                "seconds": round(time.monotonic() - started, 2), "log": str(log)}
+    result = run("build-source", [
+        "docker", "run", "--rm", "--interactive", "--pull", "never",
+        "--read-only", "--network", "none", "--entrypoint", "python",
+        "--mount", f"type=bind,src={build_dir.resolve()},dst=/gate/build,readonly",
+        "--mount", f"type=bind,src={ROOT / 'backend'},dst=/gate/backend,readonly",
+        image_id, "-", build_hash, version,
+    ], env, log, input_text=IMAGE_COMPARISON)
+    return {**result, "image": image, "image_id": image_id}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build")
     parser.add_argument("--output", type=Path, default=Path("/tmp/wanglab-library-release-gate.json"))
-    parser.add_argument("--expected-build-hash", help="Use the immutable source hash used for the build when deployment metadata was committed afterwards")
+    parser.add_argument("--expected-build-hash", help="Expected source commit or versioned release tag")
+    parser.add_argument("--candidate-image", help="Local tagged WebUI image for a versioned release")
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.unlink(missing_ok=True)
@@ -87,8 +192,12 @@ def main() -> int:
     try:
         artifact = json.loads(build_manifest.read_text())
         build_hash = artifact["build_hash"]
-        manifest_ok = isinstance(build_hash, str) and bool(re.fullmatch(r"[a-f0-9]{40}", build_hash))
-        manifest_ok = manifest_ok and (args.expected_build_hash is None or args.expected_build_hash == build_hash)
+        version = artifact.get("version")
+        commit_build = isinstance(build_hash, str) and bool(COMMIT_ID.fullmatch(build_hash))
+        tagged_build = (isinstance(build_hash, str) and bool(RELEASE_TAG.fullmatch(build_hash))
+                        and args.expected_build_hash == build_hash and bool(args.candidate_image)
+                        and isinstance(version, str) and bool(version))
+        manifest_ok = (commit_build or tagged_build) and args.expected_build_hash in (None, build_hash)
     except (OSError, TypeError, ValueError, KeyError):
         build_hash = None
         manifest_ok = False
@@ -101,8 +210,12 @@ def main() -> int:
         {"name": "guide-skill-version", "exit_code": 0 if version else 1, "seconds": 0, "log": str(skill)},
     ]
     if manifest_ok:
+        source = (check_candidate(args.candidate_image, build_hash, args.build_dir, artifact["version"],
+                                  env, run_dir / "build-source.log") if tagged_build else
+                  run("build-source", ["git", "diff", "--exit-code", build_hash, "--", *BUILD_PATHS],
+                      env, run_dir / "build-source.log"))
         results.extend([
-            run("build-source", ["git", "diff", "--exit-code", build_hash, "--", *BUILD_PATHS], env, run_dir / "build-source.log"),
+            source,
             run("backend-unit", [str(python if python.exists() else Path(sys.executable)), "-m", "pytest", "-q", *BACKEND_TESTS], env, run_dir / "backend.log"),
             run("frontend-unit", ["npm", "exec", "vitest", "run", *FRONTEND_TESTS], env, run_dir / "frontend.log"),
             run("chromium-surface", ["node", "wangh/deploy/acceptance/surface-lifecycle.mjs"], env, run_dir / "browser.log"),

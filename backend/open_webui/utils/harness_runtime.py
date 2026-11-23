@@ -1402,49 +1402,6 @@ def _model_context_window(model_id: str, model: dict) -> int:
     return get_context_limits(model_id)[0]
 
 
-def _model_accepts_images(model: dict) -> bool:
-    """Project explicit image-input metadata without looking at the prompt."""
-
-    declared = _declared_input_modalities(model)
-    if declared is not None:
-        return "image" in declared
-
-    for source in _dsh_profile_sources(model):
-        for key in ("inputModalities", "input_modalities", "input"):
-            modalities = source.get(key)
-            if isinstance(modalities, (list, tuple)):
-                return any(
-                    isinstance(value, str)
-                    and value.strip().lower() in {"image", "vision", "image_input"}
-                    for value in modalities
-                )
-        capabilities = source.get("capabilities")
-        if isinstance(capabilities, (list, tuple)):
-            return any(
-                isinstance(value, str)
-                and value.strip().lower() in {"image", "vision", "image_input"}
-                for value in capabilities
-            )
-        capability_map = _as_dict(capabilities)
-        nested_modalities = capability_map.get("inputModalities")
-        if isinstance(nested_modalities, (list, tuple)):
-            return any(
-                isinstance(value, str)
-                and value.strip().lower() in {"image", "vision", "image_input"}
-                for value in nested_modalities
-            )
-        flags = (
-            capability_map.get("vision"),
-            capability_map.get("image_input"),
-            capability_map.get("image"),
-            source.get("vision"),
-            source.get("image_input"),
-        )
-        if any(isinstance(value, bool) for value in flags):
-            return any(value is True for value in flags)
-    return False
-
-
 def _metadata_dicts(value: Any) -> list[dict]:
     """Return the catalog/config layers that may carry DSH profile metadata.
 
@@ -1639,18 +1596,6 @@ def _dsh_profile_overrides(
         if budget is not None:
             route["requestImagePixelBudget"] = budget
     return route, model_fields
-
-
-def _model_cache_retention(model: dict, protocol: str) -> Optional[str]:
-    """Compatibility wrapper for callers that only have a model row.
-
-    The protocol is intentionally not used to derive a policy.  DSH validates
-    provider support and reports native cache buckets; WangH only forwards an
-    explicitly configured neutral retention value.
-    """
-
-    del protocol
-    return _cache_retention_setting(model)
 
 
 def _provider_response_id(message: Any) -> Optional[str]:

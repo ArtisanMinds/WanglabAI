@@ -75,7 +75,12 @@ let Surface: typeof DshSurface | null = null;
 		items = items.filter((i) => i.id !== item.id);
 		if (conversation?.chat_id === item.id) {
 			const next = items[0];
-			conversation = next ? { ...conversation, chat_id: next.id, model_id: next.model_id || conversation.model_id } : null;
+			if (next) {
+				conversation = { ...conversation, chat_id: next.id, model_id: next.model_id || conversation.model_id };
+			} else {
+				conversation = null;
+				void show();
+			}
 		}
 	}
 	/**

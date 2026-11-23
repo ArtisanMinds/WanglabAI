@@ -4151,7 +4151,7 @@ index d3eadfa..898ff98 100644
  FRONTEND_BUILD_DIR = Path(__file__).parent / "frontend" / "build"
  if FRONTEND_BUILD_DIR.exists():
 diff --git a/terminals/migrations/env.py b/terminals/migrations/env.py
-index 370403d..59de371 100644
+index 370403d..a69628a 100644
 --- a/terminals/migrations/env.py
 +++ b/terminals/migrations/env.py
 @@ -15,7 +15,7 @@ from terminals.db.urls import sync_database_url
@@ -4163,14 +4163,41 @@ index 370403d..59de371 100644
  
  # Alembic Config object — gives access to alembic.ini values.
  config = context.config
-@@ -73,22 +73,13 @@ def run_migrations_online() -> None:
+@@ -28,16 +28,6 @@ if config.config_file_name is not None:
+ target_metadata = Base.metadata
+ 
+ 
+-def _get_url() -> str:
+-    """Return the DB URL, converting async drivers for offline mode."""
+-    return settings.database_url
+-
+-
+-def _sync_url(url: str) -> str:
+-    """Convert an async URL to a sync one for offline migrations."""
+-    return sync_database_url(url)
+-
+-
+ def _ensure_sqlite_dir(url: str) -> None:
+     """Create parent directories for SQLite database files."""
+     if url.startswith("sqlite"):
+@@ -48,7 +38,7 @@ def _ensure_sqlite_dir(url: str) -> None:
+ 
+ def run_migrations_offline() -> None:
+     """Run migrations in 'offline' mode (emit SQL without connecting)."""
+-    url = _sync_url(_get_url())
++    url = sync_database_url(settings.database_url)
+     _ensure_sqlite_dir(url)
+     context.configure(
+         url=url,
+@@ -73,22 +63,13 @@ def run_migrations_online() -> None:
      (via ``asyncio.to_thread``), so we use a plain sync engine here to
      avoid nested-event-loop issues with aiosqlite/asyncpg.
      """
 -    from sqlalchemy import create_engine, event
 +    from sqlalchemy import create_engine
  
-     url = _sync_url(_get_url())
+-    url = _sync_url(_get_url())
++    url = sync_database_url(settings.database_url)
      _ensure_sqlite_dir(url)
  
      connectable = create_engine(url, poolclass=pool.NullPool)
@@ -4683,10 +4710,10 @@ index 0000000..e1a9e79
 +    return {"deleted": deleted}
 diff --git a/terminals/routers/policy.py b/terminals/routers/policy.py
 new file mode 100644
-index 0000000..caeaaa8
+index 0000000..63b747c
 --- /dev/null
 +++ b/terminals/routers/policy.py
-@@ -0,0 +1,314 @@
+@@ -0,0 +1,308 @@
 +"""Policy CRUD API."""
 +
 +from datetime import datetime, timezone
@@ -4704,7 +4731,7 @@ index 0000000..caeaaa8
 +    upsert_lifecycle_data,
 +    validate_lifecycle_data,
 +)
-+from terminals.utils.policy_specs import merge_policy_defaults
++from terminals.utils.policy_specs import effective_cpu_limit
 +from terminals.utils.kubernetes_security import (
 +    restricted_enabled,
 +    restricted_env_errors,
@@ -4782,12 +4809,11 @@ index 0000000..caeaaa8
 +            raise HTTPException(status_code=400, detail="; ".join(errors))
 +
 +    # Clamp CPU
-+    if settings.max_cpu and "cpu_limit" in result:
++    if "cpu_limit" in result:
 +        try:
-+            if float(result["cpu_limit"]) > float(settings.max_cpu):
-+                result["cpu_limit"] = settings.max_cpu
-+        except (ValueError, TypeError):
-+            pass
++            result["cpu_limit"] = effective_cpu_limit(result["cpu_limit"])
++        except ValueError as exc:
++            raise HTTPException(status_code=400, detail=str(exc)) from exc
 +
 +    # Clamp memory
 +    if settings.max_memory and "memory_limit" in result:
@@ -4823,11 +4849,6 @@ index 0000000..caeaaa8
 +    if not validate_lifecycle_data(result):
 +        raise HTTPException(status_code=400, detail="Invalid lifecycle configuration")
 +    return result
-+
-+
-+def _merge_defaults(policy_data: dict) -> dict:
-+    """Merge env var defaults with policy overrides."""
-+    return merge_policy_defaults(policy_data)
 +
 +
 +# ---------------------------------------------------------------------------
@@ -5002,7 +5023,7 @@ index 0000000..caeaaa8
 +        invalidate_policy_caches(policy_id)
 +        return {"ok": True}
 diff --git a/terminals/routers/proxy.py b/terminals/routers/proxy.py
-index 4f0dc90..0c58bd1 100644
+index 4f0dc90..f959f43 100644
 --- a/terminals/routers/proxy.py
 +++ b/terminals/routers/proxy.py
 @@ -1,11 +1,18 @@
@@ -5062,27 +5083,8 @@ index 4f0dc90..0c58bd1 100644
  
  
  async def _get_proxy_client(host: str, port: int) -> httpx.AsyncClient:
-@@ -71,24 +82,34 @@ async def close_proxy_client() -> None:
+@@ -71,24 +82,15 @@ async def close_proxy_client() -> None:
  # ---------------------------------------------------------------------------
- 
- 
-+def _client_ip(request) -> str:
-+    """Extract client IP, respecting X-Forwarded-For."""
-+    headers = getattr(request, "headers", {})
-+    forwarded = headers.get("x-forwarded-for") if hasattr(headers, "get") else None
-+    if forwarded:
-+        return forwarded.split(",")[0].strip()
-+    client = getattr(request, "client", None)
-+    return client.host if client else ""
-+
- 
-+def _user_agent(request) -> str:
-+    headers = getattr(request, "headers", {})
-+    return headers.get("user-agent", "") if hasattr(headers, "get") else ""
- 
- 
-+def _request_id(request) -> Optional[str]:
-+    return getattr(getattr(request, "state", None), "request_id", None)
  
  
 +def _context_from_request(request: Request) -> str:
@@ -5090,8 +5092,12 @@ index 4f0dc90..0c58bd1 100644
 +        return normalize_context_id(request.headers.get(CONTEXT_HEADER))
 +    except ValueError as exc:
 +        raise HTTPException(status_code=400, detail=str(exc)) from exc
-+
  
+ 
+-
+-
+-
+-
 -async def _request_target(request, user_id):
 -    template_id = request.headers.get(TEMPLATE_HEADER)
 -    if not template_id:
@@ -5109,7 +5115,7 @@ index 4f0dc90..0c58bd1 100644
  
  
  # ---------------------------------------------------------------------------
-@@ -99,47 +120,35 @@ async def _request_target(request, user_id):
+@@ -99,47 +101,37 @@ async def _request_target(request, user_id):
  @dataclass
  class InstanceInfo:
      """Resolved terminal instance."""
@@ -5137,6 +5143,8 @@ index 4f0dc90..0c58bd1 100644
  ) -> InstanceInfo:
      """Return a running instance, auto-provisioning if needed."""
      backend = request.app.state.backend
++    if spec is None and settings.max_cpu:
++        spec = {"cpu_limit": settings.max_cpu}
      try:
 -        if existing_only:
 -            info = await backend.get_terminal_info(template_id=template_id, context_id=context_id)
@@ -5166,7 +5174,7 @@ index 4f0dc90..0c58bd1 100644
          host=info["host"],
          port=info["port"],
          api_key=info["api_key"],
-@@ -154,20 +163,17 @@ async def _resolve_instance(
+@@ -154,20 +146,17 @@ async def _resolve_instance(
  async def _proxy_request(
      request: Request, user_id: str, path: str,
      background_tasks: Optional[BackgroundTasks] = None,
@@ -5190,7 +5198,7 @@ index 4f0dc90..0c58bd1 100644
      )
  
      target_url = f"http://{instance.host}:{instance.port}/{path}"
-@@ -178,7 +184,7 @@ async def _proxy_request(
+@@ -178,7 +167,7 @@ async def _proxy_request(
      # Replace auth with the instance's own API key.
      headers["authorization"] = f"Bearer {instance.api_key}"
      # Remove hop-by-hop / routing headers.
@@ -5199,7 +5207,7 @@ index 4f0dc90..0c58bd1 100644
          headers.pop(h, None)
  
      raw_content_length = request.headers.get("content-length")
-@@ -186,7 +192,8 @@ async def _proxy_request(
+@@ -186,7 +175,8 @@ async def _proxy_request(
          content_length = int(raw_content_length) if raw_content_length else None
      except ValueError:
          content_length = None
@@ -5209,7 +5217,7 @@ index 4f0dc90..0c58bd1 100644
          (
              settings.replay_body_limit is not None
              and content_length is not None
-@@ -195,26 +202,29 @@ async def _proxy_request(
+@@ -195,26 +185,29 @@ async def _proxy_request(
          or request.headers.get("transfer-encoding") is not None
      )
      body = None if stream_body else await request.body()
@@ -5249,7 +5257,7 @@ index 4f0dc90..0c58bd1 100644
              if attempt < max_retries - 1:
                  logger.debug("Proxy attempt {} to {} failed ({}), retrying...", attempt + 1, target_url, e)
                  await asyncio.sleep(1)
-@@ -222,8 +232,9 @@ async def _proxy_request(
+@@ -222,8 +215,9 @@ async def _proxy_request(
                      instance = await _resolve_instance(
                          request,
                          user_id,
@@ -5260,7 +5268,7 @@ index 4f0dc90..0c58bd1 100644
                      )
                  except HTTPException:
                      raise
-@@ -259,7 +270,7 @@ async def _proxy_request(
+@@ -259,7 +253,7 @@ async def _proxy_request(
              )
          except (httpx.RemoteProtocolError, httpx.ReadError) as e:
              request.app.state.backend.invalidate_status(
@@ -5269,7 +5277,7 @@ index 4f0dc90..0c58bd1 100644
              )
              if attempt < max_retries - 1:
                  logger.debug(
-@@ -272,8 +283,9 @@ async def _proxy_request(
+@@ -272,8 +266,9 @@ async def _proxy_request(
                      instance = await _resolve_instance(
                          request,
                          user_id,
@@ -5280,7 +5288,7 @@ index 4f0dc90..0c58bd1 100644
                      )
                  except HTTPException:
                      raise
-@@ -311,9 +323,14 @@ async def _proxy_request(
+@@ -311,9 +306,14 @@ async def _proxy_request(
  
  
  # ---------------------------------------------------------------------------
@@ -5296,7 +5304,7 @@ index 4f0dc90..0c58bd1 100644
  # Max retries when waiting for a freshly provisioned container to become ready.
  _SPEC_FETCH_RETRIES = 10
  _SPEC_FETCH_DELAY = 1  # seconds between retries
-@@ -368,28 +385,147 @@ def _strip_auth_from_spec(spec: dict) -> dict:
+@@ -368,28 +368,147 @@ def _strip_auth_from_spec(spec: dict) -> dict:
      return spec
  
  
@@ -5336,7 +5344,7 @@ index 4f0dc90..0c58bd1 100644
 +)
 +async def get_openapi_spec(request: Request):
 +    """Return the open-terminal OpenAPI spec.
-+
+ 
 +    The spec is fetched from a running instance and cached for 5 minutes.
 +    This endpoint does **not** require ``X-User-Id`` — it is used by
 +    Open WebUI for tool discovery before any user context exists.
@@ -5356,19 +5364,14 @@ index 4f0dc90..0c58bd1 100644
 +# Named policy proxy — /p/{policy_id}/{path}
 +# ---------------------------------------------------------------------------
  
-+_POLICY_CACHE_TTL = 60  # seconds
-+_policy_cache: dict[str, tuple[float, tuple[str, dict | None]]] = {}
- 
 -@router.get("/openapi.json")
 -async def get_openapi_spec(request: Request, user_id: str = Depends(verify_proxy_user)):
 -    template_id, context_id = await _request_target(request, user_id)
 -    instance = await _resolve_instance(request, user_id, template_id, context_id)
 -    return JSONResponse(content=_strip_auth_from_spec(await _fetch_spec_with_retry(instance)))
++_POLICY_CACHE_TTL = 60  # seconds
++_policy_cache: dict[str, tuple[float, tuple[str, dict | None]]] = {}
  
-+def invalidate_policy_caches(policy_id: str) -> None:
-+    """Discard cached policy data and tool specs after a policy change."""
-+    _policy_cache.pop(policy_id, None)
-+    _spec_cache.pop(policy_id, None)
  
 -@router.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
 -async def proxy(path: str, request: Request, background_tasks: BackgroundTasks,
@@ -5376,6 +5379,11 @@ index 4f0dc90..0c58bd1 100644
 -    template_id, context_id = await _request_target(request, x_user_id)
 -    return await _proxy_request(request, x_user_id, path, background_tasks,
 -                                template_id=template_id, context_id=context_id)
++def invalidate_policy_caches(policy_id: str) -> None:
++    """Discard cached policy data and tool specs after a policy change."""
++    _policy_cache.pop(policy_id, None)
++    _spec_cache.pop(policy_id, None)
++
 +
 +async def _resolve_policy_spec(policy_id: str) -> tuple[str, dict | None]:
 +    """Look up a policy by ID (cached for 60s). Returns (policy_id, merged spec)."""
@@ -5461,7 +5469,7 @@ index 4f0dc90..0c58bd1 100644
  
  
  # ---------------------------------------------------------------------------
-@@ -419,7 +555,6 @@ async def _validate_ws_auth(
+@@ -419,7 +538,6 @@ async def _validate_ws_auth(
              await ws.close(code=4001, reason="Expected auth message")
              return None
          token = payload.get("token", "")
@@ -5469,7 +5477,7 @@ index 4f0dc90..0c58bd1 100644
      except (asyncio.TimeoutError, json.JSONDecodeError):
          await ws.close(code=4001, reason="Auth timeout or invalid payload")
          return None
-@@ -428,31 +563,66 @@ async def _validate_ws_auth(
+@@ -428,31 +546,66 @@ async def _validate_ws_auth(
          return None
  
      try:
@@ -5542,7 +5550,7 @@ index 4f0dc90..0c58bd1 100644
          )
      except Exception as e:
          logger.error("Failed to resolve instance for WS: {}", e)
-@@ -469,9 +639,9 @@ async def _ws_proxy(
+@@ -469,9 +622,9 @@ async def _ws_proxy(
          try:
              upstream = await websockets.connect(
                  upstream_url,
@@ -5554,7 +5562,7 @@ index 4f0dc90..0c58bd1 100644
              )
              break
          except (
-@@ -479,7 +649,7 @@ async def _ws_proxy(
+@@ -479,7 +632,7 @@ async def _ws_proxy(
              OSError,
              InvalidHandshake,
          ) as e:
@@ -5563,7 +5571,7 @@ index 4f0dc90..0c58bd1 100644
              if attempt < max_retries - 1:
                  logger.debug("WS connect attempt {} to {} failed ({}), retrying...", attempt + 1, upstream_url, e)
                  await asyncio.sleep(1)
-@@ -487,9 +657,12 @@ async def _ws_proxy(
+@@ -487,9 +640,12 @@ async def _ws_proxy(
                      instance = await _resolve_instance(
                          ws,
                          user_id,
@@ -5577,7 +5585,7 @@ index 4f0dc90..0c58bd1 100644
                  except Exception as resolve_err:
                      logger.error("WS re-resolve for user {} failed: {}", user_id, resolve_err)
                      await ws.close(code=4003, reason="Terminal instance not reachable")
-@@ -504,25 +677,18 @@ async def _ws_proxy(
+@@ -504,25 +660,18 @@ async def _ws_proxy(
              # Browser views authenticate upstream with the capability in the URL.
              if not path.startswith("browser/view/"):
                  await upstream.send(json.dumps({
@@ -5605,7 +5613,7 @@ index 4f0dc90..0c58bd1 100644
                              await upstream.send(msg["bytes"])
                          elif "text" in msg and msg["text"]:
                              await upstream.send(msg["text"])
-@@ -532,7 +698,6 @@ async def _ws_proxy(
+@@ -532,7 +681,6 @@ async def _ws_proxy(
              async def _upstream_to_client():
                  try:
                      async for message in upstream:
@@ -5613,7 +5621,7 @@ index 4f0dc90..0c58bd1 100644
                          if isinstance(message, bytes):
                              await ws.send_bytes(message)
                          else:
-@@ -540,32 +705,83 @@ async def _ws_proxy(
+@@ -540,32 +688,83 @@ async def _ws_proxy(
                  except Exception as e:
                      logger.debug("upstream→client closed: {}", e)
  
@@ -5716,7 +5724,7 @@ index 4f0dc90..0c58bd1 100644
          except HTTPException as exc:
              await ws.close(code=4001, reason=str(exc.detail))
              return
-@@ -574,33 +790,20 @@ async def ws_proxy(ws: WebSocket, path: str, user_id: str = Query("")):
+@@ -574,33 +773,20 @@ async def ws_proxy(ws: WebSocket, path: str, user_id: str = Query("")):
          effective_user = await _validate_ws_auth(ws, user_id)
          if effective_user is None:
              return
@@ -6738,18 +6746,35 @@ index dd74b12..62233dd 100644
 -        return row
 diff --git a/terminals/utils/policy_specs.py b/terminals/utils/policy_specs.py
 new file mode 100644
-index 0000000..0946f73
+index 0000000..22dc392
 --- /dev/null
 +++ b/terminals/utils/policy_specs.py
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,58 @@
 +"""Shared helpers for resolved terminal policy specs."""
 +
 +from terminals.config import settings
 +from terminals.db.session import async_session
++from terminals.utils.parsing import parse_cpu_nanos
 +
 +
 +class PolicyNotFoundError(Exception):
 +    """Raised when a named policy does not exist."""
++
++
++def effective_cpu_limit(value: str | None) -> str | None:
++    """Apply the process-wide maximum to a policy's requested CPU quota."""
++    maximum = settings.max_cpu
++    if not value:
++        return maximum or None
++    try:
++        requested = parse_cpu_nanos(value)
++    except (ValueError, TypeError, OverflowError) as exc:
++        raise ValueError("Invalid cpu_limit") from exc
++    if requested < 0:
++        raise ValueError("Invalid cpu_limit")
++    if maximum and (requested == 0 or requested > parse_cpu_nanos(maximum)):
++        return maximum
++    return value
 +
 +
 +def merge_policy_defaults(policy_data: dict) -> dict:
@@ -6760,7 +6785,11 @@ index 0000000..0946f73
 +        image = settings.effective_kubernetes_image
 +    if image:
 +        defaults["image"] = image
-+    return {**defaults, **{k: v for k, v in policy_data.items() if v is not None}}
++    result = {**defaults, **{k: v for k, v in policy_data.items() if v is not None}}
++    cpu = effective_cpu_limit(result.get("cpu_limit"))
++    if cpu is not None:
++        result["cpu_limit"] = cpu
++    return result
 +
 +
 +async def resolve_policy_spec(policy_id: str) -> tuple[str, dict | None]:
@@ -7206,6 +7235,63 @@ index 0000000..559f218
 +        if not handler.done():
 +            handler.cancel()
 +        await asyncio.gather(handler, return_exceptions=True)
+diff --git a/tests/test_policy_cpu.py b/tests/test_policy_cpu.py
+new file mode 100644
+index 0000000..aff32d1
+--- /dev/null
++++ b/tests/test_policy_cpu.py
+@@ -0,0 +1,51 @@
++from types import SimpleNamespace
++from unittest.mock import AsyncMock
++
++import pytest
++from fastapi import HTTPException
++
++from terminals.config import settings
++from terminals.routers import policy, proxy
++from terminals.utils.policy_specs import merge_policy_defaults
++
++
++@pytest.mark.parametrize(
++    ("cap", "requested", "effective"),
++    [
++        ("750m", "1.5", "750m"),
++        ("1", "2000m", "1"),
++        ("750m", "500m", "500m"),
++        ("750m", "0.75", "0.75"),
++        ("750m", "0", "750m"),
++        ("750m", None, "750m"),
++        ("", None, None),
++        ("", "1.5", "1.5"),
++    ],
++)
++def test_saved_and_existing_cpu_quota(monkeypatch, cap, requested, effective):
++    monkeypatch.setattr(settings, "max_cpu", cap)
++    data = {"cpu_limit": requested} if requested is not None else {}
++    assert merge_policy_defaults(data).get("cpu_limit") == effective
++    saved = policy._clamp_policy(data)
++    assert merge_policy_defaults(saved).get("cpu_limit") == effective
++
++
++@pytest.mark.parametrize("invalid", ["invalid", "-1", "inf"])
++def test_invalid_cpu_is_rejected_before_saving(invalid):
++    with pytest.raises(HTTPException) as error:
++        policy._clamp_policy({"cpu_limit": invalid})
++    assert error.value.status_code == 400
++
++
++@pytest.mark.asyncio
++async def test_default_terminal_uses_deployment_cpu_cap(monkeypatch):
++    monkeypatch.setattr(settings, "max_cpu", "750m")
++    backend = SimpleNamespace(
++        ensure_terminal=AsyncMock(return_value={
++            "instance_id": "id", "host": "executor.test", "port": 8000, "api_key": "fixture",
++        }),
++        touch_activity=AsyncMock(),
++    )
++    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(backend=backend)))
++    await proxy._resolve_instance(request, "user")
++    assert backend.ensure_terminal.await_args.kwargs["spec"] == {"cpu_limit": "750m"}
 diff --git a/tests/test_proxy_stream_lifecycle.py b/tests/test_proxy_stream_lifecycle.py
 new file mode 100644
 index 0000000..e0bec42

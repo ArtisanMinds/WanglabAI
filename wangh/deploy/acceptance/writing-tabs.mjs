@@ -10,7 +10,7 @@ try {
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  const project = {id:'paper', title:'Test project', owner_id:'owner', group_id:null, size_bytes:124, updated_at:1, members:[], entry:'main.tex', annotation_counts:{},
+  const project = {id:'paper', title:'Test project', owner_id:'owner', group_id:null, editable:true, size_bytes:124, updated_at:1, members:[], entry:'main.tex', annotation_counts:{},
     files:[{path:'main.tex',content:'Alpha beta gamma',revision:1},{path:'refs.bib',content:'Bibliography',revision:1},
       {path:'figures/notes/metadata.txt',content:null,revision:1,size_bytes:28}],
     figures:[{path:'figures/plot.png',revision:1,size_bytes:68}]};
@@ -78,6 +78,8 @@ try {
   page.on('filechooser', () => pickerCount++);
   page.on('popup', () => popupCount++);
   let presenceSocket;
+  let viewerRemoved = false;
+  let projectListUnavailable = false;
   const broadcastPresence = (position = null) => {
     presenceSocket.send(JSON.stringify({type:'presence',peers:[
       {id:'owner',name:'Owner',color:0,position:null},
@@ -88,6 +90,8 @@ try {
     presenceSocket = socket;
     broadcastPresence();
   }));
+  let viewerCollaborationConnections = 0;
+  await page.routeWebSocket(/\/no-collaborators\/collaboration\?/, () => viewerCollaborationConnections++);
   let collaborationConnections = 0;
   await page.routeWebSocket(/\/accepted-project\/collaboration\?/, socket => {
     collaborationConnections++;
@@ -122,6 +126,7 @@ try {
       return route.fulfill({json:{project_id,status:action === 'accept' ? 'accepted' : 'rejected'}});
     }
     if (pathname.endsWith('/projects')) {
+      if (projectListUnavailable) return route.fulfill({status:503,json:{detail:'Writing project list unavailable'}});
       const trash = searchParams.get('trashed') === 'true';
       if (trash) trashRequests.push('list');
       const collaborators = memberSelection.filter(member => member.status === 'accepted').map(({user_id,name}) => ({user_id,name}));
@@ -148,7 +153,9 @@ try {
         ? route.fulfill({status:404,json:{detail:'Writing project not found'}})
         : route.fulfill({json:incomingServerSnapshot});
     }
-    if (pathname.endsWith('/no-collaborators')) return route.fulfill({json:noCollaboratorProject});
+    if (pathname.endsWith('/no-collaborators')) return viewerRemoved
+      ? route.fulfill({status:404,json:{detail:'Writing project not found'}})
+      : route.fulfill({json:noCollaboratorProject});
     const changeRoute = pathname.match(/^\/api\/v1\/library\/tex\/projects\/paper\/changes(?:\/([^/]+))?$/);
     if (changeRoute) {
       assert.equal(route.request().method(), 'GET');
@@ -857,6 +864,27 @@ m_t=\left\{
   assert.equal(activeRequests().at(-1).form.revisions['refs.bib'],1);
   assert.equal(await previewBytes(),updatedSharedPDF);
   assert.equal(await page.getByRole('button',{name:'Move to Trash',exact:true}).count(),0);
+  await editor.click();
+  await pasteWritingText(page, 'local draft before read-only');
+  await page.waitForFunction(() => document.querySelector('.cm-content')?.textContent.includes('local draft before read-only'));
+  incomingServerSnapshot = {...incoming,editable:false};
+  await refreshTree.click();
+  await page.getByText('Read-only',{exact:true}).waitFor();
+  assert.equal(await editor.getAttribute('contenteditable'),'false');
+  assert.equal(await editor.getAttribute('aria-readonly'),'true');
+  await editor.press('Control+a');
+  await editor.press('Backspace');
+  await editor.press('r');
+  const ime = await page.context().newCDPSession(page);
+  await ime.send('Input.imeSetComposition',{text:'输入法',selectionStart:3,selectionEnd:3});
+  await ime.send('Input.insertText',{text:'输入法'});
+  await ime.detach();
+  assert.equal(await editor.textContent(),incoming.files[0].content);
+  await page.getByRole('button',{name:'View recovered draft'}).click();
+  const recovered = page.getByRole('textbox',{name:'Recovered draft'});
+  assert.match(await recovered.inputValue(),/local draft before read-only/);
+  await page.getByRole('dialog').filter({has:recovered}).getByRole('button',{name:'Close'}).click();
+  assert.equal(collaborationConnections,1);
   await back.click();
   await incomingList.waitFor({state:'hidden'});
   await page.getByRole('button',{name:'Writing',exact:true}).waitFor();
@@ -1092,6 +1120,21 @@ m_t=\left\{
   await refreshTree.click();
   await tree.getByRole('button',{name:'reader-directory',exact:true}).waitFor();
   assert.equal(await editor.getAttribute('contenteditable'),'false');
+  const beforeViewerActions = calls.length;
+  await editor.click();
+  await editor.press('Control+a');
+  await page.keyboard.type('viewer typing');
+  await pasteWritingText(page,'viewer paste');
+  await page.keyboard.press('Control+s');
+  assert.equal(await editor.textContent(),'Alpha beta gamma');
+  assert.equal(await page.getByRole('button',{name:'Save',exact:true}).isDisabled(),true);
+  await tree.getByRole('button',{name:'refs.bib',exact:true}).click();
+  assert.equal(await editor.textContent(),'Bibliography');
+  assert.equal(await editor.getAttribute('contenteditable'),'false');
+  await tree.getByRole('button',{name:'main.tex',exact:true}).click();
+  assert.equal(await editor.textContent(),'Alpha beta gamma');
+  assert.equal(calls.length,beforeViewerActions);
+  assert.equal(viewerCollaborationConnections,0);
   await openFileMenu('attachment.pdf');
   assert.deepEqual(await fileMenuLabels(),['Download']);
   assert.equal((await menuDownload('attachment.pdf')).toString(),fixturePDF);
@@ -1117,6 +1160,21 @@ m_t=\left\{
   await page.keyboard.press('Escape');
   await dictionaryDialog.waitFor({state:'hidden'});
   await projectMore.waitFor();
+  projectListUnavailable = true;
+  const updatedReaderContent = 'The owner updated this file.';
+  noCollaboratorProject.files = noCollaboratorProject.files.map(file =>
+    file.path === 'main.tex' ? {...file,content:updatedReaderContent,revision:2} : file);
+  await page.evaluate(() => window.writingInvitationEvent({invitation_id:'viewer-access-change'}));
+  await editor.getByText(updatedReaderContent,{exact:true}).waitFor();
+  assert.equal(await editor.getAttribute('contenteditable'),'false');
+  assert.equal(viewerCollaborationConnections,0);
+
+  viewerRemoved = true;
+  assert.ok(presenceSocket.url().endsWith('/no-collaborators/presence'));
+  await presenceSocket.close({code:4403});
+  await projectMore.waitFor({state:'hidden'});
+  assert.equal(await editor.count(),0);
+  assert.equal(await projectButton(noCollaboratorProject.title).count(),0);
   assert.deepEqual(errors,[]);
   console.log('PASS: writing tabs and toolbar, version history, scoped dictionary management, personal clipboard paste, desktop and compact SyncTeX, PDF and file downloads, cache recovery, storage breakdown, Trash lifecycle, annotations, AI conversation drafts, KaTeX preview, file sorting, online avatars, collaborator list, invitations, and moving projects');
 } finally {

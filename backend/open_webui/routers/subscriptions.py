@@ -79,12 +79,8 @@ def _get_lang_from_request(request: Request) -> str:
         return ""
 
 
-def _is_zh(lang: str) -> bool:
-    return (lang or "").lower().startswith("zh")
-
-
 def _t(lang: str, zh: str, en: str) -> str:
-    return zh if _is_zh(lang) else en
+    return zh if (lang or "").lower().startswith("zh") else en
 
 
 def _epoch_now() -> int:

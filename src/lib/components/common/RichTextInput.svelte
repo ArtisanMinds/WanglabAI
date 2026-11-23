@@ -319,27 +319,6 @@
 		editor.commands.setContent(html);
 	}
 
-	export const getWordAtDocPos = () => {
-		if (!editor) return '';
-		const { state } = editor.view;
-		const pos = state.selection.from;
-		const doc = state.doc;
-		const resolvedPos = doc.resolve(pos);
-		const textBlock = resolvedPos.parent;
-		const paraStart = resolvedPos.start();
-		const text = textBlock.textContent;
-		const offset = resolvedPos.parentOffset;
-
-		let wordStart = offset,
-			wordEnd = offset;
-		while (wordStart > 0 && !/\s/.test(text[wordStart - 1])) wordStart--;
-		while (wordEnd < text.length && !/\s/.test(text[wordEnd])) wordEnd++;
-
-		const word = text.slice(wordStart, wordEnd);
-
-		return word;
-	};
-
 	export const setText = (text: string) => {
 		if (!editor || !editor.view) return;
 
@@ -383,60 +362,6 @@
 		editor.commands.insertContent(htmlContent);
 
 		focus();
-	};
-
-	// Convert text to ProseMirror nodes, using hardBreak for newlines
-	const textToNodes = (state, text) => {
-		if (!text.includes('\n')) return state.schema.text(text);
-		const nodes = [];
-		text.split('\n').forEach((line, i) => {
-			if (i > 0) nodes.push(state.schema.nodes.hardBreak.create());
-			if (line) nodes.push(state.schema.text(line));
-		});
-		return nodes;
-	};
-
-	export const replaceVariables = (variables) => {
-		if (!editor || !editor.view) return;
-		const { state, view } = editor;
-		const { doc } = state;
-
-		// Create a transaction to replace variables
-		let tr = state.tr;
-		let offset = 0; // Track position changes due to text length differences
-
-		// Collect all replacements first to avoid position conflicts
-		const replacements = [];
-
-		doc.descendants((node, pos) => {
-			if (node.isText && node.text) {
-				const text = node.text;
-				const replacedText = text.replace(/{{\s*([^|}]+)(?:\|[^}]*)?\s*}}/g, (match, varName) => {
-					const trimmedVarName = varName.trim();
-					return variables.hasOwnProperty(trimmedVarName)
-						? String(variables[trimmedVarName])
-						: match;
-				});
-
-				if (replacedText !== text) {
-					replacements.push({
-						from: pos,
-						to: pos + text.length,
-						text: replacedText
-					});
-				}
-			}
-		});
-
-		// Apply replacements in reverse order to maintain correct positions
-		replacements.reverse().forEach(({ from, to, text }) => {
-			tr = tr.replaceWith(from, to, text !== '' ? textToNodes(state, text) : []);
-		});
-
-		// Only dispatch if there are changes
-		if (replacements.length > 0) {
-			view.dispatch(tr);
-		}
 	};
 
 	export const focus = () => {

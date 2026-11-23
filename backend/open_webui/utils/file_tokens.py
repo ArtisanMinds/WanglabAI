@@ -28,23 +28,6 @@ def get_attachment_content_type(file_item: Any) -> str:
     return ""
 
 
-def get_attachment_size(file_item: Any) -> int:
-    for path in (
-        ("size",),
-        ("meta", "size"),
-        ("file", "size"),
-        ("file", "meta", "size"),
-    ):
-        value = _nested_get(file_item, *path)
-        try:
-            size = int(value)
-        except Exception:
-            size = 0
-        if size > 0:
-            return size
-    return 0
-
-
 def estimate_stored_file_tokens(file_item: Any) -> int:
     if not isinstance(file_item, dict):
         return 0

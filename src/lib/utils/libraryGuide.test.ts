@@ -18,6 +18,13 @@ describe('Library reading guide display', () => {
 });
 
 describe('Library reading guide retry', () => {
+	it('offers recovery for an interrupted guide before or after a page is saved', () => {
+		for (const result of [null, { stage: 'paper', done: [0], total: 1 }]) {
+			expect(libraryGuideRetry({ status: 'failed', error: 'interrupted', result })).toEqual({
+				label: 'Retry', message: 'The task was interrupted. Saved results are available.'
+			});
+		}
+	});
 	it('offers only the action that matches the timed-out stage', () => {
 		const failed = { status: 'failed', result: null };
 		expect(libraryGuideRetry({ ...failed, error: 'guide_summary_timeout' })).toEqual({

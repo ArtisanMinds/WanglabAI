@@ -14,16 +14,19 @@ from sqlalchemy import (
     Numeric,
     String,
     UniqueConstraint,
+    and_,
     case,
     cast,
     event,
     func,
+    literal,
     or_,
     select,
     update,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import aliased
 
 from open_webui.internal.db import Base, get_db
 from open_webui.utils.credit.summary import (
@@ -35,6 +38,8 @@ from open_webui.utils.new_api_billing import (
     NEW_API_QUOTA_PER_UNIT,
     new_api_billed_cost,
 )
+
+LIBRARY_GUIDE_TRANSFER_PREFIX = "library-share-guide:"
 
 ####################
 # User Credit DB Schema
@@ -102,7 +107,7 @@ def billing_records(
     group_id: Optional[str] = None,
     model_aliases: Optional[dict[str, str]] = None,
 ):
-    """One row per settled charge, independent of mutable conversation history."""
+    """One row per settled charge, attributed to the account that paid it."""
     from open_webui.models.users import User
 
     usage = CreditLog.summary["usage"]
@@ -160,9 +165,35 @@ def billing_records(
     model_id = func.nullif(model["id"].as_string(), "")
     aliases = {key: value for key, value in (model_aliases or {}).items() if key != value}
     canonical_model_id = case(aliases, value=model_id, else_=model_id) if aliases else model_id
+
+    # The paired wallet entries stay in the credit log. The original call
+    # keeps its date and tokens and is attributed to the payer.
+    refund = aliased(CreditLog, name="guide_refund")
+    debit = aliased(CreditLog, name="guide_payer_debit")
+    refund_price = cast(refund.summary["usage"]["total_price"].as_string(), Numeric(24, 12))
+    debit_price = cast(debit.summary["usage"]["total_price"].as_string(), Numeric(24, 12))
+    transfer_key = f"{LIBRARY_GUIDE_TRANSFER_PREFIX}%"
+    transfers = (
+        select(
+            refund.idempotency_key.label("key"),
+            refund.user_id.label("owner_id"),
+            func.min(debit.user_id).label("payer_id"),
+            func.min(debit_price).label("amount"),
+        )
+        .join(debit, and_(
+            debit.idempotency_key == refund.idempotency_key,
+            debit.user_id != refund.user_id,
+            debit_price == -refund_price,
+        ))
+        .where(refund.idempotency_key.like(transfer_key), refund_price < 0)
+        .group_by(refund.idempotency_key, refund.user_id)
+        .having(func.count() == 1)
+        .subquery("guide_transfers")
+    )
+    effective_payer = func.coalesce(transfers.c.payer_id, CreditLog.user_id)
     query = select(
         CreditLog.id,
-        CreditLog.user_id,
+        effective_payer.label("user_id"),
         CreditLog.created_at,
         canonical_model_id.label("model_id"),
         _display_model_name(model).label("model_name"),
@@ -174,17 +205,27 @@ def billing_records(
         output_tokens.label("output_tokens"),
         total_tokens.label("total_tokens"),
         cost.label("total_cost"),
-    ).where(cost >= 0, model_id.isnot(None), CreditLog.user_id.in_(select(User.id)))
+    ).outerjoin(transfers, and_(
+        transfers.c.key == literal(LIBRARY_GUIDE_TRANSFER_PREFIX) + CreditLog.id,
+        transfers.c.owner_id == CreditLog.user_id,
+        transfers.c.amount == func.round(cast(cost, Numeric(24, 12)), 12),
+        CreditLog.idempotency_key.like("provider:%"),
+    )).where(
+        cost >= 0,
+        model_id.isnot(None),
+        or_(CreditLog.idempotency_key.is_(None), ~CreditLog.idempotency_key.like(transfer_key)),
+        effective_payer.in_(select(User.id)),
+    )
     if start_time is not None:
         query = query.where(CreditLog.created_at >= start_time)
     if end_time is not None:
         query = query.where(CreditLog.created_at < end_time)
     if user_ids is not None:
-        query = query.where(CreditLog.user_id.in_(user_ids))
+        query = query.where(effective_payer.in_(user_ids))
     if group_id is not None:
         from open_webui.models.groups import GroupMember
 
-        query = query.where(CreditLog.user_id.in_(
+        query = query.where(effective_payer.in_(
             select(GroupMember.user_id).where(GroupMember.group_id == group_id)
         ))
     return query.subquery("billing_records")
@@ -297,6 +338,28 @@ class SetCreditForm(BaseModel):
 
 
 class CreditsTable:
+    def apply_credit_delta(self, db, form_data: AddCreditForm, settlement_key: str | None) -> CreditLog:
+        """Append a balance change and its ledger entry to the caller's transaction."""
+        balance = db.execute(
+            update(Credit)
+            .where(Credit.user_id == form_data.user_id)
+            .values(credit=Credit.credit + form_data.amount, updated_at=int(time.time()))
+            .returning(Credit.credit)
+        ).scalar_one()
+        log = CreditLog(**CreditLogModel(
+            user_id=form_data.user_id,
+            credit=balance,
+            detail=form_data.detail.model_dump(),
+            idempotency_key=settlement_key,
+            **(
+                {"created_at": form_data.occurred_at}
+                if form_data.occurred_at and form_data.occurred_at > 0
+                else {}
+            ),
+        ).model_dump())
+        db.add(log)
+        return log
+
     def get_settled_new_api_cost(
         self, user_id: str, request_id: str, settlement_key: Optional[str] = None
     ) -> dict:
@@ -378,7 +441,7 @@ class CreditsTable:
         self, form_data: AddCreditForm
     ) -> tuple[Optional[CreditModel], bool]:
         """Apply one credit mutation, deduplicating a keyed settlement."""
-        credit_model = self.init_credit_by_user_id(user_id=form_data.user_id)
+        self.init_credit_by_user_id(user_id=form_data.user_id)
         settlement_key = form_data.idempotency_key
         compatible_keys = {settlement_key} if settlement_key else set()
         usage = form_data.detail.usage
@@ -419,24 +482,7 @@ class CreditsTable:
             try:
                 # The update serializes concurrent charges on this user's row.
                 # Its returned balance belongs to this exact ledger entry.
-                balance = db.execute(
-                    update(Credit)
-                    .where(Credit.user_id == credit_model.user_id)
-                    .values(credit=Credit.credit + form_data.amount, updated_at=int(time.time()))
-                    .returning(Credit.credit)
-                ).scalar_one()
-                log = CreditLogModel(
-                    user_id=form_data.user_id,
-                    credit=balance,
-                    detail=form_data.detail.model_dump(),
-                    idempotency_key=settlement_key,
-                    **(
-                        {"created_at": form_data.occurred_at}
-                        if form_data.occurred_at and form_data.occurred_at > 0
-                        else {}
-                    ),
-                )
-                db.add(CreditLog(**log.model_dump()))
+                self.apply_credit_delta(db, form_data, settlement_key)
                 db.commit()
             except IntegrityError:
                 # A concurrent finalizer inserted the same settlement.  The

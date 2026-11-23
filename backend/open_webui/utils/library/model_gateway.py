@@ -239,20 +239,6 @@ def text_reasoning_levels(model: dict, model_id: str) -> tuple[str, ...]:
     return ()
 
 
-def writing_reasoning_effort(model: dict, model_id: str, user) -> str | None:
-    from open_webui.routers.dsh_web import _reasoning_effort_preferences
-
-    levels = text_reasoning_levels(model, model_id)
-    params = (model.get("info") or {}).get("params") or {}
-    for effort in (_reasoning_effort_preferences(user).get(model_id), params.get("reasoning_effort")):
-        if effort in ("none", "instant", "chat"):
-            effort = "off"
-        if effort in levels:
-            return effort
-    deepseek_default = library_reasoning_effort(model, model_id)
-    return deepseek_default if deepseek_default in levels else None
-
-
 def guide_reasoning_selection(catalog: dict, settings: dict, model_id: str, requested: str | None = None,
                               *, inherit_saved: bool = True) -> tuple[str | None, str | None]:
     """Return the provider setting and the explicit Library cache variant."""

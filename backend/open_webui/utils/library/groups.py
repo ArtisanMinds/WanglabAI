@@ -27,6 +27,7 @@ from open_webui.models.users import User
 from open_webui.models.library_writing import WritingBlob, WritingProject, WritingRevision
 from open_webui.utils.library import metadata, service, storage, supplements
 from open_webui.utils.library.bibliography import normalize_item_type, normalize_month, normalize_type_and_month
+from open_webui.utils.library.institution_names import institution_key, registered_institution
 from open_webui.utils.user_tags import replace_user_tag
 
 ROLES = ("manager", "member")
@@ -1693,7 +1694,7 @@ def share_paper(db, user_id: str, group_id: str, paper_id: str, *, note: str, in
         raise HTTPException(409, "Add members to this group before sharing")
     category = check_category(db, group_id, category)
     owner_id = owner_id or user_id
-    paper = service.require_paper(db, owner_id, paper_id)
+    paper = service.require_paper(db, owner_id, paper_id, lock=True)
     document = service.require_document(db, paper)
     if paper.metadata_json and paper.metadata_json.get("group_share_id"):
         origin = db.get(LibraryGroupShare, paper.metadata_json["group_share_id"])
@@ -1748,6 +1749,10 @@ def share_paper(db, user_id: str, group_id: str, paper_id: str, *, note: str, in
               **published},
         published=frozen, created_at=now, updated_at=now)
     db.add(share)
+    if not (paper.metadata_json or {}).get("group_upload"):
+        from open_webui.utils.library.funding import adopt_shared_guide
+
+        adopt_shared_guide(db, paper, document, share)
     synced = None
     if sharer_id != user_id:
         db.flush()
@@ -3472,21 +3477,19 @@ def _output_year(share):
     return int(period[:4]) if period else None
 
 
-_INSTITUTION = re.compile(r"\b(?:universit(?:y|ies)|hospital|college|academy|institute)\b", re.I)
+_INSTITUTION = re.compile(r"\b(?:universit(?:y|ies)|hospital|college|academy|institute)\b|大学|大學|医院|醫院|研究院|研究所|学院|學院", re.I)
 _INSTITUTION_UNIT = re.compile(r"\b(?:department|dept|laborator(?:y|ies)|faculty of|school of|college of|"
-                               r"joint graduate school|cent(?:er|re) for|research cent(?:er|re))\b", re.I)
+                               r"joint graduate school|cent(?:er|re) for|research cent(?:er|re))\b|"
+                               r"实验室|實驗室|研究中心", re.I)
 _HOSPITAL_PARENT = re.compile(r"\bhospital of (.+? university(?: of .+)?)$", re.I)
 
 
-def _institution_words(name: str) -> str:
-    return " ".join(re.findall(r"[^\W_]+", normalize("NFKC", name).casefold())).removeprefix("the ")
-
-
-def _output_institutions(bib: dict, members: list[dict], terms: list[str]) -> dict[str, str]:
-    """Count a publisher's affiliation aliases once, using each paper's member byline."""
+def affiliation_institutions(bib: dict):
+    """Return author affiliations and their paper-local parent names and aliases."""
     authors = bib.get("authors") or []
     by_author = [author_affiliations(author, bib) if isinstance(author, dict) else [] for author in authors]
     parsed = {}
+    registered = {}
     for raw in dict.fromkeys(name for affiliations in by_author for name in affiliations):
         name = unescape(raw)
         parts = [part.strip() for part in re.split(r"[,;，；]", name)]
@@ -3500,8 +3503,14 @@ def _output_institutions(bib: dict, members: list[dict], terms: list[str]) -> di
             elif len(_INSTITUTION.findall(label)) > 1:
                 label = ""
         parsed[raw] = (name, label)
+        if match := registered_institution(name, tuple(parts), label):
+            registered[raw] = match
 
-    labels = {_institution_words(label): label for _, label in parsed.values() if label}
+    labels = {institution_key(label): label for _, label in parsed.values() if label}
+    registered_by_label = {}
+    for raw, match in registered.items():
+        if label := parsed[raw][1]:
+            registered_by_label.setdefault(institution_key(label), set()).add(match)
     aliases = {}
     for key in labels:
         initials = "".join(word[0] for word in key.split() if word not in {"of", "and", "the", "for"})
@@ -3510,7 +3519,7 @@ def _output_institutions(bib: dict, members: list[dict], terms: list[str]) -> di
 
     def institution(raw):
         name, label = parsed[raw]
-        key = _institution_words(label or name)
+        key = institution_key(label or name)
         abbreviation_keys = set()
         for abbreviation in re.findall(r"\b[A-Z]{2,}\b", normalize("NFKC", name)):
             if len(keys := aliases.get(abbreviation.casefold(), ())) == 1:
@@ -3527,15 +3536,50 @@ def _output_institutions(bib: dict, members: list[dict], terms: list[str]) -> di
             return key, labels[key]
         return key, name
 
-    resolved = {raw: institution(raw) for raw in parsed}
-    member_affiliations = [by_author[index] for member in members if type(index := member.get("index")) is int
-                           and 0 <= index < len(by_author) and by_author[index]
-                           and _normalized(member.get("name")) == _normalized(authors[index].get("name"))]
-    configured = {resolved[name][0] for name in parsed if _matches(name, terms) or _matches(resolved[name][1], terms)}
-    home = {resolved[name][0] for affiliations in member_affiliations for name in affiliations} & configured
-    if not home:
-        home = {resolved[affiliations[0]][0] for affiliations in member_affiliations} if member_affiliations else configured
-    return {key: label for key, label in resolved.values() if key and key not in home}
+    resolved = {}
+    for raw in parsed:
+        if raw in registered and not (len(raw) <= 6 and raw.isascii() and raw.isalpha()
+                                      and registered[raw][0].startswith("ambiguous:")):
+            key, label, variants = registered[raw]
+        else:
+            key, label = institution(raw)
+            variants = ()
+            if len(matches := registered_by_label.get(key, ())) == 1:
+                resolved_key, resolved_label, names = next(iter(matches))
+                if not resolved_key.startswith("ambiguous:"):
+                    key, label, variants = resolved_key, resolved_label, names
+        resolved[raw] = (key, label, (*variants, parsed[raw][0]))
+    return by_author, resolved
+
+
+def _output_institutions(bib: dict, members: list[dict], _terms: list[str], *, roster_names=()) -> dict[str, str]:
+    """Count collaborators once per paper, excluding each group lead author's primary institution."""
+    authors = bib.get("authors") or []
+    by_author, resolved = affiliation_institutions(bib)
+    marks = author_marks(bib)
+    if members:
+        member_keys = {(index, _normalized(member.get("name"))) for member in members
+                       if type(index := member.get("index")) is int}
+    else:
+        # Older output records may have no saved author selection. Both sides of a name match must be unique.
+        roster_counts = Counter(_normalized(name) for name in roster_names)
+        byline_counts = Counter(_normalized(mark["name"]) for mark in marks)
+        member_keys = {(mark["index"], name) for mark in marks if (name := _normalized(mark["name"]))
+                       and roster_counts[name] == byline_counts[name] == 1}
+    numbered = {item["id"]: " ".join(item["name"].split()) for item in bib.get("affiliations") or []
+                if isinstance(item, dict) and item.get("id") and isinstance(item.get("name"), str)}
+    home = set()
+    for mark in marks:
+        index, name = mark["index"], _normalized(mark["name"])
+        if ((index, name) in member_keys and by_author[index]
+                and (mark["first"] or mark["co_first"] or mark["corresponding"])):
+            # Numbered author markers preserve the printed association even when the inline list supplies aliases.
+            primary = next((numbered.get(marker) for marker in authors[index].get("affiliation_ids") or []
+                            if numbered.get(marker) in resolved), by_author[index][0])
+            key = resolved[primary][0]
+            if not key.startswith("ambiguous:"):
+                home.add(key)
+    return {key: label for key, label, _ in resolved.values() if key and key not in home}
 
 
 def _fully_translated_outputs(db, shares):
@@ -3596,6 +3640,8 @@ def output_stats(db, group_id: str, year: int | None = None) -> dict:
     rows.sort(key=lambda share: (_output_period(share), share.created_at), reverse=True)
     this_year = _beijing_day(int(time.time())).year
     terms = _keyword_terms(group_settings(db, group_id)["affiliation_keywords"])
+    roster_names = [name for name, in db.query(User.name).join(GroupMember, GroupMember.user_id == User.id)
+                    .filter(GroupMember.group_id == group_id)]
     topics_by_share, keyword_labels = _topic_index(rows)
     all_years = [(value, (share.data or {}).get("role")) for share in rows if (value := _output_year(share))]
     selected = [share for share in rows if year is None or _output_year(share) == year]
@@ -3637,7 +3683,7 @@ def output_stats(db, group_id: str, year: int | None = None) -> dict:
             venues[_normalized(venue)] += 1
             if side is not None:
                 side["venues"][_normalized(venue)] += 1
-        for key, name in _output_institutions(bib, members, terms).items():
+        for key, name in _output_institutions(bib, members, terms, roster_names=roster_names).items():
             labels.setdefault(key, name)
             institutions[key] += 1
             if side is not None:

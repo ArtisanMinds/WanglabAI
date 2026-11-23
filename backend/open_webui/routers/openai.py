@@ -146,51 +146,6 @@ async def send_get_request(
         return None
 
 
-async def get_models_request(
-    url,
-    key=None,
-    user: UserModel = None,
-    api_type: str = "",
-    api_config: Optional[dict] = None,
-):
-    api_type = connection_api_type(api_type)
-    if api_type == "anthropic" or (not api_type and is_anthropic_url(url)):
-        return await get_anthropic_models(
-            _normalize_anthropic_api_base_url(url), key, user=user
-        )
-
-    if api_type == "gemini":
-        from open_webui.routers.gemini import (
-            _build_gemini_headers,
-            _resolve_gemini_bases,
-        )
-
-        _, native_base, _ = _resolve_gemini_bases(url)
-        headers = _build_gemini_headers(key or "", api_config or {}, user=user)
-        return await send_get_request(
-            f"{native_base}/models",
-            None,
-            user=None,
-            headers=headers,
-        )
-
-    if api_type == "responses":
-        from open_webui.routers.response import _normalize_responses_base_url
-
-        return await send_get_request(
-            f"{_normalize_responses_base_url(url)}/models", key, user=user
-        )
-
-    if api_type == "mix_think":
-        return await send_get_request(
-            f"{_normalize_openai_api_base_url(url)}/models", key, user=user
-        )
-
-    return await send_get_request(
-        f"{_normalize_openai_api_base_url(url)}/models", key, user=user
-    )
-
-
 def openai_reasoning_model_handler(payload):
     """
     Handle reasoning model specific parameters

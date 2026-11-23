@@ -1,3 +1,4 @@
+import asyncio
 import time
 from io import BytesIO
 from types import SimpleNamespace
@@ -852,3 +853,136 @@ async def test_member_pays_for_a_shared_paper_guide_without_a_main_manager(guide
     assert share["guide"] == "started" and checked == ["alice"]
     [guide] = guide_jobs(lab, paper["id"])
     assert guide.user_id == "alice" and "_payer_id" not in guide.options
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["completed", "running", "unfunded", "historical"])
+async def test_publishing_a_personal_guide_transfers_only_settled_receipts(guided, monkeypatch, status):
+    from decimal import Decimal
+
+    from open_webui.models.credits import (
+        LIBRARY_GUIDE_TRANSFER_PREFIX, AddCreditForm, Credit, CreditLog, Credits, SetCreditFormDetail,
+    )
+    from open_webui.test.unit.test_library_groups import parsed_paper, seed_published_guide
+    from open_webui.utils.library import funding
+    from open_webui.utils.new_api_billing import NEW_API_QUOTA_PER_UNIT
+
+    def charge(db, job_id, request_id, quota):
+        Credits.apply_credit_delta(db, AddCreditForm(user_id="alice", amount=-Decimal(quota) / NEW_API_QUOTA_PER_UNIT,
+            detail=SetCreditFormDetail(api_params={"library_job_id": job_id},
+                usage={"new_api_billing_source": "new_api", "new_api_quota": quota,
+                       "new_api_request_id": request_id})), f"provider:{request_id}")
+
+    def balances(db):
+        return {row.user_id: row.credit for row in db.query(Credit)}
+
+    async with client(guided) as http:
+        paper = await parsed_paper(guided, http, translated=False)
+        with guided.db() as db:
+            Credit.__table__.create(db.get_bind())
+            CreditLog.__table__.create(db.get_bind())
+            now = int(time.time())
+            for user_id, balance in (("alice", 10), ("root", 0.5 if status == "unfunded" else 20), ("carol", 20)):
+                db.add(Credit(id=user_id, user_id=user_id, credit=balance, updated_at=now, created_at=now))
+            db.add(Group(id="other", user_id="carol", name="Other lab", description="",
+                data={"library": {"enabled": True, "main_manager_id": "carol"}}, permissions={},
+                created_at=now, updated_at=now))
+            for user_id in ("alice", "carol"):
+                db.add(GroupMember(id=f"other-{user_id}", group_id="other", user_id=user_id,
+                                   created_at=now, updated_at=now))
+            db.add(models.LibraryGroupMember(id="other-manager", group_id="other", user_id="carol", role="manager",
+                                             profile={}, created_at=now, updated_at=now))
+            db.flush()
+            row = db.get(models.LibraryPaper, paper["id"])
+            document = service.require_document(db, row)
+            earlier = service.enqueue_job(db, "alice", row.id, "guide", "vision-model")
+            earlier.status = "failed"
+            guide = service.enqueue_job(db, "alice", row.id, "guide", "vision-model", {},
+                                        idempotency_key=f"{service.GUIDE_RETRY_KEY}{earlier.id}")
+            guide.status, guide.lease_until, guide.lease_token = (
+                "running" if status == "running" else "completed", now + 300, "guide-token")
+            if status != "running":
+                guide.result = {"source_version": f"{document.sha256}:{document.parse_version}"}
+                seed_published_guide(row, document)
+                row.metadata_json = {**row.metadata_json, "guide": {**row.metadata_json["guide"],
+                    "job_id": guide.id, "cost": 400}}
+            charge(db, earlier.id, "earlier", 100000)
+            charge(db, guide.id, "this-guide", 200000)
+            charge(db, guide.id, "zero-price", 0)
+            charge(db, "unrelated", "personal-translation", 50000)
+            if status == "historical":
+                group = db.get(Group, "lab")
+                group.data = {**group.data, "library": {"enabled": True}}
+            db.commit()
+            guide_id, version = guide.id, f"{document.sha256}:{document.parse_version}"
+
+        response = await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"], "auto_guide": True})
+        if status == "unfunded":
+            assert response.status_code == 402, response.text
+            assert response.json()["detail"]["code"] == "group_funding_required"
+            with guided.db() as db:
+                assert balances(db) == {"alice": Decimal("9.3"), "root": Decimal("0.5"), "carol": Decimal(20)}
+                assert db.query(models.LibraryGroupShare).count() == 0
+                assert db.query(CreditLog).count() == 4
+            return
+        assert response.status_code == 200, response.text
+        share_id = response.json()["id"]
+        assert response.json()["guide"] == ("started" if status == "running" else "ready")
+        with guided.db() as db:
+            if status == "historical":
+                from fastapi import HTTPException
+
+                assert balances(db)["alice"] == Decimal("9.3")
+                group = db.get(Group, "lab")
+                group.data = {**group.data, "library": {"enabled": True, "main_manager_id": "root"}}
+                db.commit()
+                with pytest.raises(HTTPException, match="PI does not match"):
+                    funding.reconcile_published_guide(db, share_id, guide_id, "carol")
+                assert funding.reconcile_published_guide(db, share_id, guide_id, "root") == (2, Decimal("0.6"))
+                assert balances(db)["alice"] == Decimal("9.3")
+                assert funding.reconcile_published_guide(db, share_id, guide_id, "root", apply=True) == (2, Decimal("0.6"))
+                db.commit()
+                db.expire_all()
+                assert funding.reconcile_published_guide(db, share_id, guide_id, "root", apply=True) == (0, Decimal(0))
+            assert balances(db) == {"alice": Decimal("9.9"), "root": Decimal("19.4"), "carol": Decimal(20)}
+            assert db.query(models.LibraryJob).filter_by(paper_id=paper["id"], kind="guide").count() == 2
+
+        if status == "running":
+            assert funding.guide_call_payer(guide_id, paper["id"], guided.user).id == "root"
+            with guided.db() as db:
+                # A model request sent before the share can settle after the share commits.
+                charge(db, guide_id, "in-flight", 150000)
+                db.commit()
+
+            def apply(db, _job):
+                row = db.get(models.LibraryPaper, paper["id"])
+                seed_published_guide(row, service.require_document(db, row))
+                row.metadata_json = {**row.metadata_json, "guide": {**row.metadata_json["guide"],
+                    "job_id": guide_id, "paper_key": "synthesized-guide"}}
+
+            assignment = funding.shared_guide_assignment
+            reads = []
+
+            def concurrently_adopted(db, job_id, paper_id):
+                reads.append(job_id)
+                return assignment(db, job_id, paper_id) if len(reads) > 1 else None
+
+            with monkeypatch.context() as patch:
+                patch.setattr(funding, "shared_guide_assignment", concurrently_adopted)
+                assert service.finish_job(guide_id, "alice", "guide-token", "completed",
+                    {"paper_key": "synthesized-guide", "source_version": version}, apply=apply)
+            with guided.db() as db:
+                assert balances(db) == {"alice": Decimal("9.9"), "root": Decimal("19.1"), "carol": Decimal(20)}
+                assert db.get(models.LibraryGroupShare, share_id).data["settled_guide_job"] == guide_id
+
+        act(guided, "root", "admin")
+        assert (await http.delete(f"/library/groups/shares/{share_id}")).status_code == 200
+        act(guided, "alice")
+        publications = await asyncio.gather(*(http.post(f"/library/groups/{group_id}/shares", json={"paper_id": paper["id"]})
+                                               for group_id in ("lab", "other")))
+        assert all(item.status_code == 200 for item in publications), [item.text for item in publications]
+        with guided.db() as db:
+            assert balances(db) == {"alice": Decimal("9.9"),
+                                    "root": Decimal("19.1" if status == "running" else "19.4"), "carol": Decimal(20)}
+            assert db.query(CreditLog).filter(CreditLog.idempotency_key.startswith(LIBRARY_GUIDE_TRANSFER_PREFIX)).count() == (
+                6 if status == "running" else 4)

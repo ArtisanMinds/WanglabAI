@@ -80,6 +80,45 @@ def test_collaborating_hospital_and_its_university_count_once():
         "river medical university": "River Medical University"}
 
 
+def test_only_group_lead_authors_primary_institutions_are_excluded():
+    bib = {"authors": [
+        author("Kim", "Department of Engineering, Metro University", "Outside Institute"),
+        author("Lee", "School of Medicine, Lakeside University", "Outside Hospital", co_first=True),
+        author("Rao", "Independent University", "Outside University", corresponding=True),
+        author("Avery", "Collaborating University"),
+        author("Marin", "Other University", "Metro University", corresponding=True),
+    ]}
+    members = [{"index": index, "name": name} for index, name in enumerate(("Kim", "Lee", "Rao", "Avery"))]
+    assert set(groups._output_institutions(bib, members, ["university"]).values()) == {
+        "Outside Institute", "Outside Hospital", "Outside University", "Collaborating University", "Other University"}
+
+
+def test_legacy_unselected_authors_need_an_unambiguous_group_member_name():
+    bib = {"authors": [
+        author("Alice Lee", "Home University"),
+        author("Chris Kim", "First Outside University", co_first=True),
+        author("Chris Kim", "Second Outside University", corresponding=True),
+        author("Noah Rao", "Third Outside University", corresponding=True),
+        author("Marin Wu", "Fourth Outside University", corresponding=True),
+    ]}
+    roster = ["ALICE  LEE", "Chris Kim", "Noah Rao", "Noah Rao"]
+    result = groups._output_institutions(bib, [], ["university"], roster_names=roster)
+    assert set(result.values()) == {"First Outside University", "Second Outside University", "Third Outside University",
+                                    "Fourth Outside University"}
+    stale_members = [{"index": 0, "name": "Different Author"}]
+    assert set(groups._output_institutions(bib, stale_members, [], roster_names=roster).values()) == {
+        "Home University", *result.values()}
+
+
+def test_collaborators_keep_unresolved_homonyms_and_other_campuses():
+    bib = {"authors": [
+        author("Kim", "Southeast University"),
+        author("Lee", "Department of Engineering, Southeast University, Dhaka, Bangladesh"),
+    ]}
+    assert set(groups._output_institutions(bib, [{"index": 0, "name": "Kim"}], [])) == {
+        "ambiguous:southeast university", "https://ror.org/00cf0ab87"}
+
+
 def test_year_histogram_fills_gaps_and_folds_older_years():
     pairs = [(2026, "count"), (2023, "count"), (2023, "count"), (2016, "count"), (1999, "count")]
     assert groups._year_rows(pairs, 2026) == [
@@ -299,6 +338,25 @@ async def output_stats_for(lab, year=None):
 
 
 @pytest.mark.asyncio
+async def test_group_overview_uses_its_roster_without_affiliation_settings(lab):
+    now = stamp("2026-03-04T10:00:00+08:00")
+    with lab.db() as db:
+        db.add(models.LibraryGroupShare(id="legacy-output", group_id="lab", user_id="alice", paper_id="legacy",
+            document_id="legacy", sha256="legacy", title="Legacy output", note="", created_at=now, updated_at=now,
+            data={"collection": "output", "role": "led", "published": "2024", "bib": {"authors": [
+                author("Alice", "Department of Engineering, Home University", "Secondary Institute"),
+                author("Bob", "Coauthor Institute"),
+                author("Carol", "Visiting University", corresponding=True),
+            ]}}))
+        db.commit()
+
+    stats = await output_stats_for(lab)
+    assert stats["configured"] is False
+    assert {item["name"] for item in stats["institutions"]} == {
+        "Secondary Institute", "Coauthor Institute", "Visiting University"}
+
+
+@pytest.mark.asyncio
 async def test_group_papers_by_year_month_venue_and_collaborators(activity):
     stats = await output_stats_for(activity)
     assert (stats["total"], stats["led"], stats["participated"], stats["configured"]) == (4, 3, 1, True)
@@ -308,9 +366,9 @@ async def test_group_papers_by_year_month_venue_and_collaborators(activity):
     assert [(item["type"], item["count"]) for item in stats["types"]] == [
         ("journalArticle", 2), ("conferencePaper", 1), ("preprint", 1), ("other", 0)]
     assert stats["venues"] == [{"name": "Ergonomics", "count": 2, "share": 0.5}, {"name": "CHI", "count": 1, "share": 0.25}]
-    # Affiliations matching the group's keywords are the group itself, not collaborators.
+    # Only a confirmed group lead author's primary institution is excluded on that paper.
     assert [(item["name"], item["count"]) for item in stats["institutions"]] == [
-        ("MIT", 3), ("Peking University", 1), ("Stanford", 1)]
+        ("MIT", 3), ("Peking University", 1), ("Stanford", 1), ("Tsinghua University", 1)]
     assert stats["coverage"] == {"translated": 1, "guided": 1}
     assert stats["positions"] == {"first": 1, "co_first": 0, "corresponding": 1, "other": 1, "co_author": 1}
     led, participated = stats["by_role"]["led"], stats["by_role"]["participated"]
@@ -319,7 +377,7 @@ async def test_group_papers_by_year_month_venue_and_collaborators(activity):
     assert led["positions"] == {"first": 1, "co_first": 0, "corresponding": 1, "other": 0}
     assert participated["positions"] == {"first": 0, "co_first": 0, "corresponding": 0, "other": 1}
     assert [item["name"] for item in led["institutions"]] == ["MIT", "Peking University"]
-    assert [item["name"] for item in participated["institutions"]] == ["MIT", "Stanford"]
+    assert [item["name"] for item in participated["institutions"]] == ["MIT", "Stanford", "Tsinghua University"]
     assert [(item["name"], item["count"]) for item in led["keywords"]] == [("Own", 1), ("Workload", 1)]
     assert [item["name"] for item in led["venues"]] == ["Ergonomics"] and [item["name"] for item in participated["venues"]] == ["CHI"]
     assert stats["authors"] == [{"name": "A", "led": 1, "participated": 0, "first": 1, "corresponding": 1},

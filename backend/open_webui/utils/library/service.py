@@ -839,6 +839,10 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
 
     _begin_sqlite_write(db)
     original = require_job(db, user_id, job_id)
+    if not automatic and original.kind == "guide":
+        original = db.query(LibraryJob).filter_by(id=job_id, user_id=user_id).populate_existing().with_for_update().one()
+        if original.status in {"queued", "running"} and (original.options or {}).get("_guide_resume"):
+            return original, False
     if original.kind != "guide" or not original.model_id or original.status not in {"failed", "partial", "completed"}:
         raise HTTPException(409, "This task cannot be retried")
     paper = require_paper(db, user_id, original.paper_id, lock=True)
@@ -848,6 +852,10 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
     options, result = original.options or {}, original.result or {}
     if document.sha256 != options.get("_source_revision"):
         raise HTTPException(409, "The original guide's PDF has changed")
+    from open_webui.utils.library.funding import shared_guide_assignment
+
+    if funding := shared_guide_assignment(db, original.id, paper.id):
+        options = {**options, "_payer_id": funding["payer_id"], "_guide_group_id": funding["group_id"]}
     require_guide_retry_payer(db, paper, document, options)
 
     if not automatic and original.status == "completed" and result.get("recognition_complete"):
@@ -870,12 +878,15 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
     if attempt >= GUIDE_RETRY_LIMIT:
         raise HTTPException(409, "This guide has used all automatic retries")
 
-    expected_version = result.get("parse_version") or options.get("_parse_version")
+    expected_version = result.get("parse_version") or options.get("_guide_saved_parse_version") or options.get("_parse_version")
     if document.parse_version != expected_version:
         raise HTTPException(409, "The original guide's parsed source has changed")
     if db.query(LibraryJob.id).filter_by(user_id=user_id, paper_id=paper.id, kind="guide").filter(
             LibraryJob.status.in_(("queued", "running", "paused"))).first():
         raise HTTPException(409, "A guide task already exists for this PDF")
+    if original.error == "interrupted" and not automatic:
+        _queue_interrupted_guide(db, original, int(time.time()), automatic=False)
+        return original, True
 
     count = document.page_count
     if type(count) is not int or count < 1 or result.get("total", result.get("total_pages", count)) != count:
@@ -919,7 +930,7 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
         rows = db.query(LibraryArtifact.cache_key, LibraryArtifact.data).filter(
             LibraryArtifact.kind == "guide_page", LibraryArtifact.cache_key.in_(identities[offset:offset + 500]),
             LibraryArtifact.data["status"].as_string() == "ready").yield_per(16)
-        cached.update(keys[key] for key, data in rows if data.get("regions"))
+        cached.update(keys[key] for key, data in rows if isinstance(data.get("regions"), list))
 
     copied = {key: value for key, value in options.items() if not key.startswith("_")}
     if summary:
@@ -999,16 +1010,53 @@ def retry_missing_translations(db, paper, document, original):
     return job, True
 
 
-def recover_interrupted_jobs(db, user_id: str, *, paper_id=None):
-    """Expose abandoned work without automatically repeating a paid request."""
-    now = int(time.time())
-    rows = db.query(LibraryJob).filter(
-        LibraryJob.user_id == user_id, LibraryJob.status == "running", LibraryJob.lease_until < now,
-    )
+def _queue_interrupted_guide(db, job, now, *, automatic=True):
+    attempt = _guide_retry_attempt(db, job)
+    if automatic and attempt >= GUIDE_RETRY_LIMIT:
+        job.status, job.error, job.lease_token, job.lease_until = "failed", "interrupted", None, 0
+        job.updated_at = now
+        return
+    job.status, job.error, job.lease_token = "queued", None, None
+    job.lease_until = now + GUIDE_RETRY_DELAY if automatic else 0
+    job.updated_at = now
+    job.options = {**job.options, "_guide_resume": True}
+    if automatic:
+        job.options = {**job.options, "_guide_auto_retry_attempt": attempt + 1}
+        job.result = {**(job.result or {}), "automatic_retry_attempt": attempt + 1,
+                      "automatic_retry_limit": GUIDE_RETRY_LIMIT, "automatic_retry_at": job.lease_until}
+
+
+def interrupt_guide_job(job_id: str, user_id: str, lease_token: str) -> None:
+    from open_webui.models.storage import _begin_sqlite_write
+
+    with get_db() as db:
+        _begin_sqlite_write(db)
+        job = db.query(LibraryJob).filter_by(id=job_id, user_id=user_id, kind="guide",
+                                           status="running", lease_token=lease_token).with_for_update().first()
+        if job is not None:
+            _queue_interrupted_guide(db, job, int(time.time()))
+            db.commit()
+
+
+def recover_interrupted_jobs(db, user_id: str | None = None, *, paper_id=None, now=None):
+    """Requeue expired guides and end other abandoned jobs."""
+    from open_webui.models.storage import _begin_sqlite_write
+
+    _begin_sqlite_write(db)
+    now = int(time.time()) if now is None else now
+    rows = db.query(LibraryJob).filter(LibraryJob.status == "running", LibraryJob.lease_until < now)
+    if user_id is not None:
+        rows = rows.filter_by(user_id=user_id)
     if paper_id:
         rows = rows.filter_by(paper_id=paper_id)
-    return rows.update({"status": "failed", "error": "interrupted", "lease_token": None,
-                        "lease_until": 0, "updated_at": now}, synchronize_session=False)
+    guides = rows.filter_by(kind="guide").populate_existing().with_for_update(skip_locked=True).all()
+    for job in guides:
+        _queue_interrupted_guide(db, job, now)
+    db.flush()
+    return len(guides) + rows.filter(LibraryJob.kind != "guide").update({
+        "status": "failed", "error": "interrupted", "lease_token": None,
+        "lease_until": 0, "updated_at": now,
+    }, synchronize_session=False)
 
 
 def cancel_job(db, user_id: str, job_id: str):
@@ -1073,7 +1121,8 @@ def claim_job(job_id: str, user_id: str, lease_seconds: int = 300):
         if job.kind == "guide":
             result = dict(job.result or {})
             result.pop("automatic_retry_at", None)
-            fields["result"] = {**result, "timing": {"started_at": now}}
+            result.setdefault("timing", {"started_at": now})
+            fields["result"] = result
         changed = db.query(LibraryJob).filter_by(id=job_id, user_id=user_id, status="queued").update(
             fields, synchronize_session=False)
         db.commit()
@@ -1122,12 +1171,34 @@ def _write_job(job_id, user_id, lease_token, *, status=None, result=None,
             return False
         paper = require_paper(db, user_id, job.paper_id)
         group_id = None
-        if status == "completed" and job.kind == "guide" and (result or {}).get("paper_key"):
+        funding = None
+        publish_guide = status == "completed" and job.kind == "guide" and (result or {}).get("paper_key")
+        if status and job.kind == "guide":
+            from open_webui.utils.library.funding import shared_guide_assignment
+
+            funding = shared_guide_assignment(db, job.id, paper.id)
+        if publish_guide:
             from open_webui.utils.library import groups
 
-            group_id = (job.options or {}).get("_guide_group_id") or (paper.metadata_json or {}).get("group_upload")
+            group_id = (job.options or {}).get("_guide_group_id") or (paper.metadata_json or {}).get("group_upload") or (funding or {}).get("group_id")
             if group_id:
                 groups._lock_group(db, group_id)
+        if status and job.kind == "guide":
+            if publish_guide and not group_id:
+                # If sharing committed while we waited on the paper, release
+                # that lock and take the group and paper locks in order.
+                with db.begin_nested() as paper_lock:
+                    db.refresh(paper, with_for_update=True)
+                    funding = shared_guide_assignment(db, job.id, paper.id)
+                    if funding:
+                        paper_lock.rollback()
+                if funding:
+                    group_id = funding["group_id"]
+                    groups._lock_group(db, group_id)
+                    db.refresh(paper, with_for_update=True)
+            else:
+                db.refresh(paper, with_for_update=True)
+                funding = funding or shared_guide_assignment(db, job.id, paper.id)
         timing = (job.result or {}).get("timing") if job.kind == "guide" else None
         if apply is not None:
             apply(db, job)
@@ -1163,6 +1234,10 @@ def _write_job(job_id, user_id, lease_token, *, status=None, result=None,
         if group_id:
             db.flush()
             groups.publish_finished_guide(db, group_id, paper, job)
+        if funding:
+            from open_webui.utils.library.funding import settle_shared_guide
+
+            settle_shared_guide(db, job, funding)
         db.commit()
         return True
 

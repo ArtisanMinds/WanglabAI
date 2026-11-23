@@ -377,11 +377,6 @@ class WinPtyRunner(ProcessRunner):
     def pid(self) -> int:
         return self._pty.pid
 
-    def set_size(self, rows: int, cols: int) -> None:
-        """Resize the pseudo-terminal window."""
-        self._pty.setwinsize(rows, cols)
-
-
 async def create_runner(
     command: str,
     cwd: str | None,

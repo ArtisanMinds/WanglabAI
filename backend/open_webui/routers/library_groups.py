@@ -444,6 +444,7 @@ async def create_output(request: Request, group_id: str, form: OutputCreate, bac
 
 async def _create_share(request, background_tasks, user, group_id, form, **extra):
     from open_webui.routers.library import _auto_guide
+    from open_webui.utils.library.funding import active_share_guide
 
     def create():
         with get_db() as db:
@@ -453,10 +454,14 @@ async def _create_share(request, background_tasks, user, group_id, form, **extra
                 groups.require_member(db, str(user.id), group_id)
                 groups._lock_group(db, group_id)
                 paper = service.require_paper(db, str(user.id), form.paper_id, lock=True)
+                document = service.require_document(db, paper)
                 # The member's guide on a group paper is billed to the group's PI, when there is one.
                 payer = _payer(db, group_id, user)
-                guide = _auto_guide(request, user, db, paper, service.require_document(db, paper),
-                                    share_group_id=group_id, payer=payer if str(payer.id) != str(user.id) else None)
+                if (paper.metadata_json or {}).get("auto_guide") or active_share_guide(db, paper, document):
+                    guide = {"guide": "started"}
+                else:
+                    guide = _auto_guide(request, user, db, paper, document, share_group_id=group_id,
+                                        payer=payer if str(payer.id) != str(user.id) else None)
             return _publish(db, user, group_id, form.paper_id, guide=guide, note=form.note,
                 include_translations=form.include_translations, include_annotations=form.include_annotations,
                 category=form.category, tags=form.tags, duplicate_policy=form.duplicate_policy,

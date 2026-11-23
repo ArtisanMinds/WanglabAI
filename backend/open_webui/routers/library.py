@@ -872,13 +872,14 @@ async def open_supplement(request: Request, paper_id: str, supplement_id: str, b
 
 
 @router.post("/papers/{paper_id}/conversation")
-def paper_conversation(request: Request, paper_id: str, form: ConversationCreate,
+async def paper_conversation(request: Request, paper_id: str, form: ConversationCreate,
                        user=Depends(get_verified_user)):
     from open_webui.models.agents import AgentRun, AgentSession
     from open_webui.models.chats import Chat
     from open_webui.models.storage import _begin_sqlite_write
     from open_webui.routers.dsh_web import _authorized_model_catalog, _initial_authorized_model_id, _is_dsh_draft_id
     from open_webui.utils.library.funding import conversation_payer_details, share_payer
+    from starlette.concurrency import run_in_threadpool
 
     # The ordinary chat catalog and defaults, not the user's translation/index model.
     authorized = _authorized_model_catalog(request, user, include_images=False)
@@ -913,37 +914,42 @@ def paper_conversation(request: Request, paper_id: str, form: ConversationCreate
         """A new conversation is needed only once the current one has been sent."""
         return existing is not None and not (form.new and db.get(Chat, existing["chat_id"]))
 
-    # Reopening is a read: it must not queue behind a Library parse/job writer.
-    with get_db() as db:
-        paper = service.require_paper(db, str(user.id), paper_id)
-        existing = existing_conversation(db, paper)
-        if reusable(db, existing):
-            return existing
-    with get_db() as db:
-        _begin_sqlite_write(db)
-        paper = service.require_paper(db, str(user.id), paper_id, lock=True)
-        # A concurrent first open may have committed while this writer waited.
-        existing = existing_conversation(db, paper)
-        if reusable(db, existing):
-            return existing
-        preferred = form.model_id or ""
-        model_id = (_initial_authorized_model_id(request, authorized, preferred)
-                    or (_initial_authorized_model_id(request, authorized) if not form.model_id else ""))
-        if not model_id:
-            raise HTTPException(409, "No conversation model is available")
-        folder_id = paper.folder_id or workspace.ensure_library_folder(db, str(user.id)).id
-        chat_id = f"draft-{uuid.uuid4().hex}"
-        paper.metadata_json = {**(paper.metadata_json or {}), "library_chat_id": chat_id, "library_chat_model_id": model_id}
-        paper.updated_at = int(time.time())
-        db.commit()
-        return {"chat_id": chat_id, "model_id": model_id, "folder_id": folder_id, **paid_by(db, paper)}
+    def _run():
+        # Reopening is a read: it must not queue behind a Library parse/job writer.
+        with get_db() as db:
+            paper = service.require_paper(db, str(user.id), paper_id)
+            existing = existing_conversation(db, paper)
+            if reusable(db, existing):
+                return existing
+        with get_db() as db:
+            _begin_sqlite_write(db)
+            paper = service.require_paper(db, str(user.id), paper_id, lock=True)
+            # A concurrent first open may have committed while this writer waited.
+            existing = existing_conversation(db, paper)
+            if reusable(db, existing):
+                return existing
+            preferred = form.model_id or ""
+            model_id = (_initial_authorized_model_id(request, authorized, preferred)
+                        or (_initial_authorized_model_id(request, authorized) if not form.model_id else ""))
+            if not model_id:
+                raise HTTPException(409, "No conversation model is available")
+            folder_id = paper.folder_id or workspace.ensure_library_folder(db, str(user.id)).id
+            chat_id = f"draft-{uuid.uuid4().hex}"
+            paper.metadata_json = {**(paper.metadata_json or {}), "library_chat_id": chat_id, "library_chat_model_id": model_id}
+            paper.updated_at = int(time.time())
+            db.commit()
+            return {"chat_id": chat_id, "model_id": model_id, "folder_id": folder_id, **paid_by(db, paper)}
+    return await run_in_threadpool(_run)
 
 
 @router.get("/papers/{paper_id}/conversations")
-def paper_conversations(paper_id: str, user=Depends(get_verified_user)):
-    with get_db() as db:
-        service.require_paper(db, str(user.id), paper_id)
-    return {"items": service.paper_conversations(str(user.id), paper_id)}
+async def paper_conversations(paper_id: str, user=Depends(get_verified_user)):
+    from starlette.concurrency import run_in_threadpool
+    def _run():
+        with get_db() as db:
+            service.require_paper(db, str(user.id), paper_id)
+        return {"items": service.paper_conversations(str(user.id), paper_id)}
+    return await run_in_threadpool(_run)
 
 
 def _pdf_response(document, disposition="inline", *, request: Request | None = None):
@@ -1451,12 +1457,14 @@ def get_evidence(paper_id: str, block_id: str, user=Depends(get_verified_user)):
 
 
 @router.get("/papers/{paper_id}/graph")
-def get_paper_graph(paper_id: str, user=Depends(get_verified_user)):
+async def get_paper_graph(paper_id: str, user=Depends(get_verified_user)):
     from open_webui.utils.library.graph_analysis import graph_evidence
-
-    with get_db() as db:
-        service.require_paper(db, str(user.id), paper_id)
-        return graph_evidence(db, str(user.id), [paper_id])
+    from starlette.concurrency import run_in_threadpool
+    def _run():
+        with get_db() as db:
+            service.require_paper(db, str(user.id), paper_id)
+            return graph_evidence(db, str(user.id), [paper_id])
+    return await run_in_threadpool(_run)
 
 
 class GraphScope(PaperFilters):
@@ -1473,21 +1481,27 @@ class GraphScope(PaperFilters):
 
 
 @router.post("/graph")
-def analyze_graph(form: GraphScope, user=Depends(get_verified_user)):
+async def analyze_graph(form: GraphScope, user=Depends(get_verified_user)):
     from open_webui.utils.library.graph_analysis import analyze
-    with get_db() as db:
-        result = analyze(db, str(user.id), **form.model_dump())
-        if form.group_id:
-            # Shares whose sharer finished processing are filled while reading.
-            db.commit()
-        return result
+    from starlette.concurrency import run_in_threadpool
+    def _run():
+        with get_db() as db:
+            result = analyze(db, str(user.id), **form.model_dump())
+            if form.group_id:
+                # Shares whose sharer finished processing are filled while reading.
+                db.commit()
+            return result
+    return await run_in_threadpool(_run)
 
 
 @router.post("/graph/index-status")
-def graph_index_status(form: GraphScope, user=Depends(get_verified_user)):
+async def graph_index_status(form: GraphScope, user=Depends(get_verified_user)):
     from open_webui.utils.library.graph_analysis import index_status
-    with get_db() as db:
-        return index_status(db, str(user.id), **form.model_dump(exclude={"include_semantic_index"}))
+    from starlette.concurrency import run_in_threadpool
+    def _run():
+        with get_db() as db:
+            return index_status(db, str(user.id), **form.model_dump(exclude={"include_semantic_index"}))
+    return await run_in_threadpool(_run)
 
 
 from open_webui.routers.library_groups import router as _groups_router  # noqa: E402

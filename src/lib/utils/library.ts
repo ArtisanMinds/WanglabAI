@@ -133,10 +133,6 @@ export function publicationDate(bib: LibraryBib): string {
 	return bib.month ? `${bib.year}-${String(bib.month).padStart(2, '0')}` : String(bib.year);
 }
 
-/** Corresponding authors (marked by AI 导读 or edited by the reader). */
-export const correspondingAuthors = (bib: LibraryBib): string[] =>
-	(bib.authors ?? []).filter((author) => author.corresponding).map(authorName);
-
 /** Translation is shown as done or not: AI guide ran, or nearly every passage has a saved translation. */
 export const isTranslated = (paper: LibraryPaper): boolean =>
 	Boolean(paper.metadata?.guide) || Boolean(paper.translation?.total && paper.translation.completed / paper.translation.total >= 0.9);

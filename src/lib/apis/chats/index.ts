@@ -53,44 +53,6 @@ export const openNativeChat = async (token: string, id: string, signal: AbortSig
 	return response.json();
 };
 
-export const createNewChat = async (
-	token: string,
-	chat: object,
-	folderId: string | null,
-	projectId: number | null = null
-) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/new`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		},
-		body: JSON.stringify({
-			chat: chat,
-			folder_id: folderId ?? null,
-			project_id: projectId ?? null
-		})
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
 export const unarchiveAllChats = async (token: string) => {
 	let error = null;
 
@@ -653,37 +615,6 @@ export const getAllArchivedChats = async (token: string) => {
 	return res;
 };
 
-export const getAllUserChats = async (token: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/all/db`, {
-		method: 'GET',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			...(token && { authorization: `Bearer ${token}` })
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.then((json) => {
-			return json;
-		})
-		.catch((err) => {
-			error = err;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
 export const getAllTags = async (token: string) => {
 	let error = null;
 
@@ -833,44 +764,6 @@ export const getChatByShareId = async (token: string, share_id: string) => {
 	return res;
 };
 
-export const getChatPinnedStatusById = async (token: string, id: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}/pinned`, {
-		method: 'GET',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			...(token && { authorization: `Bearer ${token}` })
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.then((json) => {
-			return json;
-		})
-		.catch((err) => {
-			error = err;
-
-			if ('detail' in err) {
-				error = err.detail;
-			} else {
-				error = err;
-			}
-
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
 export const toggleChatPinnedStatusById = async (token: string, id: string) => {
 	let error = null;
 
@@ -947,34 +840,6 @@ export const cloneChatById = async (token: string, id: string, title?: string) =
 		throw error;
 	}
 
-	return res;
-};
-
-export const branchChatById = async (token: string, id: string, branchPointMessageId: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}/branch`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			...(token && { authorization: `Bearer ${token}` })
-		},
-		body: JSON.stringify({
-			branch_point_message_id: branchPointMessageId
-		})
-	})
-		.then(async (response) => {
-			if (!response.ok) throw await response.json();
-			return response.json();
-		})
-		.catch((err) => {
-			error = err?.detail ?? err;
-			console.error(err);
-			return null;
-		});
-
-	if (error) throw error;
 	return res;
 };
 
@@ -1304,38 +1169,6 @@ export const deleteTagById = async (token: string, id: string, tagName: string) 
 
 	return res;
 };
-export const deleteTagsById = async (token: string, id: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}/tags/all`, {
-		method: 'DELETE',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			...(token && { authorization: `Bearer ${token}` })
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.then((json) => {
-			return json;
-		})
-		.catch((err) => {
-			error = err;
-
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
 export const deleteAllChats = async (token: string): Promise<string[] | false> => {
 	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/?include_deleted_ids=true`, {
 		method: 'DELETE',

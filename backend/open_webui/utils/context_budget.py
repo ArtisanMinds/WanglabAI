@@ -1,13 +1,7 @@
-"""
-Context budget preflight checker.
-
-Two-stage approach:
-  Stage 1: Before source injection — truncate file/source content to fit budget.
-  Stage 2: After source injection — verify final messages fit, trim history if needed.
-"""
+"""Verify the context budget and trim message history if needed."""
 
 import logging
-from typing import Tuple, Dict, Any
+from typing import Dict, Any
 
 from open_webui.utils.context_limits import get_context_limits, strip_routing_prefix
 from open_webui.utils.file_tokens import estimate_files_token_budget
@@ -130,130 +124,6 @@ def _truncate_message_content(msg: dict, max_tokens: int, model_id: str) -> dict
     return truncated
 
 
-def truncate_sources(
-    model_id: str,
-    messages: list,
-    sources: list,
-    files: list[dict] | None = None,
-    model_meta: dict | None = None,
-) -> Tuple[list, Dict[str, Any]]:
-    """
-    Stage 1: Truncate file/source content to fit within the model's context budget.
-
-    Calculates: budget = max_context - existing_message_tokens
-    Then allocates the remaining budget to source documents, truncating as needed.
-
-    Returns a tuple of:
-      - the (possibly truncated) sources list
-      - a breakdown dict with per-source token info and truncation status
-    """
-    max_ctx, _ = get_context_limits(model_id, model_meta=model_meta)
-
-    # Estimate current message tokens (without sources)
-    file_tokens = estimate_files_token_budget(files)
-    msg_tokens = estimate_message_tokens(messages, model_id)
-
-    source_budget = max(0, max_ctx - msg_tokens - file_tokens)
-
-    breakdown = {
-        "max_context": max_ctx,
-        "msg_tokens": msg_tokens,
-        "file_tokens": file_tokens,
-        "source_budget": source_budget,
-        "sources": [],  # per-source info
-    }
-
-    if source_budget <= 0:
-        log.warning(
-            "Context budget exhausted before sources: msg_tokens=%d, file_tokens=%d, max=%d. Dropping all sources.",
-            msg_tokens,
-            file_tokens,
-            max_ctx,
-        )
-        return [], breakdown
-
-    if not sources:
-        return sources, breakdown
-
-    encoder = _get_encoder(model_id)
-    used = 0
-    result = []
-
-    for source in sources:
-        docs = source.get("document", [])
-        source_name = ""
-        meta_list = source.get("metadata", [])
-        if meta_list and isinstance(meta_list, list) and len(meta_list) > 0:
-            source_name = meta_list[0].get("name", "") or meta_list[0].get("source", "")
-
-        if not docs:
-            result.append(source)
-            breakdown["sources"].append({
-                "name": source_name,
-                "original_tokens": 0,
-                "kept_tokens": 0,
-                "status": "kept",
-            })
-            continue
-
-        source_copy = {**source}
-        new_docs = []
-        source_original = 0
-        source_kept = 0
-        status = "kept"
-
-        doc_list = docs if isinstance(docs, list) else [docs]
-        for doc in doc_list:
-            doc_text = doc if isinstance(doc, str) else str(doc)
-            doc_tokens = len(encoder.encode(doc_text))
-            source_original += doc_tokens
-            remaining = source_budget - used
-
-            if remaining <= 0:
-                # Only mark as dropped if nothing was kept from this source
-                if source_kept == 0:
-                    status = "dropped"
-                else:
-                    status = "truncated"
-                break
-
-            if doc_tokens <= remaining:
-                new_docs.append(doc)
-                used += doc_tokens
-                source_kept += doc_tokens
-            else:
-                truncated_text = _truncate_text_to_budget(doc_text, remaining, encoder)
-                kept_tokens = len(encoder.encode(truncated_text))
-                if truncated_text:
-                    new_docs.append(truncated_text)
-                used += kept_tokens
-                source_kept += kept_tokens
-                status = "truncated"
-
-        source_copy["document"] = new_docs
-        result.append(source_copy)
-        breakdown["sources"].append({
-            "name": source_name,
-            "original_tokens": source_original,
-            "kept_tokens": source_kept,
-            "status": status,
-        })
-
-    breakdown["total_source_tokens"] = used
-
-    if used > 0:
-        log.info(
-            "Source budget: %d/%d tokens used (model=%s, msg_tokens=%d, file_tokens=%d)",
-            used,
-            source_budget,
-            model_id,
-            msg_tokens,
-            file_tokens,
-        )
-
-    return result, breakdown
-
-
 def verify_and_trim_messages(
     model_id: str,
     messages: list,
@@ -261,8 +131,8 @@ def verify_and_trim_messages(
     model_meta: dict | None = None,
 ) -> Dict[str, Any]:
     """
-    Stage 2: After source injection, verify final messages fit within
-    the model's context window. If not, trim oldest non-system messages.
+    Verify final messages fit within the model's context window, trimming the
+    oldest non-system messages if needed.
 
     Returns a dict with:
       - messages: the (possibly trimmed) messages list

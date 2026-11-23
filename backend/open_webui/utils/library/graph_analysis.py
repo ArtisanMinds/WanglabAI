@@ -339,6 +339,8 @@ def _snippet(text, label, width=240):
 
 def analyze(db, user_id, *, paper_ids=None, query=None, folder_id=None, tags=None, favorite=None, group_id=None,
             author=None, sharer=None, days=None, collection="shared", role=None, include_semantic_index=True):
+    from open_webui.utils.library.groups import affiliation_institutions
+
     if group_id:
         total, papers, saved, references, indexed = _group_scope(
             db, user_id, group_id, share_ids=paper_ids, query=query, tags=tags, author=author, sharer=sharer, days=days,
@@ -414,8 +416,10 @@ def analyze(db, user_id, *, paper_ids=None, query=None, folder_id=None, tags=Non
     paper_dois = {}
     works = {}
     cited_dois = defaultdict(set)
+    institution_aliases = defaultdict(dict)
     for paper in papers:
         bib = paper["bib"]
+        affiliations_by_author, affiliations = affiliation_institutions(bib)
         identity = node(f"paper:{paper['id']}", paper["title"], "paper", paper["id"])
         works[paper["id"]] = {"id": paper["id"], "title": paper["title"], "url": paper["url"],
             **({"share_id": paper["share_id"]} if paper.get("share_id") else {}),
@@ -437,15 +441,24 @@ def analyze(db, user_id, *, paper_ids=None, query=None, folder_id=None, tags=Non
             if author_id not in {item["id"] for item in works[paper["id"]]["authors"]}:
                 works[paper["id"]]["authors"].append({"id": author_id, "name": name})
             edge(author_id, identity, "authorship", paper["id"])
-            affiliations = [*(author.get("affiliation") or []),
-                *(item.get("name") for item in bib.get("affiliations") or []
-                  if isinstance(item, dict) and item.get("id") in (author.get("affiliation_ids") or []))]
-            for affiliation in dict.fromkeys(" ".join(name.split()) for name in affiliations if isinstance(name, str)):
-                if not affiliation:
+            institutions = set()
+            for raw in affiliations_by_author[index]:
+                key, label, aliases = affiliations[raw]
+                if not key:
                     continue
-                institution = node(f"institution:{stable(normalize_term(affiliation))}",
-                                   affiliation, "institution", paper["id"])
+                institution = node(f"institution:{stable(key)}", label, "institution", paper["id"])
+                spellings = institution_aliases[institution]
+                for alias in aliases:
+                    normalized = normalize_term(alias)
+                    if normalized and normalized != normalize_term(label):
+                        spellings.setdefault(normalized, alias)
+                if institution in institutions:
+                    continue
+                institutions.add(institution)
                 edge(author_id, institution, "affiliation", paper["id"])
+    for institution, spellings in institution_aliases.items():
+        if spellings:
+            nodes[institution]["aliases"] = list(spellings.values())
     co_citations = defaultdict(list)
     for paper in papers:
         seen = set()
@@ -507,7 +520,14 @@ def analyze(db, user_id, *, paper_ids=None, query=None, folder_id=None, tags=Non
     # Each view draws only its own kinds, so each view has its own budget: authors and
     # institutions never take the knowledge map's places, and the knowledge map never theirs.
     kept = [item for kinds in NODE_VIEWS for item in balanced(
-        all_nodes, MAX_NODES, kinds, lambda item: -degree[item["id"]] if item["kind"] == "knowledge" else 0)]
+        all_nodes, MAX_NODES, kinds, lambda item: -degree[item["id"]])]
+    if len(kept) < len(all_nodes):
+        authors = {item["id"] for item in kept if item["kind"] == "author"}
+        institutions = Counter(item["target"] for item in all_edges
+                               if item["kind"] == "affiliation" and item["source"] in authors)
+        ranked_institutions = iter(sorted((item for item in all_nodes if item["kind"] == "institution"),
+            key=lambda item: (-institutions[item["id"]], -degree[item["id"]])))
+        kept = [next(ranked_institutions) if item["kind"] == "institution" else item for item in kept]
     allowed = {n["id"] for n in kept}
     linked = [e for e in all_edges if e["source"] in allowed and e["target"] in allowed]
     visible_edges = [item for kinds in EDGE_VIEWS for item in balanced(

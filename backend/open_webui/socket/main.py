@@ -282,21 +282,6 @@ def get_session_ids_from_room(room):
     return [session_id[0] for session_id in active_session_ids]
 
 
-def get_user_ids_from_room(room):
-    active_session_ids = get_session_ids_from_room(room)
-
-    active_user_ids = list(
-        set(
-            [
-                SESSION_POOL.get(session_id)["id"]
-                for session_id in active_session_ids
-                if SESSION_POOL.get(session_id) is not None
-            ]
-        )
-    )
-    return active_user_ids
-
-
 async def emit_to_users(event: str, data: dict, user_ids: list[str]):
     """
     Send a message to specific users using their user:{id} rooms.

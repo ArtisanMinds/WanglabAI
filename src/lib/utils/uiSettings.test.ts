@@ -4,7 +4,6 @@ import { get, writable } from 'svelte/store';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('$lib/utils', () => ({ getUserPosition: vi.fn() }));
 import { updateUserSettings } from '$lib/apis/users';
 
 // Run the complete real helper with separate module state/store/storage for each tab.

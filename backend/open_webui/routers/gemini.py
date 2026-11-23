@@ -94,11 +94,6 @@ def _is_gemini_3_7_flash(model: Any) -> bool:
     return "gemini-3.7-flash" in _gemini_model_name(model)
 
 
-def _supports_minimal_thinking_level(model: Any) -> bool:
-    name = _gemini_model_name(model)
-    return _uses_thinking_level(model) and not re.search(r"gemini-3(?:\.\d+)?-pro", name)
-
-
 def _gemini_thinking_level(model: Any, effort: str) -> Optional[str]:
     configured = model_reasoning_efforts("google", str(model))
     if configured is False:

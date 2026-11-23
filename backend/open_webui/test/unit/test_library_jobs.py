@@ -23,7 +23,7 @@ def store(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{tmp_path / 'jobs.sqlite'}", connect_args={"check_same_thread": False})
     for table in (models.LibraryDocument, models.LibraryPaper, models.LibraryBlock,
                   models.LibraryArtifact, models.LibraryEmbedding, models.LibraryJob, models.LibraryAnnotation,
-                  models.LibrarySetting):
+                  models.LibrarySetting, models.LibraryGroupShare):
         table.__table__.create(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
     @contextmanager
@@ -1488,7 +1488,7 @@ def test_guide_retries_the_same_compact_summary(store, monkeypatch, guide_clock)
     assert sections == ["paper", "paper"]
 
 
-def test_guide_retry_claim_is_exclusive_and_expired_work_stays_interrupted(store, guide_clock):
+def test_guide_retry_claim_is_exclusive_and_expired_work_requeues_with_a_limit(store, guide_clock):
     from concurrent.futures import ThreadPoolExecutor
     from open_webui.utils.library import dispatcher
 
@@ -1508,10 +1508,26 @@ def test_guide_retry_claim_is_exclusive_and_expired_work_stays_interrupted(store
     assert not store.service.finish_job(retry_id, "owner", claim["lease_token"], "failed",
         {"stage": "pages", "total": 1, "done": [], "errors": {"0": "guide_page_timeout"}},
         error="guide_page_timeout", retry_guide=True)
-    assert dispatcher.pending_jobs() == []
+    assert dispatcher.pending_jobs(include_retry_at=True) == ([], guide_clock.now + 5)
+    with store.db() as db:
+        retry = db.get(store.models.LibraryJob, retry_id)
+        assert (retry.status, retry.error) == ("queued", None)
+        assert retry.result["automatic_retry_attempt"] == 2
+        assert db.query(store.models.LibraryJob).filter_by(kind="guide").count() == 2
+    for attempt in range(2, store.service.GUIDE_RETRY_LIMIT + 1):
+        guide_clock.now += store.service.GUIDE_RETRY_DELAY
+        assert dispatcher.pending_jobs() == [{"id": retry_id, "user_id": "owner"}]
+        claim = store.service.claim_job(retry_id, "owner", lease_seconds=1)
+        assert claim["result"]["automatic_retry_attempt"] == attempt
+        guide_clock.now += 2
+        assert dispatcher.pending_jobs() == []
     with store.db() as db:
         retry = db.get(store.models.LibraryJob, retry_id)
         assert (retry.status, retry.error) == ("failed", "interrupted")
+        resumed, created = store.service.retry_guide_job(db, "owner", retry_id)
+        assert created and resumed.id == retry_id and resumed.status == "queued"
+        duplicate, created = store.service.retry_guide_job(db, "owner", retry_id)
+        assert not created and duplicate.id == retry_id
         assert db.query(store.models.LibraryJob).filter_by(kind="guide").count() == 2
 
 
@@ -1525,6 +1541,7 @@ def test_stopped_guide_cannot_enqueue_timeout_retry(store, stopped_status):
         db.commit()
     assert not store.service.finish_job(identity, "owner", running["lease_token"], "failed",
                                         error="guide_page_timeout", retry_guide=True)
+    store.service.interrupt_guide_job(identity, "owner", running["lease_token"])
     with store.db() as db:
         assert db.get(store.models.LibraryJob, identity).status == stopped_status
         assert db.query(store.models.LibraryJob).filter_by(kind="guide").count() == 1
@@ -1540,6 +1557,65 @@ def _paper_response():
             'relations': [{'source': 'Method Alpha', 'target': 'Dataset Beta', 'predicate': 'uses',
                 'evidence': [{'source_id': source, 'quote': 'Method Alpha uses Dataset Beta.'}]}]}}),
         'usage': {'total_cost': .02, 'total_tokens': 20}}
+
+
+@pytest.mark.parametrize("stage", ["pages", "paper"])
+def test_guide_shutdown_resumes_original_with_saved_work_and_usage(store, monkeypatch, guide_clock, stage):
+    from open_webui.utils.library import dispatcher, graph_client, guide
+
+    identity = _guide_task(store, options={"mode": "serial"})
+    user = SimpleNamespace(id="owner")
+    calls = []
+    shutting_down = True
+
+    async def exercise():
+        nonlocal shutting_down
+        started = asyncio.Event()
+
+        async def pause():
+            started.set()
+            await asyncio.Future()
+
+        async def read_page(path, page, **kwargs):
+            index = page["page_index"]
+            calls.append(index)
+            if shutting_down and stage == "pages" and index == 1:
+                await pause()
+            return _guide_page(index)
+
+        async def complete(model, system, prompt):
+            calls.append("paper")
+            if shutting_down and stage == "paper":
+                await pause()
+            return _paper_response()
+
+        monkeypatch.setattr(guide, "read_page", read_page)
+        monkeypatch.setattr(guide, "calibrate_page_regions", lambda path, page, regions: regions)
+        monkeypatch.setattr(graph_client, "configured", lambda: False)
+        monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+        worker = dispatcher.LibraryDispatcher(None)
+        worker.active[identity] = asyncio.create_task(jobs.run_job(None, user, identity))
+        await asyncio.wait_for(started.wait(), timeout=5)
+        await worker.stop()
+        with store.db() as db:
+            task = db.get(store.models.LibraryJob, identity)
+            assert task.status == "queued" and task.result["stage"] == stage
+            assert task.result["automatic_retry_attempt"] == 1
+            assert task.result["done"] == ([0] if stage == "pages" else [0, 1])
+        guide_clock.now += store.service.GUIDE_RETRY_DELAY
+        shutting_down = False
+        await jobs.run_job(None, user, identity)
+
+    asyncio.run(exercise())
+    assert calls == ([0, 1, 1, "paper"] if stage == "pages" else [0, 1, "paper", "paper"])
+    with store.db() as db:
+        task = db.get(store.models.LibraryJob, identity)
+        paper = db.get(store.models.LibraryPaper, "paper")
+        assert task.status == "completed", task.error
+        assert task.result["pages_cost"] == .02 and task.result["paper_cost"] == .02
+        assert paper.metadata_json["guide"]["cost"] == .04
+        assert db.query(store.models.LibraryJob).filter_by(kind="guide").count() == 1
+        assert db.query(store.models.LibraryJob).filter_by(kind="embed").count() == 1
 
 
 def test_guide_normalizes_explicit_page_lists_without_another_completion(store, monkeypatch):
@@ -1670,7 +1746,7 @@ def test_cached_guide_repairs_once_and_preserves_paid_outputs(store, monkeypatch
 
 @pytest.mark.parametrize("outcome", ["correct", "mismatch", "unquoted", "over_quote", "cached", "cache_only",
                                      "interrupted", "truncated", "manual", "source_only", "resume_receipt"])
-def test_guide_citation_repair_is_quoted_and_not_billed_twice(store, monkeypatch, outcome):
+def test_guide_citation_repair_is_quoted_and_not_billed_twice(store, monkeypatch, outcome, guide_clock):
     from open_webui.utils.library import citation_style, guide, guide_citation_repair, layout
 
     expected_source = "Additional data substantiate this conclusion [7]."
@@ -1780,7 +1856,9 @@ def test_guide_citation_repair_is_quoted_and_not_billed_twice(store, monkeypatch
         with store.db() as db:
             assert store.service.recover_interrupted_jobs(db, "owner", paper_id="paper") == 1
             db.commit()
-    if outcome == "cache_only":
+        guide_clock.now += store.service.GUIDE_RETRY_DELAY
+        second = first
+    elif outcome == "cache_only":
         with store.db() as db:
             second = store.service.enqueue_job(db, "owner", "paper", "guide", "vision", {"citation_repair_budget": .02},
                                                guide_cache_only=True).id
@@ -1791,11 +1869,9 @@ def test_guide_citation_repair_is_quoted_and_not_billed_twice(store, monkeypatch
     with store.db() as db:
         task = db.get(store.models.LibraryJob, second)
         assert task.status == "completed", task.error
-        assert task.result["pages_cost"] == 0
+        assert task.result["pages_cost"] == (.013 if outcome == "resume_receipt" else 0)
         if interrupted:
-            original = db.get(store.models.LibraryJob, first)
-            assert original.error == "interrupted"
-            assert original.result["pages_cost"] == (.013 if outcome == "resume_receipt" else 0)
+            assert db.query(store.models.LibraryJob).filter_by(kind="guide").count() == 1
         page = db.query(store.models.LibraryArtifact).filter_by(kind="guide_page").one().data
         issues = {issue["region_id"]: issue["status"] for issue in page["quality"]["citation_issues"]}
         expected_issues = {"r2": "source_unconfirmed"}

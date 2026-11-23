@@ -8,8 +8,9 @@
 	import type { ForceGraph3DInstance } from '3d-force-graph';
 	import { goto } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
+	import { user } from '$lib/stores';
 	import { getLibraryGraph, getLibraryGraphIndexStatus, openGroupShare, type LibraryGraphScope, type LibraryGraphData, type LibraryGraphIndexStatus, type LibraryGraphNode, type LibraryGraphEdge } from '$lib/apis/library';
-	import { layoutGraph, layoutSignature, type Layout } from '$lib/utils/graphLayout';
+	import { layoutGraph, layoutSignature, getCachedGraph, setCachedGraph, type Layout } from '$lib/utils/graphLayout';
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
 	import Selector from '$lib/components/common/Selector.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
@@ -34,6 +35,7 @@
 	type Target = { url?: string; viewer_url?: string; share_id?: string; page?: number };
 	type Spotlight = { nodes: Set<string>; edges?: Set<string>; labels: boolean } | null;
 	type Engine = Awaited<ReturnType<typeof loadEngine>>;
+	type ViewState = { selected: LibraryGraphNode | LibraryGraphEdge | null; hidden: Set<string>; activeTheme: number | null };
 	const modes: Record<Mode, string> = { knowledge: 'Knowledge', authors: 'Authors', citations: 'References', co_citations: 'Co-citations', timeline: 'Publication timeline' };
 	const nodeKinds: Record<Exclude<Mode, 'timeline'>, string[]> = { knowledge: ['knowledge'], authors: ['paper', 'author', 'institution'], citations: ['paper'], co_citations: ['paper'] };
 	const edgeKinds: Record<Exclude<Mode, 'timeline'>, string[]> = { knowledge: ['knowledge'], authors: ['authorship', 'affiliation'], citations: ['citation'], co_citations: ['co_citation'] };
@@ -89,10 +91,15 @@
 	let solid = false;
 	let stage: HTMLDivElement;
 	let graph3d: ForceGraph3DInstance | undefined;
+	const viewStates = new Map<Mode, ViewState>();
+	let restoringView = false;
+	let pendingNode: LibraryGraphNode | null = null;
 
 	$: groupId = scope.group_id ?? '';
-	$: scopeKey = JSON.stringify([paperIds, scope]);
-	$: if (mounted && scopeKey) void load();
+	$: accountId = $user?.id;
+	$: sessionToken = $user?.token;
+	$: scopeKey = JSON.stringify([accountId, paperIds, scope]);
+	$: if (mounted) void load(sessionToken, scopeKey);
 	$: colors = dark ? palettes.dark : palettes.light;
 	$: nodeById = new Map(data?.nodes.map(node => [node.id, node]) ?? []);
 	$: edgeById = new Map(data?.edges.map(edge => [edge.id, edge]) ?? []);
@@ -108,6 +115,9 @@
 	}, new Map<string, { nodes: Set<string>; edges: Set<string> }>());
 	$: void arrange(view, degree);
 	$: rendered = layout ? view.nodes.filter(node => !hidden.has(category(node)) && layout!.has(node.id)) : [];
+	$: institutions = mode === 'knowledge' ? select(data, 'authors').nodes.filter(node => node.kind === 'institution') : [];
+	$: searchable = mode === 'knowledge' || mode === 'authors'
+		? [...view.nodes.filter(node => !hidden.has(category(node))), ...institutions] : rendered;
 	$: legend = categoryOrder.map(key => ({ key, count: view.nodes.filter(node => category(node) === key).length })).filter(item => item.count);
 	$: communities = data?.communities ?? [];
 	$: themeColor = new Map(communities.slice(0, colors.themes.length).map((item, index) => [item.id, colors.themes[index]]));
@@ -118,11 +128,12 @@
 		: key in slots ? colors.series[slots[key]] : colors.other;
 	$: paint = (node: LibraryGraphNode) => themed ? themeColor.get(node.community ?? -1) ?? colors.other : colorOf(category(node));
 	$: query = search.trim().toLocaleLowerCase();
-	$: matches = query ? rendered.filter(node => [node.name, ...node.aliases ?? []].some(text => text.toLocaleLowerCase().includes(query))).slice(0, 8) : [];
+	$: matches = query ? searchable.filter(node => [node.name, ...node.aliases ?? []].some(text => text.toLocaleLowerCase().includes(query))).slice(0, 8) : [];
 	$: aliasMatch = (node: LibraryGraphNode) => node.name.toLocaleLowerCase().includes(query) ? '' : node.aliases?.find(alias => alias.toLocaleLowerCase().includes(query)) ?? '';
 	$: if (engine) mount(view, layout);
 	$: pin(focus, renderer);
-	$: spotlit = spot(hovered, hoveredTheme, selected, pinned, activeTheme, matches, adjacency);
+	$: applySearchFocus(pendingNode, renderer);
+	$: spotlit = spot(hovered, hoveredTheme, selected, pinned, activeTheme, matches.filter(node => layout?.has(node.id)), adjacency);
 	$: if (renderer) repaint(spotlit, hoveredEdge, paint, hidden);
 	$: if (graph3d) graph3d.graphData(scene(rendered));
 	$: if (graph3d) graph3d.backgroundColor(colors.surface).linkColor(() => colors.edge).nodeColor(({ id }) => tint(paint, activeTheme, String(id)));
@@ -172,13 +183,20 @@
 		}
 		return { nodes, edges };
 	}
-	async function load() {
+	async function load(token: string | undefined, key: string) {
 		controller?.abort(); const request = new AbortController(); controller = request;
-		const token = localStorage.token;
-		loading = true; error = ''; selected = null; author = ''; search = ''; data = null; indexStatus = undefined; hidden = new Set(); activeTheme = null;
+		leave3d(); viewStates.clear(); restoringView = false; pendingNode = null;
+		loading = Boolean(token); error = ''; selected = null; author = ''; search = ''; data = null; indexStatus = undefined; hidden = new Set(); activeTheme = null; hoveredTheme = null;
+		if (!token) return;
 		try {
+			const cached = getCachedGraph<LibraryGraphData>(key);
+			if (cached) {
+				data = cached; indexStatus = cached.summary.semantic_index;
+				return;
+			}
 			const result = await getLibraryGraph(token, paperIds, scope, request.signal);
 			if (request.signal.aborted) return;
+			setCachedGraph(key, result);
 			data = result;
 			indexStatus = result.summary.semantic_index;
 			if (result.summary.shown_papers && !indexStatus) {
@@ -225,7 +243,19 @@
 	/** Applies the host's focus to the drawn view: one match is selected, several are highlighted together, and the camera frames them. */
 	function pin(target: typeof focus, current: typeof renderer) {
 		pinned = null;
-		if (!target || !current) return;
+		if (!current) return;
+		const restore = restoringView;
+		restoringView = false;
+		if (pendingNode) return;
+		if (restore && selected) {
+			frame('source' in selected ? [selected.source, selected.target] : [selected.id]);
+			return;
+		}
+		if (restore && activeTheme !== null) {
+			frame(view.nodes.filter(node => node.community === activeTheme).map(node => node.id));
+			return;
+		}
+		if (!target) return;
 		const names = new Set(target.entities?.map(name => name.toLocaleLowerCase()));
 		const papers = new Set(target.paperIds);
 		let ids = rendered.filter(node => [node.name, ...node.aliases ?? []].some(name => names.has(name.toLocaleLowerCase()))
@@ -387,23 +417,42 @@
 		}
 		frame([node.id]);
 	}
+	function selectResult(node: LibraryGraphNode) {
+		if (mode === 'knowledge' && node.kind === 'institution') {
+			setMode('authors');
+			hidden = new Set([...hidden].filter(key => key !== 'institution'));
+		}
+		search = '';
+		pendingNode = node;
+	}
+	function applySearchFocus(node: typeof pendingNode, current: typeof renderer) {
+		if (!node || !current?.getGraph().hasNode(node.id)) return;
+		pendingNode = null;
+		pinned = null;
+		focusNode(node);
+	}
 	function choose(next: LibraryGraphNode | LibraryGraphEdge | null) {
 		selected = next;
 		if (next && !('source' in next) && rendered.some(node => node.id === next.id)) focusNode(next);
 	}
 	function keydown(event: KeyboardEvent) {
-		const keys: Record<string, () => void> = { Escape: () => { selected = null; pinned = null; activeTheme = null; }, '/': () => findInput?.focus(), '+': () => zoom(1), '=': () => zoom(1), '-': () => zoom(-1), '0': fit };
+		const keys: Record<string, () => void> = { Escape: () => { pendingNode = null; selected = null; pinned = null; activeTheme = null; }, '/': () => findInput?.focus(), '+': () => zoom(1), '=': () => zoom(1), '-': () => zoom(-1), '0': fit };
 		if (!keys[event.key] || event.metaKey || event.ctrlKey || event.altKey) return;
 		event.preventDefault(); keys[event.key]();
 	}
 	function toggle(key: string) {
 		hidden = new Set(hidden.has(key) ? [...hidden].filter(item => item !== key) : [...hidden, key]);
 		if (selectedNode && hidden.has(category(selectedNode))) selected = null;
+		if (pendingNode && hidden.has(category(pendingNode))) pendingNode = null;
 	}
 	function setMode(next: Mode) {
 		if (mode === next) return;
 		leave3d();
-		mode = next; selected = null; search = ''; hidden = new Set(); activeTheme = null; hoveredTheme = null;
+		viewStates.set(mode, { selected, hidden, activeTheme });
+		const previous = viewStates.get(next);
+		mode = next; search = ''; hoveredTheme = null; pendingNode = null;
+		selected = previous?.selected ?? null; hidden = previous?.hidden ?? new Set(); activeTheme = previous?.activeTheme ?? null;
+		restoringView = Boolean(previous);
 	}
 	function setColorBy(next: typeof colorBy) {
 		colorBy = next; activeTheme = null; hoveredTheme = null;
@@ -429,10 +478,33 @@
 			const { default: ForceGraph3D } = await import('3d-force-graph');
 			await tick();
 			if (!solid || !stage || graph3d) return;
+			const { Sprite, SpriteMaterial, CanvasTexture } = await import('three');
+			const makeLabel = (name: string) => {
+				const canvas = document.createElement('canvas');
+				const ctx = canvas.getContext('2d')!;
+				const font = `500 24px ${FONT}`;
+				ctx.font = font;
+				const w = Math.ceil(ctx.measureText(name).width) + 16;
+				canvas.width = w; canvas.height = 32;
+				ctx.font = font;
+				ctx.fillStyle = dark ? 'rgba(228,228,228,0.92)' : 'rgba(32,32,32,0.88)';
+				ctx.fillText(name, 8, 23);
+				const texture = new CanvasTexture(canvas);
+				const mat = new SpriteMaterial({ map: texture, depthTest: false, transparent: true });
+				const sprite = new Sprite(mat);
+				sprite.scale.set(w / 8, 4, 1);
+				return sprite;
+			};
 			graph3d = new ForceGraph3D(stage, { controlType: 'orbit' })
 				.width(stage.clientWidth).height(stage.clientHeight).showNavInfo(false).cooldownTicks(200)
 				.nodeVal('size').nodeOpacity(.95).linkOpacity(.35)
-				.nodeLabel(({ id }) => Object.assign(document.createElement('span'), { textContent: nodeById.get(String(id))?.name ?? '' }))
+				.nodeLabel(() => '')
+				.nodeThreeObjectExtend(true)
+				.nodeThreeObject(({ id }) => {
+					const node = nodeById.get(String(id));
+					if (!node) return new Sprite();
+					return makeLabel(clip(node.name));
+				})
 				.onNodeClick(({ id }) => { selected = nodeById.get(String(id)) ?? null; })
 				.onBackgroundClick(() => { selected = null; });
 		} catch (reason) { leave3d(); toast.error(reason instanceof Error ? reason.message : String(reason)); }
@@ -498,14 +570,14 @@
 					{/each}
 				</div>{/if}
 				<div class="relative ml-auto flex items-center gap-1">
-					<form class="flex w-52 items-center gap-2 rounded-xl bg-gray-50 px-2.5 dark:bg-gray-850" on:submit|preventDefault={() => matches[0] && focusNode(matches[0])}>
+					<form class="flex w-52 items-center gap-2 rounded-xl bg-gray-50 px-2.5 dark:bg-gray-850" on:submit|preventDefault={() => matches[0] && selectResult(matches[0])}>
 						<Search className="size-3.5 shrink-0 text-gray-400" />
-						<input bind:this={findInput} class="min-w-0 flex-1 bg-transparent py-1.5 text-xs outline-none" bind:value={search} on:keydown={event => event.key === 'Escape' && (search = '')} placeholder={$i18n.t('Find in graph')} aria-label={$i18n.t('Find in graph')} disabled={!rendered.length} />
+						<input bind:this={findInput} class="min-w-0 flex-1 bg-transparent py-1.5 text-xs outline-none" bind:value={search} on:keydown={event => event.key === 'Escape' && (search = '')} placeholder={$i18n.t('Find in graph')} aria-label={$i18n.t('Find in graph')} disabled={!searchable.length} />
 						{#if search}<button type="button" class="rounded p-0.5 text-gray-400 hover:text-gray-600" aria-label={$i18n.t('Clear')} on:click={() => search = ''}><X className="size-3" /></button>{/if}
 					</form>
 					{#if search.trim()}<div class="absolute top-full right-8 z-10 mt-1 w-64 overflow-hidden rounded-xl border border-gray-100 bg-white py-1 shadow-lg dark:border-gray-800 dark:bg-gray-900">
 						{#each matches as node (node.id)}
-							<button type="button" class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-gray-50 dark:hover:bg-gray-850" on:click={() => focusNode(node)}>
+							<button type="button" class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-gray-50 dark:hover:bg-gray-850" on:click={() => selectResult(node)}>
 								<span class="size-2 shrink-0 rounded-full" style="background: {paint(node)}"></span>
 								<span class="min-w-0 flex-1 truncate">{node.name}{#if aliasMatch(node)}<span class="text-gray-400"> · {aliasMatch(node)}</span>{/if}</span><span class="shrink-0 text-gray-400">{typeOf(node)}</span>
 							</button>

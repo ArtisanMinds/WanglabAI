@@ -236,6 +236,7 @@ type Config = {
 export type SessionUser = {
 	permissions: any;
 	id: string;
+	token?: string;
 	email: string;
 	name: string;
 	role: string;

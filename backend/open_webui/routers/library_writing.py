@@ -37,7 +37,7 @@ from open_webui.env import DATA_DIR
 from open_webui.internal.db import get_db
 from open_webui.models.access_grants import AccessGrant
 from open_webui.models.library_writing import iter_writing_blob
-from open_webui.models.groups import Group
+from open_webui.models.groups import Group, GroupMember
 from open_webui.models.library_writing import (
     LEGACY_DICTIONARY_PATH,
     WritingAnnotation, WritingBlob, WritingBlobChunk, WritingChange, WritingFile, WritingMember, WritingProject, WritingRevision,
@@ -49,7 +49,7 @@ from open_webui.models.storage import _begin_sqlite_write
 from open_webui.models.users import User
 from open_webui.routers.agent_files import MAX_WORKSPACE_ARCHIVE_ENTRIES, MAX_WORKSPACE_EDIT_BYTES, TemporaryWorkspaceArchiveResponse, WORKSPACE_ARCHIVE_FREE_SPACE_RESERVE
 from open_webui.socket.main import emit_to_users
-from open_webui.utils.auth import get_verified_user
+from open_webui.utils.auth import VERIFIED_USER_ROLES, get_verified_user
 from open_webui.utils.chat_titles import numbered_branch_title
 from open_webui.utils.library import groups, writing_sharing
 from open_webui.utils.upload_limits import MAX_WORKSPACE_UPLOAD_BYTES
@@ -192,28 +192,36 @@ class RevisionTag(BaseModel):
 
 class ProjectMembers(BaseModel):
     user_ids: list[str] = Field(max_length=500)
-    viewer_ids: list[str] = Field(default=[], max_length=500)
+    viewer_ids: list[str] | None = Field(default=None, max_length=500)
 
 
 class MoveProject(BaseModel):
     group_id: str = Field(min_length=1, max_length=200)
 
 
-def _collaborator(db, project, user_id):
-    return writing_sharing.accepted_grants(db, project).filter(AccessGrant.principal_id == user_id).first() is not None
+def _project_permissions(db, project, user_ids):
+    """Map current readers to their edit permission. Missing users have no access."""
+    grants = writing_sharing.accepted_grants(db, project).with_entities(AccessGrant.principal_id).subquery()
+    readers = db.query(User.id, grants.c.principal_id, WritingViewer.user_id).select_from(User).outerjoin(
+        grants, grants.c.principal_id == User.id,
+    ).outerjoin(WritingViewer, (WritingViewer.project_id == project.id) & (WritingViewer.user_id == User.id)).filter(
+        User.id.in_(user_ids), User.role.in_(VERIFIED_USER_ROLES),
+    )
+    pi = None
+    if project.group_id:
+        group = db.get(Group, project.group_id)
+        if not group or not groups.library_enabled(group) or not groups.managed_group_ids(db, [project.group_id]):
+            return {}
+        readers = readers.join(GroupMember, GroupMember.user_id == User.id).filter(GroupMember.group_id == group.id)
+        pi = groups.main_manager_id(db, group.id)
+    else:
+        readers = readers.filter(or_(User.id == project.owner_id, grants.c.principal_id.is_not(None)))
+    return {uid: uid in (project.owner_id, pi) or (grant is not None and viewer is None)
+            for uid, grant, viewer in readers}
 
 
 def _can_edit(db, project, user_id):
-    if project.owner_id == user_id or (
-        _collaborator(db, project, user_id) and not db.get(WritingViewer, (project.id, user_id))
-    ):
-        return True
-    if not project.group_id:
-        return False
-    group = db.get(Group, project.group_id)
-    if not group or not groups.library_enabled(group) or not groups.managed_group_ids(db, [project.group_id]):
-        return False
-    return groups.main_manager_id(db, project.group_id) == user_id
+    return _project_permissions(db, project, [user_id]).get(user_id, False)
 
 
 def _project(db, user_id, project_id, *, write=False, owner=False, trashed=False):
@@ -229,12 +237,8 @@ def _project(db, user_id, project_id, *, write=False, owner=False, trashed=False
         raise HTTPException(404, "Writing project not found")
     if (project.deleted_at is not None) != trashed or (trashed and project.owner_id != user_id):
         raise HTTPException(404, "Writing project not found")
-    can_edit = _can_edit(db, project, user_id)
-    if project.group_id and not can_edit:
-        groups.require_member(db, user_id, project.group_id)
-    elif project.group_id and project.owner_id == user_id:
-        groups.require_member(db, user_id, project.group_id)
-    elif not project.group_id and not can_edit and not _collaborator(db, project, user_id):
+    can_edit = _project_permissions(db, project, [user_id]).get(user_id)
+    if can_edit is None:
         raise HTTPException(404, "Writing project not found")
     if owner and project.owner_id != user_id:
         raise HTTPException(403, "Only the project owner can do this")
@@ -279,7 +283,7 @@ def _folder_paths(db, project_id):
         WritingFile.path.not_in([path + "/" for path in DICTIONARY_PATHS])).order_by(WritingFile.path)
 
 
-def _snapshot(db, project, user_id=None):
+def _snapshot(db, project, user_id):
     rows = db.query(WritingFile.path, WritingFile.revision, WritingBlob.size_bytes, WritingBlob.digest).join(
         WritingBlob, WritingBlob.digest == WritingFile.blob_hash,
     ).filter(WritingFile.project_id == project.id, WritingFile.path.not_in(DICTIONARY_PATHS)).order_by(WritingFile.path)
@@ -300,7 +304,7 @@ def _snapshot(db, project, user_id=None):
                              .group_by(WritingAnnotation.path).all())
     return {**_summary(project, owner_name, shared_with), "members": sorted(item["user_id"] for item in shared_with),
             "annotation_counts": annotation_counts,
-            "editable": _can_edit(db, project, user_id or project.owner_id),
+            "editable": _can_edit(db, project, user_id),
             "files": files, "figures": figures, "entry": _main_source(files),
             "folders": [path.removesuffix("/") for path, in _folder_paths(db, project.id)]}
 
@@ -512,12 +516,10 @@ def _notify_invitations(recipients, *, invitation_id=None):
         from_thread.run(emit_to_users, "writing-invitations", data, sorted(recipients))
 
 
-def _sharing_changed(project_id, members, recipients):
+def _sharing_changed(project_id, recipients):
+    from open_webui.routers.library_tex_collaboration import revalidate_project
+    from_thread.run(revalidate_project, project_id)
     _notify_invitations(recipients)
-    if recipients:
-        # Removed and read-only collaborators leave open rooms at once instead of on the next edit.
-        from open_webui.routers.library_tex_collaboration import revalidate_project
-        from_thread.run(revalidate_project, project_id)
 
 
 def _respond_to_invitation(invitation_id, user, *, accept):
@@ -606,7 +608,7 @@ def _create_project(request, user, form, contents, *, folders=(), archive_import
         db.add_all(WritingFile(project_id=project_id, path=path, revision=0) for path in folders)
         _record_initial_sources(db, project, user, "project_created", files, folders)
         db.flush()
-        result = _snapshot(db, project)
+        result = _snapshot(db, project, uid)
         db.commit()
         return result
 
@@ -876,7 +878,7 @@ def move_project(project_id: str, form: MoveProject, request: Request, user=Depe
         project.updated_at = int(time.time())
         _record_change(db, project, user, "project_moved", context={"group_id": project.group_id})
         db.commit()
-    _notify_invitations(recipients)
+    _sharing_changed(project_id, recipients)
     return {"id": project_id, "group_id": form.group_id}
 
 
@@ -1626,7 +1628,7 @@ def set_sharing(project_id: str, form: ProjectMembers, user=Depends(get_verified
         project = _project(db, str(user.id), project_id, write=True, owner=True)
         members, recipients = writing_sharing.update_sharing(db, project, form.user_ids, form.viewer_ids)
         db.commit()
-    _sharing_changed(project_id, members, recipients)
+    _sharing_changed(project_id, recipients)
     return {"members": members}
 
 
@@ -1649,9 +1651,9 @@ def set_members(project_id: str, form: ProjectMembers, brief: bool = False, user
             raise HTTPException(422, "Choose a group project to invite collaborators")
         members, recipients = writing_sharing.update_sharing(db, project, form.user_ids, form.viewer_ids)
         db.flush()
-        result = {"members": members} if brief else {**_snapshot(db, project), "members": members}
+        result = {"members": members} if brief else {**_snapshot(db, project, str(user.id)), "members": members}
         db.commit()
-    _sharing_changed(project_id, members, recipients)
+    _sharing_changed(project_id, recipients)
     return result
 
 
@@ -1666,7 +1668,7 @@ def delete_project(project_id: str, user=Depends(get_verified_user)):
         writing_sharing.clear_project_grants(db, project)
         db.query(WritingMember).filter_by(project_id=project.id).delete(synchronize_session=False)
         db.commit()
-    _sharing_changed(project_id, [], recipients)
+    _sharing_changed(project_id, recipients)
     return {"deleted": True}
 
 

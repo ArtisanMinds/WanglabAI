@@ -6,6 +6,7 @@ const retryablePageErrors = ['guide_page_timeout', 'guide_page_disconnected', 'g
 
 export function libraryGuideRetry(job: Pick<LibraryJob, 'status' | 'error' | 'result'> | null, pageCount?: number | null) {
 	if (job?.status !== 'failed') return null;
+	if (job.error === 'interrupted') return { label: 'Retry', message: libraryTaskError(job.error) };
 	const { stage, done, total, paper_output_policy, failed, failed_pages, errors, timeout_retry_stages } = job.result ?? {};
 	const attempted = Array.isArray(timeout_retry_stages) ? timeout_retry_stages : [];
 	if (job.error === 'guide_summary_timeout') {

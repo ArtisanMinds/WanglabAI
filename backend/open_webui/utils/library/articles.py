@@ -8,7 +8,6 @@ search can return next to the paper's own passages.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import tempfile
@@ -122,41 +121,3 @@ def passages(markdown: str) -> list[str]:
     if current:
         result.append(current)
     return result[:MAX_PASSAGES]
-
-
-def search_articles(db, user_id: str, tokens: list[str], *, paper_ids=None, limit: int = 2) -> list[dict]:
-    """Article passages of the user's saved links that match most of the query terms."""
-    from sqlalchemy import Text, cast, or_
-
-    from open_webui.models.library import LibraryArtifact, LibraryPaper
-
-    if not tokens or limit <= 0:
-        return []
-
-    def contains(column, value):
-        escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        return column.ilike(f"%{escaped}%", escape="\\")
-    rows = db.query(LibraryArtifact, LibraryPaper).join(LibraryPaper, LibraryPaper.id == LibraryArtifact.paper_id).filter(
-        LibraryArtifact.user_id == user_id, LibraryPaper.user_id == user_id, LibraryPaper.deleted_at.is_(None),
-        LibraryArtifact.kind == "link_article",
-        # JSON may store non-ASCII text escaped (\uXXXX), so match both spellings.
-        or_(*(contains(cast(LibraryArtifact.data, Text), form) for token in tokens
-              for form in dict.fromkeys((token, json.dumps(token)[1:-1])))))
-    if paper_ids:
-        rows = rows.filter(LibraryPaper.id.in_(paper_ids))
-    hits = []
-    for artifact, paper in rows.order_by(LibraryArtifact.created_at.desc()).limit(50).all():
-        data = artifact.data or {}
-        for index, text in enumerate(data.get("passages") or []):
-            lowered = text.lower()
-            matched = sum(1 for token in tokens if token.lower() in lowered)
-            if matched * 2 < len(tokens):
-                continue
-            identity = f"article:{data.get('link_id')}:{index}"
-            hits.append({"source_id": f"library:{paper.id}:{identity}", "id": identity, "block_id": identity, "document_id": paper.document_id, "paper_id": paper.id,
-                         "title": f"{paper.title} · {data.get('title') or ''}".strip(" ·"),
-                         "page_index": -1, "page": 0, "bbox": None, "text": text,
-                         "score": round(matched / len(tokens), 6), "routes": ["article"], "source": "article",
-                         "link_id": data.get("link_id"), "url": data.get("url")})
-    hits.sort(key=lambda item: -item["score"])
-    return hits[:limit]

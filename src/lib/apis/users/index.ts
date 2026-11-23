@@ -1,5 +1,4 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
-import { getUserPosition } from '$lib/utils';
 
 const formatApiError = (err: any, fallback = 'Server connection failed') => {
 	if (!err) return fallback;
@@ -37,33 +36,6 @@ const normalizeProfileImageUrlForUpdate = (userId: string, profileImageUrl?: str
 	}
 
 	return raw;
-};
-
-export const getUserGroups = async (token: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/users/groups`, {
-		method: 'GET',
-		headers: {
-			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			console.error(err);
-			error = err.detail;
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
 };
 
 export const getUserDefaultPermissions = async (token: string) => {
@@ -104,37 +76,6 @@ export const updateUserDefaultPermissions = async (token: string, permissions: o
 		},
 		body: JSON.stringify({
 			...permissions
-		})
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			console.error(err);
-			error = err.detail;
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const updateUserRole = async (token: string, id: string, role: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/users/update/role`, {
-		method: 'POST',
-		headers: {
-			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
-		},
-		body: JSON.stringify({
-			id: id,
-			role: role
 		})
 	})
 		.then(async (res) => {
@@ -513,48 +454,6 @@ export const updateUserInfo = async (token: string, info: object) => {
 	return res;
 };
 
-export const getAndUpdateUserLocation = async (token: string) => {
-	const location = await getUserPosition().catch((err) => {
-		console.error(err);
-		return null;
-	});
-
-	if (location) {
-		await updateUserInfo(token, { location: location });
-		return location;
-	} else {
-		console.info('Failed to get user location');
-		return null;
-	}
-};
-
-export const getUserActiveStatusById = async (token: string, userId: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/users/${userId}/active`, {
-		method: 'GET',
-		headers: {
-			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			console.error(err);
-			error = err.detail;
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
 export const deleteUserById = async (token: string, userId: string) => {
 	let error = null;
 
@@ -621,43 +520,6 @@ export const updateUserById = async (token: string, userId: string, user: UserUp
 		.catch((err) => {
 			console.error(err);
 			error = formatApiError(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const resetCreditByUserId = async (
-	token: string,
-	userId: string,
-	credit: number,
-	remark?: string
-) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/users/${userId}/credit`, {
-		method: 'PUT',
-		headers: {
-			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
-		},
-		body: JSON.stringify({
-			credit,
-			remark
-		})
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			if (res.status === 204) return true;
-			return res.json();
-		})
-		.catch((err) => {
-			console.error(err);
-			error = err.detail;
 			return null;
 		});
 

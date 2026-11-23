@@ -1,5 +1,6 @@
 """Tools of the writing conversation: read and edit the files of the bound LaTeX project."""
 
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Optional
 
@@ -132,12 +133,19 @@ def _project_id(session) -> str:
 
 
 def _access(user_id, project_id, write=False):
+    from open_webui.models.library_writing import WritingProject
     from open_webui.routers import library_writing as writing
 
     with get_db() as db:
-        project = writing._project(db, user_id, project_id)
-        if write and not writing._can_edit(db, project, user_id):
+        project = db.get(WritingProject, project_id)
+        if not project or project.deleted_at is not None:
+            raise HTTPException(404, "Writing project not found")
+        editable = writing._project_permissions(db, project, [user_id]).get(user_id)
+        if editable is None:
+            raise HTTPException(404, "Writing project not found")
+        if write and not editable:
             raise HTTPException(403, "You have read-only access to this project")
+        return editable
 
 
 def _list_files(user_id, project_id):
@@ -164,13 +172,17 @@ def _live_room(project_id, path):
 
 async def _source(user, project_id, path):
     from open_webui.routers import library_writing as writing
+    from open_webui.routers.library_tex_collaboration import _validate_peers
 
-    if room := _live_room(project_id, path):
-        await run_in_threadpool(_access, str(user.id), project_id)
-        async with room.lock:
-            return {"revision": room.saved["revision"], "content": str(room.doc["source"])}
     if Path(path).suffix.lower() not in writing.SOURCE_EXTENSIONS:
         raise HTTPException(422, "Only text files can be read")
+    if room := _live_room(project_id, path):
+        async with room.lock:
+            await _validate_peers(room, project_id, path)
+            if await run_in_threadpool(_access, str(user.id), project_id) and room.peers and not room.expired:
+                return {"revision": room.saved["revision"], "content": str(room.doc["source"])}
+    else:
+        await run_in_threadpool(_access, str(user.id), project_id)
     return await run_in_threadpool(writing.read_source, project_id, path, user)
 
 
@@ -228,7 +240,7 @@ def _changed_lines(content, start, replacement):
 
 async def _edit(request, user, session, arguments):
     from open_webui.routers import library_writing as writing
-    from open_webui.routers.library_tex_collaboration import _correct, _persist, _validate_peers, rooms
+    from open_webui.routers.library_tex_collaboration import _correction, _persist, _validate_peers, rooms
     from open_webui.socket.main import emit_to_users
 
     form = WritingEditArguments(**arguments)
@@ -236,21 +248,20 @@ async def _edit(request, user, session, arguments):
     await run_in_threadpool(_access, str(user.id), project_id, True)
     if Path(form.path).suffix.lower() not in writing.SOURCE_EXTENSIONS:
         raise HTTPException(422, "Only text files can be edited")
-    if room := _live_room(project_id, form.path):
-        # A save outside the room would expire every open editor, so the edit goes through the shared document.
-        async with room.lock:
+    room = rooms.get((project_id, form.path))
+    async with room.lock if room is not None else nullcontext():
+        if room is not None and room.peers and not room.expired:
+            # Save through the shared document so the existing editors can keep their session.
             await _validate_peers(room, project_id, form.path)
+            await run_in_threadpool(_access, str(user.id), project_id, True)
             if room.peers and not room.expired:
                 content = str(room.doc["source"])
                 start, end, replacement = _replace(content, form)
-                await _correct(room, user, {"content": content, "replacement": replacement, "start": start, "end": end})
-                await _persist(room, request, user, project_id, form.path)
+                candidate = _correction(room, user, {"content": content, "replacement": replacement, "start": start, "end": end})
+                await _persist(room, request, user, project_id, form.path, candidate=candidate)
                 first, last = _changed_lines(content, start, replacement)
                 return {"path": form.path, "revision": room.saved["revision"], "start_line": first, "end_line": last}
-    room = rooms.get((project_id, form.path))
-    if room is not None:
-        await room.lock.acquire()
-    try:
+        await run_in_threadpool(_access, str(user.id), project_id, True)
         current = await run_in_threadpool(writing.read_source, project_id, form.path, user)
         content = current["content"]
         start, end, replacement = _replace(content, form)
@@ -259,9 +270,6 @@ async def _edit(request, user, session, arguments):
             writing.SaveFile(path=form.path, revision=current["revision"],
                              content=content[:start] + replacement + content[end:]), True, user,
         )
-    finally:
-        if room is not None:
-            room.lock.release()
     await emit_to_users("writing-source", {"project_id": project_id, "path": form.path,
                                            "revision": saved["revision"]}, [str(user.id)])
     first, last = _changed_lines(content, start, replacement)
@@ -274,4 +282,6 @@ async def execute_writing_tool(request, name: str, user, session, arguments: dic
         return await run_in_threadpool(_list_files, str(user.id), _project_id(session))
     if name == "writing_read":
         return await _read(user, session, arguments)
-    return await _edit(request, user, session, arguments)
+    if name == "writing_edit":
+        return await _edit(request, user, session, arguments)
+    raise HTTPException(404, "Unknown writing tool")

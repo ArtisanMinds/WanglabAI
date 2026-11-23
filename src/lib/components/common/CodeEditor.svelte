@@ -87,6 +87,9 @@
 	let _value = '';
 
 	const externalEdit = Annotation.define<boolean>();
+	const enforceReadOnly = EditorState.transactionFilter.of(transaction =>
+		transaction.startState.readOnly && transaction.docChanged && !transaction.annotation(externalEdit) ? [] : transaction
+	);
 	$: updateValue(value);
 
 	function updateValue(next: string, selection?: { start: number; end: number; direction?: 'forward' | 'backward' | 'none' },
@@ -134,6 +137,7 @@
 	export let id = '';
 	export let lang = '';
 
+	let host: HTMLDivElement;
 	let codeEditor: EditorView | null = null;
 
 	export const focus = () => {
@@ -151,7 +155,7 @@
 		codeEditor.focus();
 	}
 	export function replaceRange(text: string, start: number, end: number) {
-		if (!codeEditor) return;
+		if (!codeEditor || readOnly) return;
 		const normalized = text.replace(/\r\n?/g, '\n');
 		codeEditor.dispatch({ changes: { from: start, to: end, insert: normalized },
 			selection: EditorSelection.single(start + normalized.length), scrollIntoView: true });
@@ -189,6 +193,7 @@
 
 	let extensions = [
 		basicSetup,
+		enforceReadOnly,
 		keymap.of([{ key: 'Tab', run: acceptCompletion }, indentWithTab]),
 		indentUnit.of('    '),
 		placeholder($i18n.t('Enter your code here...')),
@@ -200,17 +205,24 @@
 			if (e.docChanged || e.selectionSet) reportCursor(e.state);
 		}),
 		EditorView.domEventHandlers({
+			beforeinput: (_event, view) => view.state.readOnly,
 			dblclick: (event, view) => {
 				if (!onDoubleClick || !(event.target instanceof Element) || !view.contentDOM.contains(event.target)) return;
 				const offset = view.posAtCoords({ x: event.clientX, y: event.clientY });
 				if (offset != null) onDoubleClick(view.state.doc.lineAt(offset).number);
 			},
-			compositionstart: () => onCompositionStart(),
+			compositionstart: (_event, view) => {
+				if (!view.state.readOnly) onCompositionStart();
+			},
 			compositionend: (_event, view) => { requestAnimationFrame(() => {
 				if (codeEditor === view) onCompositionEnd(view.state.doc.toString());
 			}); }
 		}),
-		EditorView.contentAttributes.of({ 'aria-label': ariaLabel || $i18n.t('Enter your code here...'), spellcheck: 'false' }),
+		EditorView.contentAttributes.of(view => ({
+			'aria-label': ariaLabel || $i18n.t('Enter your code here...'),
+			'aria-readonly': String(view.state.readOnly),
+			spellcheck: 'false'
+		})),
 		editorChromeTheme.of([]),
 		editorSyntaxTheme.of([]),
 		editorLanguage.of([]),
@@ -375,7 +387,7 @@
 				doc: _value,
 				extensions: extensions
 			}),
-			parent: document.getElementById(`code-textarea-${id}`)
+			parent: host
 		});
 		reportCursor(codeEditor.state);
 
@@ -402,7 +414,7 @@
 		});
 
 		const keydownHandler = (e: KeyboardEvent) => {
-			if (onSave && !e.defaultPrevented && (e.ctrlKey || e.metaKey) && e.key === 's') {
+			if (!readOnly && onSave && !e.defaultPrevented && (e.ctrlKey || e.metaKey) && e.key === 's') {
 				e.preventDefault();
 				void onSave();
 			}
@@ -422,5 +434,5 @@
 	});
 </script>
 
-<div id="code-textarea-{id}" class="h-full w-full text-sm" style:--code-editor-caret-color={caretColor}
+<div id="code-textarea-{id}" bind:this={host} class="h-full w-full text-sm" style:--code-editor-caret-color={caretColor}
 	style:--code-editor-caret-width={caretWidth ? `${caretWidth}px` : undefined}></div>

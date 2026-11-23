@@ -560,10 +560,6 @@ def _fmt_credit(value) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
-def _fmt_date(epoch: int, tz_name: str) -> str:
-    return _local(int(epoch), tz_name).strftime("%Y-%m-%d %H:%M")
-
-
 def _canonical_ids(model_ids: Optional[Iterable[str]], aliases: dict[str, str]) -> Optional[set[str]]:
     if model_ids is None:
         return None
@@ -610,7 +606,7 @@ def build_suggestions(
             "This period's balance is used up until the next automatic update.",
         )
     elif early:
-        runout = _fmt_date(projection["runout_at"], tz_name)
+        runout = _local(int(projection["runout_at"]), tz_name).strftime("%Y-%m-%d %H:%M")
         days = int(projection["days_early"])
         add(
             "projected_early_exhaustion", "warning",

@@ -81,9 +81,6 @@ const request = async <T>(
 export const listWanglabProjects = async (token: string, signal?: AbortSignal) =>
 	request<{ items: WanglabProject[]; total: number }>(token, '', { signal });
 
-export const getWanglabProject = async (token: string, id: number, signal?: AbortSignal) =>
-	request<WanglabProject>(token, `/${encodeURIComponent(id)}`, { signal });
-
 export const listWanglabProjectChats = async (
 	token: string,
 	id: number,

@@ -563,10 +563,6 @@ def new_api_log_usage(log_entry: dict[str, Any], *, model: dict | None = None, s
     return usage
 
 
-def new_api_log_cost(log_entry: dict[str, Any]) -> dict[str, Any]:
-    return authoritative_new_api_cost(new_api_log_usage(log_entry))
-
-
 def _discard_unverified_cost(usage: dict[str, Any]) -> None:
     for key in (
         *USAGE_COST_KEYS,

@@ -301,16 +301,6 @@ class ModelsTable:
             )
         ]
 
-    def _has_permission(self, db, query, filter: dict, permission: str = "read"):
-        return AccessGrants.has_permission_filter(
-            db=db,
-            query=query,
-            DocumentModel=Model,
-            filter=filter,
-            resource_type="model",
-            permission=permission,
-        )
-
     def search_models(
         self,
         user_id: str,
@@ -344,10 +334,12 @@ class ModelsTable:
                     query = query.filter(Model.user_id != user_id)
 
                 # Apply access control filtering
-                query = self._has_permission(
-                    db,
-                    query,
-                    filter,
+                query = AccessGrants.has_permission_filter(
+                    db=db,
+                    query=query,
+                    DocumentModel=Model,
+                    filter=filter,
+                    resource_type="model",
                     permission="read",
                 )
 

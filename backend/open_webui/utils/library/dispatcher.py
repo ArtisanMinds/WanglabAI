@@ -1,8 +1,7 @@
 """Wake durable Library tasks on demand, with bounded fair execution.
 
-The lifecycle follows the existing local-agent dispatcher. Job claims and
-heartbeats remain in the database; a process restart never retries uncertain
-paid work. No parser or model process is kept alive between tasks.
+Job leases and guide checkpoints remain in the database across restarts.
+No parser or model process is kept alive between tasks.
 """
 
 import asyncio
@@ -14,7 +13,7 @@ from sqlalchemy import and_, case, func
 from open_webui.internal.db import get_db
 from open_webui.models.library import LibraryJob, LibraryPaper
 from open_webui.models.users import Users
-from open_webui.utils.library.service import eligible_job_slots
+from open_webui.utils.library.service import eligible_job_slots, recover_interrupted_jobs
 
 log = logging.getLogger(__name__)
 
@@ -22,10 +21,7 @@ log = logging.getLogger(__name__)
 def pending_jobs(limit=3, active_ids=(), *, include_retry_at=False):
     now = int(time.time())
     with get_db() as db:
-        db.query(LibraryJob).filter(LibraryJob.status == "running", LibraryJob.lease_until < now).update({
-            "status": "failed", "error": "interrupted", "lease_token": None,
-            "lease_until": 0, "updated_at": now,
-        }, synchronize_session=False)
+        recover_interrupted_jobs(db, now=now)
         slots = eligible_job_slots(db, now).subquery()
         # A PI can own multiple groups. Give another waiting group its turn.
         scope = func.coalesce(LibraryJob.options["_guide_group_id"].as_string(), "")

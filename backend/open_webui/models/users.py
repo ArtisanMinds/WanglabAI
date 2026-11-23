@@ -782,22 +782,6 @@ class UsersTable:
         except Exception:
             return None
 
-    def update_user_status_by_id(
-        self, id: str, form_data: UserStatus, db: Optional[Session] = None
-    ) -> Optional[UserModel]:
-        try:
-            with get_db_context(db) as db:
-                user = db.query(User).filter_by(id=id).first()
-                if not user:
-                    return None
-                for key, value in form_data.model_dump(exclude_none=True).items():
-                    setattr(user, key, value)
-                db.commit()
-                db.refresh(user)
-                return UserModel.model_validate(user)
-        except Exception:
-            return None
-
     def update_user_profile_image_url_by_id(
         self, id: str, profile_image_url: str, db: Optional[Session] = None
     ) -> Optional[UserModel]:

@@ -18,25 +18,6 @@
 		document.documentElement.style.cursor = '';
 	};
 
-	const syncModelIdsFromDom = () => {
-		if (!modelListElement) {
-			return;
-		}
-
-		const nextModelIds = Array.from(modelListElement.children)
-			.map((child) => child.getAttribute('data-model-id') ?? '')
-			.filter((id) => id !== '');
-
-		if (
-			nextModelIds.length === modelIds.length &&
-			nextModelIds.every((id, index) => id === modelIds[index])
-		) {
-			return;
-		}
-
-		modelIds = nextModelIds;
-	};
-
 	const destroySortable = () => {
 		if (sortable) {
 			sortable.destroy();

@@ -89,25 +89,6 @@ async def close_proxy_client() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _client_ip(request) -> str:
-    """Extract client IP, respecting X-Forwarded-For."""
-    headers = getattr(request, "headers", {})
-    forwarded = headers.get("x-forwarded-for") if hasattr(headers, "get") else None
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    client = getattr(request, "client", None)
-    return client.host if client else ""
-
-
-def _user_agent(request) -> str:
-    headers = getattr(request, "headers", {})
-    return headers.get("user-agent", "") if hasattr(headers, "get") else ""
-
-
-def _request_id(request) -> Optional[str]:
-    return getattr(getattr(request, "state", None), "request_id", None)
-
-
 def _context_from_request(request: Request) -> str:
     try:
         return normalize_context_id(request.headers.get(CONTEXT_HEADER))

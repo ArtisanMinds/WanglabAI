@@ -1422,10 +1422,15 @@ index 7b614a5..fdca1fc 100644
                  raise HTTPException(404, f"{Path(path).name}: File not found.")
          except PermissionError as exc:
 diff --git a/open_terminal/utils/fs.py b/open_terminal/utils/fs.py
-index 3afb0f5..f2bf85a 100644
+index 3afb0f5..d2ef92d 100644
 --- a/open_terminal/utils/fs.py
 +++ b/open_terminal/utils/fs.py
-@@ -18,7 +18,11 @@ import json
+@@ -13,12 +13,15 @@ so that files belong to the provisioned user, not the server process.
+ 
+ import asyncio
+ import os
+-import io
+ import json
  import re
  import tempfile
  import shutil
@@ -1437,7 +1442,44 @@ index 3afb0f5..f2bf85a 100644
  
  import aiofiles
  import aiofiles.os
-@@ -258,6 +262,65 @@ class UserFS:
+@@ -93,16 +96,6 @@ def text_chunks(source):
+         yield number, pending
+ 
+ 
+-def read_text_range(path, start_line=None, end_line=None):
+-    selected = io.StringIO()
+-    total = 0
+-    with open(path, encoding="utf-8") as source:
+-        for total, chunk in text_chunks(source):
+-            if total >= (start_line or 1) and (end_line is None or total <= end_line):
+-                selected.write(chunk)
+-    return {"total_lines": total, "content": selected.getvalue()}
+-
+-
+ def _build_text_file_response(path, display_path, start_line=None, end_line=None, normalize_newlines=True):
+     """Build the original JSON response on disk, including arbitrarily long lines."""
+     fd, temporary = tempfile.mkstemp(suffix=".json")
+@@ -207,9 +200,7 @@ class UserFS:
+     async def _chown(self, path: str) -> None:
+         """Fix ownership of *path* to the provisioned user.
+ 
+-        Also sets group-write permission so the server process (which is
+-        in the provisioned user's group) can overwrite the file on
+-        subsequent writes.
++        The server uses the user's group to read and overwrite uploaded files.
+         """
+         if self.username:
+             await asyncio.to_thread(
+@@ -219,7 +210,7 @@ class UserFS:
+             )
+             await asyncio.to_thread(
+                 subprocess.run,
+-                ["sudo", "chmod", "g+w", path],
++                ["sudo", "chmod", "g+rw", path],
+                 check=True, capture_output=True,
+             )
+ 
+@@ -258,6 +249,65 @@ class UserFS:
      # Read operations
      # ------------------------------------------------------------------
  
@@ -1503,7 +1545,7 @@ index 3afb0f5..f2bf85a 100644
      async def read(self, path: str) -> bytes:
          """Read raw bytes from *path*."""
          self._check_path(path)
-@@ -318,22 +381,24 @@ class UserFS:
+@@ -318,22 +368,24 @@ class UserFS:
          self._check_path(path)
          def _list_sync():
              entries = []
@@ -1544,7 +1586,7 @@ index 3afb0f5..f2bf85a 100644
              # Python's Unix stat lacks birth time on Linux; ask GNU stat in batches.
              if entries and entries[0]["created"] is None:
                  for offset in range(0, len(entries), 256):
-@@ -403,6 +468,41 @@ class UserFS:
+@@ -403,6 +455,41 @@ class UserFS:
              await f.write(data)
          await self._chown(path)
  
@@ -1841,7 +1883,7 @@ index 0000000..7164125
 +            output.close()
 +        raise
 diff --git a/open_terminal/utils/runner.py b/open_terminal/utils/runner.py
-index 0cb6e4f..f2750e9 100644
+index 0cb6e4f..1c8f89e 100644
 --- a/open_terminal/utils/runner.py
 +++ b/open_terminal/utils/runner.py
 @@ -1,13 +1,48 @@
@@ -1940,6 +1982,18 @@ index 0cb6e4f..f2750e9 100644
  
          # Determine the executable and arguments.
          # PtyProcess.spawn expects a list: [executable, *args]
+@@ -332,11 +377,6 @@ class WinPtyRunner(ProcessRunner):
+     def pid(self) -> int:
+         return self._pty.pid
+ 
+-    def set_size(self, rows: int, cols: int) -> None:
+-        """Resize the pseudo-terminal window."""
+-        self._pty.setwinsize(rows, cols)
+-
+-
+ async def create_runner(
+     command: str,
+     cwd: str | None,
 diff --git a/tests/test_document_revisions.py b/tests/test_document_revisions.py
 new file mode 100644
 index 0000000..f4c0d18

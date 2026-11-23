@@ -57,13 +57,6 @@ export const creditAdjustmentValues = (
 	return { before, after: format(newValue), delta: format(delta) };
 };
 
-export const formatTimeOfDay = (seconds: number): string => {
-	const s = Math.max(0, Math.floor(Number(seconds || 0)));
-	const hh = String(Math.floor(s / 3600) % 24).padStart(2, '0');
-	const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
-	return `${hh}:${mm}`;
-};
-
 export const formatRemaining = (seconds: number, t: (key: string) => string): string => {
 	const s = Math.max(0, Math.floor(seconds || 0));
 	const days = Math.floor(s / 86400);
@@ -72,18 +65,6 @@ export const formatRemaining = (seconds: number, t: (key: string) => string): st
 	if (days > 0) return `${days} ${t('Days')} ${hours} ${t('Hours')}`;
 	if (hours > 0) return `${hours} ${t('Hours')} ${minutes} ${t('Minutes')}`;
 	return `${minutes} ${t('Minutes')}`;
-};
-
-export const planLabel = (plan: string, t: (key: string, params?: any) => string): string => {
-	const p = (plan || '').toLowerCase();
-	if (p === 'trial') return t('Trial');
-	if (p) return t('Subscription');
-	return '-';
-};
-
-export const resetModeLabel = (mode: string, t: (key: string) => string): string => {
-	if ((mode || '').toLowerCase() === 'top_up_to') return t('Top up to');
-	return t('Reset to');
 };
 
 export const subscriptionStatusLabel = (status: string, t: (key: string) => string): string => {
@@ -97,39 +78,6 @@ export const subscriptionStatusLabel = (status: string, t: (key: string) => stri
 		default:
 			return t('Subscription None');
 	}
-};
-
-export const subscriptionStatusColor = (status: string): string => {
-	switch (status) {
-		case 'active':
-			return 'text-green-600';
-		case 'pending':
-			return 'text-yellow-600';
-		case 'expired':
-			return 'text-gray-500 dark:text-gray-400';
-		default:
-			return 'text-gray-400 dark:text-gray-500';
-	}
-};
-
-export const balanceResetScheduleLabel = (
-	balanceReset: any,
-	t: (key: string, params?: any) => string
-): string => {
-	if (!balanceReset) return '';
-	const kind = String(balanceReset.kind || '');
-	if (kind === 'months' && balanceReset.interval_months) {
-		if (Number(balanceReset.interval_months) === 1) return t('Every month');
-		return t('Every {{count}} months', { count: balanceReset.interval_months });
-	}
-	if (kind === 'daily_time' && balanceReset.time_of_day_seconds !== undefined) {
-		return t('Daily at {{time}}', { time: formatTimeOfDay(balanceReset.time_of_day_seconds) });
-	}
-	if (kind === 'days' && balanceReset.interval_days) {
-		if (Number(balanceReset.interval_days) === 1) return t('Every day');
-		return t('Every {{count}} days', { count: balanceReset.interval_days });
-	}
-	return '';
 };
 
 export const subscriptionEventLabel = (action: string, t: (key: string) => string): string => {
@@ -194,23 +142,6 @@ export const subscriptionEventDetails = (
 		details.push(`${t(label)} ${formatCredit(previous)} → ${formatCredit(next)}`);
 	}
 	return details;
-};
-
-export const formatSubscriptionSummaryLine = (
-	endsAtEpochSeconds: number | null | undefined,
-	nowEpochSeconds: number,
-	lang: string | null | undefined
-): string => {
-	const endsAt = Number(endsAtEpochSeconds ?? 0);
-	const now = Number(nowEpochSeconds ?? 0);
-	if (!Number.isFinite(endsAt) || endsAt <= 0)
-		return isZhLang(lang) ? '暂无订阅' : 'No subscription';
-	if (!Number.isFinite(now) || now <= 0) return isZhLang(lang) ? '暂无订阅' : 'No subscription';
-
-	const diff = endsAt - now;
-	const days = Math.max(1, Math.ceil(Math.abs(diff) / 86400));
-	if (diff > 0) return isZhLang(lang) ? `订阅剩余${days}天` : `Subscription ${days}d left`;
-	return isZhLang(lang) ? `订阅过期${days}天` : `Subscription expired ${days}d`;
 };
 
 export const formatSubscriptionDateTime = (

@@ -326,13 +326,4 @@ class ChatMessageTable:
             )
             return [ChatMessageModel.model_validate(message) for message in messages]
 
-    def delete_messages_by_chat_id(
-        self, chat_id: str, db: Optional[Session] = None
-    ) -> bool:
-        with get_db_context(db) as db:
-            db.query(ChatMessage).filter_by(chat_id=chat_id).delete()
-            db.commit()
-            return True
-
-
 ChatMessages = ChatMessageTable()

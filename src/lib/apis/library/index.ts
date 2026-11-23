@@ -588,23 +588,6 @@ export const getGroupAnalysis = (token: string, groupId: string, analysisId: str
 	request<LibraryAnalysis>(token, `${analysesPath(groupId)}/${id(analysisId)}`, { signal });
 export const deleteGroupAnalysis = (token: string, groupId: string, analysisId: string) =>
 	request<void>(token, `${analysesPath(groupId)}/${id(analysisId)}`, { method: 'DELETE' });
-const adminUserResearchGroups = (userId: string) => `/admin/users/${id(userId)}/research-groups`;
-export const listUserResearchGroups = (token: string, userId: string) =>
-	request<{ groups: ResearchGroupOption[]; memberships: ResearchGroupMembership[]; joins: Record<string, 'pending' | 'rejected'> }>(token, adminUserResearchGroups(userId));
-/** Apply for the user to join; the group's managers review it and the user is not told. */
-export const requestResearchGroupJoin = (token: string, userId: string, groupId: string) =>
-	request<{ group_id: string; status: 'pending' }>(token, `${adminUserResearchGroups(userId)}/${id(groupId)}/join-request`, { method: 'POST' });
-export const saveUserResearchGroup = (
-	token: string,
-	userId: string,
-	input: Omit<ResearchGroupMembership, 'group_id'> &
-		({ group_id: string; details?: ResearchGroupDetails } | { create_id: string; details: ResearchGroupDetails })
-) =>
-	request<{ group: ResearchGroupOption; membership: ResearchGroupMembership }>(token, adminUserResearchGroups(userId), {
-		method: 'POST', body: JSON.stringify(input)
-	});
-export const removeUserResearchGroup = (token: string, userId: string, groupId: string) =>
-	request<{ removed: boolean }>(token, `${adminUserResearchGroups(userId)}/${id(groupId)}`, { method: 'DELETE' });
 /** An AI guide asked for while adding a paper: started (after parsing), skipped with a reason, or already there. */
 export type LibraryGuideStart = { guide?: 'started' | 'skipped' | 'ready'; guide_reason?: 'no_model' | 'insufficient_balance' | 'group_funding_required' };
 export const shareToGroup = (token: string, groupId: string, input: { paper_id: string; note: string; include_translations: boolean; include_annotations: boolean; tags?: string[]; duplicate_policy?: 'confirm' | 'add'; supplement_ids?: string[];
@@ -641,16 +624,12 @@ export const openGroupShare = (token: string, shareId: string) =>
 /** Add a shared paper to my own bookshelf; `already` when I own the same PDF. Notes and progress stay. */
 export const saveShareToLibrary = (token: string, shareId: string, folderId: string | null) =>
 	request<LibraryPaper & { already: boolean }>(token, `/groups/shares/${id(shareId)}/save`, { method: 'POST', body: JSON.stringify({ folder_id: folderId }) });
-export const listShareComments = (token: string, shareId: string) => request<Items<LibraryGroupComment>>(token, `/groups/shares/${id(shareId)}/comments`);
 export const addShareComment = (token: string, shareId: string, input: { content: string; parent_id?: string | null; page_index?: number | null; quote?: string | null; mentions?: string[] }) =>
 	request<LibraryGroupComment>(token, `/groups/shares/${id(shareId)}/comments`, { method: 'POST', body: JSON.stringify(input) });
 export const deleteShareComment = (token: string, commentId: string) => request<void>(token, `/groups/comments/${id(commentId)}`, { method: 'DELETE' });
 export const getPaperDiscussion = (token: string, paperId: string) =>
 	request<Items<LibraryDiscussion> & { groups: LibraryGroup[] }>(token, `/papers/${id(paperId)}/discussion`);
 export type LibraryDiscussion = LibraryGroupShare & { group_name: string; comments: LibraryGroupComment[] };
-export const getGroupManagers = (token: string, groupId: string) =>
-	request<{ enabled: boolean; manager_ids: string[]; main_manager_id: string | null; identities: Record<string,string>;
-		joins: Record<string, 'pending' | 'rejected'> }>(token, `/admin/groups/${id(groupId)}/managers`);
 export const listResearchGroupOverview = (token: string, query = '', offset = 0, limit = 30) =>
 	request<{ items: ResearchGroupOverviewItem[]; total: number }>(token, `/admin/research-groups?${new URLSearchParams({ query, offset: String(offset), limit: String(limit) })}`);
 export const setGroupMainManager = (token: string, groupId: string, userId: string) =>

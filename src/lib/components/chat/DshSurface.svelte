@@ -491,8 +491,6 @@
 		((!text.trim() && !image) || text.length > 32_000) ? Promise.resolve(false) : insertInDraft(text, image);
 	export const insertPassageInDraft = (passage: LibraryPassage, image?: DraftImage): Promise<boolean> =>
 		passage.text.trim() || image ? insertInDraft('', image, passage) : Promise.resolve(false);
-	export const insertFileInDraft = (file: File): Promise<boolean> => insertInDraft('', undefined, undefined, file);
-
 	// Opening the market reads the Session's skill catalog in the background, so
 	// a skill chosen after a long idle does not wait for a cold catalog.
 	let marketWarmed = false;

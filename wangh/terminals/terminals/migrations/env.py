@@ -28,16 +28,6 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
-def _get_url() -> str:
-    """Return the DB URL, converting async drivers for offline mode."""
-    return settings.database_url
-
-
-def _sync_url(url: str) -> str:
-    """Convert an async URL to a sync one for offline migrations."""
-    return sync_database_url(url)
-
-
 def _ensure_sqlite_dir(url: str) -> None:
     """Create parent directories for SQLite database files."""
     if url.startswith("sqlite"):
@@ -48,7 +38,7 @@ def _ensure_sqlite_dir(url: str) -> None:
 
 def run_migrations_offline() -> None:
     """Run migrations in 'offline' mode (emit SQL without connecting)."""
-    url = _sync_url(_get_url())
+    url = sync_database_url(settings.database_url)
     _ensure_sqlite_dir(url)
     context.configure(
         url=url,
@@ -75,7 +65,7 @@ def run_migrations_online() -> None:
     """
     from sqlalchemy import create_engine
 
-    url = _sync_url(_get_url())
+    url = sync_database_url(settings.database_url)
     _ensure_sqlite_dir(url)
 
     connectable = create_engine(url, poolclass=pool.NullPool)

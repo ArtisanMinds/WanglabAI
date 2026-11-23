@@ -15,7 +15,7 @@ from terminals.utils.policy_lifecycle import (
     upsert_lifecycle_data,
     validate_lifecycle_data,
 )
-from terminals.utils.policy_specs import effective_cpu_limit, merge_policy_defaults
+from terminals.utils.policy_specs import effective_cpu_limit
 from terminals.utils.kubernetes_security import (
     restricted_enabled,
     restricted_env_errors,
@@ -133,11 +133,6 @@ def _validate_lifecycle(data: dict) -> dict:
     if not validate_lifecycle_data(result):
         raise HTTPException(status_code=400, detail="Invalid lifecycle configuration")
     return result
-
-
-def _merge_defaults(policy_data: dict) -> dict:
-    """Merge env var defaults with policy overrides."""
-    return merge_policy_defaults(policy_data)
 
 
 # ---------------------------------------------------------------------------

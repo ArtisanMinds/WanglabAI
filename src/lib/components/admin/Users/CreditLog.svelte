@@ -6,6 +6,7 @@
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import DeleteCreditLogModal from '$lib/components/admin/Users/DeleteCreditLogModal.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+	import { formatCredit } from '$lib/utils/subscription';
 
 	const i18n = getContext('i18n');
 
@@ -36,7 +37,7 @@
 		const usage = log?.detail?.usage ?? {};
 		if (usage && Object.keys(usage).length > 0) {
 			if (usage.total_price !== undefined && usage.total_price !== null) {
-				return `-${Math.round(usage.total_price * 1e6) / 1e6}`;
+				return `${usage.total_price < 0 ? '+' : '-'}${formatCredit(Math.abs(usage.total_price))}`;
 			}
 		}
 		return log?.detail?.desc;

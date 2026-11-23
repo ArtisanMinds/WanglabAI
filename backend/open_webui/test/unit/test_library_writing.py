@@ -253,6 +253,44 @@ async def test_invitation_file_edit_and_membership_revocation(writing):
 
 
 @pytest.mark.asyncio
+async def test_group_project_requires_current_account_and_membership_for_every_writer(writing):
+    base = "/library/tex/projects"
+    with writing.db() as db:
+        groups.set_main_manager(db, "lab", "root", "root")
+        db.commit()
+    async with client(writing) as http:
+        project = (await http.post(base, json={"title": "Draft", "group_id": "lab"})).json()
+        url, source = f"{base}/{project['id']}", project["files"][0]
+        edit = {**source, "content": "updated"}
+        assert project["editable"] is True
+        assert (await http.put(url + "/sharing", json={"user_ids": ["bob"], "viewer_ids": ["bob"]})).is_success
+        assert (await http.put(url + "/members", json={"user_ids": ["bob"]})).is_success
+        act(writing, "bob")
+        await accept_writing_invitation(http, url)
+        assert (await http.get(url)).json()["editable"] is False
+        assert (await http.put(url + "/files", json=edit)).status_code == 403
+        assert (await http.post(url + "/annotations", json={**source, "start": 0, "end": 1, "content": "note"})).status_code == 403
+        assert (await http.put(url + "/history/1/tag", json={"path": source["path"], "tag": "label"})).status_code == 403
+        with writing.db() as db:
+            row = db.get(WritingProject, project["id"])
+            assert library_writing._project_permissions(db, row, ["alice", "bob", "carol", "root"]) == {
+                "alice": True, "bob": False, "root": True,
+            }
+            db.get(User, "root").role = "pending"
+            db.query(GroupMember).filter_by(user_id="alice", group_id="lab").delete()
+            db.commit()
+        for uid in ("alice", "root"):
+            act(writing, uid)
+            assert (await http.get(url)).status_code == 404
+            assert (await http.put(url + "/files", json=edit)).status_code == 404
+        with writing.db() as db:
+            file = db.get(WritingFile, (project["id"], source["path"]))
+            assert (file.revision, library_writing.writing_content(db, file.blob_hash)) == (source["revision"], source["content"])
+            assert db.query(WritingAnnotation).filter_by(project_id=project["id"]).count() == 0
+            assert db.query(WritingChange).filter_by(project_id=project["id"]).count() == 1
+
+
+@pytest.mark.asyncio
 async def test_writing_annotations_follow_project_permissions_and_saved_source(writing):
     base = "/library/tex/projects"
     with writing.db() as db:
@@ -789,8 +827,10 @@ async def test_read_only_collaborator_can_view_but_not_edit(writing, monkeypatch
 
         act(writing, "alice")
         assert (await http.get(url + "/sharing")).json()["selected"][0]["permission"] == "read"
-        emit.reset_mock()
         assert (await http.put(url + "/sharing", json={"user_ids": ["bob"]})).is_success
+        assert (await http.get(url + "/sharing")).json()["selected"][0]["permission"] == "read"
+        emit.reset_mock()
+        assert (await http.put(url + "/sharing", json={"user_ids": ["bob"], "viewer_ids": []})).is_success
         emit.assert_awaited_once_with("writing-invitations", {}, ["bob"])
         assert (await http.get(url + "/sharing")).json()["selected"][0]["permission"] == "edit"
         act(writing, "bob")
@@ -1739,8 +1779,10 @@ def test_writing_timeline_migration_keeps_legacy_content(tmp_path, monkeypatch):
     with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
         if connection.dialect.name == "sqlite":
             connection.exec_driver_sql("PRAGMA foreign_keys = ON")
-        Group.__table__.create(connection)
-        GroupMember.__table__.create(connection)
+        for model in (User, Group, GroupMember, LibraryGroupMember, AccessGrant):
+            model.__table__.create(connection)
+        connection.execute(User.__table__.insert().values(id="alice", name="Alice", email="alice@test.invalid",
+                           role="user", profile_image_url="", created_at=1, updated_at=1, last_active_at=1))
         projects.upgrade()
         metadata = sa.MetaData()
         project = sa.Table("library_writing_project", metadata, autoload_with=connection)

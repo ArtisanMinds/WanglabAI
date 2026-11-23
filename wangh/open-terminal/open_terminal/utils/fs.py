@@ -13,7 +13,6 @@ so that files belong to the provisioned user, not the server process.
 
 import asyncio
 import os
-import io
 import json
 import re
 import tempfile
@@ -95,16 +94,6 @@ def text_chunks(source):
             yield number, chunk[start:]
     if pending:
         yield number, pending
-
-
-def read_text_range(path, start_line=None, end_line=None):
-    selected = io.StringIO()
-    total = 0
-    with open(path, encoding="utf-8") as source:
-        for total, chunk in text_chunks(source):
-            if total >= (start_line or 1) and (end_line is None or total <= end_line):
-                selected.write(chunk)
-    return {"total_lines": total, "content": selected.getvalue()}
 
 
 def _build_text_file_response(path, display_path, start_line=None, end_line=None, normalize_newlines=True):

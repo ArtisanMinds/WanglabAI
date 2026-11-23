@@ -429,10 +429,6 @@
 			await saveReadingProgress(localStorage.token, paperId, progress);
 		}).catch((reason) => { if (!disposed) error = message(reason); });
 	}
-	function flushProgress() {
-		persistProgress();
-		return progressWrite;
-	}
 	function pageChanged(event: PdfReadingProgress) {
 		currentPage = event.page;
 		pendingProgress = { page: event.page, page_count: event.pageCount, progress: event.progress,

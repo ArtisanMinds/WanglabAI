@@ -598,6 +598,30 @@ async def test_guide_summary_retry_keeps_saved_request_and_is_idempotent(setup, 
 
 
 @pytest.mark.asyncio
+async def test_interrupted_guide_retries_only_requested_original_job(setup):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        paper = await upload(client)
+        with setup.db() as db:
+            inactive = _failed_guide(db, paper, stage="pages", error="interrupted")
+            original = _failed_guide(db, paper, stage="paper", error="interrupted", cached=[0, 1, 2, 3])
+            original.result = {**original.result, "pages_cost": .12}
+            db.commit()
+        endpoint = f"/library/jobs/{original.id}/retry"
+        first, repeated = await asyncio.gather(client.post(endpoint), client.post(endpoint))
+        assert first.status_code == repeated.status_code == 200, (first.text, repeated.text)
+        resumed = first.json()
+        assert resumed["id"] == repeated.json()["id"] == original.id
+        assert resumed["status"] == "queued" and resumed["error"] is None
+        assert resumed["options"] == {**original.options, "_guide_resume": True}
+        assert resumed["result"] == original.result
+        assert [job["id"] for job in setup.scheduled if job["kind"] == "guide"] == [original.id]
+        assert (await client.post(f"/library/jobs/{inactive.id}/retry")).status_code == 409
+        with setup.db() as db:
+            assert db.get(models.LibraryJob, inactive.id).status == "failed"
+            assert db.query(models.LibraryJob).filter_by(kind="guide").count() == 2
+
+
+@pytest.mark.asyncio
 async def test_guide_summary_retry_rejects_missing_cache_and_invalid_task_state(setup):
     from open_webui.utils.library import guide
 

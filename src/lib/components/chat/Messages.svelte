@@ -118,48 +118,6 @@
 		}
 	};
 
-	export async function ensureMessageVisible(messageId: string) {
-		const chatHistory = history as ChatHistory;
-		if (!messageId || !chatHistory.messages?.[messageId]) {
-			return;
-		}
-
-		if (messages.some((message) => message.id === messageId)) {
-			return;
-		}
-
-		const path = [];
-		let message =
-			chatHistory.currentId && chatHistory.messages
-				? chatHistory.messages[chatHistory.currentId]
-				: null;
-		const visitedMessageIds = new Set();
-
-		while (message) {
-			if (visitedMessageIds.has(message.id)) {
-				break;
-			}
-			visitedMessageIds.add(message.id);
-			path.push(message);
-			if (message.id === messageId) {
-				break;
-			}
-			message =
-				message.parentId && chatHistory.messages ? chatHistory.messages[message.parentId] : null;
-		}
-
-		const distanceFromCurrent = path.findIndex((message) => message.id === messageId);
-		if (distanceFromCurrent === -1) {
-			return;
-		}
-
-		if (messagesCount !== null && distanceFromCurrent + 2 > messagesCount) {
-			messagesCount = distanceFromCurrent + 20;
-			buildMessages(false);
-			await tick();
-		}
-	}
-
 	// Throttle message list rebuilds to once per animation frame during streaming.
 	// Structural changes (currentId change) always rebuild immediately.
 	const handleHistoryChange = (currentId, _messages) => {

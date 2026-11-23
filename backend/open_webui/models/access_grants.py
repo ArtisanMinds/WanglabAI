@@ -375,31 +375,6 @@ class AccessGrantsTable:
             db.refresh(grant)
             return AccessGrantModel.model_validate(grant)
 
-    def revoke_access(
-        self,
-        resource_type: str,
-        resource_id: str,
-        principal_type: str,
-        principal_id: str,
-        permission: str,
-        db: Optional[Session] = None,
-    ) -> bool:
-        """Remove a single access grant."""
-        with get_db_context(db) as db:
-            deleted = (
-                db.query(AccessGrant)
-                .filter_by(
-                    resource_type=resource_type,
-                    resource_id=resource_id,
-                    principal_type=principal_type,
-                    principal_id=principal_id,
-                    permission=permission,
-                )
-                .delete()
-            )
-            db.commit()
-            return deleted > 0
-
     def revoke_all_access(
         self,
         resource_type: str,

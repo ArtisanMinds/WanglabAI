@@ -8,6 +8,21 @@ const pending = new Map<number, { resolve: (points: Point[]) => void; reject: (r
 let worker: Worker | undefined;
 let sequence = 0;
 
+const GRAPH_TTL = 90_000;
+const graphCache = new Map<string, { data: unknown; at: number }>();
+
+export function getCachedGraph<T>(key: string): T | null {
+	const entry = graphCache.get(key);
+	if (!entry) return null;
+	if (Date.now() - entry.at > GRAPH_TTL) { graphCache.delete(key); return null; }
+	return entry.data as T;
+}
+
+export function setCachedGraph(key: string, data: unknown) {
+	graphCache.set(key, { data, at: Date.now() });
+	if (graphCache.size > 8) graphCache.delete(graphCache.keys().next().value!);
+}
+
 /** FNV-1a over node ids, sizes and weighted links: equal graphs reuse one layout. */
 export function layoutSignature({ nodes, edges }: LayoutRequest) {
 	let hash = 0x811c9dc5;

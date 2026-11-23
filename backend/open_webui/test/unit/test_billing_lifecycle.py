@@ -12,6 +12,7 @@ from sqlalchemy.pool import StaticPool
 from open_webui.models import agents as agent_models, credits as credit_models
 from open_webui.models.agents import AgentRun, AgentUsage, Agents
 from open_webui.models.credits import (
+    LIBRARY_GUIDE_TRANSFER_PREFIX,
     Credit,
     CreditLog,
     CreditLogSimpleModel,
@@ -196,6 +197,64 @@ def test_billing_log_displays_the_original_settled_amount():
     usage = log.detail.usage.model_dump()
     assert usage["total_cost"] == Decimal("0.0021")
     assert usage["total_price"] == Decimal("0.0021")
+
+
+def test_shared_guide_transfer_counts_the_original_call_once_under_the_payer(billing_runtime):
+    from open_webui.models.groups import Group, GroupMember
+    from open_webui.models.models import Model
+    from open_webui.utils.subscription_usage import query_usage_rows
+
+    engine, owner, *_ = billing_runtime
+    for model in (Group, GroupMember, Model):
+        model.__table__.create(engine)
+    model = {"id": "guide-model", "name": "Guide model"}
+    source = "guide-receipt"
+    key = f"{LIBRARY_GUIDE_TRANSFER_PREFIX}{source}"
+    cost = Decimal("0.105")
+    with Session(engine) as db:
+        db.add_all([
+            User(id="pi", name="PI", email="pi@example.test", role="user",
+                 created_at=1, updated_at=1, last_active_at=1),
+            GroupMember(id="member", group_id="lab", user_id="pi", created_at=1, updated_at=1),
+            CreditLog(id=source, user_id=owner.id, credit=Decimal("9.895"),
+                      idempotency_key="provider:guide", created_at=10,
+                      detail={"api_params": {"model": model}, "usage": {
+                          "new_api_billing_source": "new_api", "new_api_quota": 50000,
+                          "new_api_billing_multiplier": "1.05", "input_tokens": 12, "output_tokens": 3,
+                      }}),
+            # Same-period personal usage without a transfer remains attributed to the owner.
+            CreditLog(id="personal-receipt", user_id=owner.id, credit=Decimal("9.875"), created_at=11,
+                      detail={"api_params": {"model": model}, "usage": {
+                          "total_price": "0.02", "input_tokens": 4, "output_tokens": 2,
+                      }}),
+        ])
+        db.commit()
+
+        for user_id, price, balance in ((owner.id, -cost, "9.98"), ("pi", cost, "9.895")):
+            db.add(CreditLog(id=f"transfer-{user_id}", user_id=user_id, credit=Decimal(balance),
+                             idempotency_key=key, created_at=20,
+                             detail={"api_params": {"model": model,
+                                                    "source_credit_log_id": source},
+                                     "usage": {"total_price": str(price)}}))
+        db.commit()
+
+        assert db.query(CreditLog).count() == 4
+        for user_id, expected_price in ((owner.id, -cost), ("pi", cost)):
+            log = credit_models.CreditLogs.get_credit_log_by_page(user_ids=[user_id])[0]
+            assert log.detail.usage.total_price == expected_price
+        records = billing_records()
+        assert db.execute(select(records.c.id, records.c.user_id, records.c.created_at,
+                                 records.c.total_tokens, records.c.total_cost)
+                          .order_by(records.c.created_at)).all() == [
+            (source, "pi", 10, 15, cost),
+            ("personal-receipt", owner.id, 11, 6, Decimal("0.02")),
+        ]
+        group_records = billing_records(group_id="lab")
+        assert db.scalars(select(group_records.c.id)).all() == [source]
+        for user_id, expected in ((owner.id, (Decimal("0.02"), 6)), ("pi", (cost, 15))):
+            rows, _, _ = query_usage_rows(user_id, 1, 15, db=db)
+            assert [(row["requests"], row["cost"], row["tokens"]) for row in rows] == [(1, *expected)]
+        assert query_usage_rows("pi", 15, 25, db=db)[0] == []
 
 
 @pytest.mark.parametrize("tool,old_name", [("search", "Search"), ("fetch", "Fetch")])

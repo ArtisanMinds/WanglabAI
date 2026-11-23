@@ -701,38 +701,6 @@ class AgentsTable:
             session.refresh(workspace)
             return AgentWorkspaceModel.model_validate(workspace)
 
-    def get_workspace_by_user_id(
-        self, user_id: str, db: Optional[Session] = None
-    ) -> Optional[AgentWorkspaceModel]:
-        with _db_context(db) as session:
-            item = (
-                session.query(AgentWorkspace)
-                .filter(AgentWorkspace.user_id == user_id)
-                .first()
-            )
-            return AgentWorkspaceModel.model_validate(item) if item else None
-
-    def update_workspace(
-        self, user_id: str, *, db: Optional[Session] = None, **updates
-    ) -> Optional[AgentWorkspaceModel]:
-        allowed = {"terminal_id", "status", "project_id", "used_bytes", "data"}
-        with _db_context(db) as session:
-            item = (
-                session.query(AgentWorkspace)
-                .filter(AgentWorkspace.user_id == user_id)
-                .with_for_update()
-                .first()
-            )
-            if item is None:
-                return None
-            for key, value in updates.items():
-                if key in allowed:
-                    setattr(item, key, value)
-            item.updated_at = _now_ms()
-            session.commit()
-            session.refresh(item)
-            return AgentWorkspaceModel.model_validate(item)
-
     def delete_user_data(self, user_id: str, db: Optional[Session] = None) -> bool:
         """Delete durable Agent state without relying on database cascades."""
         with _db_context(db) as session:
@@ -2786,58 +2754,6 @@ class AgentsTable:
                 "kind": "response",
                 "replay_state": event.replay_state,
             }
-
-    def get_latest_replay_state(
-        self, run_id: str, db: Optional[Session] = None
-    ) -> Optional[dict]:
-        cursor = self.get_resume_cursor(run_id, db=db)
-        return cursor if cursor and cursor.get("kind") == "response" else None
-
-    def get_pending_provider_request(
-        self, run_id: str, db: Optional[Session] = None
-    ) -> Optional[dict]:
-        cursor = self.get_resume_cursor(run_id, db=db)
-        return cursor if cursor and cursor.get("kind") == "request" else None
-
-    def upsert_projection(
-        self,
-        *,
-        session_id: str,
-        key: str,
-        state: dict,
-        state_version: int,
-        event_seq: int,
-        db: Optional[Session] = None,
-    ) -> bool:
-        with _db_context(db) as session:
-            item = (
-                session.query(AgentProjection)
-                .filter(
-                    AgentProjection.session_id == session_id, AgentProjection.key == key
-                )
-                .with_for_update()
-                .first()
-            )
-            if item and item.event_seq >= event_seq:
-                return False
-            now = _now_ms()
-            if item is None:
-                item = AgentProjection(
-                    session_id=session_id,
-                    key=key,
-                    state=state,
-                    state_version=state_version,
-                    event_seq=event_seq,
-                    updated_at=now,
-                )
-                session.add(item)
-            else:
-                item.state = state
-                item.state_version = state_version
-                item.event_seq = event_seq
-                item.updated_at = now
-            session.commit()
-            return True
 
     def mark_workspace_imported(
         self, session_id: str, *, user_id: str, folder_id: str, root: str,
