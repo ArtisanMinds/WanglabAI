@@ -9,7 +9,130 @@ from open_webui.utils.library.citation_style import (
     correct_printed_citations,
     numeric_citations,
     printed_citation_lines,
+    recover_printed_citations,
+    verified_pdf_source,
 )
+
+
+def _recovery_pdf(tmp_path, *pages):
+    path = tmp_path / "printed.pdf"
+    with pymupdf.open() as pdf:
+        for lines in pages:
+            page = pdf.new_page()
+            for index, line in enumerate(lines):
+                page.insert_text((40, 70 + index * 15), line)
+        pdf.save(path)
+    return path
+
+
+def _native_paragraph(path, text, *, page_index=0):
+    with pymupdf.open(path) as pdf:
+        page = pdf[page_index]
+        lines = [
+            {
+                "text": "".join(span["text"] for span in line["spans"]),
+                "bbox": [value / (page.rect.height if axis % 2 else page.rect.width)
+                         for axis, value in enumerate(line["bbox"])],
+            }
+            for block in page.get_text("dict")["blocks"] for line in block.get("lines", [])
+        ]
+    return {"kind": "paragraph", "text": text, "page_index": page_index,
+            "meta": {"bbox_source": "text_layer", "source_lines": lines}}
+
+
+def test_verified_pdf_source_reopens_bounded_native_lines_and_corrects_bylines(tmp_path):
+    printed = "Native flow studies used different assumptions (Guo et al., 2000; Giannokostas et al., 2021)."
+    recognized = printed.replace("2000", "2006").replace("Giannokostas", "Giannakostas")
+    path = _recovery_pdf(tmp_path, [printed], ["Unrelated text elsewhere in the PDF."])
+    block = _native_paragraph(path, recognized)
+    styles = ("author-year", "parenthesized")
+    assert verified_pdf_source(path, block, styles) == printed
+    assert verified_pdf_source(path, {**block, "page_index": 1}, styles) is None
+    assert verified_pdf_source(path, {**block, "text": "A completely different paragraph."}, styles) is None
+
+
+def test_verified_pdf_source_preserves_latex_and_a_recognized_equation_number(tmp_path):
+    text = "After applying the relevant boundary condition, the measured result at t = 8 follows from Eqns (4) and (5)."
+    path = _recovery_pdf(tmp_path, [text])
+    source = text.replace("Eqns", "Eqs").replace("t = 8", "$t = 8$")
+    corrected = verified_pdf_source(path, _native_paragraph(path, source), ("parenthesized",))
+    assert corrected == text.replace("t = 8", "$t = 8$")
+
+
+def test_author_year_citations_keep_latin_diacritics_and_publisher_punctuation():
+    assert citation_sequence(
+        "Prior work (Żuk et al., 2021; Guo et al., 2000). Nieuwdorp et al., (2008) agrees.",
+        ("author-year",),
+    ) == (("author-year", "(żuketal.,2021;guoetal.,2000)"), ("author-year", "nieuwdorpetal.,(2008)"))
+
+
+@pytest.mark.parametrize("text", [
+    "Substituting Eqn (9) into Eqns (4) and (5) yields the result.",
+    "The transform acts on Eqs. (17), (18), and (19).",
+    "方程 (17, 18) 和 (19) 给出结果。此前已报告该结果 (29)。",
+    "式 (17)、(18) 及 (19) 给出结果。此前已报告该结果 (29)。",
+])
+def test_numeric_citations_exclude_equation_lists(text):
+    expected = (("parenthesized", "29"),) if "(29)" in text else ()
+    assert citation_sequence(text, ("parenthesized",)) == expected
+
+
+def test_offline_recovery_requires_unique_prose_and_respects_page_boundaries(tmp_path):
+    lines = [
+        "The preceding study reached this conclusion.[19] Independent long-term",
+        "experiments [34,35] supported the revised interpre-",
+        "tation and documented all of the relevant",
+    ]
+    path = _recovery_pdf(tmp_path, lines, ["measurements [36] in the appendix."], [*lines, *lines])
+    source = "Independent long-term experiments¹³⁴,¹³⁵ supported the revised interpretation and documented all of the relevant"
+    draft = "独立的长期实验¹³⁴,¹³⁵支持修订后的解释，并记录了所有相关的"
+    styles = ("bracketed",)
+    assert recover_printed_citations(path, 0, source, draft, styles) == (
+        source.replace("¹³⁴,¹³⁵", "[34,35]"), draft.replace("¹³⁴,¹³⁵", "[34,35]"),
+    )
+    assert recover_printed_citations(path, 0, source + " measurements", draft, styles) is None
+    assert recover_printed_citations(path, 2, source, draft, styles) is None
+    assert recover_printed_citations(path, 0, source.replace("documented", "discarded"), draft, styles) is None
+
+
+def test_offline_recovery_inserts_printed_bracket_only_where_words_agree(tmp_path):
+    path = _recovery_pdf(tmp_path, [
+        "The circular flow is measured during rigid body rotation [36], after the initial pulse.",
+    ])
+    source = "The circular flow is measured during rigid body rotation, after the initial pulse."
+    draft = "圆周流动是在初始脉冲后的刚体旋转中测量的。"
+    styles = ("bracketed",)
+    assert recover_printed_citations(path, 0, source, draft, styles) == (
+        source.replace("rotation,", "rotation [36],"), "",
+    )
+
+
+def test_offline_recovery_replaces_raised_ranges_and_preserves_inline_math(tmp_path):
+    path = tmp_path / "raised.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_htmlbox(pymupdf.Rect(40, 45, 540, 150), (
+            "Independent field experiments supported the conclusion.<sup>3–6</sup> "
+            "The value Re<sup>2</sup> is shown in Eq. (8)."
+        ))
+        pdf.save(path)
+    source = "Independent field experiments supported the conclusion.⁶⁻⁸ The value $Re^{2}$ is shown in Eq. (8)."
+    draft = "独立的现场实验支持该结论。⁶⁻⁸ 数值 $Re^{2}$ 见式（8）。"
+    assert recover_printed_citations(path, 0, source, draft, ("superscript", "parenthesized")) == (
+        source.replace("⁶⁻⁸", "³⁻⁶"), draft.replace("⁶⁻⁸", "³⁻⁶"),
+    )
+
+
+def test_offline_recovery_distinguishes_equation_lists_from_author_year_citations(tmp_path):
+    path = _recovery_pdf(tmp_path, [
+        "We solve the system specified by Eqns (17), (18), and (19),",
+        "following methods introduced by Bai and Wang (2012).",
+    ])
+    source = "We solve the system specified by Eqns (17), (18), and (19), following methods introduced by Bai and Wang (2012)."
+    draft = "按照 Bai and Wang (2012) 提出的方法，求解式（17）、（18）和（19）指定的系统。"
+    styles = ("author-year", "parenthesized")
+    assert recover_printed_citations(path, 0, source, draft, styles) == (source, draft)
+    assert recover_printed_citations(path, 0, source, draft.replace("2012", "2013"), styles) == (source, "")
 
 
 @pytest.mark.parametrize(("lines", "expected"), [

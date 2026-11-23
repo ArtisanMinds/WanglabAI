@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { listGroupShares, listPapers, memberIdentities, paperVersionUrl, replacePaperPdf, searchLibrary, userTagGroups } from './index';
+import { getGroupStats, listGroupMembers, listGroupShares, listPapers, memberIdentities, paperVersionUrl, replacePaperPdf, searchLibrary, userTagGroups } from './index';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -59,6 +59,16 @@ describe('Paper versions', () => {
 });
 
 describe('Research group membership', () => {
+	it('requests the last complete week for both sharing statistics and member contributions', async () => {
+		const fetchMock = vi.fn().mockImplementation(async () => new Response('{}'));
+		vi.stubGlobal('fetch', fetchMock);
+		await getGroupStats('token', 'lab', 'last_week');
+		await listGroupMembers('token', 'lab', 'last_week');
+		await getGroupStats('token', 'lab');
+		expect(fetchMock.mock.calls.map(([url]) => new URL(url, 'http://synthetic.test').searchParams.get('period')))
+			.toEqual(['last_week', 'last_week', '1w']);
+	});
+
 	it('finds groups named in the user overview 分组, ignoring a declined marker', () => {
 		const groups = [{ id: 'a', name: 'Human Factors Lab' }, { id: 'b', name: 'Sensors' }, { id: 'c', name: 'A/B Lab' }];
 		expect(userTagGroups('Sensors， Human Factors Lab', groups).map((group) => group.id)).toEqual(['a', 'b']);

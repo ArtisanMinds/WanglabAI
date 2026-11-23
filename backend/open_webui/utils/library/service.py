@@ -850,6 +850,13 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
         raise HTTPException(409, "The original guide's PDF has changed")
     require_guide_retry_payer(db, paper, document, options)
 
+    if not automatic and original.status == "completed" and result.get("recognition_complete"):
+        version = f"{document.sha256}:{document.parse_version}"
+        current = (paper.metadata_json or {}).get("guide") or {}
+        if current.get("job_id") != original.id or result.get("source_version") != version:
+            raise HTTPException(409, "The original guide's parsed source has changed")
+        return retry_missing_translations(db, paper, document, original)
+
     identity = f"{GUIDE_RETRY_KEY}{original.id}"
     previous = db.query(LibraryJob).filter_by(user_id=user_id, paper_id=paper.id, kind="guide", model_id=original.model_id).filter(
         or_(LibraryJob.idempotency_key == identity,
@@ -952,6 +959,43 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
                            if str(index) in errors}
         if previous_errors:
             job.options = {**job.options, "_guide_retry_previous_errors": previous_errors}
+    return job, True
+
+
+def retry_missing_translations(db, paper, document, original):
+    """Resume the current guide using the original funding and only its untranslated blocks."""
+    from open_webui.utils.library.model_gateway import cache_key
+
+    options = original.options or {}
+    language = options.get("target_language") or "zh-CN"
+    stage = guide_translation_stage(db, paper, document, language, covered=True)
+    missing = stage["missing_block_ids"]
+    if not missing:
+        raise HTTPException(409, "This guide has no missing translations")
+    active = db.query(LibraryJob).filter_by(user_id=paper.user_id, paper_id=paper.id, kind="translate").filter(
+        LibraryJob.status.in_(("queued", "running", "paused")),
+        LibraryJob.options["_parse_version"].as_string() == document.parse_version,
+        LibraryJob.options["target_language"].as_string() == language).all()
+    for job in active:
+        if (job.options or {}).get("rerecognize_source") and set(missing).issubset(job.options.get("block_ids", [])):
+            return job, False
+    if active:
+        raise HTTPException(409, "A translation task is already running for this paper")
+    key = GUIDE_RETRY_KEY + cache_key("translation-recovery-v1", original.id, document.parse_version, sorted(missing))
+    previous = db.query(LibraryJob).filter_by(user_id=paper.user_id, idempotency_key=key).first()
+    if previous and previous.status not in {"failed", "cancelled"}:
+        return previous, False
+    while previous is not None:
+        key = GUIDE_RETRY_KEY + cache_key("translation-recovery-v1", previous.id, sorted(missing))
+        previous = db.query(LibraryJob).filter_by(user_id=paper.user_id, idempotency_key=key).first()
+        if previous and previous.status not in {"failed", "cancelled"}:
+            return previous, False
+    job = enqueue_job(db, paper.user_id, paper.id, "translate", original.model_id,
+        {"block_ids": missing, "target_language": language, "rerecognize_source": True,
+         "glossary": options.get("glossary") or {}, "instructions": options.get("instructions") or ""},
+        key, payer_id=options.get("_payer_id"),
+        guide_group_id=options.get("_guide_group_id") or (paper.metadata_json or {}).get("group_upload"),
+        reasoning_effort=options.get("_reasoning_effort"))
     return job, True
 
 

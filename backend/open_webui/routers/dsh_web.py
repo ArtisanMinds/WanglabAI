@@ -1710,6 +1710,14 @@ async def _materialize_dsh_draft(
                 _chat_value(project, "name"),
                 _stored_workspace_folder_id(context),
             )
+            link = _library_link(user, context.chat_id)
+            chat_folder_id = workspace_folder_id
+            if link is not None and ENABLE_LIBRARY:
+                from open_webui.utils.library import workspace as lib_workspace
+                from open_webui.internal.db import get_db as _get_db
+                with _get_db() as _db:
+                    chat_folder_id = lib_workspace.ensure_library_folder(_db, str(user.id)).id
+                    _db.commit()
             payload = {
                 "title": "New Chat",
                 "models": [model_id],
@@ -1727,11 +1735,11 @@ async def _materialize_dsh_draft(
                     str(user.id),
                     ChatForm(
                         chat=payload,
-                        folder_id=workspace_folder_id,
+                        folder_id=chat_folder_id,
                         project_id=project_id,
                     ),
                     chat_id=context.chat_id,
-                    meta={"library": link} if (link := _library_link(user, context.chat_id)) else None,
+                    meta={"library": link} if link is not None else None,
                 )
                 created_here = inserted is not None and existing is None
                 bound = Agents.bind_draft_session_to_chat(

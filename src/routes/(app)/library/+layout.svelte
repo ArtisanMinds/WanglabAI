@@ -100,7 +100,8 @@
 	function selectScope(group: string) {
 		if (group !== scope) void goto(destination(section, group), { noScroll: true, keepFocus: true });
 	}
-	$: atCatalog = $page.route.id === '/(app)/library';
+	$: atNotes = $page.route.id === '/(app)/library/notes';
+	$: atCatalog = $page.route.id === '/(app)/library' || atNotes;
 	$: if (atCatalog) loadedFor = $user?.id;
 	setContext('libraryShareSupplementSummary', (id: string) => catalog?.shareSupplementSummary(id));
 	setContext('libraryCatalogChanged', () => catalog?.markChanged());
@@ -138,7 +139,7 @@
 					{#key $user?.id}
 						<div hidden={!atCatalog} class="h-full">
 							{#await import('$lib/components/library/LibraryCatalog.svelte') then module}
-								<svelte:component this={module.default} bind:this={catalog} active={atCatalog} researchGroups={$groups} loadGroups={refreshGroups} onPaperOpened={(id) => notifications?.markPaperRead(id)} />
+								<svelte:component this={module.default} bind:this={catalog} active={atCatalog} notes={atNotes} researchGroups={$groups} loadGroups={refreshGroups} onPaperOpened={(id) => notifications?.markPaperRead(id)} />
 							{:catch reason}<p role="alert">{String(reason)}</p>{/await}
 						</div>
 					{/key}

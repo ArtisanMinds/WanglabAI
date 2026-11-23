@@ -11,7 +11,7 @@
 	export let period: WeekPeriod = '1w';
 	export let customStart = '', customEnd = '', rangeStart = '', rangeEnd = '';
 	export let busy = false;
-	const periods = [['1w', 'This week'], ['2w', 'Last 2 weeks'], ['4w', 'Last 4 weeks'], ['all', 'All time'], ['custom_weeks', 'Custom period']] as const;
+	const periods = [['1w', 'This week'], ['last_week', 'Last week'], ['4w', 'Last 4 weeks'], ['all', 'All time'], ['custom_weeks', 'Custom period']] as const;
 	function weekValue(date: string) {
 		const day = dayjs(date);
 		return `${day.isoWeekYear()}-W${String(day.isoWeek()).padStart(2, '0')}`;

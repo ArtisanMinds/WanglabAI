@@ -1309,7 +1309,7 @@ async def test_shared_bibliography_is_edited_and_reviewed_in_the_group(lab):
         assert edited.json()["bib"]["doi"] == "10.1000/shared"
         assert edited.json()["bib"]["venue"] == "Original journal"
         assert edited.json()["member_authors"] == [{"index": 1, "name": "Alice Alice", "first": False,
-                                                    "co_first": False, "corresponding": True}]
+                                                    "co_first": False, "corresponding": True, "corresponding_count": 1}]
 
         act(lab, "bob")
         shared = (await http.get(url)).json()
@@ -1654,6 +1654,52 @@ async def test_group_papers_are_a_separate_collection_on_the_shared_timeline(lab
                                      "member_authors": [["Wang"], ["Wang", "Li"]]}
         assert (await http.delete(output_url)).status_code == 200
         assert (await listed("output")).json()["items"] == []
+
+
+@pytest.mark.asyncio
+async def test_group_output_author_positions_use_the_full_published_byline(lab):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http, translated=False)
+        with lab.db() as db:
+            row = db.get(models.LibraryPaper, paper["id"])
+            row.metadata_json = {**row.metadata_json, "bib": {"authors": [
+                {"name": "Outside first", "co_first": True},
+                {"name": "Member co-first", "co_first": True},
+                {"name": "Outside corresponding", "corresponding": True},
+                {"name": "Member corresponding", "corresponding": True},
+            ]}}
+            db.commit()
+        output = (await http.post("/library/groups/lab/outputs", json={
+            "paper_id": paper["id"], "member_authors": [1, 3],
+        })).json()
+        second = {"index": 1, "name": "Member co-first", "first": False, "co_first": True,
+                  "corresponding": False, "co_first_rank": 2, "corresponding_count": 2}
+        fourth = {"index": 3, "name": "Member corresponding", "first": False, "co_first": False,
+                  "corresponding": True, "corresponding_count": 2}
+        assert output["member_authors"] == [second, fourth]
+        with lab.db() as db:
+            share = db.get(models.LibraryGroupShare, output["id"])
+            legacy = [{key: value for key, value in member.items() if key not in ("co_first_rank", "corresponding_count")}
+                      for member in share.data["member_authors"]]
+            share.data = {**share.data, "member_authors": legacy}
+            db.commit()
+        timeline = (await http.get("/library/groups/lab/shares", params={"collection": "all"})).json()
+        assert timeline["items"][0]["member_authors"] == [second, fourth]
+        stats = (await http.get("/library/groups/lab/outputs/stats")).json()
+        assert stats["latest"][0]["member_authors"] == [second, fourth]
+        with lab.db() as db:
+            assert db.get(models.LibraryGroupShare, output["id"]).data["member_authors"] == legacy
+
+        act(lab, "root", "admin")
+        url = f"/library/groups/shares/{output['id']}"
+        authors = (await http.get(url)).json()["bib"]["authors"]
+        authors[2]["corresponding"] = False
+        edited = await http.patch(url, json={"bib": {"authors": authors}})
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["member_authors"] == [
+            {**second, "corresponding_count": 1}, {**fourth, "corresponding_count": 1},
+        ]
 
 
 @pytest.mark.asyncio

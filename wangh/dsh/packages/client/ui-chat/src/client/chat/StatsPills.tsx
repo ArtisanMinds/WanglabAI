@@ -8,6 +8,7 @@ import { toolCostRows } from './tool-costs.ts'
 import { Fragment, memo, useMemo, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { IconDatabaseOutlineRegular, IconGaugeOutlineRegular, IconReceiptOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { dshEmbeddedLibraryConversation } from '@deepseek-ai/dsh-client-connection/embed'
 import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { InjectFace, SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: merges the sessionStats key into SessionProjectionMap for useProjection.
@@ -23,6 +24,12 @@ import { formatCacheHitPercent, formatTokens } from './token-format.ts'
 import { MEASURE_STYLE, useStatDialog } from './stat-dialog.ts'
 import css from './StatsPills.module.css'
 import dialogCss from './stat-dialog.module.css'
+
+const libraryCostFormatter = new Intl.NumberFormat(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 4 })
+function formatLibraryCost(raw: string): string | null {
+  const amount = Number(raw)
+  return Number.isFinite(amount) && amount >= 0 ? `¥${libraryCostFormatter.format(amount)}` : null
+}
 
 interface WindowStats {
   turns: number
@@ -258,9 +265,12 @@ export const ActivityPill = memo(function ActivityPill({ useChat, useProjection,
   const stats = useSessionStats(useChat, useProjection)
   const speed = stats.decodeMs > 0 ? decodeSpeed(stats, t) : null
   const icon = <IconGaugeOutlineRegular />
+  const inLibrary = dshEmbeddedLibraryConversation()
   if (mode === 'compact') return speed === null ? null : <PlainPill stat="activity" icon={icon} {...reading(speed, null)} />
   if (stats.steps === 0) return null
   const counts = t('stats.counts', { turns: stats.turns, steps: stats.steps })
+  // In library conversations show counts only, without the tok/s reading.
+  if (inLibrary) return <PlainPill stat="activity" icon={icon} {...reading(counts, null)} />
   const content: PillContent = { stat: 'activity', icon, ...reading(counts, speed) }
   // A window without one timed figure has no dialog rows to show, so the pill
   // stays a plain reading instead of a button opening an empty dialog.
@@ -304,18 +314,18 @@ export const UsagePill = memo(function UsagePill({ useProjection, useBilling, us
   const native = useProjection('tokenUsage')
   const receipt = useBilling(summary => summary?.state === 'empty' ? undefined : summary?.conversationUsage)
   const usage = receipt ?? native
-  // Gated on actual token activity: a session whose steps all settled without
-  // billing (e.g. every request failed) shows no usage pill.
   if (usage === undefined || (billedInputTokens(usage) === 0 && usage.outputTokens === 0)) return null
   const cacheHit = cacheHitPercent(usage)
   const cacheHitText = cacheHit !== null ? t('stats.cacheHit', { percent: cacheHit }) : null
   const icon = <IconDatabaseOutlineRegular />
+  const total = billedInputTokens(usage) + usage.outputTokens
+  const inLibrary = dshEmbeddedLibraryConversation()
   if (mode === 'compact') {
     return cacheHitText === null ? null : <PlainPill stat="usage" icon={icon} {...reading(cacheHitText, null)} />
   }
-  // Same aggregate as the Turn pill's totalTokens: every prompt-side billing bucket plus output.
-  const total = billedInputTokens(usage) + usage.outputTokens
   const totalText = t('message.turnUsage.count', { count: formatTokens(total, t) })
+  // In library conversations: show token count only (no cache hit reading or dialog).
+  if (inLibrary) return <PlainPill stat="usage" icon={icon} {...reading(totalText, null)} />
   return (
     <DialogPill
       stat="usage"
@@ -357,7 +367,8 @@ export const UsagePill = memo(function UsagePill({ useProjection, useBilling, us
 export const CostPill = memo(function CostPill({ useBilling, t }: StatPillProps) {
   const summary = useBilling(value => value?.state === 'empty' ? undefined : value)
   const raw = summary?.conversationCost
-  const cost = raw === undefined || Number(raw) < 1e-6 ? null : formatCost(raw)
+  const inLibrary = dshEmbeddedLibraryConversation()
+  const cost = raw === undefined || Number(raw) < 1e-6 ? null : (inLibrary ? formatLibraryCost(raw) : formatCost(raw))
   if (cost === null) return null
   const toolCosts = toolCostRows(summary?.toolUsage, t)
   return (
@@ -377,7 +388,7 @@ export const CostPill = memo(function CostPill({ useBilling, t }: StatPillProps)
           .filter(([, value]) => Number.isFinite(Number(value)) && Number(value) >= 1e-6)
           .filter(([model]) => !['deepseek-search', 'deepseek-fetch', 'web_search', 'web_fetch', 'web_research'].includes(model) || !Object.hasOwn(summary?.toolUsage ?? {}, model))
           .map(([model, value]) => {
-            const formatted = formatCost(value)
+            const formatted = inLibrary ? formatLibraryCost(value) : formatCost(value)
             return formatted === null ? null : (
               <Fragment key={model}>
                 <dt>{model}</dt>

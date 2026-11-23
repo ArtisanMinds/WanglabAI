@@ -10,18 +10,22 @@ import unicodedata
 
 _NUMBERS = r"[1-9]\d{0,2}(?:\s*[,;–—−-]\s*[1-9]\d{0,2})*"
 _MARKER = re.compile(rf"\[\s*(?P<bracketed>{_NUMBERS})\s*\]|\(\s*(?P<parenthesized>{_NUMBERS})\s*\)")
-_SURNAME = r"[A-ZÀ-ÖØ-Þ][^\W\d_]*(?:['’-][^\W\d_]+)*"
+_LATIN_UPPERCASE = "".join(chr(code) for code in range(0x100, 0x250) if chr(code).isupper())
+_SURNAME = rf"[A-ZÀ-ÖØ-Þ{_LATIN_UPPERCASE}][^\W\d_]*(?:['’-][^\W\d_]+)*"
 _COAUTHORS = rf"(?:\s+et\s+al\.|\s+(?:and|&)\s+{_SURNAME})"
 _PUBLICATION_YEAR = r"(?:19|20)\d{2}[a-z]?"
 _YEAR_ENTRY = rf"{_SURNAME}{_COAUTHORS}?(?:\s*,\s*|\s+){_PUBLICATION_YEAR}"
 _YEAR = re.compile(rf"\(\s*{_YEAR_ENTRY}(?:\s*;\s*{_YEAR_ENTRY})*\s*\)"
-                   rf"|(?<![A-Za-zÀ-ÖØ-öø-ÿ]){_SURNAME}{_COAUTHORS}\s*\(\s*{_PUBLICATION_YEAR}\s*\)")
+                   rf"|(?<![^\W\d_]){_SURNAME}{_COAUTHORS}\s*,?\s*\(\s*{_PUBLICATION_YEAR}\s*\)")
 _LOCAL = re.compile(r"\b(?:eqs?|equations?|figs?|figures?|tables?|steps?|points?|cases?|theorems?|algorithms?|sections?)\.?\s*$", re.I)
 _BIB_ENTRY = re.compile(r"^\s*(?:\[\d+\]|\d+\.)\s+[A-Z]")
 _WORDS = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
 _PERSON = re.compile(r"[\s,*†‡]*(?:[A-ZÀ-Þ][^\W\d_]+[ -]+){1,3}[A-ZÀ-Þ][^\W\d_]+")
 _UNIT = re.compile(r"\b(?:[mcnkµμ]?m|s|Hz|Pa|V|W|A)$")
 _STRUCTURAL = re.compile(r"(?:公式|方程|图|表|步骤|算法|第|情形|定理|节)\s*$")
+_EQUATION_REFERENCE = re.compile(
+    r"(?:\b(?:eqs?|eqns?|equations?)\.?|方程|式)\s*(?:\([\d,–—−\s-]+\)\s*(?:[,、，]\s*)?(?:and\b|和|及)?\s*)*$", re.I,
+)
 _DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
 _RAISE = str.maketrans("0123456789", _DIGITS)
 _LOWER = str.maketrans(_DIGITS, "0123456789")
@@ -69,11 +73,11 @@ def printed_citation_lines(path, page_index, styles):
     return result
 
 
-def printed_citation_line(line, printed_lines):
+def printed_citation_line(line, printed_lines, *, require_match=False):
     """Reapply glyph typography to an already matched PDF line or line fragment."""
     text = " ".join(line["text"].split())
     if not text or not line.get("bbox"):
-        return line["text"]
+        return None if require_match else line["text"]
     x0, y0, x1, y1 = line["bbox"]
     matches = set()
     for (left, top, right, bottom), plain, marked in printed_lines:
@@ -89,7 +93,9 @@ def printed_citation_line(line, printed_lines):
             if _CLOSE_BRACKET.match(normalized) and (opening := re.search(r"[\[［]\s*$", marked[:start])):
                 glyphs = opening[0] + glyphs
             matches.add(glyphs)
-    return matches.pop() if len(matches) == 1 else line["text"]
+    if len(matches) == 1:
+        return matches.pop()
+    return None if require_match else line["text"]
 
 
 def _usable_marker(prefix, suffix, style):
@@ -97,6 +103,8 @@ def _usable_marker(prefix, suffix, style):
     if style == "bracketed":
         # Bracketed citations can open a sentence or follow a measured quantity.
         return not (_LOCAL.search(prefix) or _STRUCTURAL.search(prefix))
+    if style == "parenthesized" and _EQUATION_REFERENCE.search(prefix):
+        return False
     return (prefix and not (_LOCAL.search(prefix) or _STRUCTURAL.search(prefix) or _UNIT.search(prefix))
             and re.search(r"(?:[^\W\d_]\w+|[\u3400-\u9fff]|[)\]”’$⟫])$", prefix)
             and not re.match(r"^(?:[+*/=<>]|(?:mm|cm|kg|Hz|kPa)\b)", suffix))
@@ -284,6 +292,240 @@ def anchored_citation_source(region: dict, styles: tuple[str, ...], *, printed_l
     if SequenceMatcher(None, _key(_MARKER.sub("", text)), _key(_MARKER.sub("", native)), autojunk=False).ratio() >= .97:
         return native
     return text
+
+
+_RECOVERY_CHARS = str.maketrans("，；、–—−⁻", ",;,----")
+
+
+def _recovery_markers(text, styles, *, printed=False):
+    normalized = text.translate(_PRINTED_CHARS).translate(_RECOVERY_CHARS)
+    math = list(_MATH.finditer(normalized))
+    candidates = [(match, match.lastgroup) for match in _MARKER.finditer(normalized)
+                  if match.lastgroup in styles and _usable_marker(
+                      normalized[:match.start()], normalized[match.end():], match.lastgroup)]
+    if "superscript" in styles or ("bracketed" in styles and not printed):
+        candidates.extend((match, "superscript") for match in _SUPERSCRIPT_WRAPPER.finditer(normalized)
+                          if "superscript" in styles or match["unicode"] or match[match.lastgroup].strip().startswith("["))
+    end = 0
+    for match, style in sorted(candidates, key=lambda item: (item[0].start(), -item[0].end())):
+        start = match.start()
+        if start < end or any(span.start() <= start < span.end() and span.span() != match.span() for span in math):
+            continue
+        end = match.end()
+        identity = re.sub(r"\s+", "", match[match.lastgroup].translate(_LOWER)).strip("[]")
+        yield start, end, style, identity
+
+
+def _marker_offsets(text, markers):
+    from open_webui.utils.library.geometry import _key
+
+    parts, positions = [], []
+    cursor = offset = 0
+    for start, end, style, number in markers:
+        key = _key(text[cursor:start])
+        parts.append(key)
+        offset += len(key)
+        positions.append((offset, start, end, style, number))
+        cursor = end
+    parts.append(_key(text[cursor:]))
+    return "".join(parts), positions
+
+
+def _missing_marker_position(source, native, relative, start, end):
+    from open_webui.utils.library.geometry import _key
+
+    # Add a printed bracket only inside matching prose. Adjacent punctuation
+    # distinguishes, for example, "rotation [36]," from "rotation, [36]".
+    if not 8 <= relative <= len(_key(source)) - 8:
+        return None
+    before, after = native[:start].rstrip(), native[end:].lstrip()
+    left = before[-1] if before and before[-1] in ".,;:!?)" else ""
+    right = after[0] if after and after[0] in ".,;:!?)" else ""
+    for position in range(1, len(source)):
+        if not source[position - 1].isalnum():
+            continue
+        index = len(_key(source[:position]))
+        if index > relative:
+            break
+        if index == relative:
+            if left:
+                if not source[position:].startswith(left):
+                    return None
+                position += 1
+            if right and not source[position:].lstrip().startswith(right):
+                return None
+            return position
+    return None
+
+
+def _render_citation(literal, style, number):
+    if style == "bracketed":
+        return f"[{number}]"
+    if style == "parenthesized":
+        return f"({number})"
+    if literal[0] in _DIGITS:
+        return number.translate(_RAISE).replace("-", "⁻")
+    if literal.startswith("<"):
+        return f"<sup>{number}</sup>"
+    return re.sub(r"(?<=[{^])\s*\d[\d,;\s–—−-]*", number, literal, count=1)
+
+
+def recover_printed_citations(path, page_index, source, translation, styles):
+    """Recover marker-only corrections from a uniquely matched native PDF passage.
+
+    Called by the offline repair path for one saved block. Return corrected source
+    and a verified draft, an empty draft if its marker placement is unresolved, or
+    None if the original page cannot establish which markers belong to the block.
+    """
+    from open_webui.utils.library.paragraphs import join_lines
+    import pymupdf
+
+    if not set(styles) & {"bracketed", "parenthesized", "superscript"}:
+        return None
+    original = list(_recovery_markers(source, styles))
+    source_key, source_positions = _marker_offsets(source, original)
+    if len(source_key) < 40:
+        return None
+    with pymupdf.open(path) as pdf:
+        blocks = pdf[page_index].get_text("dict", flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)["blocks"]
+    native = join_lines([_printed_span_text(line["spans"]) for block in blocks for line in block.get("lines", [])])
+    if "superscript" in styles:
+        native = native_citation_text(source, native)
+    native_key, native_positions = _marker_offsets(native, _recovery_markers(native, styles, printed=True))
+    offset = native_key.find(source_key)
+    if offset < 0 or native_key.find(source_key, offset + 1) >= 0:
+        return None
+    by_position = defaultdict(list)
+    for position, *marker in native_positions:
+        relative = position - offset
+        if 0 <= relative <= len(source_key):
+            by_position[relative].append(marker)
+
+    changes, original_sequence, verified_sequence = [], [], []
+    for relative, start, end, style, number in source_positions:
+        if not by_position[relative]:
+            return None
+        _, _, printed_style, printed_number = by_position[relative].pop(0)
+        original_sequence.append((style, number))
+        verified_sequence.append((printed_style, printed_number))
+        if (style, number) != (printed_style, printed_number):
+            changes.append((start, end, _render_citation(source[start:end], printed_style, printed_number)))
+    missing = False
+    for relative, markers in by_position.items():
+        for start, end, style, number in markers:
+            if relative == 0:
+                # A preceding sentence's terminal citation can share the offset
+                # of the first word in a saved fragment.
+                continue
+            if style != "bracketed" or (position := _missing_marker_position(source, native, relative, start, end)) is None:
+                return None
+            prefix = " " if native[start - 1:start].isspace() else ""
+            changes.append((position, position, prefix + f"[{number}]"))
+            missing = True
+    for start, end, replacement in sorted(changes, reverse=True):
+        source = source[:start] + replacement + source[end:]
+
+    corrected_key, corrected_positions = _marker_offsets(source, _recovery_markers(source, styles))
+    if corrected_key != source_key:
+        return None
+    corrected_sequence = [item[3:] for item in corrected_positions]
+    if not missing and corrected_sequence != verified_sequence:
+        return None
+    if "author-year" in styles and citation_sequence(source, ("author-year",)) != citation_sequence(translation, ("author-year",)):
+        return source, ""
+    translated = list(_recovery_markers(translation, styles))
+    translated_sequence = [(style, number) for _, _, style, number in translated]
+    if translated_sequence == corrected_sequence:
+        return source, translation
+    if missing or translated_sequence != original_sequence:
+        return source, ""
+    for (start, end, style, number), (printed_style, printed_number) in reversed(
+            list(zip(translated, verified_sequence, strict=True))):
+        if (style, number) != (printed_style, printed_number):
+            replacement = _render_citation(translation[start:end], printed_style, printed_number)
+            translation = translation[:start] + replacement + translation[end:]
+    return source, translation if [marker[2:] for marker in _recovery_markers(translation, styles)] == corrected_sequence else ""
+
+
+def _restore_inline_math(source, native, alignment):
+    from open_webui.utils.library.geometry import _key
+
+    formulas = [match for match in _MATH.finditer(source) if not _bare_superscript(match[0])]
+    if not formulas:
+        return native
+    native_offsets = [index for index, character in enumerate(native)
+                      for _ in _key(character)]
+    matches = alignment.get_matching_blocks()
+    replacements = []
+    for formula in formulas:
+        start, end = (len(_key(source[:offset])) for offset in formula.span())
+        if start == end:
+            return None
+        starts = [b + start - a for a, b, count in matches if count and a <= start <= a + count]
+        ends = [b + end - a for a, b, count in matches if count and a <= end <= a + count]
+        if not starts or not ends or not 0 <= min(starts) < max(ends) <= len(native_offsets):
+            return None
+        left, right = native_offsets[min(starts)], native_offsets[max(ends) - 1] + 1
+        # Baseline symbols can extend beyond the aligned letters.
+        remainder = re.match(r"[+−±]+", native[right:])
+        if remainder and re.search(r"[+−±]", formula[0]):
+            right += len(remainder[0])
+        if left > 0 and native[left - 1] in "ˆˉ" and re.search(r"\\(?:hat|bar|overline)", formula[0]):
+            left -= 1
+        if replacements and left < replacements[-1][1]:
+            return None
+        replacements.append((left, right, formula[0]))
+    for left, right, formula in reversed(replacements):
+        native = native[:left] + formula + native[right:]
+    return native
+
+
+def verified_pdf_source(path, block, styles):
+    """Select the printed passage for an existing paragraph or caption from native PDF text."""
+    from open_webui.utils.library.geometry import _key
+    from open_webui.utils.library.paragraphs import join_lines
+    import pymupdf
+
+    meta = block.get("meta") or block
+    anchors = meta.get("source_lines") or []
+    if block["kind"] not in {"paragraph", "caption", "heading", "footnote"} or not anchors:
+        return None
+    if meta.get("bbox_source") != "text_layer" or any(not line.get("bbox") for line in anchors):
+        return None
+    with pymupdf.open(path) as pdf:
+        page = pdf[block["page_index"]]
+        page.set_rotation(0)
+        width, height = page.cropbox.width, page.cropbox.height
+        printed_lines = []
+        for entry in page.get_text("dict", flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)["blocks"]:
+            for line in entry.get("lines", []):
+                spans = line["spans"]
+                plain = " ".join("".join(span["text"] for span in spans).split())
+                printed = " ".join(_printed_span_text(spans).split()) if "superscript" in styles else plain
+                box = [value / (width if index % 2 == 0 else height) for index, value in enumerate(line["bbox"])]
+                printed_lines.append((box, plain, printed))
+    lines = [printed_citation_line(anchor, printed_lines, require_match=True) for anchor in anchors]
+    if any(line is None for line in lines):
+        return None
+    native = unicodedata.normalize("NFC", join_lines(lines).replace("\u00ad", ""))
+    native = re.sub(r"˙([A-Za-z])", lambda match: unicodedata.normalize("NFC", match[1] + "\u0307"), native)
+    source = block["text"]
+    source_key, native_key = _key(source), _key(native)
+    if not source_key or not native_key:
+        return None
+    alignment = SequenceMatcher(None, source_key, native_key, autojunk=False)
+    if alignment.ratio() < .97 or (min(len(source_key), len(native_key)) < 40 and source_key != native_key):
+        return None
+    recovered = recover_printed_citations(path, block["page_index"], source, "", styles)
+    if recovered and recovered[0] != source:
+        return recovered[0]
+    if source == native:
+        return source
+    if _MATH.search(source):
+        native = _restore_inline_math(source, native, alignment)
+        if native is None:
+            return None
+    return native
 
 
 @lru_cache(maxsize=128)

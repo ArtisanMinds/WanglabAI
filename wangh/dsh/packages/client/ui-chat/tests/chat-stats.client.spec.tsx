@@ -185,9 +185,9 @@ describe('composer stats pills', () => {
   })
 
   it.each([
-    { translate: tEn, title: 'Conversation cost', search: 'Web search', professional: 'Professional search', count: '3 requests · ¥0.0375', professionalCount: '2 requests · ¥0.15', total: 'Total' },
-    { translate: t, title: '会话花费', search: '联网搜索', professional: '专业搜索', count: '3 次 · ¥0.0375', professionalCount: '2 次 · ¥0.15', total: '合计' },
-  ])('shows settled tool counts and receipt costs in $title without duplicate charges', ({ translate, title, search, professional, count, professionalCount, total }) => {
+    { translate: tEn, title: 'Conversation cost', search: 'Web search', professional: 'Professional search', total: 'Total' },
+    { translate: t, title: '会话花费', search: '联网搜索', professional: '专业搜索', total: '合计' },
+  ])('groups settled Search and Fetch receipt costs in $title without duplicate charges', ({ translate, title, search, professional, total }) => {
     const { source } = makeSource()
     const billing: StatPillProps['useBilling'] = selector => selector({
       state: 'settled', turn: 1, turnCost: '0.5375', turnCosts: { '1': '0.5375' },
@@ -202,20 +202,15 @@ describe('composer stats pills', () => {
     const view = render(<CostPill {...props(source)} t={translate} useBilling={billing} />)
     fireEvent.click(view.getByRole('button', { name: '¥0.5375' }))
     const dialog = view.getByRole('dialog', { name: title })
-    expect(dialog.textContent).toContain('chat-model¥0.35')
-    expect(dialog.textContent).toContain(search)
-    expect(dialog.textContent).toContain(professional)
-    expect(dialog.textContent).toContain(count)
-    expect(dialog.textContent).toContain(professionalCount)
-    expect(dialog.textContent).toContain(`${total}¥0.5375`)
-    expect(dialog.textContent).not.toContain('deepseek-search')
-    expect(dialog.textContent).not.toContain('deepseek-fetch')
+    expect(Array.from(dialog.querySelectorAll('dt, dd'), cell => cell.textContent)).toEqual([
+      'chat-model', '¥0.35', search, '¥0.0375', professional, '¥0.15', total, '¥0.5375',
+    ])
   })
 
   it.each([
-    { translate: tEn, title: 'Conversation cost', search: 'Web search', requests: '6 requests · ¥0.075' },
-    { translate: t, title: '会话花费', search: '联网搜索', requests: '6 次 · ¥0.075' },
-  ])('previews successful Search requests from parsed receipts on hover in $title', async ({ translate, title, search, requests }) => {
+    { translate: tEn, title: 'Conversation cost', search: 'Web search', total: 'Total' },
+    { translate: t, title: '会话花费', search: '联网搜索', total: '合计' },
+  ])('previews the settled Search receipt cost on hover in $title', async ({ translate, title, search, total }) => {
     const { source } = makeSource()
     const summary = billingSummary({ state: 'settled', turn: 0, turnCost: '0.3257631',
       turnCosts: { '0': '0.3257631' }, conversationCost: '0.3257631', currency: 'CNY',
@@ -226,14 +221,13 @@ describe('composer stats pills', () => {
     const button = view.getByRole('button', { name: '¥0.325763' })
     fireEvent.pointerEnter(button)
     const tooltip = await view.findByRole('tooltip')
-    expect(tooltip.textContent).toContain(search)
-    expect(tooltip.textContent).toContain(requests)
+    expect(tooltip.textContent).toBe(`${total} ¥0.325763\n${search} ¥0.075`)
     expect(view.queryByRole('dialog')).toBeNull()
     fireEvent.click(button)
     const dialog = view.getByRole('dialog', { name: title })
-    expect(dialog.textContent).toContain(requests)
-    expect(dialog.textContent).not.toContain('deepseek-search')
-    expect(dialog.textContent).toContain('kimi-k3.1-pro¥0.250763')
+    expect(Array.from(dialog.querySelectorAll('dt, dd'), cell => cell.textContent)).toEqual([
+      'kimi-k3.1-pro', '¥0.250763', search, '¥0.075', total, '¥0.325763',
+    ])
     expect(view.queryByRole('tooltip')).toBeNull()
   })
 

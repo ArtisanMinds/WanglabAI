@@ -2,9 +2,14 @@
 	import type { LibraryAuthorMark, LibraryBib } from '$lib/apis/library';
 	/** `YYYY-MM`, or `YYYY` when the month is unknown; empty until the year has four digits. */
 	export const composePublished = (year: string, month: string) => (/^\d{4}$/.test(year) ? (month ? `${year}-${month}` : year) : '');
-	export const authorMarks = (bib: LibraryBib | undefined): LibraryAuthorMark[] =>
-		(bib?.authors ?? []).map((author, index) => ({ index, name: author.name ?? '', first: index === 0,
-			co_first: Boolean(author.co_first), corresponding: Boolean(author.corresponding) }));
+	export const authorMarks = (bib: LibraryBib | undefined): LibraryAuthorMark[] => {
+		const authors = bib?.authors ?? [];
+		const correspondingCount = authors.filter(author => author.corresponding).length;
+		let rank = 0;
+		return authors.map((author, index) => ({ index, name: author.name ?? '', first: index === 0,
+			co_first: Boolean(author.co_first), co_first_rank: author.co_first ? ++rank : null,
+			corresponding: Boolean(author.corresponding), corresponding_count: correspondingCount }));
+	};
 	/** A group paper is led when a member author is first, co-first or corresponding. */
 	export const derivedRole = (authors: LibraryAuthorMark[], checked: number[]) =>
 		authors.some((author) => checked.includes(author.index) && (author.first || author.co_first || author.corresponding)) ? 'led' : 'participated';
@@ -17,7 +22,7 @@
 	import Checkbox from '$lib/components/common/Checkbox.svelte';
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
 	import Selector from '$lib/components/common/Selector.svelte';
-	import LibraryOutputTag, { outputRoleLabels } from './LibraryOutputTag.svelte';
+	import LibraryOutputTag, { authorRoles, outputRoleLabels } from './LibraryOutputTag.svelte';
 	import type { LibraryOutputRole } from '$lib/apis/library';
 	const i18n = getContext<Writable<I18n>>('i18n');
 
@@ -51,10 +56,6 @@
 		return { value, label: value };
 	})];
 	$: matchesSuggestion = !!suggested?.length && suggested.join() === checked.join();
-	const marks = (author: LibraryAuthorMark) => [
-		author.first ? $i18n.t('First author') : '', author.co_first ? $i18n.t('Co-first author') : '',
-		author.corresponding ? $i18n.t('Corresponding author') : ''
-	].filter(Boolean).join(' · ');
 </script>
 
 <div class="space-y-3 text-xs">
@@ -70,7 +71,7 @@
 						<label class="flex cursor-pointer items-center gap-2 py-1">
 							<Checkbox state={checked.includes(author.index) ? 'checked' : 'unchecked'} ariaLabel={author.name} on:change={() => toggle(author.index)} />
 							<span class="min-w-0 truncate text-sm">{author.name}</span>
-							{#if marks(author)}<span class="shrink-0 text-gray-400">{marks(author)}</span>{/if}
+							<span class="text-gray-500">{authorRoles(author, $i18n.t.bind($i18n), $i18n.language).join(' · ')}</span>
 						</label>
 					</li>
 				{/each}

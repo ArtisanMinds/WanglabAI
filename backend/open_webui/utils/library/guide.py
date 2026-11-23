@@ -733,6 +733,25 @@ def check_page_citations(regions: list[dict], styles: tuple[str, ...], previous_
     return checked, {"citation_issues": issues}
 
 
+def normalize_unresolved_page_citations(path, index, regions, quality, styles):
+    """Repair source markers in cached paragraphs while keeping their translations pending."""
+    from open_webui.utils.library.citation_style import recover_printed_citations
+
+    issues = {issue["region_id"]: issue for issue in quality["citation_issues"]}
+    for region in regions:
+        issue = issues.get(region["region_id"])
+        if (not issue or issue["status"] not in {"source_unconfirmed", "translation_mismatch"}
+                or region["kind"] != "paragraph" or region["translation"]):
+            continue
+        try:
+            recovered = recover_printed_citations(path, index, region["text"], "", styles)
+        except (OSError, RuntimeError, ValueError, IndexError):
+            return
+        if recovered is not None and recovered[0] != region["text"]:
+            region["text"] = recovered[0]
+            issue["status"] = "translation_mismatch"
+
+
 def prepare_page_materials(path, page, regions):
     """Keep the material crop from the guide in its reusable page receipt."""
     from open_webui.utils.library.geometry import repair_material_crops

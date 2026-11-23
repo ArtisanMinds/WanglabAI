@@ -53,6 +53,24 @@ def enqueue(store):
         return job.id
 
 
+def test_completed_guide_retry_only_queues_missing_translation_blocks(store):
+    with store.db() as db:
+        paper = db.get(store.models.LibraryPaper, "paper")
+        original = store.service.enqueue_job(db, "owner", paper.id, "guide", "model", {"target_language": "zh-CN"})
+        original.status = "completed"
+        original.result = {"recognition_complete": True, "source_version": "hash:v1"}
+        paper.metadata_json = {"guide": {"job_id": original.id}}
+        db.add(store.models.LibraryArtifact(id="known", user_id="owner", paper_id=paper.id, document_id="doc",
+            kind="translation", cache_key="known", source_version="hash:v1", created_at=1,
+            data={"block_id": "b0", "source": "Paragraph 0", "translation": "译文", "target_language": "zh-CN"}))
+        db.flush()
+        retried, created = store.service.retry_guide_job(db, "owner", original.id)
+        assert created and retried.kind == "translate" and retried.options["block_ids"] == ["b1"]
+        assert retried.options["rerecognize_source"] is True
+        duplicate, created = store.service.retry_guide_job(db, "owner", original.id)
+        assert not created and duplicate.id == retried.id
+
+
 def test_completed_job_is_idempotent_and_explicit_retry_reuses_saved_translations(store, monkeypatch):
     calls = []
     async def complete(model, system, prompt):
@@ -1981,6 +1999,61 @@ def test_cached_guide_recovers_verified_raised_citations_without_reading_the_pag
         saved = db.query(store.models.LibraryArtifact).filter_by(kind="translation").one()
         assert saved.data["source"].endswith("⁴–⁶.")
         assert saved.data["translation"] == "较早的实验测得相同的振荡⁴–⁶。"
+
+
+def test_cached_guide_retries_unresolved_source_without_publishing_its_draft(store, monkeypatch):
+    import pymupdf
+
+    from open_webui.utils.library import guide, storage
+
+    task_id = _guide_task(store, pages=1)
+    printed = "Independent long-term experiments [34,35] support the established interpretation."
+    recognized = printed.replace("[34,35]", "¹³⁴,¹³⁵")
+    draft = "独立的长期实验¹³⁴,¹³⁵支持修订后的解释。"
+    with store.db() as db:
+        doc = db.get(store.models.LibraryDocument, "doc")
+        path = storage.get_document_path(doc)
+        info = {**doc.meta["pages"][0], "structure_regions": []}
+        doc.meta = {"pages": [info]}
+        db.commit()
+    path.parent.mkdir(parents=True)
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=info["width"], height=info["height"])
+        page.insert_text((50, 100), printed)
+        page.insert_text((50, 160), "Other reports repeated the same observation [36].")
+        pdf.save(path)
+
+    region, = guide.calibrate_page_regions(path, info, [
+        {"kind": "paragraph", "text": recognized, "translation": "", "bbox": [.08, .11, .79, .14]},
+    ])
+    key = guide.page_key("hash", "vision", "zh-CN", {}, 0)
+    original_issue = {"region_id": region["region_id"], "status": "source_unconfirmed"}
+    with store.db() as db:
+        db.add(store.models.LibraryArtifact(id="cached-page", kind="guide_page", cache_key=key,
+            user_id="owner", paper_id="paper", document_id="doc", source_version="hash:v1",
+            model_id="vision", created_at=1, data={"regions": [{**region, "citation_draft": draft}],
+                "quality": {"citation_issues": [original_issue]}, "recognition_key": "paid-recognition"}))
+        db.commit()
+
+    async def complete(model, system, prompt, images=None):
+        assert not images, "cached page must not be recognized again"
+        return _paper_response()
+
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), task_id))
+    with store.db() as db:
+        job = db.get(store.models.LibraryJob, task_id)
+        assert job.status == "completed", job.error
+        assert job.result["reused_pages"] == 1
+        result = db.get(store.models.LibraryArtifact, "cached-page").data
+        assert result["regions"][0]["text"] == printed
+        assert result["regions"][0]["translation"] == ""
+        assert result["quality"]["citation_issues"] == [{**original_issue, "status": "translation_mismatch"}]
+        doc = db.get(store.models.LibraryDocument, "doc")
+        assert doc.parse_version != "v1"
+        assert db.query(store.models.LibraryBlock).filter_by(parse_version=doc.parse_version).one().text == printed
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="translation").count() == 0
+        assert db.query(store.models.LibraryJob).filter_by(kind="embed").one().options["parent_job_id"] == task_id
 
 
 @pytest.mark.parametrize('has_unparsed_bibliography', [False, True], ids=['no-bibliography', 'unparsed-bibliography'])

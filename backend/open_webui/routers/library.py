@@ -203,6 +203,8 @@ class JobCreate(BaseModel):
     def validate_options(cls, value):
         if len(json.dumps(value)) > 1_048_576:
             raise ValueError("Task options are too large")
+        if "rerecognize_source" in value:
+            raise ValueError("Use the guide retry endpoint to recover untranslated blocks")
         if value.get("reasoning_effort") is not None and value["reasoning_effort"] not in REASONING_LEVELS:
             raise ValueError("Unsupported reasoning effort")
         # One AI guide run may choose its term tables; the terms themselves stay on the server.
@@ -1467,6 +1469,7 @@ class GraphScope(PaperFilters):
     days: int | None = Field(None, ge=1, le=366)
     collection: Literal["shared", "output", "all"] = "shared"
     role: Literal["led", "participated"] | None = None
+    include_semantic_index: bool = True
 
 
 @router.post("/graph")
@@ -1478,6 +1481,13 @@ def analyze_graph(form: GraphScope, user=Depends(get_verified_user)):
             # Shares whose sharer finished processing are filled while reading.
             db.commit()
         return result
+
+
+@router.post("/graph/index-status")
+def graph_index_status(form: GraphScope, user=Depends(get_verified_user)):
+    from open_webui.utils.library.graph_analysis import index_status
+    with get_db() as db:
+        return index_status(db, str(user.id), **form.model_dump(exclude={"include_semantic_index"}))
 
 
 from open_webui.routers.library_groups import router as _groups_router  # noqa: E402

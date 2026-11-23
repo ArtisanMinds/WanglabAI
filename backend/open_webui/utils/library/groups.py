@@ -1425,9 +1425,30 @@ def suggest_role(bib: dict, keywords) -> str | None:
 
 def author_marks(bib: dict) -> list[dict]:
     """Bibliography authors with the markers that decide a group paper's role."""
-    return [{"index": index, "name": str(author.get("name") or "").strip(), "first": index == 0,
-             "co_first": bool(author.get("co_first")), "corresponding": bool(author.get("corresponding"))}
-            for index, author in enumerate((bib or {}).get("authors") or []) if isinstance(author, dict)]
+    authors = [(index, author) for index, author in enumerate((bib or {}).get("authors") or [])
+               if isinstance(author, dict)]
+    corresponding_count = sum(bool(author.get("corresponding")) for _, author in authors)
+    co_first_rank = 0
+    marks = []
+    for index, author in authors:
+        co_first = bool(author.get("co_first"))
+        co_first_rank += co_first
+        mark = {"index": index, "name": str(author.get("name") or "").strip(), "first": index == 0,
+                "co_first": co_first, "corresponding": bool(author.get("corresponding")),
+                "corresponding_count": corresponding_count}
+        if co_first:
+            mark["co_first_rank"] = co_first_rank
+        marks.append(mark)
+    return marks
+
+
+def output_member_authors(data: dict) -> list[dict]:
+    members = data.get("member_authors") or []
+    if not members:
+        return []
+    byline = {(mark["index"], _normalized(mark["name"])): mark
+              for mark in author_marks(data.get("bib") or {})}
+    return [byline.get((member["index"], _normalized(member["name"])), member) for member in members]
 
 
 def derived_role(member_authors: list[dict]) -> str:
@@ -1534,7 +1555,7 @@ def share_dict(db, share, *, viewer_id: str, progress=None, work=None, context=N
             "supplement_count": len(files), "supplement_kinds": sorted(summary["kinds"]) if summary else [],
             "supplement_summary": summary,
             "created_at": share.created_at, "updated_at": share.updated_at,
-            "member_authors": (share.data or {}).get("member_authors") or [],
+            "member_authors": output_member_authors(share.data or {}),
             "shared_day": service.shanghai_day_key((share.data or {}).get("dated_at") or share.created_at)}
 
 
@@ -2370,6 +2391,174 @@ def _copy_parse(db, source, target):
     return id_map
 
 
+def _clear_translation_issue(meta, block):
+    pages = (meta or {}).get("pages") or []
+    region = (block.meta or {}).get("region_id")
+    for index, page in enumerate(pages):
+        if page.get("page_index") != block.page_index:
+            continue
+        recognition = page.get("guide") or {}
+        quality = recognition.get("quality") or {}
+        issues = quality.get("citation_issues") or []
+        remaining = [issue for issue in issues if issue.get("region_id") != region]
+        if remaining != issues:
+            updated = {**page, "guide": {**recognition, "quality": {**quality, "citation_issues": remaining}}}
+            return {**meta, "pages": [*pages[:index], updated, *pages[index + 1:]]}
+    return meta
+
+
+def _translation_citation_issues(meta):
+    return sum(len(((page.get("guide") or {}).get("quality") or {}).get("citation_issues") or [])
+               for page in (meta or {}).get("pages") or [])
+
+
+def _guide_translation_status(state, version, language, stage):
+    from open_webui.utils.library.guide import pipeline_status
+
+    if (state.get("source_version") != version or (state.get("target_language") or "zh-CN") != language
+            or not isinstance(state.get("pipeline"), dict)):
+        return state
+    pipeline = {**state["pipeline"], "translations": stage}
+    status = pipeline_status(pipeline)
+    return {**state, "pipeline": pipeline, "status": status, "complete": status == "ready"}
+
+
+def refresh_shared_guide_evidence(db, paper, document, job, artifact):
+    """Apply a verified translation checkpoint to the current guide and its authorized publication."""
+    from open_webui.utils.library.translation_source import saved_source
+
+    data, options = artifact.data or {}, job.options or {}
+    version = f"{document.sha256}:{document.parse_version}"
+    language = data.get("target_language")
+    if (job.kind != "translate" or (job.user_id, job.paper_id) != (paper.user_id, paper.id)
+            or paper.deleted_at is not None or paper.document_id != document.id or document.user_id != paper.user_id
+            or (options.get("_source_revision"), options.get("_parse_version")) != (document.sha256, document.parse_version)
+            or not options.get("rerecognize_source") or artifact.kind != "translation"
+            or (artifact.user_id, artifact.paper_id, artifact.document_id, artifact.source_version)
+                != (paper.user_id, paper.id, document.id, version)
+            or not data.get("native_repair") or data.get("manually_edited") or data.get("translation_stale")
+            or not language or language != (options.get("target_language") or "zh-CN")
+            or not (data.get("translation") or "").strip()):
+        return
+    block = db.query(LibraryBlock).filter_by(id=data.get("block_id"), user_id=paper.user_id,
+        document_id=document.id, parse_version=document.parse_version).first()
+    if block is None or saved_source(data) != block.text or not (block.meta or {}).get("region_id"):
+        return
+    page = next((page for page in (document.meta or {}).get("pages") or [] if page.get("page_index") == block.page_index), {})
+    if (page.get("guide") or {}).get("target_language") not in {None, language}:
+        return
+    document.meta = _clear_translation_issue(document.meta, block)
+    state = (paper.metadata_json or {}).get("guide") or {}
+    covered = (state.get("pipeline") or {}).get("recognition", {}).get("status") == "ready"
+    stage = {**service.guide_translation_stage(db, paper, document, language, covered=covered,
+             citation_issues=_translation_citation_issues(document.meta)), "source_version": version}
+    updated = _guide_translation_status(state, version, language, stage)
+    if updated != state:
+        paper.metadata_json = {**paper.metadata_json, "guide": updated}
+    settled = db.query(LibraryJob).filter_by(id=state.get("job_id"), paper_id=paper.id,
+        user_id=paper.user_id, kind="guide", status="completed").first()
+    if settled is not None:
+        settled.result = _guide_translation_status(settled.result or {}, version, language, stage)
+
+    group_id = options.get("_guide_group_id")
+    if not group_id or not db.query(GroupMember.id).filter_by(group_id=group_id, user_id=paper.user_id).first():
+        return
+    group = db.get(Group, group_id)
+    if group is None or not library_enabled(group):
+        return
+    owner_scope = LibraryGroupShare.user_id == paper.user_id
+    if (paper.metadata_json or {}).get("group_upload") == group_id:
+        owner_scope = or_(owner_scope, and_(LibraryGroupShare.user_id.is_(None), in_collection("output")))
+    for share in db.query(LibraryGroupShare).filter_by(group_id=group_id, paper_id=paper.id,
+            document_id=document.id, sha256=document.sha256, revoked_at=None).filter(owner_scope):
+        _publish_verified_translation(db, share, paper, document, block, artifact, stage)
+
+
+def _publish_verified_translation(db, share, paper, document, block, artifact, owner_stage):
+    from open_webui.utils.library.translation_source import saved_source
+
+    values = share.data or {}
+    snapshot = published_of(share)
+    parse = snapshot.get("published_parse") or {}
+    if (not values.get("published_complete") or not values.get("include_translations")
+            or parse.get("parse_version") != document.parse_version):
+        return
+    version, language = artifact.source_version, artifact.data["target_language"]
+    items = list(snapshot.get("published_artifacts") or [])
+    existing = [item for item in items if item["kind"] == "translation" and item["source_version"] == version
+                and item["data"].get("block_id") == block.id and item["data"].get("target_language") == language]
+    if any(item["data"].get("manually_edited") or item["data"].get("corrected_at") for item in existing):
+        return
+    if any(not item["data"].get("translation_stale") and (item["data"].get("translation") or "").strip()
+           and saved_source(item["data"]) == block.text and not item["data"].get("native_repair") for item in existing):
+        return
+    public = {"id": artifact.id, "kind": "translation", "model_id": artifact.model_id,
+              "source_version": version, "data": _public_processing(artifact.data)}
+    items = [item for item in items if item not in existing] + [public]
+    meta = _clear_translation_issue(parse.get("meta"), block)
+    share.published = {**snapshot, "published_parse": {**parse, "meta": meta}, "published_artifacts": items}
+
+    state = values.get("guide") or {}
+    required = dict(db.query(LibraryBlock.id, LibraryBlock.text).filter_by(user_id=paper.user_id,
+        document_id=document.id, parse_version=document.parse_version).filter(LibraryBlock.kind != "reference"))
+    readable = {item["data"]["block_id"] for item in items if item["kind"] == "translation"
+                and item["source_version"] == version and item["data"].get("block_id") in required
+                and item["data"].get("target_language") == language and not item["data"].get("translation_stale")
+                and (item["data"].get("translation") or "").strip()
+                and saved_source(item["data"]) == required[item["data"]["block_id"]]}
+    issues = _translation_citation_issues(meta)
+    stage = {"status": "ready" if owner_stage["status"] == "ready" and required.keys() <= readable and not issues else "partial",
+             "source_version": version, "total_blocks": len(required), "translated_blocks": len(readable), "citation_issues": issues}
+    if not state.get("pipeline") and state.get("source_version") == version:
+        owner_state = _public_guide((paper.metadata_json or {}).get("guide") or {})
+        if owner_state.get("source_version") == version and state.get("sections") == owner_state.get("sections"):
+            state = {**state, "pipeline": owner_state.get("pipeline") or {}}
+    updated = _guide_translation_status(state, version, language, stage)
+    if updated != (values.get("guide") or {}):
+        share.data = {**values, "guide": updated}
+
+
+def _sync_verified_translations(db, share, source, paper, target, id_map):
+    from open_webui.utils.library.model_gateway import cache_key
+    from open_webui.utils.library.translation_source import saved_source
+
+    version = f"{target.sha256}:{target.parse_version}"
+    if version != f"{source.sha256}:{source.parse_version}":
+        return
+    incoming = [item for item in _published_artifacts(db, share, source) if item["kind"] == "translation"
+                and item["data"].get("native_repair") and not item["data"].get("translation_stale")
+                and item["data"].get("block_id") in id_map and (item["data"].get("translation") or "").strip()]
+    if not incoming:
+        return
+    targets = {id_map[item["data"]["block_id"]] for item in incoming}
+    blocks = {block.id: block for block in db.query(LibraryBlock).filter_by(user_id=paper.user_id,
+        document_id=target.id, parse_version=target.parse_version).filter(LibraryBlock.id.in_(targets))}
+    existing = {(row.data.get("block_id"), row.data.get("target_language")): row for row in
+                db.query(LibraryArtifact).filter_by(user_id=paper.user_id, paper_id=paper.id, document_id=target.id,
+                    source_version=version, kind="translation").filter(LibraryArtifact.data["block_id"].as_string().in_(targets))
+                .order_by(LibraryArtifact.created_at, LibraryArtifact.id)}
+    for item in incoming:
+        data = item["data"]
+        block = blocks.get(id_map[data["block_id"]])
+        if block is None or saved_source(data) != block.text:
+            continue
+        own = existing.get((block.id, data.get("target_language")))
+        if own is not None:
+            if own.data.get("manually_edited") or own.data.get("corrected_at"):
+                continue
+            if not own.data.get("translation_stale") and (own.data.get("translation") or "").strip():
+                if own.data.get("native_repair") and saved_source(own.data) == block.text:
+                    target.meta = _clear_translation_issue(target.meta, block)
+                continue
+        else:
+            own = LibraryArtifact(id=str(uuid.uuid4()), user_id=paper.user_id, paper_id=paper.id,
+                document_id=target.id, kind="translation", cache_key=cache_key("group-share", share.id, item["id"]),
+                model_id=item["model_id"], source_version=version, created_at=int(time.time()))
+            db.add(own)
+        own.data = {**data, "block_id": block.id, "revision": int((own.data or {}).get("revision") or 0) + 1}
+        target.meta = _clear_translation_issue(target.meta, block)
+
+
 def _copy_translations(db, share, source, paper, target, id_map):
     from open_webui.utils.library.model_gateway import cache_key
 
@@ -2560,6 +2749,7 @@ def open_share(db, user_id: str, share_id: str) -> tuple[dict, bool]:
             _copy_shared_evidence(db, share, source, linked, target, id_map)
             if (share.data or {}).get("include_translations"):
                 _sync_corrections(db, share, source, linked, target, id_map)
+                _sync_verified_translations(db, share, source, linked, target, id_map)
         return {**service.paper_dict(linked, target), "job": None}, False
     personal = personal_copy(db, user_id, share.sha256)
     if personal is not None:
@@ -3046,6 +3236,8 @@ def stats_window(today, period: str, start=None, end=None, first_share=None):
     if period == "all":
         first = first_share or today
         return first - timedelta(days=first.weekday()), monday + timedelta(weeks=1)
+    if period == "last_week":
+        return monday - timedelta(weeks=1), monday
     if period in ("1w", "2w", "4w"):
         return monday - timedelta(weeks=int(period[0]) - 1), monday + timedelta(weeks=1)
     if period == "custom":
@@ -3483,7 +3675,7 @@ def output_stats(db, group_id: str, year: int | None = None) -> dict:
                     for role, side in compare.items()},
         "latest": [{"share_id": share.id, "title": share.title, "role": (share.data or {}).get("role"),
                     "published": (share.data or {}).get("published"),
-                    "member_authors": (share.data or {}).get("member_authors") or [],
+                    "member_authors": output_member_authors(share.data or {}),
                     "venue": _share_venue((share.data or {}).get("bib") or {})} for share in selected[:5]],
     }
 

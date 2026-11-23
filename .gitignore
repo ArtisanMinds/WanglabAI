@@ -325,3 +325,29 @@ subproject/
 
 # claude files
 .claude/
+
+# Runtime copies of the tracked frontend assets in static/static/.
+/backend/open_webui/static/apple-touch-icon.png
+/backend/open_webui/static/custom.css
+/backend/open_webui/static/favicon-96x96.png
+/backend/open_webui/static/favicon-dark.png
+/backend/open_webui/static/favicon.ico
+/backend/open_webui/static/favicon.png
+/backend/open_webui/static/favicon.svg
+/backend/open_webui/static/go.min.js
+/backend/open_webui/static/highlight.min.js
+/backend/open_webui/static/loader.js
+/backend/open_webui/static/logo.png
+/backend/open_webui/static/markdown-it.min.js
+/backend/open_webui/static/model-painting.svg
+/backend/open_webui/static/python.min.js
+/backend/open_webui/static/qrcode.min.js
+/backend/open_webui/static/rust.min.js
+/backend/open_webui/static/site.webmanifest
+/backend/open_webui/static/splash-dark.png
+/backend/open_webui/static/splash.png
+/backend/open_webui/static/typescript.min.js
+/backend/open_webui/static/user-import.csv
+/backend/open_webui/static/user.png
+/backend/open_webui/static/web-app-manifest-192x192.png
+/backend/open_webui/static/web-app-manifest-512x512.png

@@ -21,6 +21,13 @@ def test_windows_are_beijing_days_and_calendar_months():
     assert groups.stats_window(date(2024, 3, 31), "last_month") == (date(2024, 2, 1), date(2024, 3, 1))
 
 
+def test_last_week_rolls_over_at_beijing_monday_midnight():
+    sunday = groups._beijing_day(stamp("2026-01-04T15:59:59+00:00"))
+    monday = groups._beijing_day(stamp("2026-01-04T16:00:00+00:00"))
+    assert groups.stats_window(sunday, "last_week") == (date(2025, 12, 22), date(2025, 12, 29))
+    assert groups.stats_window(monday, "last_week") == (date(2025, 12, 29), date(2026, 1, 5))
+
+
 def author(name, *affiliations, **marks):
     return {"name": name, "affiliation": list(affiliations), **marks}
 
@@ -245,6 +252,13 @@ async def test_default_and_longer_periods(activity):
     stats = await stats_for(activity)
     assert stats["period"] == "1w" and stats["range"] == {"start_date": "2026-03-02", "end_date": "2026-03-08", "days": 7}
     assert len(stats["daily"]) == 3 and stats["shares"] == 1
+    last_week = await stats_for(activity, "last_week")
+    assert last_week["range"] == {"start_date": "2026-02-23", "end_date": "2026-03-01", "days": 7}
+    assert [item["shares"] for item in last_week["daily"]] == [0, 0, 1, 1, 0, 0, 0]
+    assert last_week["shares"] == 2
+    two_weeks = await stats_for(activity, "2w")
+    assert two_weeks["range"] == {"start_date": "2026-02-23", "end_date": "2026-03-08", "days": 14}
+    assert two_weeks["shares"] == 3
     assert groups.stats_window(date(2026, 1, 1), "2w") == (date(2025, 12, 22), date(2026, 1, 5))
     assert groups.stats_window(date(2026, 1, 4), "4w") == (date(2025, 12, 8), date(2026, 1, 5))
     all_time = await stats_for(activity, "all")
@@ -332,7 +346,7 @@ async def test_sharing_and_group_papers_relation(activity):
 @pytest.mark.asyncio
 async def test_member_contributions_use_the_same_beijing_weeks_as_overview(activity):
     async with client(activity) as http:
-        for query in ({"period": "1w"}, {"period": "2w"}, {"period": "4w"}, {"period": "all"},
+        for query in ({"period": "last_week"}, {"period": "1w"}, {"period": "2w"}, {"period": "4w"}, {"period": "all"},
                       {"period": "custom_weeks", "start_week": "2026-W09", "end_week": "2026-W09"}):
             overview = (await http.get("/library/groups/lab/stats", params=query)).json()
             result = await http.get("/library/groups/lab/members", params=query)

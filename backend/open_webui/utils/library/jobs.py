@@ -83,7 +83,8 @@ def _source(job):
         if (paper.metadata_json or {}).get("supplement_of") and job["kind"] not in SUPPLEMENT_TASKS:
             raise ValueError("unsupported_supplement_task")
         options = job["options"]
-        if job["kind"] == "guide" and (job.get("idempotency_key") or "").startswith((GUIDE_RETRY_KEY, LEGACY_GUIDE_RETRY_KEY)):
+        if ((job["kind"] == "guide" and (job.get("idempotency_key") or "").startswith((GUIDE_RETRY_KEY, LEGACY_GUIDE_RETRY_KEY)))
+                or (job["kind"] == "translate" and options.get("rerecognize_source") is True)):
             require_guide_retry_payer(db, paper, document, options)
         if document.sha256 != options["_source_revision"]:
             raise ValueError("document_revision_changed")
@@ -234,7 +235,7 @@ def _save_artifact(job, document, key, kind, data, *, progress, reviewed_from=No
         elif kind == "guide_page":
             # Page caches contain AI source data, never a reader's manual edits.
             exists.data = data
-        elif kind in {"guide_paper_repair", "guide_citation_repair"} and exists.data["status"] == "attempted":
+        elif kind in {"guide_paper_repair", "guide_citation_repair", "translation_recovery"} and exists.data["status"] == "attempted":
             exists.data = data
         elif kind == "guide_paper" and (exists.document_id != source.id or exists.source_version != source_version):
             exists.document_id = source.id
@@ -854,6 +855,9 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
         printed = await asyncio.to_thread(printed_citation_lines, path, index, styles)
         value["regions"], value["quality"] = guide.check_page_citations(
             value["regions"], styles, value.get("quality", {}).get("citation_issues", ()), printed_lines=printed)
+        if not newly_read and value["quality"]["citation_issues"]:
+            await asyncio.to_thread(guide.normalize_unresolved_page_citations, path, index,
+                                    value["regions"], value["quality"], styles)
         if options.get("citation_repair_budget") is not None:
             await repair_citation(value, index, printed, allow_paid=bool(repair_provider and newly_read and not cache_only))
         value["regions"] = await asyncio.to_thread(guide.prepare_page_materials, path, page, value["regions"])
@@ -1524,12 +1528,24 @@ async def run_job(request, user, job_id: str) -> None:
                 language = str(job["options"].get("target_language") or "zh-CN")
                 glossary = job["options"].get("glossary") or {}
                 instructions = str(job["options"].get("instructions") or "")[:8000]
-                from open_webui.utils.library.citation_style import anchored_citation_source, citation_styles, printed_citation_lines
-                styles = await asyncio.to_thread(citation_styles, str(path), document["sha256"])
                 if not isinstance(glossary, dict) or len(glossary) > 600 or any(
                         not isinstance(k, str) or not isinstance(v, str) or max(len(k), len(v)) > 500
                         for k, v in glossary.items()):
                     raise ValueError("invalid_glossary")
+                if job["options"].get("rerecognize_source") is True:
+                    from open_webui.utils.library import translation_recovery
+
+                    result = await translation_recovery.run(job, document, path, blocks, language=language,
+                        glossary=glossary, instructions=instructions, complete=complete,
+                        checkpoint=checkpoint, ensure_active=ensure_active)
+                    result["cost"] = round(spent[0], 6)
+                    failures = bool(result["failed_blocks"])
+                    await asyncio.to_thread(service.finish_job, job_id, str(user.id), token,
+                        "failed" if failures else "completed", result,
+                        error="translation_incomplete" if failures else None)
+                    return
+                from open_webui.utils.library.citation_style import anchored_citation_source, citation_styles, printed_citation_lines
+                styles = await asyncio.to_thread(citation_styles, str(path), document["sha256"])
                 completed, failures = 0, []
                 printed = {}
                 for block in blocks:

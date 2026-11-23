@@ -2,14 +2,17 @@
 	import { getContext, onDestroy, onMount } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
-	import { ArrowLeft, Share2 } from 'lucide-svelte';
+	import { NotebookPen, Share2 } from 'lucide-svelte';
 	import { libraryNoteOverview, type PersonalNoteRow, type GroupNotesRow } from '$lib/apis/library';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import LibraryNoteShareDialog from './LibraryNoteShareDialog.svelte';
 	import LibrarySharedNoteList from './LibrarySharedNoteList.svelte';
+	import LibraryListToolbar from './LibraryListToolbar.svelte';
+	import LibraryWorkspaceHeading from './LibraryWorkspaceHeading.svelte';
 	const i18n = getContext<Writable<I18n>>('i18n');
 	export let group: string;
+	export let groupName: string | undefined = undefined;
 	let rows: (PersonalNoteRow | GroupNotesRow)[] = [];
 	let term = '', query = '', more = false, loading = true, error = '';
 	let shareNote: PersonalNoteRow | null = null, showShare = false;
@@ -29,9 +32,14 @@
 			if (!controller.signal.aborted) error = reason instanceof Error ? reason.message : String(reason);
 		} finally { if (!controller.signal.aborted) loading = false; }
 	}
-	function search() {
+	function submitSearch(value: string) {
 		clearTimeout(timer);
-		timer = setTimeout(() => { query = term.trim(); void load(); }, 200);
+		query = value;
+		void load();
+	}
+	function search(value: string) {
+		clearTimeout(timer);
+		timer = setTimeout(() => submitSearch(value.trim()), 200);
 	}
 	function noteURL(row: PersonalNoteRow) {
 		const params = new URLSearchParams({ from: '/library/notes' });
@@ -53,19 +61,16 @@
 	onDestroy(() => { request?.abort(); clearTimeout(timer); });
 </script>
 
-<section class="mx-auto flex h-full max-w-5xl flex-col px-4 py-3 sm:px-6">
-	<a href={'/library' + (group ? '?' + new URLSearchParams({ group }) : '')}
-		class="mb-2 flex w-fit shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-sm text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-850">
-		<ArrowLeft class="size-4" />{$i18n.t('Back to library')}
-	</a>
-	<header class="mb-3 flex flex-wrap items-center gap-3">
-		<h1 class="mr-auto text-base font-semibold">{$i18n.t('Notes')}</h1>
-		<input type="search" bind:value={term} on:input={search}
-			aria-label={$i18n.t(group ? 'Search paper titles' : 'Search notes')}
-			placeholder={$i18n.t(group ? 'Search paper titles' : 'Search notes')}
-			class="min-w-0 max-w-full rounded-lg bg-gray-50 px-3 py-1.5 text-sm dark:bg-gray-850" />
-	</header>
-	<div class="min-h-0 overflow-y-auto text-sm">
+<section class="flex min-h-0 min-w-0 flex-1 flex-col">
+	<LibraryListToolbar bind:query={term} placeholder={$i18n.t(group ? 'Search paper titles' : 'Search notes')}
+		onSearch={submitSearch} onSearchInput={search}>
+		<LibraryWorkspaceHeading slot="heading" level="h1" title={$i18n.t('Notes')}
+			subtitle={group ? groupName ?? $i18n.t('Research group') : $i18n.t('My library')}
+			subtitleTooltip={groupName} group={Boolean(group)}>
+			<NotebookPen slot="icon" class="size-[18px]" strokeWidth={1.75} />
+		</LibraryWorkspaceHeading>
+	</LibraryListToolbar>
+	<div class="min-h-0 flex-1 overflow-y-auto px-4 pb-5 text-sm [scrollbar-gutter:stable] md:px-6" aria-busy={loading}>
 		{#each rows as row (row.id)}
 			<div class="border-b border-gray-100 py-3 dark:border-gray-850">
 				{#if 'paper_id' in row}

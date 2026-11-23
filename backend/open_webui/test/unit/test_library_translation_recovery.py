@@ -1,0 +1,104 @@
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pymupdf
+
+from open_webui.test.unit.test_library_jobs import store
+from open_webui.utils.library import citation_style, groups, jobs, storage
+
+
+def _paper_with_native_lines(store, tmp_path):
+    filename = storage.get_document_path(SimpleNamespace(storage_key="objects/" + "a" * 32 + ".pdf"))
+    filename.parent.mkdir(parents=True, exist_ok=True)
+    printed = "The first result [3] confirms the hypothesis, and the independent result [9] confirms the second claim."
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=720, height=720)
+        page.insert_text((40, 96), printed)
+        line = page.get_text("dict")["blocks"][0]["lines"][0]
+        bbox = [value / 720 for value in line["bbox"]]
+        pdf.save(filename)
+    with store.db() as db:
+        block = db.get(store.models.LibraryBlock, "b0")
+        block.text = printed.replace("[3]", "[8]")
+        block.bbox = bbox
+        block.meta = {"region_id": "r0", "bbox_source": "text_layer", "source_lines": [{"text": printed, "bbox": bbox}]}
+        db.commit()
+    return printed
+
+
+def _enqueue_recovery(store, *, blocks):
+    with store.db() as db:
+        job = store.service.enqueue_job(db, "owner", "paper", "translate", "text", {
+            "block_ids": blocks, "target_language": "zh-CN", "rerecognize_source": True,
+        })
+        db.commit()
+        return job.id
+
+
+def test_translation_job_recovers_pdf_text_and_reuses_durable_receipt(store, tmp_path, monkeypatch):
+    printed = _paper_with_native_lines(store, tmp_path)
+    monkeypatch.setattr(citation_style, "citation_styles", lambda *_: ("bracketed",))
+    calls, refreshed = [], []
+
+    async def complete(model, system, prompt):
+        original = json.loads(prompt)["paragraph"]
+        assert "[8]" not in original and "[3]" not in original
+        from open_webui.utils.library.translation_recovery import _PLACEHOLDER
+
+        first, second = _PLACEHOLDER.findall(original)
+        calls.append(prompt)
+        return {"text": json.dumps({"translation": f"第一项结果{first}证实了假设，独立结果{second}支持了第二项结论。"}),
+                "provider_response_id": "provider-receipt"}
+
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    monkeypatch.setattr(groups, "refresh_shared_guide_evidence", lambda db, paper, doc, job, artifact: refreshed.append(artifact.id))
+    first = _enqueue_recovery(store, blocks=["b0", "b1"])
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), first))
+    second = _enqueue_recovery(store, blocks=["b0"])
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), second))
+    with store.db() as db:
+        original = db.get(store.models.LibraryJob, first)
+        retry = db.get(store.models.LibraryJob, second)
+        saved = db.query(store.models.LibraryArtifact).filter_by(kind="translation").one()
+        durable = db.query(store.models.LibraryArtifact).filter_by(kind="translation_recovery").filter(
+            store.models.LibraryArtifact.data["status"].as_string() == "ready").one()
+        assert original.status == "failed" and original.result["completed"] == 1
+        assert original.result["failed_blocks"] == [{"block_id": "b1", "page_index": 0, "error": "translation_source_unconfirmed"}]
+        assert retry.status == "completed"
+        assert len(calls) == 1 and refreshed == [saved.id, saved.id]
+        assert saved.data["source"] == printed and saved.data["source_block_text"] == printed.replace("[3]", "[8]")
+        assert saved.data["translation"] == "第一项结果[3]证实了假设，独立结果[9]支持了第二项结论。"
+        assert saved.data["native_repair"] and durable.data["status"] == "ready"
+        assert saved.data["receipt"]["provider_response_id"] == "provider-receipt"
+        assert db.get(store.models.LibraryBlock, "b0").text == saved.data["source_block_text"]
+
+
+def test_explicit_retry_can_retranslate_reordered_citations(store, tmp_path, monkeypatch):
+    _paper_with_native_lines(store, tmp_path)
+    monkeypatch.setattr(citation_style, "citation_styles", lambda *_: ("bracketed",))
+    calls = []
+
+    async def complete(model, system, prompt):
+        from open_webui.utils.library.translation_recovery import _PLACEHOLDER
+
+        first, second = _PLACEHOLDER.findall(json.loads(prompt)["paragraph"])
+        calls.append(prompt)
+        if len(calls) == 1:
+            first, second = second, first
+        return {"text": json.dumps({"translation": f"第一项结果{first}，独立结果{second}。"})}
+
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    task = _enqueue_recovery(store, blocks=["b0"])
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), task))
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), task))
+    with store.db() as db:
+        job = db.get(store.models.LibraryJob, task)
+        assert job.status == "failed" and job.result["failed_blocks"][0]["error"] == "translation_citations_changed"
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="translation").count() == 0
+    retry = _enqueue_recovery(store, blocks=["b0"])
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), retry))
+    with store.db() as db:
+        assert db.get(store.models.LibraryJob, retry).status == "completed"
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="translation").count() == 1
+    assert len(calls) == 2

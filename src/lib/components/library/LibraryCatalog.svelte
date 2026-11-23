@@ -34,6 +34,7 @@
 	import ColumnSettingsButton from '$lib/components/common/ColumnSettingsButton.svelte';
 	import LibraryListToolbar from './LibraryListToolbar.svelte';
 	import LibraryWorkspaceHeading from './LibraryWorkspaceHeading.svelte';
+	import LibraryNoteOverview from './LibraryNoteOverview.svelte';
 	import LibraryTimeline from './LibraryTimeline.svelte';
 	import LibraryPaperInfoDialog from './LibraryPaperInfoDialog.svelte';
 	import QueueList from '$lib/components/icons/QueueList.svelte';
@@ -51,11 +52,12 @@
 	import { listPapers, uploadPaper, isLibraryDuplicate, libraryDuplicate, type LibraryGroupCopy, updatePaper, deletePaper, searchLibrary, listLibraryFolders, listLibraryTags, createLibraryFolder, updateLibraryFolder, deleteLibraryFolder, type LibraryPaper, type LibrarySearchHit, type LibraryFolder } from '$lib/apis/library';
 	const i18n = getContext<Writable<I18n>>('i18n');
 	export let active = true;
+	export let notes = false;
 	export let onPaperOpened: (id: string) => void = () => {};
 	let changedInReader = false;
 	export function markChanged() { changedInReader = true; }
 	export function markPaperNotificationsRead(shareId?: string) { groupView?.markPaperNotificationsRead(shareId); }
-	$: if (active && changedInReader) {
+	$: if (active && !notes && changedInReader) {
 		changedInReader = false;
 		if (groupId) void groupView?.refreshPapers();
 		else { void load(); void loadTags(); }
@@ -219,6 +221,13 @@
 	function selectGroup(id: string | null) {
 		void goto('/library' + (id ? '?' + new URLSearchParams({ group: id }) : ''), { keepFocus: true, noScroll: true });
 	}
+	function selectGroupTab(tab: typeof groupTab) {
+		if (notes && groupId) {
+			const params = new URLSearchParams({ group: groupId });
+			if (tab !== 'papers') params.set('tab', tab);
+			void goto(`/library?${params}`, { noScroll: true });
+		} else groupTab = tab;
+	}
 	async function setTags(next: string[]) {
 		if (!tagging || savingTags) return;
 		savingTags = true;
@@ -252,13 +261,13 @@
 		if (!disposed && generation === tagRequest) tags = response.items;
 	}
 	function selectFolder(id: string | null) {
-		folderId = id; favoriteOnly = false; if (groupId) selectGroup(null);
+		folderId = id; favoriteOnly = false; if (notes || groupId) selectGroup(null);
 		void load(true); void loadTags().catch((reason) => toast.error(message(reason)));
 	}
 	function selectTag(tag: string) { selectedTags = selectedTags.includes(tag) ? selectedTags.filter((name) => name !== tag) : [...selectedTags, tag]; if (groupId) selectGroup(null); void load(true); }
-	function selectTags(next: string[]) { selectedTags = next; if (groupId) selectGroup(null); void load(true); }
+	function selectTags(next: string[]) { selectedTags = next; if (notes || groupId) selectGroup(null); void load(true); }
 	function showFavorites() {
-		favoriteOnly = true; folderId = null; if (groupId) selectGroup(null);
+		favoriteOnly = true; folderId = null; if (notes || groupId) selectGroup(null);
 		void load(true); void loadTags().catch((reason) => toast.error(message(reason)));
 	}
 	function setSort(value: string) { sort = value; localStorage.setItem(`librarySort:${$user?.id ?? ''}`, value); void load(true); }
@@ -507,9 +516,11 @@
 </Modal>
 <div class="flex h-full min-h-0">
 	<LibraryFolders {active} {folders} {favoriteOnly} onFavorite={showFavorites} {tags} {selectedTags} onTags={selectTags} {activeTasks} onTasks={() => showTasks = true}
-		{researchGroups} selectedGroup={groupId} {groupTab} onGroupTab={(tab) => groupTab = tab}
+		{researchGroups} selectedGroup={groupId} {groupTab} {notes} onGroupTab={selectGroupTab}
 		groupTags={groupTagOptions} groupSelectedTags={groupTags} {groupPeople} {groupSharers} onGroupFilter={(next) => groupView?.filter(next)} selected={folderId} busy={mutating || uploading} bind:dropTarget dragging={Boolean(dragged)} onSelect={selectFolder} onCreate={() => createFolder(rootId)} onAction={folderAction} onDragStart={(event, folder) => dragStart(event, { kind: 'folder', id: folder.id })} onDragEnd={() => { dragged = null; dropTarget = null; }} onDrop={drop} />
-	{#if groupId}
+	{#if notes}
+		{#key groupId}<LibraryNoteOverview group={groupId ?? ''} groupName={researchGroups.find((group) => group.id === groupId)?.name} />{/key}
+	{:else if groupId}
 	<div class="flex min-h-0 min-w-0 flex-1 flex-col">{#key groupId}{#await import('./LibraryGroup.svelte')}<div class="flex justify-center py-12"><Spinner /></div>{:then groupModule}<svelte:component this={groupModule.default} bind:this={groupView} {groupId} {active} groups={researchGroups} currentUserId={$user?.id ?? ''} onChanged={groupChanged} {onPaperOpened} sidebar
 			bind:tab={groupTab} bind:selectedTags={groupTags} bind:sharers={groupSharers} bind:tagOptions={groupTagOptions} bind:sharerOptions={groupPeople} />{:catch reason}<p role="alert">{message(reason)}</p>{/await}{/key}</div>
 	{:else}

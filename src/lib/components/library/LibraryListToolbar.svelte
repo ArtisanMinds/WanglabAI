@@ -17,16 +17,17 @@
 	export let tagLabel = 'Tags';
 	/** On wide screens the sidebar lists the tags, so the dropdown stays for narrow screens only. */
 	export let sidebarTags = false;
-	export let sortLabel: string;
+	export let sortLabel = '';
 	export let ascending = false;
 	/** Hide the sort button on wide list views where the table headers sort. */
 	export let compactSort = false;
 	export let view: 'list' | 'timeline' = 'list';
 	export let total = 0;
 	export let onSearch: (value: string) => void;
-	export let onTags: (next: string[]) => void;
-	export let onSort: () => void;
-	export let onView: (value: 'list' | 'timeline') => void;
+	export let onSearchInput: ((value: string) => void) | undefined = undefined;
+	export let onTags: (next: string[]) => void = () => {};
+	export let onSort: () => void = () => {};
+	export let onView: (value: 'list' | 'timeline') => void = () => {};
 	$: sortHint = $i18n.t(ascending ? '{{label}}, oldest first' : '{{label}}, newest first', { label: sortLabel });
 </script>
 
@@ -36,12 +37,12 @@
 		<form class="flex min-w-40 flex-1 items-center gap-2 rounded-xl bg-gray-50 px-3 dark:bg-gray-850" on:submit|preventDefault={() => onSearch(query.trim())}>
 			<button type="submit" class="rounded py-2 text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-100" aria-label={$i18n.t('Search')} title={$i18n.t('Search')}><Search className="size-4" /></button>
 			<input class="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none" bind:value={query} {placeholder} aria-label={placeholder}
-				on:input={(event) => { if (!event.currentTarget.value) onSearch(''); }} />
+				on:input={(event) => { const value = event.currentTarget.value; if (value) onSearchInput?.(value); else onSearch(''); }} />
 			{#if query}<button type="button" class="rounded p-0.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200" aria-label={$i18n.t('Clear')} on:click={() => { query = ''; onSearch(''); }}><X className="size-3.5" /></button>{/if}
 		</form>
 		<slot name="actions" />
 	</div>
-	<div class="flex min-h-9 flex-wrap items-center gap-2 pb-2 text-xs text-gray-500">
+	{#if sortLabel}<div class="flex min-h-9 flex-wrap items-center gap-2 pb-2 text-xs text-gray-500">
 		<LibraryTagFilter {tags} selected={selectedTags} label={tagLabel} className={`w-32 ${sidebarTags ? 'md:hidden' : ''}`} onChange={onTags} />
 		<slot name="filters" />
 		<div class="ml-auto flex shrink-0 items-center gap-2">
@@ -50,7 +51,7 @@
 			<LibraryViewToggle {view} on:change={(event) => onView(event.detail)} />
 			<span class="min-w-12 shrink-0 text-right tabular-nums">{#if total}{$i18n.t('{{count}} papers', { count: total })}{/if}</span>
 		</div>
-	</div>
+	</div>{/if}
 </div>
 
 <style>

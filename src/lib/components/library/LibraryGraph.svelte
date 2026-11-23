@@ -8,7 +8,7 @@
 	import type { ForceGraph3DInstance } from '3d-force-graph';
 	import { goto } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
-	import { getLibraryGraph, openGroupShare, type LibraryGraphScope, type LibraryGraphData, type LibraryGraphNode, type LibraryGraphEdge } from '$lib/apis/library';
+	import { getLibraryGraph, getLibraryGraphIndexStatus, openGroupShare, type LibraryGraphScope, type LibraryGraphData, type LibraryGraphIndexStatus, type LibraryGraphNode, type LibraryGraphEdge } from '$lib/apis/library';
 	import { layoutGraph, layoutSignature, type Layout } from '$lib/utils/graphLayout';
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
 	import Selector from '$lib/components/common/Selector.svelte';
@@ -56,6 +56,7 @@
 	const FONT = 'Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
 
 	let data: LibraryGraphData | null = null;
+	let indexStatus: LibraryGraphIndexStatus | undefined;
 	let mode: Mode = 'knowledge';
 	let colorBy: 'type' | 'theme' = 'type';
 	let author = '';
@@ -173,8 +174,19 @@
 	}
 	async function load() {
 		controller?.abort(); const request = new AbortController(); controller = request;
-		loading = true; error = ''; selected = null; author = ''; search = ''; data = null; hidden = new Set(); activeTheme = null;
-		try { const result = await getLibraryGraph(localStorage.token, paperIds, scope, request.signal); if (!request.signal.aborted) data = result; }
+		const token = localStorage.token;
+		loading = true; error = ''; selected = null; author = ''; search = ''; data = null; indexStatus = undefined; hidden = new Set(); activeTheme = null;
+		try {
+			const result = await getLibraryGraph(token, paperIds, scope, request.signal);
+			if (request.signal.aborted) return;
+			data = result;
+			indexStatus = result.summary.semantic_index;
+			if (result.summary.shown_papers && !indexStatus) {
+				void getLibraryGraphIndexStatus(token, paperIds, scope, request.signal).then(status => {
+					if (!request.signal.aborted) indexStatus = status;
+				}).catch(() => {});
+			}
+		}
 		catch (reason) { if (!request.signal.aborted) error = reason instanceof Error ? reason.message : String(reason); }
 		finally { if (!request.signal.aborted) loading = false; }
 	}
@@ -389,6 +401,7 @@
 		if (selectedNode && hidden.has(category(selectedNode))) selected = null;
 	}
 	function setMode(next: Mode) {
+		if (mode === next) return;
 		leave3d();
 		mode = next; selected = null; search = ''; hidden = new Set(); activeTheme = null; hoveredTheme = null;
 	}
@@ -464,7 +477,7 @@
 		{#if data}<dl class="flex flex-wrap items-center gap-1.5 text-xs">
 			<div class="flex items-baseline gap-1.5 rounded-lg bg-gray-50 px-2.5 py-1 dark:bg-gray-850"><dt class="text-gray-500">{$i18n.t('Papers')}</dt><dd class="font-medium tabular-nums text-gray-900 dark:text-gray-100">{data.summary.shown_papers}</dd></div>
 			<div class="flex items-baseline gap-1.5 rounded-lg bg-gray-50 px-2.5 py-1 dark:bg-gray-850"><dt class="text-gray-500">{$i18n.t('Knowledge graph')}</dt><dd class="font-medium tabular-nums text-gray-900 dark:text-gray-100">{data.summary.graph_papers}<span class="text-gray-400">/{data.summary.shown_papers}</span></dd></div>
-			<div class="flex items-baseline gap-1.5 rounded-lg bg-gray-50 px-2.5 py-1 dark:bg-gray-850"><dt class="text-gray-500">{$i18n.t('Semantic index')}</dt><dd class="font-medium tabular-nums text-gray-900 dark:text-gray-100">{data.summary.semantic_index.indexed_blocks.toLocaleString()}<span class="text-gray-400">/{data.summary.semantic_index.total_blocks.toLocaleString()}</span></dd></div>
+			{#if indexStatus}<div class="flex items-baseline gap-1.5 rounded-lg bg-gray-50 px-2.5 py-1 dark:bg-gray-850"><dt class="text-gray-500">{$i18n.t('Semantic index')}</dt><dd class="font-medium tabular-nums text-gray-900 dark:text-gray-100">{indexStatus.indexed_blocks.toLocaleString()}<span class="text-gray-400">/{indexStatus.total_blocks.toLocaleString()}</span></dd></div>{/if}
 		</dl>{/if}
 	</div>
 	{#if error}<p role="alert" class="text-xs text-red-500">{error}</p>{/if}

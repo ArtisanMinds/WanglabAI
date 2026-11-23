@@ -346,6 +346,96 @@ async def test_finished_group_guide_publishes_a_frozen_snapshot_without_a_reader
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("publication_scope", ["owner", "archive", "opt-out", "old-version", "other-owner"])
+async def test_verified_translation_projects_only_into_its_publication(lab, publication_scope):
+    from open_webui.utils.library import groups, guide, service
+
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http)
+        with lab.db() as db:
+            owner = db.get(models.LibraryPaper, paper["id"])
+            doc = db.get(models.LibraryDocument, owner.document_id)
+            version = f"{doc.sha256}:{doc.parse_version}"
+            pipeline = {key: {"source_version": version, "status": "ready"} for key in guide.PIPELINE_STAGES}
+            pipeline["translations"] = {"source_version": version, "status": "partial", "citation_issues": 1}
+            state = {"job_id": "old-guide", "target_language": "zh-CN", "source_version": version,
+                     "sections": [{"title": "Overview", "content": "Existing review"}], "pipeline": pipeline,
+                     "status": "partial", "complete": False, "pages": [0, 1]}
+            owner.metadata_json = {**owner.metadata_json, "guide": state,
+                                   **({"group_upload": "lab"} if publication_scope == "archive" else {})}
+            doc.meta = {**doc.meta, "pages": [{"page_index": 0}, {"page_index": 1, "guide": {
+                "target_language": "zh-CN", "quality": {"citation_issues": [{"region_id": "region-b1", "status": "source_unconfirmed"}]}}}]}
+            block = db.get(models.LibraryBlock, "b1")
+            block.meta = {"region_id": "region-b1"}
+            db.add(models.LibraryJob(id="old-guide", paper_id=owner.id, user_id=owner.user_id, kind="guide", status="completed",
+                options={}, result=state, created_at=1, updated_at=1))
+            db.commit()
+        share_response = await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"], "include_translations": True})
+        assert share_response.status_code == 200, share_response.text
+        share_id = share_response.json()["id"]
+        act(lab, "bob")
+        entry_id = (await http.post(f"/library/groups/shares/{share_id}/library")).json()["id"]
+        act(lab, "alice")
+        with lab.db() as db:
+            owner = db.get(models.LibraryPaper, paper["id"])
+            doc = db.get(models.LibraryDocument, owner.document_id)
+            share = db.get(models.LibraryGroupShare, share_id)
+            if publication_scope == "archive":
+                share.user_id = None
+                share.data = {**share.data, "collection": "output"}
+            if publication_scope == "opt-out":
+                share.data = {**share.data, "include_translations": False}
+            if publication_scope == "old-version":
+                share.published = {**share.published, "published_parse": {**share.published["published_parse"], "parse_version": "old"}}
+            if publication_scope == "other-owner":
+                share.user_id = "bob"
+            options = {"_source_revision": doc.sha256, "_parse_version": doc.parse_version, "_guide_group_id": "lab",
+                       "target_language": "zh-CN", "rerecognize_source": True}
+            job = models.LibraryJob(id="new-translate", paper_id=owner.id, user_id=owner.user_id, kind="translate",
+                                    status="running", options=options, created_at=2, updated_at=2)
+            repaired = models.LibraryArtifact(id="repaired-translation", paper_id=owner.id, document_id=doc.id,
+                user_id=owner.user_id, kind="translation", cache_key="k1", model_id="m", source_version=version, created_at=2,
+                data={"block_id": "b1", "page_index": 1, "source": "Situation awareness [12]", "source_block_text": "Situation awareness",
+                      "native_repair": True, "target_language": "zh-CN", "translation": "Awareness translation [12]"})
+            db.add_all([job, repaired])
+            db.flush()
+            before = share.published
+            groups.refresh_shared_guide_evidence(db, owner, doc, job, repaired)
+            assert owner.metadata_json["guide"]["status"] == "ready"
+            assert db.get(models.LibraryJob, "old-guide").result["status"] == "ready"
+            assert doc.meta["pages"][1]["guide"]["quality"]["citation_issues"] == []
+            if publication_scope in {"owner", "archive"}:
+                assert share.data["guide"]["status"] == "ready"
+                assert [item["id"] for item in share.published["published_artifacts"]] == ["t0", repaired.id]
+                groups.refresh_shared_guide_evidence(db, owner, doc, job, repaired)
+                assert [item["id"] for item in share.published["published_artifacts"]] == ["t0", repaired.id]
+            else:
+                assert share.published == before
+            db.commit()
+        if publication_scope not in {"owner", "archive"}:
+            return
+        act(lab, "bob")
+        assert (await http.post(f"/library/groups/shares/{share_id}/library")).json()["id"] == entry_id
+        with lab.db() as db:
+            entry = db.get(models.LibraryPaper, entry_id)
+            copied = db.query(models.LibraryArtifact).filter_by(paper_id=entry.id, kind="translation").filter(
+                models.LibraryArtifact.data["native_repair"].as_boolean().is_(True)).one()
+            assert copied.data["block_id"] != "b1"
+            assert copied.data["source_block_text"] == "Situation awareness"
+            copied.data = {**copied.data, "translation": "My edited translation [12]", "manually_edited": True}
+            db.commit()
+        assert (await http.post(f"/library/groups/shares/{share_id}/library")).json()["id"] == entry_id
+        with lab.db() as db:
+            entry = db.get(models.LibraryPaper, entry_id)
+            doc = service.require_document(db, entry)
+            copied = db.query(models.LibraryArtifact).filter_by(paper_id=entry.id, kind="translation").filter(
+                models.LibraryArtifact.data["native_repair"].as_boolean().is_(True)).one()
+            assert copied.data["translation"] == "My edited translation [12]"
+            assert doc.meta["pages"][1]["guide"]["quality"]["citation_issues"] == []
+
+
+@pytest.mark.asyncio
 async def test_legacy_record_never_falls_back_to_current_private_bibliography(lab):
     async with client(lab) as http:
         act(lab, "alice")

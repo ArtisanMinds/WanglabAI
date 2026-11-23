@@ -31,6 +31,7 @@
 	export let selectedTags: string[] = [];
 	export let activeTasks = 0;
 	export let active = true;
+	export let notes = false;
 	export let onSelect: (id: string | null) => void;
 	export let onCreate: () => void;
 	export let onAction: (folder: LibraryFolder, action: string) => void;
@@ -122,8 +123,10 @@
 {#snippet sharerAction()}{@render clearTags(groupSharers, (next) => onGroupFilter({ sharers: next }))}{/snippet}
 
 {#snippet notesLink()}
-	<a class={rowClass} href={'/library/notes' + (selectedGroup ? '?' + new URLSearchParams({ group: selectedGroup }) : '')}>
-		<NotebookPen class="size-[15px] shrink-0 text-gray-500" strokeWidth={1.75} /><span>{$i18n.t('Notes')}</span>
+	<a class="{rowClass} {notes ? activeClass : ''}" aria-current={notes ? 'page' : undefined}
+		href={'/library/notes' + (selectedGroup ? '?' + new URLSearchParams({ group: selectedGroup }) : '')}
+		on:click={() => compactOpen.set(false)}>
+		<NotebookPen class="size-[15px] shrink-0 text-gray-500 dark:text-gray-400" strokeWidth={1.75} /><span class="truncate">{$i18n.t('Notes')}</span>
 	</a>
 {/snippet}
 
@@ -136,7 +139,7 @@
 		{#if groupMode}
 			{#if currentGroup}
 				{#each groupSections as section (section.id)}
-						{@const active = groupTab === section.id}
+						{@const active = !notes && groupTab === section.id}
 						<button type="button" class="{rowClass} {active ? activeClass : ''}" aria-current={active ? 'page' : undefined} on:click={() => { onGroupTab(section.id); compactOpen.set(false); }}>
 							<svelte:component this={section.icon} class="size-[15px] shrink-0 text-gray-500 dark:text-gray-400" strokeWidth={1.75} />
 							<span class="truncate">{$i18n.t(section.label)}</span>
@@ -146,7 +149,7 @@
 						</button>
 						{#if section.id === 'papers'}{@render notesLink()}{/if}
 				{/each}
-				<div>
+				{#if !notes}<div>
 					{#if groupTags.length || groupSelectedTags.length}
 						{@render header('group-tags', $i18n.t('Tags'), groupTagsAction)}
 						{#if !collapsed.has('group-tags')}{#key selectedGroup}<LibrarySidebarTags options={groupTags} selected={groupSelectedTags}
@@ -163,21 +166,21 @@
 							{/each}
 						{/if}
 					{/if}
-				</div>
+				</div>{/if}
 			{/if}
 		{:else}
-			<button type="button" class="{rowClass} {selected === null && !favoriteOnly ? activeClass : ''}" aria-current={selected === null && !favoriteOnly ? 'page' : undefined} on:click={() => choose(null)}>
+			<button type="button" class="{rowClass} {!notes && selected === null && !favoriteOnly ? activeClass : ''}" aria-current={!notes && selected === null && !favoriteOnly ? 'page' : undefined} on:click={() => choose(null)}>
 				<LibraryIcon className="size-[15px] shrink-0 text-gray-500" /><span class="truncate">{$i18n.t('All papers')}</span>{@render tally(root?.paper_count)}
 			</button>
 			{@render notesLink()}
-			<button type="button" class="{rowClass} {favoriteOnly ? activeClass : ''}" aria-current={favoriteOnly ? 'page' : undefined} on:click={() => { onFavorite(); compactOpen.set(false); }}>
-				<Star className={'size-[15px] shrink-0 ' + (favoriteOnly ? 'text-amber-500' : 'text-gray-500')} /><span class="truncate">{$i18n.t('Favorites')}</span>
+			<button type="button" class="{rowClass} {!notes && favoriteOnly ? activeClass : ''}" aria-current={!notes && favoriteOnly ? 'page' : undefined} on:click={() => { onFavorite(); compactOpen.set(false); }}>
+				<Star className={'size-[15px] shrink-0 ' + (!notes && favoriteOnly ? 'text-amber-500' : 'text-gray-500')} /><span class="truncate">{$i18n.t('Favorites')}</span>
 			</button>
 			{@render header('shelves', $i18n.t('Bookshelves'), newShelf)}
 			{#if !collapsed.has('shelves')}
 				<div role="tree" aria-label={$i18n.t('Bookshelves')}>
 					{#each visible as row (row.folder.id)}
-						{@const active = selected === row.folder.id && !favoriteOnly}
+						{@const active = !notes && selected === row.folder.id && !favoriteOnly}
 						<div role="treeitem" tabindex="-1" aria-level={row.depth + 1} aria-expanded={row.hasChildren ? expanded.has(row.folder.id) : undefined} aria-selected={active}
 							class="group flex h-8 items-center gap-0.5 rounded-md text-sm hover:bg-gray-50 dark:hover:bg-gray-850 {active || dropTarget === row.folder.id ? 'bg-gray-100 dark:bg-gray-850' : ''} {dropTarget === row.folder.id ? 'ring-1 ring-inset ring-gray-400' : ''}"
 							style:padding-left={`${row.depth * 12}px`} draggable={!row.folder.is_default && !busy}
@@ -194,7 +197,7 @@
 					{/each}
 				</div>
 			{/if}
-			{#if tags.length || selectedTags.length}
+			{#if !notes && (tags.length || selectedTags.length)}
 				<div>
 					{@render header('tags', $i18n.t('Tags'), personalTagsAction)}
 					{#if !collapsed.has('tags')}<LibrarySidebarTags options={tags} selected={selectedTags}

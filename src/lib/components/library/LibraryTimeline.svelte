@@ -6,7 +6,7 @@
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
 
 	type TimelineDay = { day: string; count: number };
-	type TimelineMonth = { key: string; days: (TimelineDay & { start: number })[] };
+	type TimelineMonth = { key: string; count: number; days: (TimelineDay & { start: number })[] };
 
 	const i18n = getContext<Writable<I18n>>('i18n');
 	const timelineId = `library-timeline-${uuidv4()}`;
@@ -30,10 +30,11 @@
 			const key = item.day.slice(0, 7);
 			let month = groups.at(-1);
 			if (month?.key !== key) {
-				month = { key, days: [] };
+				month = { key, count: 0, days: [] };
 				groups.push(month);
 			}
 			month.days.push({ ...item, start: offset });
+			month.count += item.count;
 			offset += item.count;
 		}
 		return groups;
@@ -114,9 +115,11 @@
 				<div class="px-2 pb-1 pt-3 text-xs font-semibold">{yearFormat.format(monthDate)}</div>
 			{/if}
 			<button type="button" aria-expanded={isExpanded} aria-controls={datesId} aria-label={monthLabelFormat.format(monthDate)}
-				class="month flex w-full items-center justify-between gap-1 rounded-md px-2 py-1 text-left text-xs font-medium hover:bg-gray-50 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 dark:hover:bg-gray-850"
+				aria-description={$i18n.t('{{count}} papers',{count:month.count})}
+				class="month flex w-full items-center gap-1 rounded-md px-1.5 py-1 text-left text-xs font-medium hover:bg-gray-50 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 dark:hover:bg-gray-850"
 				on:click={() => { monthExpanded = { ...monthExpanded, [month.key]: !isExpanded }; }}>
-				<span>{monthFormat.format(monthDate)}</span>
+				<span class="min-w-0 flex-1 truncate">{monthFormat.format(monthDate)}</span>
+				<span class="shrink-0 font-normal tabular-nums text-gray-500 dark:text-gray-400">{month.count}</span>
 				<ChevronRight className="size-3 shrink-0 {isExpanded ? 'rotate-90' : ''}" />
 			</button>
 			<div id={datesId} hidden={!isExpanded}>
@@ -136,7 +139,7 @@
 	</section>
 </div>
 <style>
-	.timeline { display: grid; grid-template-columns: clamp(5.25rem,12%,8rem) minmax(0,1fr); gap: clamp(8px,2%,24px); min-height: 0; height: 100%; flex: 1; }
+	.timeline { display: grid; grid-template-columns: clamp(5.75rem,12%,8rem) minmax(0,1fr); gap: clamp(8px,2%,24px); min-height: 0; height: 100%; flex: 1; }
 	@media (max-width: 767px), (pointer: coarse) {
 		.month { min-height: 44px; }
 	}

@@ -158,7 +158,7 @@
 	$: sharedEditing = Boolean(current?.group_id || current?.shared);
 	const focusableSource = EditorView.contentAttributes.of({ tabindex: '0' });
 	const deferredPaste = deferredWritingPaste(() => !!activeCollaboration && !collaborationEditable && collaborationStatus !== 'unavailable');
-	$: sourceReadOnly = (busy && !refreshingFiles) || !editable || !sourceLoaded || (!!activeCollaboration && !collaborationEditable);
+	$: sourceReadOnly = !editable || (busy && !refreshingFiles) || !sourceLoaded || (!!activeCollaboration && !collaborationEditable);
 	$: writingExtensions = [focusableSource, deferredPaste, writingCursors, writingProofreading, annotationMarks, ...(/\.tex$/i.test(path) ? writingMath : [])];
 	$: if (editor && !sourceReadOnly) void finishDeferredPaste(editor, current?.id, path);
 	$: ownWritingPresence = writingPeers.find(peer => peer.id === $user?.id);
@@ -1376,7 +1376,7 @@
 				</div>
 			</div>
 					<div class="flex shrink-0 items-center gap-1">
-						<button class="tool" disabled={busy || compiling || !entry} title={tr('Download PDF')} aria-label={tr('Download PDF')} on:click={() => compile(true)}><Download size={16}/></button>
+						<button class="tool" disabled={busy || compiling || !entry || !editable} title={tr('Download PDF')} aria-label={tr('Download PDF')} on:click={() => compile(true)}><Download size={16}/></button>
 						{#if owner}<button class="tool" disabled={busy} title={tr('Invite collaborators')} aria-label={tr('Invite collaborators')} on:click={() => { if (current) manageProject(current, 'share'); }}><UserRoundPlus size={16}/></button>{/if}
 						<WorkspaceFileMenu name={current.title} triggerLabel={'Project actions for {{name}}'} baseActions={false} disabled={busy}
 							extraActions={[{id:'dictionary', label:'Dictionary', icon:BookOpen}, ...(owner ? [{id:'delete', label:'Move to Trash', icon:Trash2}] : [])]}
@@ -1516,7 +1516,7 @@
 					{/if}
 					<div class="flex flex-wrap items-center gap-1 pb-2">
 						<select bind:value={entry} on:change={(event) => {entry = event.currentTarget.value; clearPreview(); void restorePreview();}} disabled={busy} class="control" aria-label={tr('Main file')}>{#each current.files.filter(f=>f.path.toLowerCase().endsWith('.tex')) as f}<option value={f.path}>{f.path}</option>{/each}</select>
-						<button class="control inline-flex items-center gap-1" disabled={busy || compiling} on:click={() => compile()}>
+						<button class="control inline-flex items-center gap-1" disabled={busy || compiling || !editable} on:click={() => compile()}>
 							{#if compiling}<Spinner className="size-3.5" />{:else}<Play size={14} />{/if}{compileQueued ? tr('Queued') : tr('Compile')}
 						</button>
 						<div class="flex shrink-0 items-center gap-1">

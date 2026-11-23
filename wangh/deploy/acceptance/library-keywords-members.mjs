@@ -17,7 +17,8 @@ const tailwind = await compileTailwind(fs.readFileSync(path.join(sourceDir, 'tai
 const graphTheme = tailwind.build(['text-gray-700', 'dark:text-gray-300']);
 const mocks = {
 	'$app/navigation': 'export const goto = async () => {};',
-	'$lib/constants': 'export const WEBUI_API_BASE_URL = "/api/v1";',
+	'$app/stores': "import { writable } from 'svelte/store'; export const page = writable({url: new URL(window.location.href)});",
+	'$lib/constants': 'export const WEBUI_API_BASE_URL = "/api/v1", APP_NAME = "Library";',
 	'$lib/utils': 'export const formatFileSize = String;',
 	'svelte-sonner': 'export const toast = { error: console.error, success() {} };',
 	'lucide-svelte': `export {default as List} from 'lucide-svelte/icons/list';
@@ -26,7 +27,7 @@ const mocks = {
 		export {default as Waypoints} from 'lucide-svelte/icons/waypoints';`
 };
 const realComponents = new Set([
-	'LibraryGroup.svelte', 'LibraryKeywordGraph.svelte', 'LibraryWeekPeriod.svelte',
+	'LibraryCatalog.svelte', 'LibraryGroup.svelte', 'LibraryKeywordGraph.svelte', 'LibraryWeekPeriod.svelte', 'LibraryTimeline.svelte', 'LibraryDayHeader.svelte',
 	'LibraryListToolbar.svelte', 'LibraryTagFilter.svelte', 'LibraryTagList.svelte', 'LibraryViewToggle.svelte',
 	'Badge.svelte', 'MultiSelect.svelte', 'SegmentedControl.svelte', 'Selector.svelte', 'Tooltip.svelte'
 ]);
@@ -40,6 +41,7 @@ const stubs = {
 const bundle = await build({
 	absWorkingDir: repo, bundle: true, write: false, format: 'iife', platform: 'browser', conditions: ['svelte'],
 	stdin: { resolveDir: repo, contents: `import Group from './src/lib/components/library/LibraryGroup.svelte';
+		import Catalog from './src/lib/components/library/LibraryCatalog.svelte';
 		import Graph from './src/lib/components/library/LibraryKeywordGraph.svelte';
 		import {getInstanceByDom} from './src/lib/utils/echarts';
 		import {writable} from 'svelte/store';
@@ -47,6 +49,7 @@ const bundle = await build({
 		window.mountGroup = () => {
 			window.groupScreen = new Group({target:document.querySelector('#group'),context,props:{groupId:'lab',initialTab:'members'}});
 		};
+		window.mountCatalog = () => new Catalog({target:document.querySelector('#catalog'),context,props:{loadGroups:async () => {}}});
 		window.mountGraph = (keywords, edges) => {
 			window.keywordGraph = new Graph({target:document.querySelector('#graph'),context,props:{keywords,edges}});
 		};
@@ -89,11 +92,14 @@ const keywords = ['Alpha','Beta','Gamma','Delta'].map((name,index) => ({name,tra
 const edges = [{source:'Alpha',target:'Beta',count:2}];
 const labPapers = [
 	{id:'alpha', title:'Alpha bibliography', tags:['Methods'], shared_day:'2026-11-20'},
-	{id:'beta', title:'Beta spectroscopy', tags:['Results'], shared_day:'2026-11-18'}
+	{id:'beta', title:'Beta spectroscopy', tags:['Results'], shared_day:'2026-11-18'},
+	{id:'gamma', title:'Gamma experiments', tags:['October'], shared_day:'2026-10-26'},
+	{id:'delta', title:'Delta experiments', tags:['October'], shared_day:'2026-10-02'}
 ];
 const otherPapers = [{id:'other', title:'Other lab manuscript', tags:['Other'], shared_day:'2026-11-15'}];
 const resultPaper = {id:'search', title:'Matched bibliography', tags:['Methods']};
 const stalePaper = {id:'stale', title:'Outdated search result', tags:['Results']};
+const personalDays = [{day:'2026-11-20', count:30}, {day:'2026-10-26', count:41}, {day:'2026-10-02', count:13}];
 const shareResponse = (catalog, items, group) => ({
 	items:items.map(paper => ({group_id:group, version:1, created_at:1795132800, shared_day:'2026-11-20', ...paper})),
 	total:items.length,
@@ -105,9 +111,10 @@ try {
 	const page = await browser.newPage({viewport:{width:1000,height:700}});
 	const errors = [];
 	const shareRequests = [];
+	const memberPeriods = [];
 	const holdResponses = new Map();
 	const holdResponse = query => {
-		const hold = {release:Promise.withResolvers(), done:Promise.withResolvers()};
+		const hold = {received:Promise.withResolvers(), release:Promise.withResolvers(), done:Promise.withResolvers()};
 		holdResponses.set(query, hold);
 		return hold;
 	};
@@ -119,7 +126,15 @@ try {
 			case '/': return route.fulfill({contentType:'text/html',body:`<!doctype html>
 				<style>#graph{width:670px} #graph .sticky{position:relative;z-index:1;height:0;display:flex;justify-content:end}
 				#graph button{height:24px} table{width:100%} td,th{text-align:left} svg{width:16px;height:16px}</style>
-				<main id="graph"></main><main id="group"></main>`});
+				<main id="graph"></main><main id="group"></main><main id="catalog"></main>`});
+			case '/api/v1/library/folders': return route.fulfill({json:{root_id:'root',items:[]}});
+			case '/api/v1/library/tags':
+			case '/api/v1/library/jobs': return route.fulfill({json:{items:[]}});
+			case '/api/v1/library/papers': {
+				const page = Number(url.searchParams.get('page'));
+				const items = Array.from({length:page === 3 ? 24 : 30}, (_, index) => ({id:`personal-${page}-${index}`}));
+				return route.fulfill({json:{items,total:84,days:url.searchParams.get('timeline') === 'true' ? personalDays : []}});
+			}
 			case '/api/v1/library/groups/lab': return route.fulfill({json:{id:'lab',name:'Research group',role:'manager',can_share:true}});
 			case '/api/v1/library/groups/other': return route.fulfill({json:{id:'other',name:'Other group',role:'member',can_share:true}});
 			case '/api/v1/library/groups/lab/shares':
@@ -129,7 +144,10 @@ try {
 				const tags = url.searchParams.getAll('tags');
 				shareRequests.push({group, query, tags});
 				const hold = holdResponses.get(query);
-				if (hold) await hold.release.promise;
+				if (hold) {
+					hold.received.resolve();
+					await hold.release.promise;
+				}
 				const papers = group === 'lab' ? labPapers : otherPapers;
 				const items = query ? [query === 'bibliography' ? resultPaper : stalePaper]
 					: papers.filter(paper => tags.every(tag => paper.tags.includes(tag)));
@@ -142,7 +160,7 @@ try {
 			}
 			case '/api/v1/library/groups/lab/join-requests': return route.fulfill({json:{items:[]}});
 			case '/api/v1/library/groups/lab/members':
-				assert.equal(url.searchParams.get('period'), '1w');
+				memberPeriods.push(url.searchParams.get('period'));
 				return route.fulfill({json:{items:members}});
 			default: return route.fulfill({status:404});
 		}
@@ -153,6 +171,15 @@ try {
 	await page.evaluate(() => { localStorage.token = 'fixture'; window.mountGroup(); });
 	const rows = page.locator('tbody tr');
 	await rows.last().waitFor({timeout:5000}).catch(error => { throw new Error(`${error.message}\n${errors.join('\n')}`); });
+	assert.equal(await page.getByRole('button', {name:'This week', exact:true}).getAttribute('aria-pressed'), 'true');
+	assert.equal(await page.getByRole('button', {name:'Last 2 weeks', exact:true}).count(), 0);
+	const lastWeek = page.getByRole('button', {name:'Last week', exact:true});
+	await Promise.all([
+		page.waitForResponse(response => response.url().endsWith('/members?period=last_week'), {timeout:5000}),
+		lastWeek.click()
+	]);
+	assert.equal(await lastWeek.getAttribute('aria-pressed'), 'true');
+	assert.deepEqual(memberPeriods, ['1w', 'last_week']);
 	const order = () => rows.locator('td:first-child .truncate').allTextContents();
 	const checkSort = async (name, direction, expected) => {
 		assert.equal(await page.getByRole('columnheader', {name}).getAttribute('aria-sort'), direction);
@@ -178,8 +205,7 @@ try {
 
 	await page.evaluate(({keywords,edges}) => window.mountGraph(keywords, edges), {keywords,edges});
 	await page.waitForFunction(() => window.chart()?.getOption()?.series?.[0]?.data?.length === 4, null, {timeout:5000});
-	const clickNode = async keyword => {
-		const point = await page.evaluate(name => {
+	const keywordCenter = name => page.evaluate(name => {
 			const chart = window.chart();
 			const data = chart.getModel().getSeriesByIndex(0).getData();
 			const index = data.indexOfName(name);
@@ -188,7 +214,9 @@ try {
 			rect.applyTransform(symbol.getComputedTransform());
 			const container = chart.getDom().getBoundingClientRect();
 			return {x:container.x + rect.x + rect.width / 2, y:container.y + rect.y + rect.height / 2};
-		}, keyword);
+		}, name);
+	const clickNode = async keyword => {
+		const point = await keywordCenter(keyword);
 		await page.mouse.click(point.x, point.y);
 	};
 	const clear = page.getByRole('button',{name:'Clear selection',exact:true});
@@ -201,49 +229,71 @@ try {
 		await clear.waitFor({state:'hidden',timeout:5000});
 		assert.ok((await opacities()).every(opacity => opacity === 1));
 	};
+	const alpha = await keywordCenter('Alpha');
+	await page.mouse.move(alpha.x, alpha.y);
+	assert.ok(await page.evaluate(() => !window.chart().getOption().tooltip?.length));
 	await clickNode('Alpha');
-	await checkSelection('Alpha · 1',[1,1,.25,.25]);
+	await checkSelection('Alpha · 1',[1,1,.22,.22]);
 	await page.mouse.move(900, 650);
-	await page.waitForFunction(() => window.graphColors().node === '#479a98', null, {timeout:5000});
+	await page.waitForFunction(() => window.graphColors().node === '#3b82f6', null, {timeout:5000});
 	const light = await page.evaluate(() => window.graphColors());
-	assert.deepEqual(light, {text:light.cssText,node:'#479a98',outline:'#235e63',outlineWidth:2,edge:'#86afbb',cssText:light.cssText});
+	assert.deepEqual(light, {text:light.cssText,node:'#3b82f6',outline:'#3b82f6',outlineWidth:2,edge:'#cbd5e1',cssText:light.cssText});
 	await page.evaluate(() => document.documentElement.classList.add('dark'));
-	await page.waitForFunction(() => window.graphColors().node === '#80c8bf', null, {timeout:5000});
+	await page.waitForFunction(() => window.graphColors().node === '#60a5fa', null, {timeout:5000});
 	const dark = await page.evaluate(() => window.graphColors());
-	assert.deepEqual(dark, {text:dark.cssText,node:'#80c8bf',outline:'#d7f4ee',outlineWidth:2,edge:'#9ebbc4',cssText:dark.cssText});
+	assert.deepEqual(dark, {text:dark.cssText,node:'#60a5fa',outline:'#93c5fd',outlineWidth:2,edge:'#94a3b8',cssText:dark.cssText});
 	assert.notEqual(dark.text, light.text);
-	await checkSelection('Alpha · 1',[1,1,.25,.25]);
+	await checkSelection('Alpha · 1',[1,1,.22,.22]);
 	await checkSort('Last share','ascending',['Amir','Carmen','Daria','Berta']);
 	await page.evaluate(() => document.documentElement.classList.remove('dark'));
-	await page.waitForFunction(() => window.graphColors().node === '#479a98', null, {timeout:5000});
+	await page.waitForFunction(() => window.graphColors().node === '#3b82f6', null, {timeout:5000});
 	assert.deepEqual(await page.evaluate(() => window.graphColors()), light);
-	await checkSelection('Alpha · 1',[1,1,.25,.25]);
+	await checkSelection('Alpha · 1',[1,1,.22,.22]);
 	await checkSort('Last share','ascending',['Amir','Carmen','Daria','Berta']);
 	console.log('PASS: live dark and light canvas colors preserve keyword lock and member sort');
 	await clickNode('Gamma');
-	await checkSelection('Gamma · 3',[.25,.25,1,.25]);
+	await checkSelection('Gamma · 3',[.22,.22,1,.22]);
 	await clickNode('Gamma');
 	await checkClear();
 	await clickNode('Alpha');
-	await checkSelection('Alpha · 1',[1,1,.25,.25]);
+	await checkSelection('Alpha · 1',[1,1,.22,.22]);
 	const graph = await page.locator('#graph [role=img]').boundingBox();
 	await page.mouse.click(graph.x + 10, graph.y + 60);
 	await checkClear();
 	await clickNode('Beta');
-	await checkSelection('Beta · 2',[1,1,.25,.25]);
+	await checkSelection('Beta · 2',[1,1,.22,.22]);
 	await clear.click();
 	await checkClear();
 	await clickNode('Gamma');
-	await checkSelection('Gamma · 3',[.25,.25,1,.25]);
+	await checkSelection('Gamma · 3',[.22,.22,1,.22]);
+	await page.mouse.click(900, 650);
+	await checkClear();
+	await clickNode('Gamma');
+	await checkSelection('Gamma · 3',[.22,.22,1,.22]);
 	await page.keyboard.press('Escape');
 	await checkClear();
 	await clickNode('Gamma');
-	await checkSelection('Gamma · 3',[.25,.25,1,.25]);
+	await checkSelection('Gamma · 3',[.22,.22,1,.22]);
 	await page.evaluate(remaining => window.keywordGraph.$set({keywords:remaining}), keywords.filter(keyword => keyword.name !== 'Gamma'));
 	await checkClear();
-	console.log('PASS: keyword selection and adjacency, direct switch, deselect by node, background, button, Escape, and data update');
+	console.log('PASS: keyword hover has no tooltip; selection clears by node, background, click outside, button, Escape, and data update');
 
 	await page.getByRole('button',{name:'Papers',exact:true}).click();
+	await page.getByRole('button',{name:'Timeline',exact:true}).click();
+	const timeline = page.locator('#group').getByRole('navigation', {name:'Timeline', exact:true});
+	const october = timeline.getByRole('button', {name:'Oct 2026', exact:true});
+	const october26 = timeline.getByRole('button', {name:'2026-10-26 · 1 papers', exact:true});
+	await october.waitFor({timeout:5000});
+	assert.equal(await october.getAttribute('aria-expanded'), 'false');
+	assert.equal(await october.locator('span').nth(1).innerText(), '2');
+	await october.click();
+	assert.equal(await october.getAttribute('aria-expanded'), 'true');
+	await october26.click();
+	await page.waitForFunction(() => document.querySelector('[data-date="2026-10-26"]')?.getAttribute('aria-current') === 'date');
+	await october.click();
+	assert.equal(await october.getAttribute('aria-expanded'), 'false');
+	assert.equal(await october.locator('span').nth(1).innerText(), '2');
+	console.log('PASS: group timeline month total stays visible during collapse, expansion and date selection');
 	await page.getByRole('button',{name:'List view',exact:true}).click();
 	const search = page.getByRole('textbox',{name:'Search shared papers'});
 	const searchButton = page.getByRole('button',{name:'Search',exact:true});
@@ -301,6 +351,7 @@ try {
 		page.waitForRequest(request => new URL(request.url()).searchParams.get('query') === 'slow bibliographic match', {timeout:5000}),
 		searchButton.click()
 	]);
+	await slow.received.promise;
 	const slowServer = delay(1000);
 	const slowDuration = await measureClear(labTitles);
 	const beforeTag = shareRequests.length;
@@ -349,6 +400,19 @@ try {
 	assert.deepEqual(errors, []);
 	console.log(`PASS: clearing restored completed, pending and tag-filtered searches in ${completeDuration.toFixed(1)}, ${slowDuration.toFixed(1)} and ${taggedDuration.toFixed(1)} ms with 0 /shares requests each`);
 	console.log('PASS: empty Enter and Search made 0 /shares requests; tag switch and group switch each loaded once; late HTTP and parsed results did not overwrite the current list');
+
+	await page.evaluate(() => { window.mountCatalog(); });
+	const catalog = page.locator('#catalog');
+	await Promise.all([
+		page.waitForResponse(response => new URL(response.url()).searchParams.get('timeline') === 'true', {timeout:5000}),
+		catalog.getByRole('button', {name:'Timeline', exact:true}).click()
+	]);
+	const personalOctober = catalog.getByRole('button', {name:'Oct 2026', exact:true});
+	await personalOctober.waitFor({timeout:5000});
+	assert.equal(await personalOctober.getAttribute('aria-expanded'), 'false');
+	assert.equal(await personalOctober.locator('span').nth(1).innerText(), '54');
+	assert.deepEqual(errors, []);
+	console.log('PASS: the personal timeline shows the full 54-paper month on a 30-paper page');
 } finally {
 	await browser.close();
 }

@@ -162,6 +162,14 @@
 	}
 	export let onPageChange: (page: number) => void;
 	export let onSaved: (artifact: LibraryArtifact) => void;
+	// Reading font size, shared across papers; steps cover small-print originals up to comfortable reading size.
+	const fontSteps = [0.8125, 0.875, 1, 1.125, 1.25, 1.5, 1.75];
+	const savedStep = Number(localStorage.getItem('libraryTranslationFont'));
+	let fontStep = fontSteps.includes(savedStep) ? savedStep : 1;
+	function changeFont(delta: number) {
+		fontStep = fontSteps[Math.min(fontSteps.length - 1, Math.max(0, fontSteps.indexOf(fontStep) + delta))];
+		localStorage.setItem('libraryTranslationFont', String(fontStep));
+	}
 	// Hover and keyboard focus share the same metadata/abstract card as original PDF citations.
 	export let onReferencesResolved: (items: LibraryReference[]) => void = () => {};
 	export let references: LibraryReference[] = [];
@@ -228,13 +236,16 @@
 	<div class="flex h-9 shrink-0 items-center gap-2 border-b border-gray-100 px-4 py-1 dark:border-gray-850">
 		<Languages className="w-[14px] h-[14px] text-gray-400" /><span class="text-xs font-medium">{$i18n.t('Translation')}</span>
 		<div class="ml-auto flex items-center gap-1 text-xs text-gray-500">
+			<Tooltip content={$i18n.t('Decrease font size')}><button class="pane-action font-size-btn" disabled={fontStep <= fontSteps[0]} aria-label={$i18n.t('Decrease font size')} on:click={() => changeFont(-1)}>A−</button></Tooltip>
+			<Tooltip content={$i18n.t('Increase font size')}><button class="pane-action font-size-btn font-size-large" disabled={fontStep >= fontSteps[fontSteps.length - 1]} aria-label={$i18n.t('Increase font size')} on:click={() => changeFont(1)}>A+</button></Tooltip>
+			<span class="mx-0.5 text-gray-300 dark:text-gray-700" aria-hidden>|</span>
 			<Tooltip content={$i18n.t('Previous page')}><button class="pane-action" disabled={page <= 1} aria-label={$i18n.t('Previous page')} on:click={() => onPageChange(page - 1)}><ChevronLeft className="w-[16px] h-[16px]" /></button></Tooltip>
 			<span class="min-w-14 text-center tabular-nums">{page} / {pageCount}</span>
 			<Tooltip content={$i18n.t('Next page')}><button class="pane-action" disabled={page >= pageCount} aria-label={$i18n.t('Next page')} on:click={() => onPageChange(page + 1)}><ChevronRight className="w-[16px] h-[16px]" /></button></Tooltip>
 		</div>
 	</div>
 	<!-- svelte-ignore a11y-no-static-element-interactions -->
-	<div bind:this={scrollport} class="translation-scrollport min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6" on:scroll={scrollChanged} on:wheel|passive={userScroll} on:touchstart|passive={userScroll} on:pointerdown={userScroll} on:keydown={userScroll} on:mouseup={selectionChanged} on:keyup={selectionChanged}>
+	<div bind:this={scrollport} class="translation-scrollport min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6" style:--reading-font={fontStep + 'rem'} on:scroll={scrollChanged} on:wheel|passive={userScroll} on:touchstart|passive={userScroll} on:pointerdown={userScroll} on:keydown={userScroll} on:mouseup={selectionChanged} on:keyup={selectionChanged}>
 		{#if editor && !editorOnPage}
 			<div class="mb-4 flex flex-wrap items-center gap-2 rounded-xl bg-gray-50 p-3 text-xs dark:bg-gray-850">
 				<span class="mr-auto">{$i18n.t('Editing translation')} · {$i18n.t('Reading page {{number}}', { number: (editor.data.page_index ?? 0) + 1 })}</span>
@@ -353,7 +364,10 @@
 	.page-notes { margin-top: 16px; padding-top: 10px; border-top: 1px solid rgb(128 128 128 / .24); font-size: .8125rem; }
 	.page-notes .translation-block { font-size: inherit; line-height: 1.55; }
 	.page-notes .translation-content { text-align: start; }
-	.translation-block { min-width: 0; }
+	.translation-block { min-width: 0; font-size: var(--reading-font, 0.875rem); line-height: 1.7; }
+	.translation-block > :global(p) { font-size: inherit; }
+	.font-size-btn { font-size: 11px; font-weight: 500; padding: 4px 5px; min-width: 24px; }
+	.font-size-large { font-size: 13px; }
 	.section-heading .translation-content { font-weight: 600; }
 	.section-heading .translation-content :global(p), .section-heading .translation-content :global(strong) { font-weight: inherit; }
 	.joined .translation-block, .joined .translation-content { display: inline; }

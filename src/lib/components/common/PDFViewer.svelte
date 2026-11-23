@@ -226,6 +226,7 @@
 	let query = '';
 	let showSearch = false;
 	let showOutline = false;
+	let nightMode = document.documentElement.classList.contains('dark');
 	let matches = { current: 0, total: 0 };
 	type OutlineEntry = { title: string; depth: number; dest: string | unknown[] | null };
 	let outline: OutlineEntry[] = [];
@@ -813,6 +814,10 @@
 		previousData = data;
 		previousId = documentId;
 		void load();
+		const themeObserver = new MutationObserver(() => {
+			nightMode = document.documentElement.classList.contains('dark');
+		});
+		themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
 		const onSelectionChange = () => {
 			if (!pointerStart && (textSelection || document.activeElement === container)) readSelection();
 		};
@@ -852,6 +857,7 @@
 			document.removeEventListener('selectionchange', onSelectionChange);
 			document.removeEventListener('pointerdown', onOutsidePointerDown);
 			document.removeEventListener('pointerup', onOutsidePointerUp);
+			themeObserver.disconnect();
 		};
 	});
 	onDestroy(() => {
@@ -865,7 +871,7 @@
 </script>
 
 <!-- svelte-ignore a11y-no-static-element-interactions -->
-<div class="pdf-reader relative flex flex-col overflow-hidden {className}" bind:this={readerRoot} data-pdf-document={documentId} on:pointerdown={resumeProgress} on:keydown={(event) => { resumeProgress(); if (event.key === 'Escape') closeActions(true); }} on:wheel|passive={resumeProgress} on:touchstart|passive={resumeProgress}>
+<div class="pdf-reader relative flex flex-col overflow-hidden {className}" class:pdf-night={nightMode} bind:this={readerRoot} data-pdf-document={documentId} on:pointerdown={resumeProgress} on:keydown={(event) => { resumeProgress(); if (event.key === 'Escape') closeActions(true); }} on:wheel|passive={resumeProgress} on:touchstart|passive={resumeProgress}>
 	<div class="pdf-toolbar" role="toolbar" aria-label={$i18n.t('PDF controls')}>
 		<Tooltip content={$i18n.t('Table of contents')}>
 			<button class="pdf-action" class:active={showOutline} disabled={!outline.length} aria-label={$i18n.t('Table of contents')} aria-expanded={showOutline} on:click={() => showOutline = !showOutline}><ListBullet className="size-4" /></button>
@@ -974,7 +980,13 @@
 	:global(.dark) .pdf-toolbar, :global(.dark) .pdf-search, :global(.dark) .pdf-outline { background: rgb(32 32 35 / 0.96); border-color: rgb(75 85 99 / 0.6); }
 	:global(.dark) .pdf-action:hover:not(:disabled), :global(.dark) .pdf-action.active, :global(.dark) .pdf-scale:hover:not(:disabled), :global(.dark) .pdf-outline button:hover { background: rgb(55 65 81); color: rgb(229 231 235); }
 	:global(.dark) .pdf-divider { background: rgb(75 85 99); }
-	/* In dark mode the PDF page canvases are inverted so white pages read as dark;
-	   hue-rotate keeps colored figures roughly intact. Overlays are separate DOM and unaffected. */
-	:global(.dark) .pdf-reader :global(.page canvas) { filter: invert(0.92) hue-rotate(180deg); }
+	/* Like Overleaf: dark mode keeps the PDF itself on its original white paper;
+	   only the surrounding reader chrome turns dark, so the page does not glare
+	   against pure black. A soft dimming of the page container tames the contrast. */
+	:global(.dark) .pdf-reader :global(.page) { box-shadow: 0 1px 4px rgb(0 0 0 / .5); }
+	:global(.dark) .pdf-reader { background: rgb(38 38 42); }
+	/* Night mode (user-toggled): invert + hue-rotate so white→dark, black→light,
+	   colored figures stay roughly correct. Brightness 0.9 softens the harsh white-on-black. */
+	.pdf-reader.pdf-night :global(.page canvas) { filter: invert(1) hue-rotate(180deg) brightness(0.9); }
+	.pdf-reader.pdf-night :global(.page .textLayer) { filter: invert(1) hue-rotate(180deg); }
 </style>

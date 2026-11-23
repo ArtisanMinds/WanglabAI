@@ -279,7 +279,7 @@ def get_group(group_id: str, user=Depends(get_verified_user)):
 
 
 @router.get("/groups/{group_id}/members")
-def list_members(group_id: str, days: int | None = None, period: Literal["1w", "2w", "4w", "all", "custom_weeks"] | None = None,
+def list_members(group_id: str, days: int | None = None, period: Literal["last_week", "1w", "2w", "4w", "all", "custom_weeks"] | None = None,
                  start_week: str | None = Query(None, pattern=r"^\d{4}-W\d{2}$"),
                  end_week: str | None = Query(None, pattern=r"^\d{4}-W\d{2}$"), user=Depends(get_verified_user)):
     if days not in (None, 7, 14, 30):
@@ -406,7 +406,7 @@ def decide_proposal(group_id: str, proposal_id: str, form: ProposalDecision, use
 
 
 @router.get("/groups/{group_id}/stats")
-def group_stats(group_id: str, period: Literal["1w", "2w", "4w", "all", "custom_weeks", "7d", "14d", "30d", "last_month", "custom"] = "1w",
+def group_stats(group_id: str, period: Literal["1w", "last_week", "2w", "4w", "all", "custom_weeks", "7d", "14d", "30d", "last_month", "custom"] = "1w",
                 start: date | None = None, end: date | None = None,
                 start_week: str | None = Query(None, pattern=r"^\d{4}-W\d{2}$"),
                 end_week: str | None = Query(None, pattern=r"^\d{4}-W\d{2}$"), user=Depends(get_verified_user)):
@@ -569,13 +569,11 @@ async def retry_share_guide(request: Request, share_id: str, job_id: str,
     def enqueue():
         with get_db() as db:
             _begin_sqlite_write(db)
-            share, _ = groups.require_share(db, str(user.id), share_id)
+            share, _ = groups._lock_share(db, str(user.id), share_id)
             original = db.query(LibraryJob).filter_by(id=job_id, paper_id=share.paper_id, kind="guide").first()
             if original is None or str(user.id) not in {share.user_id, original.user_id}:
                 raise HTTPException(404, "Task not found")
             paper = service.require_paper(db, original.user_id, share.paper_id, lock=True)
-            db.expire(share)
-            share, _ = groups._lock_share(db, str(user.id), share_id)
             if (share.paper_id != paper.id or share.document_id != paper.document_id
                     or share.sha256 != (original.options or {}).get("_source_revision")):
                 raise HTTPException(409, "The original guide's PDF has changed")

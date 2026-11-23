@@ -240,7 +240,7 @@ def attach_graph(db, user_id: str, group_id: str, papers) -> dict:
     for offset in range(0, len(ids), MAX_PAPERS):
         _, _, saved, _, _ = _group_scope(db, user_id, group_id, share_ids=ids[offset:offset + MAX_PAPERS],
                                         query=None, tags=None, author=None, sharer=None, days=None,
-                                        collection="all", published_only=True)
+                                        collection="all", published_only=True, include_semantic_index=False)
         entities.extend(saved["entities"])
         relations.extend(saved["relations"])
     names = {}

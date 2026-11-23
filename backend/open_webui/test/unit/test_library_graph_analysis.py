@@ -303,6 +303,13 @@ async def test_group_graph_reads_only_active_published_shares_for_members(lab):
         theme, = result['communities']
         assert theme['size'] == 2 and theme['paper_ids'] == [share['id']]
         assert result['summary']['semantic_index']['total_blocks'] == 2
+        graph = (await http.post('/library/graph', json={'group_id': 'lab', 'include_semantic_index': False})).json()
+        coverage = result['summary'].pop('semantic_index')
+        assert graph == result
+        for scope in ({'group_id': 'lab'}, {'group_id': 'lab', 'tags': ['hf'], 'paper_ids': [share['id']]}):
+            assert (await http.post('/library/graph/index-status', json=scope)).json() == coverage
+        empty = (await http.post('/library/graph/index-status', json={'group_id': 'lab', 'tags': ['other']})).json()
+        assert empty['total_blocks'] == 0
         assert (await http.post('/library/graph', json={'group_id': 'lab', 'tags': ['other']})).json()['papers'] == []
         for query, count in ((share['title'][:4], 1), ('absent title', 0)):
             scoped = (await http.post('/library/graph', json={'group_id': 'lab', 'tags': ['hf'], 'query': query})).json()
@@ -310,6 +317,7 @@ async def test_group_graph_reads_only_active_published_shares_for_members(lab):
 
         act(lab, 'carol')
         assert (await http.post('/library/graph', json={'group_id': 'lab'})).status_code == 404
+        assert (await http.post('/library/graph/index-status', json={'group_id': 'lab'})).status_code == 404
 
         act(lab, 'root', 'admin')
         assert (await http.delete(f"/library/groups/shares/{share['id']}")).status_code == 200

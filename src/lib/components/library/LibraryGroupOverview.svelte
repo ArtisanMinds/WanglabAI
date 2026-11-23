@@ -359,20 +359,20 @@
 								<thead class="sticky top-0 bg-white text-xs text-gray-500 dark:bg-gray-900">
 									<tr class="border-b border-gray-100 dark:border-gray-850">
 										<th class="py-2 pr-3 font-medium">{$i18n.t('Name')}</th>
-										<th class="w-16 py-2 pr-3 text-right font-medium">{$i18n.t(outputRoleLabels.led)}</th>
-										<th class="w-16 py-2 pr-3 text-right font-medium">{$i18n.t(outputRoleLabels.participated)}</th>
-										<th class="w-20 py-2 pr-3 text-right font-medium">{$i18n.t('First author')}</th>
-										<th class="w-20 py-2 text-right font-medium">{$i18n.t('Corresponding author')}</th>
+										<th class="w-16 py-2 pr-3 font-medium">{$i18n.t(outputRoleLabels.led)}</th>
+										<th class="w-16 py-2 pr-3 font-medium">{$i18n.t(outputRoleLabels.participated)}</th>
+										<th class="w-20 py-2 pr-3 font-medium">{$i18n.t('First author')}</th>
+										<th class="w-20 py-2 font-medium">{$i18n.t('Corresponding author')}</th>
 									</tr>
 								</thead>
 								<tbody>
 									{#each outputs.authors as person (person.name)}
 										<tr class="border-b border-gray-50 tabular-nums dark:border-gray-850/60">
 											<td class="max-w-40 truncate py-1.5 pr-3 font-medium" title={person.name}>{person.name}</td>
-											<td class="py-1.5 pr-3 text-right">{person.led}</td>
-											<td class="py-1.5 pr-3 text-right">{person.participated}</td>
-											<td class="py-1.5 pr-3 text-right text-gray-500">{person.first}</td>
-											<td class="py-1.5 text-right text-gray-500">{person.corresponding}</td>
+											<td class="py-1.5 pr-3">{person.led}</td>
+											<td class="py-1.5 pr-3">{person.participated}</td>
+											<td class="py-1.5 pr-3 text-gray-500">{person.first}</td>
+											<td class="py-1.5 text-gray-500">{person.corresponding}</td>
 										</tr>
 									{:else}
 										<tr><td colspan="5" class="py-6 text-center text-xs text-gray-400">{$i18n.t('Mark which authors are group members when adding a group paper.')}</td></tr>
@@ -412,16 +412,19 @@
 					<div class="overview-card rounded-xl border border-gray-100 p-3 dark:border-gray-850">
 						<Tooltip content={$i18n.t(hint)}><h4 class="text-xs font-medium text-gray-500">{$i18n.t(title)}</h4></Tooltip>
 						{#if items.length}
-							<div class="mt-3 grid grid-cols-[minmax(0,1fr)_3rem_3rem] gap-x-2 text-xs text-gray-400"><span></span><span class="text-right">{$i18n.t('Shared')}</span><span class="text-right">{$i18n.t('Ours')}</span></div>
-							<ol class="mt-1 min-h-0 flex-1 space-y-1.5 overflow-y-auto text-xs">
-								{#each items as item (item.name)}
-									<li class="grid grid-cols-[minmax(0,1fr)_3rem_3rem] gap-x-2 tabular-nums">
-										<span class="truncate text-gray-800 dark:text-gray-200" title={keywordLabel(item, $i18n.language)}>{keywordLabel(item, $i18n.language)}</span>
-										<span class="text-right text-gray-600 dark:text-gray-300">{item.shared}</span>
-										<span class="text-right text-gray-600 dark:text-gray-300">{item.ours}</span>
-									</li>
-								{/each}
-							</ol>
+							<div class="mt-3 min-h-0 flex-1 overflow-y-auto">
+								<table class="w-full table-fixed text-xs tabular-nums">
+									<thead class="sticky top-0 bg-white text-right text-gray-500 dark:bg-gray-900">
+										<tr><th><span class="sr-only">{$i18n.t('Keywords')}</span></th><th class="w-14 font-normal">{$i18n.t('Shared')}</th><th class="w-14 font-normal">{$i18n.t('Ours')}</th></tr>
+									</thead>
+									<tbody>
+										{#each items as item (item.name)}
+											<tr><td class="truncate py-1 text-left" title={keywordLabel(item, $i18n.language)}>{keywordLabel(item, $i18n.language)}</td>
+												<td class="text-right">{item.shared}</td><td class="text-right">{item.ours}</td></tr>
+										{/each}
+									</tbody>
+								</table>
+							</div>
 						{:else}
 							<p class="flex h-40 items-center justify-center text-xs text-gray-400">{$i18n.t('None yet.')}</p>
 						{/if}
@@ -436,6 +439,7 @@
 </div>
 
 <style>
+	.overview :is(.overflow-auto, .overflow-y-auto) { scrollbar-gutter: stable; padding-inline-end: 0.75rem; }
 	.overview-card { display: flex; flex-direction: column; height: 12.5rem; min-width: 0; }
 	@container group-overview (min-width: 42rem) {
 		.overview-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -86,7 +86,7 @@ export type LibraryGroupRole = 'manager' | 'member';
  * counted as shares. The role follows the member authors: led when one is first, co-first or corresponding. */
 export type LibraryGroupCollection = 'shared' | 'output' | 'all';
 export type LibraryOutputRole = 'led' | 'participated';
-export type LibraryAuthorMark = { index: number; name: string; first: boolean; co_first: boolean; corresponding: boolean };
+export type LibraryAuthorMark = { index: number; name: string; first: boolean; co_first: boolean; corresponding: boolean; co_first_rank?: number | null; corresponding_count?: number };
 /** Group papers only: `member_authors` are author indices; `role` only while the paper has no author list;
  * `published` is `YYYY-MM` or `YYYY`. */
 export type LibraryOutputChanges = { member_authors?: number[]; role?: LibraryOutputRole; published?: string };
@@ -140,7 +140,8 @@ export type LibraryTermProposal = {
 	/** The term table the suggestion is for; null when the group had no table yet. */
 	table_id?: string | null; table_name?: string;
 };
-export type LibraryGroupStatsPeriod = '1w' | '2w' | '4w' | 'all' | 'custom_weeks' | '7d' | '14d' | '30d' | 'last_month' | 'custom';
+export type WeekPeriod = 'last_week' | '1w' | '2w' | '4w' | 'all' | 'custom_weeks';
+export type LibraryGroupStatsPeriod = WeekPeriod | '7d' | '14d' | '30d' | 'last_month' | 'custom';
 export type LibraryGroupDateRange = { start_date: string; end_date: string; days: number };
 export type LibraryGroupKeyword = { name: string; translation: string; count: number };
 /** `share` is a fraction of the papers shared in the window. */
@@ -449,7 +450,6 @@ export const listLibraryJobs = (token: string, active = false, signal?: AbortSig
 	request<Items<LibraryJob>>(token, `/jobs?active=${active}&limit=100`, { signal });
 export const listResearchGroups = (token: string) => request<Items<LibraryGroup>>(token, '/groups');
 export const getResearchGroup = (token: string, groupId: string) => request<LibraryGroup>(token, `/groups/${id(groupId)}`);
-export type WeekPeriod = '1w' | '2w' | '4w' | 'all' | 'custom_weeks';
 const statsPeriodQuery = (period: LibraryGroupStatsPeriod, range?: {start: string; end: string}) =>
 	new URLSearchParams({ period, ...(period === 'custom_weeks' && range ? { start_week: range.start, end_week: range.end } : period === 'custom' ? range : {}) });
 export const listGroupMembers = (token: string, groupId: string, period?: WeekPeriod, range?: {start: string; end: string}) =>
@@ -808,16 +808,21 @@ export type LibraryGraphNode = { id: string; name: string; kind: string; paper_i
 export type LibraryGraphEdge = { id: string; source: string; target: string; kind: string; label?: string; weight: number;
 	evidence?: LibraryGraphProof[]; sources?: LibraryGraphProof[] };
 export type LibraryGraphCommunity = { id: number; label: string; size: number; entities: string[]; paper_ids: string[] };
+export type LibraryGraphIndexStatus = { status: string; indexed_blocks: number; total_blocks: number; model_id: string };
 export type LibraryGraphData = {
 	nodes: LibraryGraphNode[]; edges: LibraryGraphEdge[]; communities?: LibraryGraphCommunity[];
 	papers: Array<{ id: string; title: string; url: string; share_id?: string; graph_ready: boolean; year: number | null; role?: LibraryOutputRole;
 		venue: string; authors: Array<{ id: string; name: string }>; keywords: string[];
 		related: Array<{ paper_id: string; shared_references: number }> }>;
 	summary: { total_papers: number; shown_papers: number; graph_papers: number; total_nodes: number; total_edges: number; truncated: boolean;
-		semantic_index: { status: string; indexed_blocks: number; total_blocks: number; model_id: string } };
+		semantic_index?: LibraryGraphIndexStatus };
 };
 export const getLibraryGraph = (token: string, paperIds: string[], scope: LibraryGraphScope, signal?: AbortSignal) =>
-	request<LibraryGraphData>(token, '/graph', { method: 'POST', signal, body: JSON.stringify({ ...scope, paper_ids: paperIds }) });
+	request<LibraryGraphData>(token, '/graph', { method: 'POST', signal,
+		body: JSON.stringify({ ...scope, paper_ids: paperIds, include_semantic_index: false }) });
+export const getLibraryGraphIndexStatus = (token: string, paperIds: string[], scope: LibraryGraphScope, signal?: AbortSignal) =>
+	request<LibraryGraphIndexStatus>(token, '/graph/index-status', { method: 'POST', signal,
+		body: JSON.stringify({ ...scope, paper_ids: paperIds }) });
 
 /** Supplementary materials (补充材料): files of any type next to a paper or a group share. */
 export type LibrarySupplementKind = 'video' | 'audio' | 'image' | 'pdf' | 'document' | 'data' | 'archive' | 'code' | 'other';

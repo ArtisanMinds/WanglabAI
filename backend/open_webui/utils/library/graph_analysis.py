@@ -132,7 +132,7 @@ def _evidence_block_ids(graphs):
     return ids
 
 
-def _personal_scope(db, user_id, *, paper_ids, query, folder_id, tags, favorite):
+def _personal_papers(db, user_id, *, paper_ids, query, folder_id, tags, favorite):
     """Use catalog scope; explicit IDs may also be authorized shared copies."""
     if paper_ids:
         selection = db.query(LibraryPaper).filter(LibraryPaper.id.in_(paper_ids),
@@ -145,8 +145,13 @@ def _personal_scope(db, user_id, *, paper_ids, query, folder_id, tags, favorite)
     else:
         selection = service.paper_query(db, user_id, query=query, folder_id=folder_id,
             tags=tags, favorite=favorite)
-    total = selection.count()
-    papers = selection.order_by(LibraryPaper.updated_at.desc(), LibraryPaper.id).limit(MAX_PAPERS).all()
+    return selection, selection.order_by(LibraryPaper.updated_at.desc(), LibraryPaper.id).limit(MAX_PAPERS)
+
+
+def _personal_scope(db, user_id, *, paper_ids, query, folder_id, tags, favorite, include_semantic_index):
+    selection, chosen = _personal_papers(db, user_id, paper_ids=paper_ids, query=query, folder_id=folder_id,
+                                       tags=tags, favorite=favorite)
+    total, papers = selection.count(), chosen.all()
     ids = [p.id for p in papers]
     works = [{"id": p.id, "title": p.title, "bib": (p.metadata_json or {}).get("bib") or {},
               "url": f"/library/papers/{quote(p.id, safe='')}"} for p in papers]
@@ -164,7 +169,8 @@ def _personal_scope(db, user_id, *, paper_ids, query, folder_id, tags, favorite)
     references = {artifact.paper_id: (artifact.data or {}).get("items", [])
                   for artifact in db.query(LibraryArtifact).join(latest_references,
                       latest_references.c.id == LibraryArtifact.id).filter(latest_references.c.position == 1)}
-    return total, works, saved, references, semantic.readiness(db, user_id, paper_ids=ids)
+    indexed = semantic.readiness(db, user_id, paper_ids=ids) if include_semantic_index else None
+    return total, works, saved, references, indexed
 
 
 def _slim_references(db, value):
@@ -203,17 +209,12 @@ def _published_items(db, share_ids, kinds=("graph", "references")):
     return found
 
 
-def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, sharer, days, collection="shared", role=None,
-                 published_only=False):
-    """A group's graph reads only what each active share published, never a sharer's private library.
-
-    Work identifiers are share IDs: the member opens a paper through its share, which creates
-    or reuses their own reading entry.
-    """
+def _group_shares(db, user_id, group_id, *, share_ids, query, tags, author, sharer, days, collection, role,
+                  settle_tags=True):
     from open_webui.utils.library import groups
 
     groups.require_member(db, user_id, group_id)
-    if tags:
+    if tags and settle_tags:
         groups.settle_finished(db, group_id)
     rows = groups.filter_shares(db, db.query(LibraryGroupShare).filter_by(group_id=group_id, revoked_at=None),
                                 group_id, author=author, sharer=sharer, days=days, collection=collection, role=role, tags=tags)
@@ -223,13 +224,11 @@ def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, share
         escaped = query.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         rows = rows.filter(LibraryGroupShare.title.ilike(f"%{escaped}%", escape="\\") |
                            LibraryGroupShare.note.ilike(f"%{escaped}%", escape="\\"))
-    rows = rows.order_by(LibraryGroupShare.created_at.desc(), LibraryGroupShare.id)
+    return rows.order_by(LibraryGroupShare.created_at.desc(), LibraryGroupShare.id)
+
+
+def _group_sources(db, chosen):
     data = LibraryGroupShare.data
-    total = rows.count()
-    chosen = [identity for identity, in rows.with_entities(LibraryGroupShare.id).limit(MAX_PAPERS)]
-    if chosen and not published_only:
-        groups._settle_legacy_guides(db, group_id, chosen)
-        groups.settle_publications(db, group_id, chosen)
     # Only the publication keys the map reads.
     fields = ("bib", "parse_version", "published_complete", "role")
     loaded = {row[0]: row for row in db.query(LibraryGroupShare.id, LibraryGroupShare.title,
@@ -241,13 +240,27 @@ def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, share
     # The revision columns only: a document's parse metadata is large and the map never reads it.
     documents = {row.id: row for row in db.query(LibraryDocument.id, LibraryDocument.user_id, LibraryDocument.sha256,
         LibraryDocument.parse_version).filter(LibraryDocument.id.in_({share.document_id for share in shares}))}
+    return [(share, _published_revision(share, documents.get(share.document_id))) for share in shares]
+
+
+def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, sharer, days, collection="shared", role=None,
+                 published_only=False, include_semantic_index=True):
+    """Read the active shares and their frozen evidence. Work identifiers are share IDs."""
+    from open_webui.utils.library import groups
+
+    rows = _group_shares(db, user_id, group_id, share_ids=share_ids, query=query, tags=tags, author=author,
+                         sharer=sharer, days=days, collection=collection, role=role)
+    total = rows.count()
+    chosen = [identity for identity, in rows.with_entities(LibraryGroupShare.id).limit(MAX_PAPERS)]
+    if chosen and not published_only:
+        groups._settle_legacy_guides(db, group_id, chosen)
+        groups.settle_publications(db, group_id, chosen)
     kinds = ("graph",) if published_only else ("graph", "references")
     items = _published_items(db, chosen, kinds) if chosen else {}
     works, published, references, revisions = [], [], {}, []
-    for share in shares:
+    for share, source in _group_sources(db, chosen):
         works.append({"id": share.id, "share_id": share.id, "title": share.title, "url": "",
                       "bib": groups.share_bibliography(share), **({"role": share.data["role"]} if "role" in share.data else {})})
-        source = _published_revision(share, documents.get(share.document_id))
         if source is None or not source.parse_version:
             continue
         revisions.append(source)
@@ -276,7 +289,8 @@ def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, share
         saved["entities"].extend(public["entities"])
         saved["relations"].extend(public["relations"])
         saved["sources"].update((proof["source_id"], proof) for proof in sources.values())
-    return total, works, saved, references, _published_readiness(db, revisions)
+    indexed = _published_readiness(db, revisions) if include_semantic_index else None
+    return total, works, saved, references, indexed
 
 
 def _published_revision(share, document):
@@ -300,6 +314,19 @@ def _published_readiness(db, sources):
             "revision": semantic.EMBED_REVISION, "retrieval": "not_used"}
 
 
+def index_status(db, user_id, *, paper_ids=None, query=None, folder_id=None, tags=None, favorite=None, group_id=None,
+                 author=None, sharer=None, days=None, collection="shared", role=None):
+    if group_id:
+        rows = _group_shares(db, user_id, group_id, share_ids=paper_ids, query=query, tags=tags, author=author,
+                             sharer=sharer, days=days, collection=collection, role=role, settle_tags=False)
+        chosen = [identity for identity, in rows.with_entities(LibraryGroupShare.id).limit(MAX_PAPERS)]
+        return _published_readiness(db, [source for _, source in _group_sources(db, chosen)
+                                         if source is not None and source.parse_version])
+    _, chosen = _personal_papers(db, user_id, paper_ids=paper_ids, query=query, folder_id=folder_id,
+                                 tags=tags, favorite=favorite)
+    return semantic.readiness(db, user_id, paper_ids=[identity for identity, in chosen.with_entities(LibraryPaper.id)])
+
+
 def _snippet(text, label, width=240):
     """A short window of the source passage around the entity name."""
     text = " ".join(str(text or "").split())
@@ -311,14 +338,15 @@ def _snippet(text, label, width=240):
 
 
 def analyze(db, user_id, *, paper_ids=None, query=None, folder_id=None, tags=None, favorite=None, group_id=None,
-            author=None, sharer=None, days=None, collection="shared", role=None):
+            author=None, sharer=None, days=None, collection="shared", role=None, include_semantic_index=True):
     if group_id:
         total, papers, saved, references, indexed = _group_scope(
             db, user_id, group_id, share_ids=paper_ids, query=query, tags=tags, author=author, sharer=sharer, days=days,
-            collection=collection, role=role)
+            collection=collection, role=role, include_semantic_index=include_semantic_index)
     else:
         total, papers, saved, references, indexed = _personal_scope(
-            db, user_id, paper_ids=paper_ids, query=query, folder_id=folder_id, tags=tags, favorite=favorite)
+            db, user_id, paper_ids=paper_ids, query=query, folder_id=folder_id, tags=tags, favorite=favorite,
+            include_semantic_index=include_semantic_index)
     ids = [work["id"] for work in papers]
     sources = saved.get("sources") or {}
     nodes, edges = {}, {}
@@ -489,7 +517,8 @@ def analyze(db, user_id, *, paper_ids=None, query=None, folder_id=None, tags=Non
     return {"nodes": kept, "edges": visible_edges, "communities": communities,
             "papers": [{**work, "graph_ready": work["id"] in graph_papers} for work in works.values()],
             "summary": {"total_papers": total, "shown_papers": len(papers),
-                        "graph_papers": len(graph_papers), "semantic_index": indexed,
+                        "graph_papers": len(graph_papers),
+                        **({"semantic_index": indexed} if indexed is not None else {}),
                         "total_nodes": len(all_nodes), "total_edges": len(all_edges),
                         "truncated": total > len(papers) or len(all_nodes) > len(kept) or len(all_edges) > len(visible_edges)}}
 
