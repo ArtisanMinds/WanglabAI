@@ -1,5 +1,5 @@
 diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
-index befb18b..7b7da85 100644
+index befb18b..3d228de 100644
 --- a/dist/api/anthropic-messages.js
 +++ b/dist/api/anthropic-messages.js
 @@ -588,7 +588,6 @@ export const stream = (model, context, options) => {
@@ -10,6 +10,18 @@ index befb18b..7b7da85 100644
                              stream.push({
                                  type: "toolcall_delta",
                                  contentIndex: index,
+@@ -628,7 +627,10 @@ export const stream = (model, context, options) => {
+                             });
+                         }
+                         else if (block.type === "toolCall") {
+-                            Object.assign(block, parseToolCallArguments(block.partialJson));
++                            if (block.partialJson.length > 0) {
++                                // A complete tool input may arrive in content_block_start.
++                                Object.assign(block, parseToolCallArguments(block.partialJson));
++                            }
+                             // Finalize in-place and strip the scratch buffer so replay only
+                             // carries parsed arguments.
+                             delete block.partialJson;
 diff --git a/dist/api/bedrock-converse-stream.js b/dist/api/bedrock-converse-stream.js
 index 6ec62d0..abe5eee 100644
 --- a/dist/api/bedrock-converse-stream.js

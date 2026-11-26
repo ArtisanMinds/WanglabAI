@@ -15,6 +15,7 @@ const actual = new Set([
   path.join(app, '+layout.svelte'),
   path.join(app, 'library/+layout.svelte'),
   path.join(repo, 'src/lib/components/layout/Sidebar.svelte'),
+  path.join(repo, 'src/lib/components/layout/Sidebar/UserMenu.svelte'),
   path.join(repo, 'src/lib/components/library/LibraryWorkspaceSidebar.svelte'),
   path.join(repo, 'src/lib/components/common/PanelResizeHandle.svelte')
 ]);
@@ -35,7 +36,7 @@ const mocks = {
   '$lib/stores': `import {writable as store} from 'svelte/store';
     export const mobile = store(innerWidth < 768);
     addEventListener('resize', () => mobile.set(innerWidth < 768));
-    export const config=store({version:'test',features:{enable_library:true}}),user=store({id:'test',role:'user'}),
+    export const config=store({version:'test',features:{enable_library:true}}),user=store({id:'test',role:'user',name:'Sidebar account with a long name for testing overflow'}),
       settings=store({version:'test'}),chats=store([]),chatId=store(''),chatUpdatedAtUpdates=store({}),tags=store([]),
       folders=store([]),showSidebar=store(false),showSettings=store(false),showShortcuts=store(false),showChangelog=store(false),
       showSearch=store(false),showSkillMarket=store(false),showControls=store(false),showArchivedChats=store(false),pinnedChats=store([]),
@@ -43,7 +44,8 @@ const mocks = {
       sidebarWidth=store(260),socket=store(null),models=store([]),modelCatalogStatus=store('ready'),banners=store([]);
     export const registerFolderRefreshHandler=()=>()=>{};`,
   '$lib/constants': `export const WEBUI_API_BASE_URL='/api/v1',WEBUI_BASE_URL='';`,
-  '$lib/apis': 'export const getModels=async()=>[];',
+  '$lib/apis': 'export const getModels=async()=>[],getUsage=async()=>null;',
+  '$lib/apis/auths': 'export const userSignOut=async()=>null;',
   '$lib/apis/configs': 'export const getBanners=async()=>[],markBannersLoaded=()=>{},resetBannersLoaded=()=>{};',
   '$lib/apis/subscriptions': 'export const claimMyLowBalanceNotice=async()=>false;',
   '$lib/apis/users': 'export const getUserSettings=async()=>({ui:{version:"test"}}),sanitizeUserSettings=settings=>settings;',
@@ -69,11 +71,13 @@ const bundle = await build({absWorkingDir:repo,bundle:true,write:false,platform:
   plugins:[{name:'sidebar-fixture',setup(esbuild) {
     esbuild.onResolve({filter:/.*/},({path:name}) => name in mocks ? {path:name,namespace:'mock'} : undefined);
     esbuild.onLoad({filter:/.*/,namespace:'mock'},({path:name}) => ({contents:mocks[name],resolveDir:repo}));
+    esbuild.onResolve({filter:/^\$lib\/utils\/dshStorage$/},() => ({path:path.join(repo,'src/lib/utils/dshStorage.ts')}));
     esbuild.onResolve({filter:/\.svelte$/},args => ({path:args.path.startsWith('$lib/')
       ? path.join(repo,'src/lib',args.path.slice(5)) : path.resolve(args.resolveDir,args.path)}));
     esbuild.onLoad({filter:/\.svelte$/},async ({path:filename}) => {
       const name = path.basename(filename);
-      let source = actual.has(filename) ? fs.readFileSync(filename,'utf8') : '';
+      let source = actual.has(filename) || filename.startsWith(path.join(repo,'node_modules') + path.sep)
+        ? fs.readFileSync(filename,'utf8') : '';
       if (name === fixture) source = `<script>
         import {setContext} from 'svelte'; import {writable} from 'svelte/store';
         import App from './src/routes/(app)/+layout.svelte';
@@ -100,8 +104,11 @@ const bundle = await build({absWorkingDir:repo,bundle:true,write:false,platform:
     });
   }}]
 });
-const stylesPath = path.join(repo,'src/tailwind.css');
-const styles = await postcss([tailwind()]).process(fs.readFileSync(stylesPath,'utf8'),{from:stylesPath});
+const styles = await Promise.all(['tailwind.css','app.css'].map(async name => {
+  const filename = path.join(repo,'src',name);
+  return (await postcss([tailwind()]).process(fs.readFileSync(filename,'utf8'),{from:filename})).css;
+}));
+const pdfStyles = fs.readFileSync(path.join(repo,'node_modules/pdfjs-dist/legacy/web/pdf_viewer.css'),'utf8');
 const browser = await launchChromium();
 try {
   const errors = [];
@@ -113,13 +120,43 @@ try {
     return page;
   };
   const mount = async page => {
-    await page.addStyleTag({content:styles.css});
+    await page.addStyleTag({content:styles.join('\n')});
     await page.addScriptTag({content:bundle.outputFiles[0].text});
   };
   const globalOpen = page => page.locator('#sidebar[data-state="true"]');
   const libraryClose = page => page.locator('header button[aria-controls^="library-"][aria-expanded="true"]');
   const libraryOpen = page => page.locator('header button[aria-controls^="library-"][aria-expanded="false"]');
   const stored = page => page.evaluate(() => [localStorage.getItem('sidebar'),localStorage.getItem('librarySidebarOpen')]);
+  const account = page => globalOpen(page).getByRole('button').filter({has:page.getByRole('img',{name:'Open User Profile Menu'})});
+  const dragGlobalSidebar = async (page, targetX) => {
+    const handle = await page.locator('#sidebar-resizer').boundingBox();
+    const startX = handle.x + handle.width / 2;
+    const startY = handle.y + handle.height / 2;
+    await page.mouse.move(startX,startY);
+    await page.mouse.down();
+    assert.equal(await page.locator('html[data-sidebar-resizing]').count(),1,'Pointer reached the global sidebar resize handle');
+    await page.mouse.move(targetX,startY);
+    await page.mouse.up();
+    return page.evaluate(() => Number(localStorage.getItem('sidebarWidth')));
+  };
+  const checkAccount = async (page, sidebarWidth) => {
+    await page.waitForFunction(width => document.querySelector('#sidebar[data-state="true"]')?.offsetWidth === width,sidebarWidth);
+    const dimensions = await account(page).evaluate(trigger => {
+      const sidebar = trigger.closest('#sidebar');
+      const footer = sidebar.querySelector('.sidebar-bg-gradient-to-t').parentElement;
+      const style = getComputedStyle(footer);
+      const avatar = trigger.querySelector('img');
+      const name = avatar.parentElement.nextElementSibling;
+      return {sidebarWidth:sidebar.offsetWidth,footerWidth:footer.offsetWidth,triggerWidth:trigger.offsetWidth,position:style.position,
+        shadow:style.boxShadow,avatarWidth:avatar.offsetWidth,nameTruncated:name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow === 'ellipsis'};
+    });
+    assert.equal(dimensions.footerWidth,dimensions.sidebarWidth,'Account footer width after loading PDF viewer styles');
+    assert.equal(dimensions.triggerWidth,dimensions.sidebarWidth - 12);
+    assert.equal(dimensions.position,'sticky');
+    assert.equal(dimensions.shadow,'none');
+    assert.equal(dimensions.avatarWidth,28);
+    if (sidebarWidth === 220) assert.equal(dimensions.nameTruncated,true);
+  };
   const desktop = {width:1440,height:900};
   const phone = {width:390,height:844};
   const page = await setup(desktop);
@@ -138,6 +175,17 @@ try {
   await page.getByRole('button',{name:'Writing fixture'}).click();
   await writing.waitFor();
   assert.equal((await writing.boundingBox()).width,width);
+  await page.addStyleTag({content:pdfStyles});
+  const wideSidebar = await dragGlobalSidebar(page,500);
+  assert.ok(wideSidebar > 450,'The global sidebar expanded past its default width');
+  await checkAccount(page,wideSidebar);
+  await account(page).click();
+  await page.getByRole('menuitem',{name:'Settings',exact:true}).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('menu').waitFor({state:'hidden'});
+  const narrowSidebar = await dragGlobalSidebar(page,20);
+  assert.equal(narrowSidebar,220);
+  await checkAccount(page,narrowSidebar);
   await page.getByRole('button',{name:'Templates fixture'}).click();
   await writing.waitFor();
   await libraryClose(page).click();
@@ -203,7 +251,7 @@ try {
   await firstPhone.locator('#library-catalog-sidebar').waitFor();
   await globalOpen(firstPhone).waitFor();
   assert.deepEqual(errors,[]);
-  console.log('PASS: both sidebars default open on desktop, remember desktop choices and width, and reset temporary mobile drawers');
+  console.log('PASS: sidebar preferences, mobile drawers, and account footer sizing with PDF viewer styles');
 } finally {
   await browser.close();
 }

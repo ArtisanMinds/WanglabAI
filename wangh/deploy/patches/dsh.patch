@@ -105784,7 +105784,7 @@ index ac4a8c4bd6..ede72b9de7 100644
    en: cc7d4ec548afa30c
    zh: ff3b01a65512f4ac
 diff --git a/packages/llm/llm-pi-ai/README.md b/packages/llm/llm-pi-ai/README.md
-index 2b1b28395f..2e7f951fd7 100644
+index 2b1b28395f..1a1d2094c0 100644
 --- a/packages/llm/llm-pi-ai/README.md
 +++ b/packages/llm/llm-pi-ai/README.md
 @@ -100,16 +100,28 @@ A provider pi-ai ships a login for can be signed into through the harness author
@@ -105847,8 +105847,17 @@ index 2b1b28395f..2e7f951fd7 100644
  
  #### KV Cache effect
  
+@@ -234,7 +254,7 @@ Later system messages supplied to the adapter stay out of the initial prompt, pr
+ 
+ #### What the model sees
+ 
+-pi-ai events become harness reasoning, text, tool-call, usage, and finish chunks. The adapter passes parsed tool arguments to the harness as raw JSON strings. If pi-ai reports invalid completed arguments, the attempt fails with `MALFORMED_RESPONSE` before tool dispatch and publishes no successful replay state. The default normal retry policy excludes this code; an explicit retry policy still controls recovery.
++pi-ai events become harness reasoning, text, tool-call, usage, and finish chunks. The adapter passes parsed tool arguments to the harness as raw JSON strings. Anthropic Messages tool blocks without argument deltas retain the initial input object. If pi-ai reports invalid completed arguments, the attempt fails with `MALFORMED_RESPONSE` before tool dispatch and publishes no successful replay state. The default normal retry policy excludes this code; an explicit retry policy still controls recovery.
+ 
+ #### Token effect
+ 
 diff --git a/packages/llm/llm-pi-ai/README.zh.md b/packages/llm/llm-pi-ai/README.zh.md
-index 0a717288d7..8d60679b51 100644
+index 0a717288d7..207a427107 100644
 --- a/packages/llm/llm-pi-ai/README.zh.md
 +++ b/packages/llm/llm-pi-ai/README.zh.md
 @@ -100,16 +100,28 @@ pi-ai 提供登录的提供方可以通过 harness 授权 seam 登录：流程
@@ -105910,6 +105919,15 @@ index 0a717288d7..8d60679b51 100644
 +提供方分词决定精确输入。保留图片会添加稳定的附件与坐标描述符；卸载占位符会替代省略图片的视觉 token。回放元数据可能让原生 API 复用提供方侧状态。 原生检查点的上下文预算复用 Codex 的模型可见字节估算：加密压缩载荷先归一化回放缓存与编码造成的约三倍膨胀，再按每个估算 token 四字节计算。保留的正文与工具内容分别计量，排除已知传输元数据和外层 JSON 转义。计费用量保持原样。该启发式可能低估不含回放缓存的旧检查点；未知项与多模态内容保留保守的 JSON 估算。检查点仍须小于被替换的上下文才能提交。
  
  #### KV Cache 影响
+ 
+@@ -234,7 +254,7 @@ git add packages/llm/llm-pi-ai/src/provider-data.generated.ts
+ 
+ #### 模型看到什么
+ 
+-pi-ai 事件变成 harness 的推理、文本、工具调用、用量与 finish 分片。适配器把解析后的工具参数以原始 JSON 字符串传给 harness。如果 pi-ai 报告已完成调用的参数无效，本次尝试会在分派工具前以 `MALFORMED_RESPONSE` 失败，且不发布成功的回放状态。默认的普通重试策略不重试此错误码；显式重试策略仍然控制恢复。
++pi-ai 事件变成 harness 的推理、文本、工具调用、用量与 finish 分片。适配器把解析后的工具参数以原始 JSON 字符串传给 harness。Anthropic Messages 工具块没有参数增量时保留首帧的输入对象。如果 pi-ai 报告已完成调用的参数无效，本次尝试会在分派工具前以 `MALFORMED_RESPONSE` 失败，且不发布成功的回放状态。默认的普通重试策略不重试此错误码；显式重试策略仍然控制恢复。
+ 
+ #### Token 影响
  
 diff --git a/packages/llm/llm-pi-ai/package.json b/packages/llm/llm-pi-ai/package.json
 index b0a087bb1e..0377e3b1f5 100644
@@ -107841,6 +107859,63 @@ index 73fca353de..ce2113ef0b 100644
    })
  
    it('keeps generic additions absent unless configured', () => {
+diff --git a/packages/llm/llm-pi-ai/tests/completed-tool-arguments.spec.ts b/packages/llm/llm-pi-ai/tests/completed-tool-arguments.spec.ts
+index 16b143a4e0..a7117b39e9 100644
+--- a/packages/llm/llm-pi-ai/tests/completed-tool-arguments.spec.ts
++++ b/packages/llm/llm-pi-ai/tests/completed-tool-arguments.spec.ts
+@@ -28,13 +28,15 @@ function completionsEvents(raw: string, stop: 'tool_calls' | 'length' = 'tool_ca
+   ]
+ }
+ 
+-function anthropicEvents(raw: string, stop: 'tool_use' | 'max_tokens' = 'tool_use'): WireEvent[] {
++function anthropicEvents(fragments: string | string[], stop: 'tool_use' | 'max_tokens' = 'tool_use', input: Record<string, unknown> = {}): WireEvent[] {
+   return [
+     anthropicMessageStart,
+     anthropicFrame({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: 'before tool' } }),
+     anthropicFrame({ type: 'content_block_stop', index: 0 }),
+-    anthropicFrame({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'call_invalid', name: 'count', input: {} } }),
+-    anthropicFrame({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: raw } }),
++    anthropicFrame({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'call_invalid', name: 'count', input } }),
++    ...[fragments].flat().map(partial_json => anthropicFrame({
++      type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json },
++    })),
+     anthropicFrame({ type: 'content_block_stop', index: 1 }),
+     // Anthropic reports the reason after the tool block closes.
+     anthropicFrame({ type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 2 } }),
+@@ -86,6 +88,25 @@ async function collect(api: Api, events: WireEvent[]) {
+ }
+ 
+ describe('completed tool-call arguments through the public runtime', () => {
++  it.each([
++    ['keeps initial arguments without deltas', { queries: ['fixture'], count: 1 }, [], { queries: ['fixture'], count: 1 }],
++    ['keeps an empty input without deltas', {}, [], {}],
++    ['assembles split arguments', {}, ['{"queries":', '["fixture"],', '"count":1}'], { queries: ['fixture'], count: 1 }],
++  ] as const)('Anthropic %s', async (_name, input, fragments, expected) => {
++    const { assembler } = await collect('anthropic-messages', anthropicEvents([...fragments], 'tool_use', input))
++    expect(assembler.finish).toEqual({ kind: 'tool-calls' })
++    expect(assembler.blocks()).toContainEqual(expect.objectContaining({
++      type: 'tool-call', arguments: JSON.stringify(expected),
++    }))
++  })
++
++  it('Anthropic rejects malformed deltas when the initial input has arguments', async () => {
++    const events = anthropicEvents('{"queries":', 'tool_use', { queries: ['fixture'] })
++    const { assembler } = await collect('anthropic-messages', events)
++    expect(assembler.finish).toMatchObject({ kind: 'error', failure: { code: 'MALFORMED_RESPONSE' } })
++    expect(assembler.replayState).toBeUndefined()
++  })
++
+   it.each([
+     ['anthropic-messages', anthropicEvents],
+     ['openai-completions', completionsEvents],
+@@ -152,6 +173,7 @@ describe('completed tool-call arguments through the public runtime', () => {
+ 
+   it.each([
+     ['anthropic-messages', anthropicEvents('{"value":', 'max_tokens')],
++    ['anthropic-messages', anthropicEvents('{"value":', 'max_tokens', { value: 'initial' })],
+     ['openai-completions', completionsEvents('{"value":', 'length')],
+   ] as const)('%s keeps max-token truncation and prunes its incomplete call', async (api, events) => {
+     const { assembler } = await collect(api, [...events])
 diff --git a/packages/llm/llm-pi-ai/tests/context-budget.spec.ts b/packages/llm/llm-pi-ai/tests/context-budget.spec.ts
 new file mode 100644
 index 0000000000..9bc4fb76fd
@@ -124740,10 +124815,36 @@ index 5254a25ceb..f6fd9ce162 100644
    const start = () => ctx.workflowEngine.start({
      script: 'return null', meta: { name: 'host-test', description: 'workflow callbacks' }, parent,
 diff --git a/patches/@earendil-works__pi-ai@1.3.0.patch b/patches/@earendil-works__pi-ai@1.3.0.patch
-index 111e09dcee..fcc5c8c9cc 100644
+index 111e09dcee..444700be2c 100644
 --- a/patches/@earendil-works__pi-ai@1.3.0.patch
 +++ b/patches/@earendil-works__pi-ai@1.3.0.patch
-@@ -22,6 +22,26 @@ index 6ec62d0..abe5eee 100644
+@@ -1,5 +1,5 @@
+ diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
+-index befb18b..7b7da85 100644
++index befb18b..3d228de 100644
+ --- a/dist/api/anthropic-messages.js
+ +++ b/dist/api/anthropic-messages.js
+ @@ -588,7 +588,6 @@ export const stream = (model, context, options) => {
+@@ -10,6 +10,18 @@ index befb18b..7b7da85 100644
+                              stream.push({
+                                  type: "toolcall_delta",
+                                  contentIndex: index,
++@@ -628,7 +627,10 @@ export const stream = (model, context, options) => {
++                             });
++                         }
++                         else if (block.type === "toolCall") {
++-                            Object.assign(block, parseToolCallArguments(block.partialJson));
+++                            if (block.partialJson.length > 0) {
+++                                // A complete tool input may arrive in content_block_start.
+++                                Object.assign(block, parseToolCallArguments(block.partialJson));
+++                            }
++                             // Finalize in-place and strip the scratch buffer so replay only
++                             // carries parsed arguments.
++                             delete block.partialJson;
+ diff --git a/dist/api/bedrock-converse-stream.js b/dist/api/bedrock-converse-stream.js
+ index 6ec62d0..abe5eee 100644
+ --- a/dist/api/bedrock-converse-stream.js
+@@ -22,6 +34,26 @@ index 6ec62d0..abe5eee 100644
           stream.push({ type: "toolcall_delta", contentIndex: index, delta: delta.toolUse.input || "", partial: output });
       }
       else if (delta?.reasoningContent) {
@@ -124770,7 +124871,7 @@ index 111e09dcee..fcc5c8c9cc 100644
  diff --git a/dist/api/mistral-conversations.js b/dist/api/mistral-conversations.js
  index 9038a1c..afda5ea 100644
  --- a/dist/api/mistral-conversations.js
-@@ -35,7 +55,7 @@ index 9038a1c..afda5ea 100644
+@@ -35,7 +67,7 @@ index 9038a1c..afda5ea 100644
                   type: "toolcall_delta",
                   contentIndex: toolBlocksByKey.get(key),
  diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
@@ -124779,7 +124880,7 @@ index 111e09dcee..fcc5c8c9cc 100644
  --- a/dist/api/openai-completions.js
  +++ b/dist/api/openai-completions.js
  @@ -449,11 +449,15 @@ export const stream = (model, context, options) => {
-@@ -73,11 +93,58 @@ index 0eeaffa..2e13492 100644
+@@ -73,11 +105,58 @@ index 0eeaffa..2e13492 100644
                       };
                   });
               }
@@ -124840,7 +124941,7 @@ index 111e09dcee..fcc5c8c9cc 100644
               if (!slot || slot.block.partialJson === undefined)
                   continue;
               slot.block.partialJson += event.delta;
-@@ -85,6 +152,22 @@ index af5f042..b9f00fb 100644
+@@ -85,6 +164,22 @@ index af5f042..b9f00fb 100644
               pushToolCallDelta(slot, event.delta);
           }
           else if (event.type === "response.function_call_arguments.done") {
@@ -124864,7 +124965,7 @@ index 111e09dcee..fcc5c8c9cc 100644
  index 7da1c45..296d131 100644
  --- a/dist/api/pi-messages.js
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index d6ef3e506e..21f542a652 100644
+index d6ef3e506e..63e094ee2e 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
 @@ -11,7 +11,7 @@ overrides:
@@ -124872,7 +124973,7 @@ index d6ef3e506e..21f542a652 100644
  patchedDependencies:
    '@botiverse/oar@0.67.0': 65de2ca1966421e30893d8d4fed6a3d88e4247e131e7575fe791246e594538d6
 -  '@earendil-works/pi-ai@1.3.0': 4e1c90fd00aea42989664504668633033c1962e53c07860901edb4f72d843765
-+  '@earendil-works/pi-ai@1.3.0': 72cb7b09c5e178764373db811703be88e2903185e8300fc819bc53ee9e60a69e
++  '@earendil-works/pi-ai@1.3.0': 97119312f7b1fed22776f1d779f5c63f949af7f23087fa92f00d27c7fbaf44c7
    '@electron/osx-sign@1.3.3': 280e7b2816caf01423097d24e79107a66afeb563a348630ce9928ae8499a5861
    '@fortune-sheet/core@1.0.4': 8791a230763dbf853fd65d627c68c31de37209992851377855e16cf08ea70532
    '@fortune-sheet/react@1.0.4': 2932e52e79afcd4ced08cfa123b5eded786c85043da32f622f3e80af6fc96c37
@@ -125191,7 +125292,7 @@ index d6ef3e506e..21f542a652 100644
        '@earendil-works/pi-ai':
          specifier: ^1.3.0
 -        version: 1.3.0(patch_hash=4e1c90fd00aea42989664504668633033c1962e53c07860901edb4f72d843765)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)
-+        version: 1.3.0(patch_hash=72cb7b09c5e178764373db811703be88e2903185e8300fc819bc53ee9e60a69e)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)
++        version: 1.3.0(patch_hash=97119312f7b1fed22776f1d779f5c63f949af7f23087fa92f00d27c7fbaf44c7)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)
        '@earendil-works/pi-coding-agent':
          specifier: ^1.3.0
          version: 1.3.0(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(ws@8.21.3)(zod@4.4.3)
@@ -125223,7 +125324,7 @@ index d6ef3e506e..21f542a652 100644
        '@earendil-works/pi-ai':
          specifier: ^1.3.0
 -        version: 1.3.0(patch_hash=4e1c90fd00aea42989664504668633033c1962e53c07860901edb4f72d843765)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.11.2)(ws@8.21.3)(zod@4.4.3)
-+        version: 1.3.0(patch_hash=72cb7b09c5e178764373db811703be88e2903185e8300fc819bc53ee9e60a69e)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.11.2)(ws@8.21.3)(zod@4.4.3)
++        version: 1.3.0(patch_hash=97119312f7b1fed22776f1d779f5c63f949af7f23087fa92f00d27c7fbaf44c7)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.11.2)(ws@8.21.3)(zod@4.4.3)
 +      eventsource-parser:
 +        specifier: ^3.1.0
 +        version: 3.1.0
@@ -125839,7 +125940,7 @@ index d6ef3e506e..21f542a652 100644
      dependencies:
        '@agentclientprotocol/sdk': 1.4.0(zod@4.4.3)
 -      '@earendil-works/pi-ai': 1.3.0(patch_hash=4e1c90fd00aea42989664504668633033c1962e53c07860901edb4f72d843765)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)
-+      '@earendil-works/pi-ai': 1.3.0(patch_hash=72cb7b09c5e178764373db811703be88e2903185e8300fc819bc53ee9e60a69e)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)
++      '@earendil-works/pi-ai': 1.3.0(patch_hash=97119312f7b1fed22776f1d779f5c63f949af7f23087fa92f00d27c7fbaf44c7)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)
        '@earendil-works/pi-coding-agent': 1.3.0(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(ws@8.21.3)(zod@4.4.3)
        cross-spawn: 7.0.6
        undici: 8.10.2
@@ -125848,7 +125949,7 @@ index d6ef3e506e..21f542a652 100644
    '@earendil-works/pi-agent-core@1.3.0(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)':
      dependencies:
 -      '@earendil-works/pi-ai': 1.3.0(patch_hash=4e1c90fd00aea42989664504668633033c1962e53c07860901edb4f72d843765)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)
-+      '@earendil-works/pi-ai': 1.3.0(patch_hash=72cb7b09c5e178764373db811703be88e2903185e8300fc819bc53ee9e60a69e)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)
++      '@earendil-works/pi-ai': 1.3.0(patch_hash=97119312f7b1fed22776f1d779f5c63f949af7f23087fa92f00d27c7fbaf44c7)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)
        typebox: 1.3.27
      transitivePeerDependencies:
        - '@aws-sdk/credential-provider-node'
@@ -125857,7 +125958,7 @@ index d6ef3e506e..21f542a652 100644
        - zod
  
 -  '@earendil-works/pi-ai@1.3.0(patch_hash=4e1c90fd00aea42989664504668633033c1962e53c07860901edb4f72d843765)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)':
-+  '@earendil-works/pi-ai@1.3.0(patch_hash=72cb7b09c5e178764373db811703be88e2903185e8300fc819bc53ee9e60a69e)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)':
++  '@earendil-works/pi-ai@1.3.0(patch_hash=97119312f7b1fed22776f1d779f5c63f949af7f23087fa92f00d27c7fbaf44c7)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)':
      dependencies:
        '@anthropic-ai/sdk': 0.129.0(zod@4.4.3)
        '@aws-sdk/client-bedrock-runtime': 3.1127.0
@@ -125866,7 +125967,7 @@ index d6ef3e506e..21f542a652 100644
        - zod
  
 -  '@earendil-works/pi-ai@1.3.0(patch_hash=4e1c90fd00aea42989664504668633033c1962e53c07860901edb4f72d843765)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.11.2)(ws@8.21.3)(zod@4.4.3)':
-+  '@earendil-works/pi-ai@1.3.0(patch_hash=72cb7b09c5e178764373db811703be88e2903185e8300fc819bc53ee9e60a69e)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.11.2)(ws@8.21.3)(zod@4.4.3)':
++  '@earendil-works/pi-ai@1.3.0(patch_hash=97119312f7b1fed22776f1d779f5c63f949af7f23087fa92f00d27c7fbaf44c7)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.11.2)(ws@8.21.3)(zod@4.4.3)':
      dependencies:
        '@anthropic-ai/sdk': 0.129.0(zod@4.4.3)
        '@aws-sdk/client-bedrock-runtime': 3.1127.0
@@ -125875,7 +125976,7 @@ index d6ef3e506e..21f542a652 100644
      dependencies:
        '@earendil-works/pi-agent-core': 1.3.0(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)
 -      '@earendil-works/pi-ai': 1.3.0(patch_hash=4e1c90fd00aea42989664504668633033c1962e53c07860901edb4f72d843765)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)
-+      '@earendil-works/pi-ai': 1.3.0(patch_hash=72cb7b09c5e178764373db811703be88e2903185e8300fc819bc53ee9e60a69e)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)
++      '@earendil-works/pi-ai': 1.3.0(patch_hash=97119312f7b1fed22776f1d779f5c63f949af7f23087fa92f00d27c7fbaf44c7)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)
        '@earendil-works/pi-codemode': 1.3.0
        '@earendil-works/pi-mcp': 1.3.0
        '@earendil-works/pi-tui': 1.3.0

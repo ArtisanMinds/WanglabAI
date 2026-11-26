@@ -28,13 +28,15 @@ function completionsEvents(raw: string, stop: 'tool_calls' | 'length' = 'tool_ca
   ]
 }
 
-function anthropicEvents(raw: string, stop: 'tool_use' | 'max_tokens' = 'tool_use'): WireEvent[] {
+function anthropicEvents(fragments: string | string[], stop: 'tool_use' | 'max_tokens' = 'tool_use', input: Record<string, unknown> = {}): WireEvent[] {
   return [
     anthropicMessageStart,
     anthropicFrame({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: 'before tool' } }),
     anthropicFrame({ type: 'content_block_stop', index: 0 }),
-    anthropicFrame({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'call_invalid', name: 'count', input: {} } }),
-    anthropicFrame({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: raw } }),
+    anthropicFrame({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'call_invalid', name: 'count', input } }),
+    ...[fragments].flat().map(partial_json => anthropicFrame({
+      type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json },
+    })),
     anthropicFrame({ type: 'content_block_stop', index: 1 }),
     // Anthropic reports the reason after the tool block closes.
     anthropicFrame({ type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 2 } }),
@@ -86,6 +88,25 @@ async function collect(api: Api, events: WireEvent[]) {
 }
 
 describe('completed tool-call arguments through the public runtime', () => {
+  it.each([
+    ['keeps initial arguments without deltas', { queries: ['fixture'], count: 1 }, [], { queries: ['fixture'], count: 1 }],
+    ['keeps an empty input without deltas', {}, [], {}],
+    ['assembles split arguments', {}, ['{"queries":', '["fixture"],', '"count":1}'], { queries: ['fixture'], count: 1 }],
+  ] as const)('Anthropic %s', async (_name, input, fragments, expected) => {
+    const { assembler } = await collect('anthropic-messages', anthropicEvents([...fragments], 'tool_use', input))
+    expect(assembler.finish).toEqual({ kind: 'tool-calls' })
+    expect(assembler.blocks()).toContainEqual(expect.objectContaining({
+      type: 'tool-call', arguments: JSON.stringify(expected),
+    }))
+  })
+
+  it('Anthropic rejects malformed deltas when the initial input has arguments', async () => {
+    const events = anthropicEvents('{"queries":', 'tool_use', { queries: ['fixture'] })
+    const { assembler } = await collect('anthropic-messages', events)
+    expect(assembler.finish).toMatchObject({ kind: 'error', failure: { code: 'MALFORMED_RESPONSE' } })
+    expect(assembler.replayState).toBeUndefined()
+  })
+
   it.each([
     ['anthropic-messages', anthropicEvents],
     ['openai-completions', completionsEvents],
@@ -152,6 +173,7 @@ describe('completed tool-call arguments through the public runtime', () => {
 
   it.each([
     ['anthropic-messages', anthropicEvents('{"value":', 'max_tokens')],
+    ['anthropic-messages', anthropicEvents('{"value":', 'max_tokens', { value: 'initial' })],
     ['openai-completions', completionsEvents('{"value":', 'length')],
   ] as const)('%s keeps max-token truncation and prunes its incomplete call', async (api, events) => {
     const { assembler } = await collect(api, [...events])

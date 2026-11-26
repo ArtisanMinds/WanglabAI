@@ -1266,7 +1266,7 @@
 				</Folder>
 			</div>
 
-			<div class="shrink-0 px-1.5 pt-1.5 pb-2 sticky bottom-0 z-10 -mt-3 sidebar">
+			<div class="shrink-0 px-1.5 pt-1.5 pb-2 sticky bottom-0 z-10 -mt-3">
 				<div
 					class=" sidebar-bg-gradient-to-t bg-linear-to-t from-gray-50 dark:from-gray-950 to-transparent from-50% pointer-events-none absolute inset-0 -z-10 -mt-6"
 				></div>
@@ -1286,7 +1286,7 @@
 							<div
 								class=" flex items-center rounded-2xl py-2 px-1.5 w-full hover:bg-gray-100/50 dark:hover:bg-gray-900/50 transition"
 							>
-								<div class=" self-center mr-3 relative">
+								<div class=" self-center mr-3 relative shrink-0">
 									<img
 										src={`${WEBUI_API_BASE_URL}/users/${$user?.id}/profile/image`}
 										class=" size-7 object-cover rounded-full"
@@ -1294,7 +1294,7 @@
 										aria-label={$i18n.t('Open User Profile Menu')}
 									/>
 								</div>
-								<div class=" self-center font-medium">{$user?.name}</div>
+								<div class=" min-w-0 truncate self-center font-medium" title={$user?.name}>{$user?.name}</div>
 							</div>
 						</UserMenu>
 					{/if}

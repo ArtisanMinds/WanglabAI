@@ -5,8 +5,8 @@
   "upstream_commit": "66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db",
   "version": "0.2.2-rc.1",
   "patch_level": "wanglab-1",
-  "patch_sha256": "6b723107c14d3c4197fa09849aeb3ac6c61afc9e1d0ec94e087fdccbfa5d0097",
-  "source_fingerprint": "43107dec0bea86e056d7543f3f975dbd94b6c020eda5bf627c8b75194929b9d0",
+  "patch_sha256": "4bf4fb86ea80d3f11590a2e194a5c5c3b5d6e4450480cdecfbbf63d11f0fc180",
+  "source_fingerprint": "8a356bda8b33740f330eb22d2eb51317c3e005fb22f0a9252c37ae9c549e78c9",
   "files": [
     "THIRD_PARTY_NOTICES.md",
     "apps/cli/package.json",
@@ -1040,6 +1040,7 @@
     "packages/llm/llm-pi-ai/tests/anthropic-error-images.spec.ts",
     "packages/llm/llm-pi-ai/tests/catalog.spec.ts",
     "packages/llm/llm-pi-ai/tests/compat-upgrade.spec.ts",
+    "packages/llm/llm-pi-ai/tests/completed-tool-arguments.spec.ts",
     "packages/llm/llm-pi-ai/tests/context-budget.spec.ts",
     "packages/llm/llm-pi-ai/tests/context.spec.ts",
     "packages/llm/llm-pi-ai/tests/conversation-updates.spec.ts",
