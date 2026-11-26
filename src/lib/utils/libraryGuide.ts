@@ -3,19 +3,24 @@ import { libraryTaskError } from './library';
 
 const paperOutputPolicy = 'segmented-30000-v1';
 const retryablePageErrors = ['guide_page_timeout', 'guide_page_disconnected', 'guide_page_unavailable', 'recognition_failed', 'invalid_model_result'];
+const missingTranslation = 'guide_translation_missing';
 
 export function libraryGuideRetry(job: Pick<LibraryJob, 'status' | 'error' | 'result'> | null, pageCount?: number | null) {
 	if (job?.status !== 'failed') return null;
 	if (job.error === 'interrupted') return { label: 'Retry', message: libraryTaskError(job.error) };
-	const { stage, done, total, paper_output_policy, failed, failed_pages, errors, timeout_retry_stages } = job.result ?? {};
+	const { stage, done, total, paper_output_policy, failed, failed_pages, errors, timeout_retry_stages,
+		automatic_retry_attempt, automatic_retry_limit } = job.result ?? {};
 	const attempted = Array.isArray(timeout_retry_stages) ? timeout_retry_stages : [];
 	if (job.error === 'guide_summary_timeout') {
 		return attempted.includes('paper') ? null : { label: 'Retry summary', message: libraryTaskError(job.error) };
 	}
-	const pageError = errors && typeof errors === 'object'
-		? retryablePageErrors.find(code => Object.values(errors).includes(code)) : undefined;
+	const exhausted = typeof automatic_retry_attempt === 'number' && typeof automatic_retry_limit === 'number'
+		&& automatic_retry_attempt >= automatic_retry_limit;
+	const pageErrors = errors && typeof errors === 'object' ? Object.values(errors) : [];
+	const pageError = retryablePageErrors.find(code => pageErrors.includes(code))
+		?? (!exhausted && pageErrors.includes(missingTranslation) ? missingTranslation : undefined);
 	if (job.error === 'guide_page_timeout' || (pageError && (job.error === 'recognition_incomplete' ||
-		(job.error === 'invalid_model_result' && stage === 'pages')))) {
+		((job.error === 'invalid_model_result' || job.error === missingTranslation) && stage === 'pages')))) {
 		return { label: 'Retry unfinished pages', message: libraryTaskError(pageError === 'recognition_failed' ? job.error : pageError || job.error) };
 	}
 	const splitRetry = (job.error === 'model_output_truncated' || job.error === 'invalid_model_result')

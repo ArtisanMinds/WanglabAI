@@ -301,6 +301,25 @@ async def test_guide_estimate_reserves_citation_repair_only_for_new_pages(setup,
         assert estimate["available"] and estimate["reusable"] == 1 and estimate["high"] == 0
         assert "citation_repair_cost" not in estimate
 
+        with setup.db() as db:
+            document = db.query(models.LibraryDocument).one()
+            regions = [{"text": "old\x00PDF"}]
+            second = guide.page_key(document.sha256, "vision", "zh-CN", {}, 1)
+            db.add(models.LibraryArtifact(id="legacy-page", user_id="alice", paper_id=uploaded["id"],
+                document_id=document.id, kind="guide_page", cache_key=second, model_id="vision",
+                source_version=f"{document.sha256}:{document.parse_version}", data={"regions": regions}, created_at=1))
+            from open_webui.utils.library.groups import guide_vocabulary
+            paper = db.get(models.LibraryPaper, uploaded["id"])
+            record = guide.paper_key(document.sha256, "vision", "zh-CN", ["cached-page", guide.cache_key(regions)],
+                                     vocabulary=guide_vocabulary(db, paper))
+            db.add(models.LibraryArtifact(id="record", user_id="alice", paper_id=paper.id, document_id=document.id,
+                kind="guide_paper", cache_key=record, model_id="vision", source_version="test", data={}, created_at=1))
+            db.commit()
+        response = await client.post(path, json={**form, "page_indices": [0, 1]})
+        assert response.status_code == 200
+        assert response.json()["estimate"]["reusable"] == 2
+        assert response.json()["estimate"]["total"] == 0
+
 
 @pytest.mark.asyncio
 async def test_guide_job_takes_validated_term_choices_and_resolves_terms_on_the_server(setup, monkeypatch):
@@ -649,6 +668,26 @@ async def test_guide_summary_retry_rejects_missing_cache_and_invalid_task_state(
                 db.commit()
             assert (await client.post(endpoint)).status_code == 409
         assert all(job["kind"] == "parse" for job in setup.scheduled)
+
+
+@pytest.mark.asyncio
+async def test_legacy_guide_retry_with_missing_translation_preserves_cached_pages(setup):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        paper = await upload(client)
+        with setup.db() as db:
+            original = _failed_guide(db, paper, stage=None, error="recognition_incomplete", cached=[0, 1, 3])
+            original.result = {"total_pages": 4, "missing_pages": [2], "failed_pages": [2],
+                               "errors": {"2": "guide_translation_missing"}, "pages": 3, "parse_version": "recognized-v1"}
+            original_id = original.id
+            db.commit()
+        response = await client.post(f"/library/jobs/{original_id}/retry")
+        assert response.status_code == 200, response.text
+        retry = response.json()
+        assert retry["model_id"] == "original-model"
+        assert retry["options"]["page_indices"] == [2]
+        assert retry["options"]["_guide_step_parse_version"] == "native-v1"
+        assert retry["result"]["done"] == [0, 1, 3]
+        assert retry["result"]["automatic_retry_attempt"] == 1
 
 
 @pytest.mark.asyncio

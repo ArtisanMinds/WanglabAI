@@ -24,6 +24,7 @@ from open_webui.utils.library.model_gateway import (
     openwebui_complete, translate_block, translation_key,
 )
 from open_webui.utils.library.parse import parse_pdf_isolated
+from open_webui.utils.library.source_text import without_nul as _without_nul
 
 log = logging.getLogger(__name__)
 _CPU_SLOTS = asyncio.Semaphore(1)
@@ -266,17 +267,6 @@ def _save_artifact(job, document, key, kind, data, *, progress, reviewed_from=No
                 exists.data = updated
         current.result = progress
     return apply
-
-
-def _without_nul(value):
-    """PostgreSQL text and JSON reject NUL characters that some PDF text layers contain."""
-    if isinstance(value, str):
-        return value.replace("\x00", "")
-    if isinstance(value, list):
-        return [_without_nul(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _without_nul(item) for key, item in value.items()}
-    return value
 
 
 def _save_parse(job, document, parsed, *, request=None, user=None):
@@ -602,7 +592,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
     from open_webui.utils.library import byline, groups, guide, guide_citation_repair, metadata
     from open_webui.utils.library.funding import guide_call_payer
     from open_webui.utils.library.parse import parse_pdf_isolated
-    from open_webui.utils.library.service import GUIDE_TRANSIENT_PAGE_ERRORS, require_paper
+    from open_webui.utils.library.service import GUIDE_AUTO_RETRY_PAGE_ERRORS, require_paper
 
     options, model_id = job["options"], job["model_id"]
     language = str(options.get("target_language") or "zh-CN")[:80]
@@ -889,6 +879,9 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
         if options.get("citation_repair_budget") is not None:
             await repair_citation(value, index, printed, allow_paid=bool(repair_provider and newly_read and not cache_only))
         value["regions"] = await asyncio.to_thread(guide.prepare_page_materials, path, page, value["regions"])
+        # Native alignment can attach NULs to source lines after crop validation.
+        # Clean the page before writing it or using it to publish reader artifacts.
+        value = _without_nul(value)
         done[index] = value
         failed.pop(index, None)
         await checkpoint(_save_artifact(job, document, key, "guide_page",
@@ -916,7 +909,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             await asyncio.gather(*reads, return_exceptions=True)
             raise
     if not done:
-        raise ValueError(next((code for code in failed.values() if code in GUIDE_TRANSIENT_PAGE_ERRORS),
+        raise ValueError(next((code for code in failed.values() if code in GUIDE_AUTO_RETRY_PAGE_ERRORS),
                               next(iter(failed.values()), "recognition_no_text")))
     await ensure_active()
     record = None
@@ -1448,7 +1441,7 @@ async def run_job(request, user, job_id: str) -> None:
             await asyncio.to_thread(service.finish_job, job_id, str(user.id), token,
                                     "failed" if incomplete else "completed", result,
                                     error="recognition_incomplete" if incomplete else None, apply=apply,
-                                    retry_guide=incomplete and bool(service.GUIDE_TRANSIENT_PAGE_ERRORS.intersection(result["errors"].values())))
+                                    retry_guide=incomplete and bool(service.GUIDE_AUTO_RETRY_PAGE_ERRORS.intersection(result["errors"].values())))
             return
         if not blocks and job["kind"] not in {"layout", "recognize"}:
             raise ValueError("no_source_blocks")
@@ -1691,7 +1684,7 @@ async def run_job(request, user, job_id: str) -> None:
         await asyncio.to_thread(service.finish_job, job_id, str(user.id), token, "failed", error=code,
                                 apply=_fail_guide_pipeline(job, code) if job["kind"] == "guide" else None,
                                 retry_guide=job["kind"] == "guide" and code in
-                                service.GUIDE_TRANSIENT_PAGE_ERRORS | service.GUIDE_TRANSIENT_SUMMARY_ERRORS)
+                                service.GUIDE_AUTO_RETRY_PAGE_ERRORS | service.GUIDE_TRANSIENT_SUMMARY_ERRORS)
     finally:
         pulse.cancel()
         with contextlib.suppress(asyncio.CancelledError):

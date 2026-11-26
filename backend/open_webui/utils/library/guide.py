@@ -17,6 +17,7 @@ from unicodedata import normalize
 from open_webui.utils.library.bibliography import _funding, normalize_type_and_month
 from open_webui.utils.library.metadata import typed_keywords
 from open_webui.utils.library.model_gateway import cache_key, json_response
+from open_webui.utils.library.source_text import without_nul
 
 GUIDE_VERSION = "ai-guide-v8"
 CROP_SPLIT_DEPTH = 3
@@ -282,6 +283,7 @@ def page_regions(value: dict, crop, *, ordered: bool = True, require_translation
     for region in regions:
         if not isinstance(region, dict):
             continue
+        region = without_nul(region)
         kind = "algorithm" if region.get("kind") == "pseudocode" else region.get("kind")
         if not isinstance(kind, str) or kind not in KINDS:
             continue
@@ -573,8 +575,8 @@ async def _read(path, page, crops, *, model_id: str, system: str, complete, rece
             receipts.append({key: value for key, value in receipt.items() if key != "text"})
             try:
                 recognized = page_regions(json_response(receipt["text"]), bounds, ordered=False, require_translation=True)
-            except ValueError:
-                if attempt:
+            except ValueError as error:
+                if attempt or str(error) == "guide_translation_missing":
                     raise
                 continue
             if save_step:

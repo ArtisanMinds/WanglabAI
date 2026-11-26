@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import case
+from sqlalchemy import case, func
 
 from open_webui.internal.db import get_db
 from open_webui.models.library import LibraryArtifact, LibraryPaper
@@ -226,16 +226,23 @@ def _estimate(db, paper, document, model_id: str | None, target_language: str, p
     keys = [guide.page_key(document.sha256, model_id, target_language, terms["glossary"], i, terms["instructions"],
                            reasoning_effort=reasoning_effort)
             for i in range(pages)]
-    cached = dict(db.query(LibraryArtifact.cache_key, LibraryArtifact.data["recognition_key"].as_string())
-                  .filter(LibraryArtifact.kind == "guide_page", LibraryArtifact.cache_key.in_(keys)).all())
+    cached = dict(db.query(LibraryArtifact.cache_key, func.min(LibraryArtifact.id)).filter(
+        LibraryArtifact.kind == "guide_page", LibraryArtifact.cache_key.in_(keys)).group_by(LibraryArtifact.cache_key).all())
     new_pages = sum(keys[i] not in cached for i in selected)
     needs_record = len(cached) + new_pages == pages
-    if needs_record and not new_pages:
-        fingerprints = [cached[key] or guide.cache_key(guide.find_shared(key)["regions"]) for key in keys]
-        vocabulary = guide_vocabulary(db, paper, group_id=group_id) if group_id else guide_vocabulary(db, paper)
-        record_key = guide.paper_key(document.sha256, model_id, target_language, fingerprints,
-                                     reasoning_effort=reasoning_effort, vocabulary=vocabulary)
-        needs_record = db.query(LibraryArtifact.id).filter_by(kind="guide_paper", cache_key=record_key).first() is None
+    if len(cached) == pages:
+        # Legacy page JSON can contain an escaped NUL in PDF text. Decode it in Python.
+        fingerprints = {key: data.get("recognition_key") or guide.cache_key(data["regions"])
+                        for key, data in db.query(LibraryArtifact.cache_key, LibraryArtifact.data)
+                        .filter(LibraryArtifact.id.in_(cached.values())).yield_per(16)}
+        if len(fingerprints) == pages:
+            vocabulary = guide_vocabulary(db, paper, group_id=group_id) if group_id else guide_vocabulary(db, paper)
+            record_key = guide.paper_key(document.sha256, model_id, target_language, [fingerprints[key] for key in keys],
+                                         reasoning_effort=reasoning_effort, vocabulary=vocabulary)
+            needs_record = db.query(LibraryArtifact.id).filter_by(kind="guide_paper", cache_key=record_key).first() is None
+        else:
+            new_pages = sum(keys[i] not in fingerprints for i in selected)
+            needs_record = len(fingerprints) + new_pages == pages
     estimate = {**base, "reusable": len(selected) - new_pages,
                 **_guide_cost_estimates(db, model_id, [(pages, new_pages, needs_record)])[0]}
     if citation_repair_limit is not None and estimate["available"] and new_pages:

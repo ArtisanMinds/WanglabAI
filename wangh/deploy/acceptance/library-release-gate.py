@@ -13,7 +13,9 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -40,6 +42,7 @@ BACKEND_TESTS = [
     "backend/open_webui/test/unit/test_library_groups.py",
     "backend/open_webui/test/unit/test_library_guide_extraction.py",
     "backend/open_webui/test/unit/test_library_guide_geometry.py",
+    "backend/open_webui/test/unit/test_library_guide_postgres.py",
     "backend/open_webui/test/unit/test_library_jobs.py",
     "backend/open_webui/test/unit/test_library_management.py",
     "backend/open_webui/test/unit/test_library_mcp.py",
@@ -143,6 +146,58 @@ def run(name: str, command: list[str], env: dict[str, str], output: Path, *, inp
             "seconds": round(time.monotonic() - started, 2), "log": str(output)}
 
 
+def check_backend(python: str, env: dict[str, str], log: Path) -> dict:
+    started = time.monotonic()
+    container = f"wanglab-library-gate-postgres-{uuid.uuid4().hex}"
+    with tempfile.TemporaryDirectory(prefix="wanglab-pg-", dir="/dev/shm") as temporary:
+        socket_dir = Path(temporary) / "socket"
+        # The enclosing directory stays private to the gate user.
+        socket_dir.mkdir()
+        socket_dir.chmod(0o777)
+        try:
+            subprocess.run([
+                "docker", "run", "--detach", "--name", container, "--pull", "never",
+                "--network", "none", "--read-only", "--user", "postgres",
+                "--tmpfs", "/var/lib/postgresql/data:rw,mode=1777,size=128m",
+                "--mount", f"type=bind,src={socket_dir},dst=/fixture-socket",
+                "--entrypoint", "sh", "postgres:17", "-ec",
+                "initdb -D /var/lib/postgresql/data/gate -A trust --encoding=UTF8 --locale=C && "
+                "exec postgres -D /var/lib/postgresql/data/gate "
+                "-c listen_addresses= -c unix_socket_directories=/fixture-socket "
+                "-c cluster_name=wanglab-library-gate",
+            ], cwd=ROOT, env=env, check=True, capture_output=True, text=True, timeout=30)
+            deadline = time.monotonic() + 30
+            while True:
+                ready = subprocess.run([
+                    "docker", "exec", container, "pg_isready", "-q", "-h", "/fixture-socket",
+                ], cwd=ROOT, env=env, capture_output=True, timeout=5)
+                if ready.returncode == 0:
+                    break
+                if time.monotonic() >= deadline:
+                    startup = subprocess.run(["docker", "logs", container], cwd=ROOT, env=env,
+                                             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                             timeout=10)
+                    raise RuntimeError(f"The PostgreSQL guide fixture did not become ready\n{startup.stdout}")
+                time.sleep(0.25)
+            result = run("backend-unit", [python, "-m", "pytest", "-q", *BACKEND_TESTS],
+                         {**env, "LIBRARY_GATE_POSTGRES_SOCKET": str(socket_dir)}, log)
+        except (OSError, subprocess.SubprocessError, RuntimeError) as error:
+            details = getattr(error, "stderr", None) or str(error)
+            log.write_text(f"{details}\n")
+            result = {"name": "backend-unit", "exit_code": 1, "log": str(log)}
+        finally:
+            try:
+                cleanup = subprocess.run(["docker", "rm", "--force", container], cwd=ROOT,
+                                         env=env, capture_output=True, text=True, timeout=30)
+                if cleanup.returncode and "No such container" not in cleanup.stderr:
+                    raise RuntimeError(cleanup.stderr)
+            except (OSError, subprocess.SubprocessError, RuntimeError) as error:
+                with log.open("a") as stream:
+                    print(f"PostgreSQL fixture cleanup failed: {error}", file=stream)
+                result["exit_code"] = 1
+    return {**result, "seconds": round(time.monotonic() - started, 2)}
+
+
 def check_candidate(image: str, build_hash: str, build_dir: Path, version: str,
                     env: dict[str, str], log: Path) -> dict:
     started = time.monotonic()
@@ -214,7 +269,7 @@ def main() -> int:
                       env, run_dir / "build-source.log"))
         results.extend([
             source,
-            run("backend-unit", [str(python if python.exists() else Path(sys.executable)), "-m", "pytest", "-q", *BACKEND_TESTS], env, run_dir / "backend.log"),
+            check_backend(str(python if python.exists() else Path(sys.executable)), env, run_dir / "backend.log"),
             run("frontend-unit", ["npm", "exec", "vitest", "run", *FRONTEND_TESTS], env, run_dir / "frontend.log"),
             run("chromium-surface", ["node", "wangh/deploy/acceptance/surface-lifecycle.mjs"], env, run_dir / "browser.log"),
         ])

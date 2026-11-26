@@ -17,6 +17,17 @@ from threading import Lock
 _OCR_LOCK = Lock()
 
 
+def without_nul(value):
+    """Drop NULs that PostgreSQL rejects in text and JSON string values."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, list):
+        return [without_nul(item) for item in value]
+    if isinstance(value, dict):
+        return {key: without_nul(item) for key, item in value.items()}
+    return value
+
+
 def ocr_textpage(page, *, language=None):
     """Recognize an image-only page with local language data, or leave it unlocated."""
     if page.get_text().strip() or not page.get_image_info():

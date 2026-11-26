@@ -3249,6 +3249,7 @@
 	"Open AI guide": "查看 AI 导读",
 	"The paper summary timed out. Completed pages are saved.": "全文汇总超时。已完成的页面已保存。",
 	"Page reading timed out. Completed pages are saved.": "页面处理超时。已完成的页面已保存。",
+	"The model omitted a translation on a page. Completed pages are saved.": "模型漏译了一页中的部分内容。已完成的页面已保存。",
 	"The model connection was interrupted. Completed pages are saved.": "模型连接已断开。已完成的页面已保存。",
 	"The model was temporarily unavailable. Completed pages are saved.": "模型暂时不可用。已完成的页面已保存。",
 	"Processing failed": "处理失败",

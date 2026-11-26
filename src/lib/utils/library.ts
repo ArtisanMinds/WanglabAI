@@ -32,6 +32,7 @@ export function libraryTaskError(code: string | null | undefined): string {
 		guide_summary_timeout: 'The paper summary timed out. Completed pages are saved.',
 		guide_page_timeout: 'Page reading timed out. Completed pages are saved.',
 		guide_page_disconnected: 'The model connection was interrupted. Completed pages are saved.',
+		guide_translation_missing: 'The model omitted a translation on a page. Completed pages are saved.',
 		guide_page_unavailable: 'The model was temporarily unavailable. Completed pages are saved.'
 	};
 	return messages[code ?? ''] ?? 'The task could not finish. Saved results are available.';

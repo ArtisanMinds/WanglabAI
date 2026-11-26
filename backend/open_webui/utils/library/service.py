@@ -32,6 +32,8 @@ GUIDE_RETRY_KEY = "guide-retry:"
 GUIDE_RETRY_DELAY = 5
 GUIDE_RETRY_LIMIT = 5
 GUIDE_TRANSIENT_PAGE_ERRORS = {"guide_page_timeout", "guide_page_disconnected", "guide_page_unavailable"}
+GUIDE_PAGE_TRANSLATION_ERROR = "guide_translation_missing"
+GUIDE_AUTO_RETRY_PAGE_ERRORS = GUIDE_TRANSIENT_PAGE_ERRORS | {GUIDE_PAGE_TRANSLATION_ERROR}
 GUIDE_TRANSIENT_SUMMARY_ERRORS = {"guide_summary_timeout", "guide_summary_disconnected", "guide_summary_unavailable"}
 LEGACY_GUIDE_RETRY_KEY = "wanglab-0917-paper-retry:"
 
@@ -876,8 +878,8 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
     if previous is not None:
         return previous, False
 
-    attempt = _guide_retry_attempt(db, original) if automatic else 0
-    if attempt >= GUIDE_RETRY_LIMIT:
+    attempt = _guide_retry_attempt(db, original)
+    if automatic and attempt >= GUIDE_RETRY_LIMIT:
         raise HTTPException(409, "This guide has used all automatic retries")
 
     expected_version = result.get("parse_version") or options.get("_guide_saved_parse_version") or options.get("_parse_version")
@@ -901,6 +903,8 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
     inherited_errors = options.get("_guide_retry_previous_errors") or {}
     requested = pages if requested is None else set(requested).union(int(index) for index in inherited_errors)
     done = {index for index in result.get("done", []) if type(index) is int and index in pages}
+    if "done" not in result and isinstance(result.get("missing_pages"), list):
+        done = pages - {index for index in result["missing_pages"] if type(index) is int}
 
     split_retry = (original.error in guide.PAPER_SPLIT_RETRY_ERRORS
                    and result.get("paper_output_policy") != guide.PAPER_OUTPUT_POLICY)
@@ -908,8 +912,11 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
                and (split_retry or original.error in GUIDE_TRANSIENT_SUMMARY_ERRORS | {"library_task_failed", "task_failed"})
                and done == pages and not result.get("failed") and not result.get("failed_pages"))
     errors = result.get("errors") or {}
-    retryable = (GUIDE_TRANSIENT_PAGE_ERRORS if automatic else
-                 GUIDE_TRANSIENT_PAGE_ERRORS | {"recognition_failed", "invalid_model_result"})
+    retryable = GUIDE_AUTO_RETRY_PAGE_ERRORS
+    if not automatic:
+        retryable = retryable | {"recognition_failed", "invalid_model_result"}
+        if attempt >= GUIDE_RETRY_LIMIT:
+            retryable -= {GUIDE_PAGE_TRANSLATION_ERROR}
     retry_pages = {index for index in requested - done if errors.get(str(index)) in retryable}
     if not summary and (result.get("stage") not in {None, "pages", "references", "saving_pages"} or not retry_pages
                         or (original.status == "completed" and result.get("status") != "partial")):
@@ -930,15 +937,17 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
     identities = list(keys)
     for offset in range(0, len(identities), 500):
         rows = db.query(LibraryArtifact.cache_key, LibraryArtifact.data).filter(
-            LibraryArtifact.kind == "guide_page", LibraryArtifact.cache_key.in_(identities[offset:offset + 500]),
-            LibraryArtifact.data["status"].as_string() == "ready").yield_per(16)
-        cached.update(keys[key] for key, data in rows if isinstance(data.get("regions"), list))
+            LibraryArtifact.kind == "guide_page", LibraryArtifact.cache_key.in_(identities[offset:offset + 500])).yield_per(16)
+        cached.update(keys[key] for key, data in rows if data.get("status") == "ready"
+                      and isinstance(data.get("regions"), list))
 
     copied = {key: value for key, value in options.items() if not key.startswith("_")}
+    repair_pages = {index for index in retry_pages if errors[str(index)] == GUIDE_PAGE_TRANSLATION_ERROR}
     if summary:
         if cached != pages:
             raise HTTPException(409, "Some saved guide pages are unavailable for a summary retry")
-    elif missing := sorted(retry_pages - cached):
+    elif missing := sorted((retry_pages - cached) | repair_pages):
+        # A newer result with the exact page key can also fill an old missing translation.
         copied["page_indices"] = missing
     else:
         raise HTTPException(409, "The timed-out pages are already saved")
@@ -951,7 +960,8 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
                  or result.get("paper_output_policy") == guide.PAPER_OUTPUT_POLICY)
     if segmented:
         job.options = {**job.options, "_guide_segmented": True}
-    if automatic:
+    delayed = automatic or bool(repair_pages)
+    if delayed:
         job.options = {**job.options, "_guide_auto_retry_attempt": attempt + 1}
         # A queued job uses the indexed lease column as its earliest claim time.
         job.lease_until = math.ceil(time.time() + GUIDE_RETRY_DELAY)
@@ -972,6 +982,8 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
                            if str(index) in errors}
         if previous_errors:
             job.options = {**job.options, "_guide_retry_previous_errors": previous_errors}
+            if not delayed and GUIDE_PAGE_TRANSLATION_ERROR in previous_errors.values():
+                job.options = {**job.options, "_guide_auto_retry_attempt": attempt}
     return job, True
 
 

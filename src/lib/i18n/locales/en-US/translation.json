@@ -3151,6 +3151,7 @@
 	"Open AI guide": "Open AI guide",
 	"The paper summary timed out. Completed pages are saved.": "The paper summary timed out. Completed pages are saved.",
 	"Page reading timed out. Completed pages are saved.": "Page reading timed out. Completed pages are saved.",
+	"The model omitted a translation on a page. Completed pages are saved.": "The model omitted a translation on a page. Completed pages are saved.",
 	"The summary could not finish. Completed pages are saved.": "The summary could not finish. Completed pages are saved.",
 	"Summary": "Summary",
 	"By {{model}}": "By {{model}}",

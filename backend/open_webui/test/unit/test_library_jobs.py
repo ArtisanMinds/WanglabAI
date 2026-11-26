@@ -1503,6 +1503,140 @@ def test_guide_reuses_a_paid_crop_and_retries_only_the_missing_crop(store, monke
     assert requests == [*expected, "paper"]
 
 
+@pytest.mark.parametrize("origin", ["model", "pdf-text-layer"])
+def test_guide_saves_page_and_crop_caches_without_nul(store, monkeypatch, origin):
+    from open_webui.utils.library import guide, layout
+
+    source = _guide_page(0)["regions"][0]
+    recognized = {**source, "bbox": [100, 100, 800, 200]}
+    if origin == "model":
+        recognized.update(text=source["text"].replace("Method", "Meth\x00od"),
+                          translation=source["translation"].replace("方法", "方\x00法"))
+    native_text = source["text"].replace("Dataset", "Data\x00set") if origin == "pdf-text-layer" else source["text"]
+    calls = []
+
+    async def complete(model, system, prompt, images=None):
+        calls.append("page" if images else "paper")
+        if images:
+            return {"text": json.dumps({"regions": [recognized]})}
+        return _paper_response()
+
+    def calibrate(path, page, regions):
+        region, = guide._anchor_regions(regions, page["page_index"])
+        return [{**region, "bbox_source": "text_layer",
+                 "source_lines": [{"text": native_text, "bbox": region["bbox"], "words": []}]}]
+
+    monkeypatch.setattr(layout, "vision_crop", lambda *_: {"image": "page"})
+    monkeypatch.setattr(guide, "calibrate_page_regions", calibrate)
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    user = SimpleNamespace(id="owner")
+    task_id = _guide_task(store, pages=1)
+    asyncio.run(jobs.run_job(None, user, task_id))
+
+    key = guide.page_key("hash", "vision", "zh-CN", {}, 0)
+    with store.db() as db:
+        task = db.get(store.models.LibraryJob, task_id)
+        assert task.status == "completed", task.error
+        artifacts = db.query(store.models.LibraryArtifact)
+        crop = artifacts.filter_by(kind="guide_page_step").one().data["regions"][0]
+        saved = artifacts.filter_by(kind="guide_page", cache_key=key).one()
+        page = saved.data
+        translation = artifacts.filter_by(kind="translation").one().data
+        assert crop["text"] == page["regions"][0]["text"] == translation["source"] == source["text"]
+        assert crop["translation"] == page["regions"][0]["translation"] == translation["translation"] == source["translation"]
+        assert page["regions"][0]["source_lines"][0]["text"] == source["text"]
+        fingerprint = page["recognition_key"]
+        paper_key = task.result["paper_key"]
+        if origin == "pdf-text-layer":
+            # A paid page saved by an older worker can carry the same native NUL.
+            legacy_region = {**page["regions"][0], "source_lines": [{"text": native_text, "words": []}]}
+            saved.data = {**page, "regions": [legacy_region]}
+            db.commit()
+
+    retry = _guide_task(store, pages=1)
+    asyncio.run(jobs.run_job(None, user, retry))
+    with store.db() as db:
+        task = db.get(store.models.LibraryJob, retry)
+        assert task.status == "completed", task.error
+        assert task.result["reused_pages"] == 1
+        assert task.result["paper_key"] == paper_key
+        page = db.query(store.models.LibraryArtifact).filter_by(kind="guide_page", cache_key=key).one().data
+        assert page["recognition_key"] == fingerprint
+        assert page["regions"][0]["source_lines"][0]["text"] == source["text"]
+    assert calls == ["page", "paper"]
+
+
+@pytest.mark.parametrize("recovers", [True, False], ids=["recovers", "retry-limit"])
+def test_guide_missing_translation_retries_only_unfinished_crops(store, monkeypatch, guide_clock, recovers):
+    from fastapi import HTTPException
+    from open_webui.utils.library import guide, layout
+
+    first, second = [0, 0, 1, .53], [0, .47, 1, 1]
+    monkeypatch.setattr(layout, "page_crops",
+                        lambda page: [first, second] if page["page_index"] == 1 else [[0, 0, 1, 1]])
+    monkeypatch.setattr(layout, "vision_crop", lambda path, index, bounds: {"image": json.dumps(bounds)})
+    monkeypatch.setattr(guide, "calibrate_page_regions", lambda path, page, regions: regions)
+    calls = []
+
+    async def complete(model, system, prompt, images=None):
+        assert model == "vision"
+        if images is None:
+            calls.append("summary")
+            return _paper_response()
+        index = json.loads(prompt)["page"] - 1
+        bounds = json.loads(images[0])
+        calls.append((index, bounds))
+        translation = f"研究段落 {index} {bounds[1]}"
+        if index == 1 and bounds == second and (not recovers or calls.count((index, second)) == 1):
+            translation = ""
+        return {"text": json.dumps({"regions": [{"kind": "paragraph", "bbox": [50, 100, 850, 900],
+                    "text": f"Research passage {index} {bounds[1]}", "translation": translation}]}),
+                "usage": {"total_cost": .01, "total_tokens": 10}}
+
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    job_id = _guide_task(store)
+    user = SimpleNamespace(id="owner")
+    attempts = 1 if recovers else 5
+    for attempt in range(1, attempts + 1):
+        asyncio.run(jobs.run_job(None, user, job_id))
+        with store.db() as db:
+            job = db.get(store.models.LibraryJob, job_id)
+            assert job.status == "failed" and job.error == "recognition_incomplete"
+            assert job.result["errors"] == {"1": "guide_translation_missing"}
+            assert job.result["pages_cost"] == (.03 if attempt == 1 else .01)
+            assert job.result["usage"]["model_calls"] == (3 if attempt == 1 else 1)
+            retry = db.get(store.models.LibraryJob, job.result["automatic_retry_id"])
+            assert retry.options["page_indices"] == [1]
+            assert retry.options["_guide_step_parse_version"] == "v1"
+            assert retry.result["done"] == [0]
+            assert retry.options["_guide_auto_retry_attempt"] == attempt
+            assert retry.lease_until == guide_clock.now + 5
+            repeated, created = store.service.retry_guide_job(db, "owner", job_id)
+            assert repeated.id == retry.id and not created
+            job_id = retry.id
+        guide_clock.now += 4
+        assert store.service.claim_job(job_id, "owner") is None
+        guide_clock.now += 1
+
+    asyncio.run(jobs.run_job(None, user, job_id))
+    with store.db() as db:
+        job = db.get(store.models.LibraryJob, job_id)
+        assert job.result["reused_pages"] == 1 and job.result["pages_cost"] == .01
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_page_step").count() == (3 if recovers else 2)
+        if recovers:
+            assert job.status == "completed" and job.result["recognition_complete"]
+            assert job.result["usage"]["model_calls"] == 2
+        else:
+            assert job.status == "failed" and "automatic_retry_id" not in job.result
+            assert db.query(store.models.LibraryJob).filter_by(kind="guide").count() == 6
+            with pytest.raises(HTTPException, match="no eligible saved work"):
+                store.service.retry_guide_job(db, "owner", job_id)
+    assert calls.count((0, [0, 0, 1, 1])) == 1
+    assert calls.count((1, first)) == 1
+    assert calls.count((1, second)) == attempts + 1
+    assert calls.count("summary") == int(recovers)
+
+
 def test_guide_retries_invalid_byline_with_original_crop_checkpoint(store, monkeypatch):
     from open_webui.utils.library import byline, guide, layout
 

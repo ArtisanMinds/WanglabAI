@@ -60,6 +60,18 @@ describe('Library reading guide retry', () => {
 		expect(libraryGuideRetry(job)?.label).toBe('Retry unfinished pages');
 	});
 
+	it('resumes a guide with missing translations within the retry limit', () => {
+		const result = { errors: { 12: 'guide_translation_missing' } };
+		const job = { status: 'failed', error: 'recognition_incomplete', result };
+		expect(libraryGuideRetry(job)).toEqual({
+			label: 'Retry unfinished pages', message: 'The model omitted a translation on a page. Completed pages are saved.'
+		});
+		expect(libraryGuideRetry({ ...job, error: 'guide_translation_missing', result: { ...result, stage: 'pages' } })?.label)
+			.toBe('Retry unfinished pages');
+		expect(libraryGuideRetry({ ...job, result: { ...result, automatic_retry_attempt: 5, automatic_retry_limit: 5 } }))
+			.toBeNull();
+	});
+
 	it.each(['model_output_truncated', 'invalid_model_result'])('offers a segmented retry after %s', (error) => {
 		const job = { status: 'failed', error, result: { stage: 'paper', done: [0, 1], total: 2 } };
 		expect(libraryGuideRetry(job)?.label).toBe('Retry summary');
