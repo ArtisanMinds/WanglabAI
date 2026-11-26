@@ -1,5 +1,6 @@
 """Normal application calls against isolated, synthetic research-group publications."""
 
+from contextlib import contextmanager
 import time
 
 import pymupdf
@@ -204,6 +205,76 @@ async def test_reader_reuses_published_vision_for_existing_native_pdf(lab, reade
             assert "My edited title" not in str(share.data)
             assert {item["data"]["translation"] for item in share.published["published_artifacts"]
                     if item["kind"] == "translation"} == set(PUBLISHED_TRANSLATIONS)
+
+
+@pytest.mark.asyncio
+async def test_reopening_upgraded_group_reader_keeps_historical_evidence(lab, reader_pdf, monkeypatch):
+    from open_webui.routers import library_groups
+    from open_webui.utils.library.model_gateway import cache_key
+
+    @contextmanager
+    def group_db():
+        with lab.db() as db, db.no_autoflush:
+            yield db
+
+    kinds = ("materials", "references", "graph")
+    async with client(lab) as http:
+        act(lab, "alice")
+        publisher = await upload(http, reader_pdf)
+        with lab.db() as db:
+            _, source, current_version = seed_reader_parse(db, publisher["id"], VISION_VERSION,
+                PUBLISHED_BODY, translations=PUBLISHED_TRANSLATIONS)
+            source_block = parse.block_id(source.id, 0, 0, VISION_VERSION)
+            evidence = {
+                "materials": {"items": [{"label": "Figure 1", "page_index": 0}]},
+                "references": {"items": [{"number": 1, "title": "Workload and attention"}]},
+                "graph": {"user_id": "alice", "document_id": source.id, "parse_version": VISION_VERSION,
+                          "entities": [{"id": "attention", "label": "Attention", "type": "concept",
+                                        "block_ids": [source_block]}]},
+            }
+            for kind, data in evidence.items():
+                db.add(models.LibraryArtifact(id=f"published-{kind}", user_id="alice", paper_id=publisher["id"],
+                    document_id=source.id, kind=kind, cache_key=kind, source_version=current_version, data=data,
+                    created_at=2))
+            db.commit()
+        share_id = await publish_reader_paper(lab, http, publisher["id"])
+
+        act(lab, "bob")
+        entry = await upload(http, reader_pdf)
+        with lab.db() as db:
+            paper, target, old_version = seed_reader_parse(db, entry["id"], parse.PARSE_VERSION, NATIVE_BODY)
+            paper.metadata_json = {**paper.metadata_json, "group_share_id": share_id}
+            for kind in kinds:
+                db.add(models.LibraryArtifact(id=f"historical-{kind}", user_id="bob", paper_id=paper.id,
+                    document_id=target.id, kind=kind, cache_key=cache_key("group-evidence", share_id, f"published-{kind}"),
+                    source_version=old_version, data={"parse_version": target.parse_version}, created_at=1))
+            db.commit()
+
+        monkeypatch.setattr(library_groups, "get_db", group_db)
+        shared_path = f"/library/groups/shares/{share_id}/library"
+        opened = await http.post(shared_path)
+        assert opened.status_code == 200, opened.text
+        assert opened.json()["id"] == entry["id"]
+        assert opened.json()["source_version"] == current_version
+
+        reopened = await http.post(shared_path, params={"identity_only": True})
+        assert reopened.status_code == 200, reopened.text
+        assert reopened.json() == {"id": entry["id"]}
+
+        with lab.db() as db:
+            rows = db.query(models.LibraryArtifact).filter_by(user_id="bob", paper_id=entry["id"]).filter(
+                models.LibraryArtifact.kind.in_(kinds)).all()
+            assert len(rows) == 2 * len(kinds)
+            by_version = {(row.kind, row.source_version): row for row in rows}
+            for kind in kinds:
+                historical = by_version[kind, old_version]
+                assert historical.id == f"historical-{kind}"
+                assert historical.data == {"parse_version": parse.PARSE_VERSION}
+            for kind in ("materials", "references"):
+                assert by_version[kind, current_version].data == evidence[kind]
+            graph = by_version["graph", current_version].data
+            assert graph["user_id"] == "bob" and graph["document_id"] == entry["document_id"]
+            assert graph["entities"][0]["block_ids"] == [parse.block_id(entry["document_id"], 0, 0, VISION_VERSION)]
 
 
 @pytest.mark.asyncio

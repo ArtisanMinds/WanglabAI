@@ -2857,7 +2857,7 @@ def _copy_shared_evidence(db, share, source, paper, target, id_map) -> bool:
             data = {"items": items}
         db.add(LibraryArtifact(id=str(uuid.uuid4()), user_id=paper.user_id, paper_id=paper.id,
             document_id=target.id, kind=kind, source_version=version, model_id=row["model_id"],
-            cache_key=cache_key("group-evidence", share.id, row["id"]), data=data, created_at=now))
+            cache_key=cache_key("group-evidence", share.id, row["id"], version), data=data, created_at=now))
 
     return _copy_published_vectors(db, source, target, id_map)
 
