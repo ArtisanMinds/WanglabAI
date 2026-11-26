@@ -5,6 +5,24 @@ ARG BUILD_HASH
 
 FROM node:24.12.0-bookworm-slim AS node-runtime
 
+FROM node-runtime AS tesseract-build
+ARG TESSERACT_DEBIAN_MIRROR=http://deb.debian.org
+RUN sed -i "s|http://deb.debian.org|${TESSERACT_DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl \
+        libarchive-dev libcurl4-openssl-dev libleptonica-dev libtiff-dev ninja-build pkg-config
+COPY wangh/runtime/build-tesseract.sh /tmp/build-tesseract.sh
+RUN sh /tmp/build-tesseract.sh
+
+FROM python:3.12-slim-bookworm AS pdf-ocr-python
+
+FROM scratch AS ocr-sources
+
+FROM tesseract-build AS pdf-ocr-build
+COPY --from=pdf-ocr-python /usr/local/ /usr/local/
+COPY wangh/runtime/build-pdf-ocr.sh /tmp/build-pdf-ocr.sh
+RUN --mount=type=bind,from=ocr-sources,target=/opt/wangh/ocr-sources sh /tmp/build-pdf-ocr.sh
+
 FROM ${OPEN_TERMINAL_BASE_IMAGE} AS open-terminal-source
 
 USER root
@@ -150,7 +168,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.1
+ARG BUILD_VERSION=0.10.2
 LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
       org.opencontainers.image.description="Shared native DSH worker and WangH gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -170,6 +188,7 @@ WORKDIR /opt/wangh
 COPY --from=executor-browser /opt/agent-browser /usr/local/bin/agent-browser
 COPY --from=executor-browser /usr/local/lib/node_modules/agent-browser/LICENSE /usr/local/share/licenses/agent-browser/LICENSE
 COPY --from=executor-browser /usr/local/lib/node_modules/agent-browser/cli/src/native/a11y/LICENSE-* /usr/local/share/licenses/agent-browser/
+COPY --from=tesseract-build /opt/wangh/tesseract/ /opt/wangh/tesseract/
 RUN cp /app/entrypoint.sh /app/open-terminal-entrypoint.sh \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -187,6 +206,8 @@ RUN cp /app/entrypoint.sh /app/open-terminal-entrypoint.sh \
         tesseract-ocr-chi-sim \
         tesseract-ocr-chi-tra \
         tini \
+    && ln -sf /opt/wangh/tesseract/bin/tesseract /usr/local/bin/tesseract \
+    && tesseract --version \
     && python3 -m pip install --no-cache-dir \
         drawio2pptx==0.0.7 \
         python-docx==1.2.0 \
@@ -226,7 +247,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.1
+ARG BUILD_VERSION=0.10.2
 LABEL org.opencontainers.image.title="WanglabAI Executor" \
       org.opencontainers.image.description="Per-user OpenTerminal and WangH execution gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -261,6 +282,7 @@ FROM python:3.12-slim-bookworm AS wanglab
 USER root
 WORKDIR /app/backend
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=tesseract-build /opt/wangh/tesseract/ /opt/wangh/tesseract/
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential \
@@ -280,13 +302,16 @@ RUN apt-get update \
         util-linux \
         xfsprogs \
         zstd \
+    && ln -sf /opt/wangh/tesseract/bin/tesseract /usr/local/bin/tesseract \
+    && tesseract --version \
     && groupadd --gid 1000 user \
     && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash user \
     && find /var/lib/apt/lists -mindepth 1 -delete
 
 COPY backend/requirements.txt /tmp/wanglab-requirements.txt
-RUN python3 -m pip install --no-cache-dir --upgrade pip \
-    && python3 -m pip install --no-cache-dir -r /tmp/wanglab-requirements.txt \
+RUN --mount=type=bind,from=pdf-ocr-build,source=/opt/wangh/ocr-wheels,target=/opt/wangh/ocr-wheels \
+    python3 -m pip install --no-cache-dir --upgrade pip \
+    && python3 -m pip install --no-cache-dir /opt/wangh/ocr-wheels/*.whl -r /tmp/wanglab-requirements.txt \
     && rm -f /tmp/wanglab-requirements.txt
 
 COPY --from=web-build /src/build /app/build
@@ -313,7 +338,7 @@ RUN chmod 0755 /app/unified-entrypoint.sh /app/ensure-provider-config.py /app/he
     && chown -R user:user /app/backend /app/build /app/agent-runtime /app/VERSION_NOTES.md /app/package.json
 
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.1
+ARG BUILD_VERSION=0.10.2
 ENV PYTHONPATH=/app/backend \
     HOME=/home/user \
     PORT=8080 \

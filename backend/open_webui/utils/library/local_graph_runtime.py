@@ -20,10 +20,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+try:
+    from .gpu_device import PHYSICAL_GPU_INDEX, bind_physical_gpu
+except ImportError:
+    from gpu_device import PHYSICAL_GPU_INDEX, bind_physical_gpu
+
 
 MODEL = "Qwen/Qwen3-8B"
 REVISION = "b968826d9c46dd6066d109eabc6255188de91218"
-MEMORY_BYTES = 32 * 1024**3
+MEMORY_BYTES = 22 * 1024**3
 INPUT_TOKENS = 16_384
 OUTPUT_TOKENS = 2_048
 INFERENCE_TIMEOUT = 240
@@ -327,7 +332,7 @@ class GraphProcess:
         self.loaded = False
 
 
-def create_app(queue, token):
+def create_app(queue, token, *, gpu_uuid=None):
     if not token:
         raise ValueError("LIBRARY_SEMANTIC_TOKEN is required")
 
@@ -355,6 +360,7 @@ def create_app(queue, token):
     async def health():
         return {"status": "ok", "model": MODEL, "revision": REVISION, "loaded": queue.runtime.loaded,
                 "installed": queue.runtime.installed(), "queued": queue.queued, "running": queue.running is not None,
+                "physical_gpu_index": PHYSICAL_GPU_INDEX if gpu_uuid else None, "gpu_uuid": gpu_uuid,
                 "memory_budget_bytes": MEMORY_BYTES, "input_tokens": INPUT_TOKENS, "output_tokens": OUTPUT_TOKENS}
 
     @app.post("/tasks")
@@ -381,6 +387,7 @@ if __name__ == "__main__":
     parser.add_argument("--port", default=5179, type=int)
     parser.add_argument("--idle-seconds", default=120, type=int)
     args = parser.parse_args()
+    gpu_uuid = bind_physical_gpu()
     queue = TaskQueue(GraphProcess(args.models_root), idle_seconds=max(1, args.idle_seconds))
-    uvicorn.run(create_app(queue, os.environ.get("LIBRARY_SEMANTIC_TOKEN", "")),
+    uvicorn.run(create_app(queue, os.environ.get("LIBRARY_SEMANTIC_TOKEN", ""), gpu_uuid=gpu_uuid),
                 host=args.host, port=args.port, access_log=False)

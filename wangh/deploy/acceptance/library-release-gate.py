@@ -30,6 +30,7 @@ BUILD_PATHS = (
 )
 BACKEND_TESTS = [
     "backend/open_webui/test/unit/test_chat_deletion_routes.py",
+    "backend/open_webui/test/unit/test_chat_move_files.py",
     "backend/open_webui/test/unit/test_file_cleanup.py",
     "backend/open_webui/test/unit/test_dsh_project_folders.py",
     "backend/open_webui/test/unit/test_dsh_model_contract.py",
@@ -40,6 +41,7 @@ BACKEND_TESTS = [
     "backend/open_webui/test/unit/test_library_guide_extraction.py",
     "backend/open_webui/test/unit/test_library_guide_geometry.py",
     "backend/open_webui/test/unit/test_library_jobs.py",
+    "backend/open_webui/test/unit/test_library_management.py",
     "backend/open_webui/test/unit/test_library_mcp.py",
     "backend/open_webui/test/unit/test_library_metadata.py",
     "backend/open_webui/test/unit/test_library_reference_abstracts.py",
@@ -201,13 +203,9 @@ def main() -> int:
     except (OSError, TypeError, ValueError, KeyError):
         build_hash = None
         manifest_ok = False
-    skill = ROOT / "backend/open_webui/utils/library/skills/ai_guide.md"
-    frontmatter = skill.read_text().split("---", 2)
-    version = re.search(r"^version:\s*([1-9][0-9]*)\s*$", frontmatter[1], re.M) if len(frontmatter) == 3 else None
     results = [
         run("git-diff-check", ["git", "diff", "HEAD", "--check"], env, run_dir / "git-diff-check.log"),
         {"name": "build-manifest", "exit_code": 0 if manifest_ok else 1, "seconds": 0, "log": str(build_manifest)},
-        {"name": "guide-skill-version", "exit_code": 0 if version else 1, "seconds": 0, "log": str(skill)},
     ]
     if manifest_ok:
         source = (check_candidate(args.candidate_image, build_hash, args.build_dir, artifact["version"],
@@ -221,7 +219,7 @@ def main() -> int:
             run("chromium-surface", ["node", "wangh/deploy/acceptance/surface-lifecycle.mjs"], env, run_dir / "browser.log"),
         ])
     passed = set(CHECKS) == {item["name"] for item in results} and all(item["exit_code"] == 0 for item in results)
-    record = {"head": head, "build_hash": build_hash, "guide_skill_version": int(version[1]) if version else None,
+    record = {"head": head, "build_hash": build_hash,
               "created_at": int(time.time()), "read_only": True, "results": results, "passed": passed}
     temporary = args.output.with_suffix(args.output.suffix + ".tmp")
     temporary.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n")

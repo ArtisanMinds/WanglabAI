@@ -5,7 +5,7 @@
 	import { getModels } from '$lib/apis';
 	import {
 		createLibraryJob, estimateGuide, getLibrarySettings, saveLibrarySettings,
-		type LibraryGuideStatus, type LibrarySettings
+		type LibraryGuideQuote, type LibrarySettings
 	} from '$lib/apis/library';
 	import { formatCredit, formatCreditEstimate } from '$lib/utils/subscription';
 	import { libraryTaskError } from '$lib/utils/library';
@@ -37,15 +37,17 @@
 	let mode: 'parallel' | 'serial' = localStorage.getItem('libraryGuideMode') === 'serial' ? 'serial' : 'parallel';
 	let personal = true;
 	let tablesOff = new Set<string>();
-	type Quote = Pick<LibraryGuideStatus, 'estimate' | 'balance'> & { paperId: string };
+	type Quote = LibraryGuideQuote & { paperId: string };
 	let estimates: Quote[] = [];
 	let estimating = false;
 	let controller: AbortController | null = null;
 	let starting = false;
 	let error = '';
+	let quoteError = '';
 	let showBudget = false;
 	const credit = (value: number) => `${formatCreditEstimate(value)} ${$i18n.t('Credit')}`;
-	const message = (reason: unknown) => $i18n.t(libraryTaskError(reason instanceof Error ? reason.message : String(reason)));
+	const message = (reason: unknown) => $i18n.t(reason instanceof Error && 'status' in reason
+		? reason.message : libraryTaskError(reason instanceof Error ? reason.message : String(reason)));
 	const tableKey = (groupId: string, tableId: string) => `${groupId}:${tableId}`;
 	function toggleTable(key: string) {
 		tablesOff.has(key) ? tablesOff.delete(key) : tablesOff.add(key);
@@ -69,6 +71,7 @@
 	async function estimate(ids: string[], id: string, effort: string | null, target: string, off: Set<string>, usePersonal: boolean, indices: number[] | null) {
 		controller?.abort();
 		estimates = [];
+		quoteError = '';
 		if (!id) { estimating = false; return; }
 		const request = new AbortController(); controller = request;
 		estimating = true;
@@ -77,7 +80,10 @@
 		for (let index = 0; index < ids.length && !request.signal.aborted; index += 6) {
 			results.push(...(await Promise.all(ids.slice(index, index + 6)
 				.map((paperId) => estimateGuide(localStorage.token, paperId, options, request.signal)
-					.then((value) => ({ ...value, paperId })).catch(() => null))))
+					.then((value) => ({ ...value, paperId })).catch((reason) => {
+						if (!request.signal.aborted) quoteError = message(reason);
+						return null;
+					}))))
 				.filter((item): item is Quote => item !== null));
 		}
 		if (request.signal.aborted) return;
@@ -90,14 +96,18 @@
 	$: citationRepairs = priced.filter(({ estimate }) => estimate.citation_repair_cost !== undefined).length;
 	$: range = !priced.length || priced.length !== paperIds.length ? null
 		: { low: priced.reduce((sum, item) => sum + (item.estimate.low ?? 0), 0), high: priced.reduce((sum, item) => sum + (item.estimate.high ?? 0), 0) };
-	$: balance = estimates[0]?.balance ?? null;
+	$: balance = estimates.find((item) => !item.paid_by_name)?.balance ?? null;
+	$: payers = [...new Set(estimates.flatMap((item) => item.paid_by_name ? [item.paid_by_name] : []))];
+	$: selfHigh = priced.filter((item) => !item.paid_by_name).reduce((sum, item) => sum + (item.estimate.high ?? 0), 0);
+	$: sponsoredOver = estimates.some((item) => item.paid_by_name && item.over_budget);
+	$: exceedsBalance = sponsoredOver || overBudget(selfHigh, balance);
 	$: groupTables = (settings?.group_translation ?? []).flatMap((group) => (group.tables ?? [])
 		.map((table) => ({ key: tableKey(group.group_id, table.id), group: group.name, name: table.name, count: Object.keys(table.terms).length })));
 	$: personalCount = Object.keys(settings?.glossary ?? {}).length;
 
 	async function start(confirmed = false) {
-		if (!settings || !model || starting) return;
-		if (!confirmed && range && overBudget(range.high, balance)) { showBudget = true; return; }
+		if (!settings || !model || starting || quoteError) return;
+		if (!confirmed && range && exceedsBalance) { showBudget = true; return; }
 		starting = true; error = '';
 		try {
 			localStorage.setItem('libraryGuideMode', mode);
@@ -168,13 +178,15 @@
 				<div class="flex items-baseline justify-between"><span class="font-medium text-gray-900 dark:text-gray-100">{$i18n.t('Estimated cost')}</span><span class="text-sm font-medium tabular-nums text-gray-900 dark:text-gray-100">{formatCreditEstimate(range.low, range.high)} {$i18n.t('Credit')}</span></div>
 				<p class="mt-1.5 text-gray-500">{$i18n.t('{{count}} pages', { count: pages })}{#if reusable} · {$i18n.t('{{count}} reused free', { count: reusable })}{/if}{#if single?.page_cost} · {$i18n.t('about {{cost}} per page', { cost: credit(single.page_cost) })}{/if}</p>
 				{#if citationRepairs}<p class="mt-1 text-gray-500">{$i18n.t('Includes up to {{count}} citation translation repairs', { count: citationRepairs })}</p>{/if}
-				{#if overBudget(range.high, balance)}<p class="mt-1 text-amber-600 dark:text-amber-400">{$i18n.t('Balance {{balance}}', { balance: `${formatCredit(balance)} ${$i18n.t('Credit')}` })}</p>
+				{#if overBudget(selfHigh, balance)}<p class="mt-1 text-amber-600 dark:text-amber-400">{$i18n.t('Balance {{balance}}', { balance: `${formatCredit(balance)} ${$i18n.t('Credit')}` })}</p>
 				{:else}<p class="mt-1 flex items-center gap-1 text-gray-400">{$i18n.t(single?.samples ? 'Based on what this model actually cost recently' : 'Based on the model’s published price')}
 					{#if single?.paper_cost}<Tooltip content={$i18n.t('Record, summary and graph about {{paper}}.', { paper: credit(single.paper_cost) })}><Info className="size-3.5" /></Tooltip>{/if}</p>{/if}
 			{:else}<p class="text-gray-500">{$i18n.t('{{count}} pages', { count: pages })} · {$i18n.t('No price is available for this model yet. The cost is shown here when the run finishes.')}</p>{/if}
+			{#each payers as name}<p class="mt-1 text-gray-500">{$i18n.t('Paid by PI {{name}} for the group', { name })}</p>{/each}
 		</div>
 	{/if}
 	{#if error}<p class="text-xs text-red-500" role="alert">{error}</p>{/if}
-	<div class="flex justify-end gap-2"><button type="button" class="rounded-lg px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-850" disabled={starting} on:click={onClose}>{$i18n.t('Cancel')}</button><button type="submit" class="flex items-center gap-2 rounded-lg bg-gray-900 px-3 py-2 text-white disabled:opacity-50 dark:bg-white dark:text-gray-900" disabled={starting || estimating || !settings || !model}>{#if starting}<Spinner className="size-3.5" />{:else}<Sparkles className="size-3.5" />{/if}{$i18n.t('Start AI guide')}</button></div>
+	{#if quoteError}<p class="text-xs text-red-500" role="alert">{quoteError}</p>{/if}
+	<div class="flex justify-end gap-2"><button type="button" class="rounded-lg px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-850" disabled={starting} on:click={onClose}>{$i18n.t('Cancel')}</button><button type="submit" class="flex items-center gap-2 rounded-lg bg-gray-900 px-3 py-2 text-white disabled:opacity-50 dark:bg-white dark:text-gray-900" disabled={starting || estimating || !settings || !model || !!quoteError}>{#if starting}<Spinner className="size-3.5" />{:else}<Sparkles className="size-3.5" />{/if}{$i18n.t('Start AI guide')}</button></div>
 </form>
-<LibraryBudgetDialog bind:show={showBudget} low={range?.low ?? null} high={range?.high ?? null} {balance} onContinue={() => start(true)} />
+<LibraryBudgetDialog bind:show={showBudget} low={range?.low ?? null} high={range?.high ?? null} balance={sponsoredOver ? null : balance} onContinue={() => start(true)} />

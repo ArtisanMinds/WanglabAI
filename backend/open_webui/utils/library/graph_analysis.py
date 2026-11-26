@@ -15,6 +15,7 @@ from open_webui.models.library import LibraryArtifact, LibraryBlock, LibraryDocu
 from open_webui.utils.library import service, semantic
 from open_webui.utils.library.bibliography import clean_doi
 from open_webui.utils.library.graph_index import MAX_ALIASES, is_locator
+from open_webui.utils.library.institution_names import institution_localities
 from open_webui.utils.user_memory.text import normalize_term
 
 MAX_PAPERS, MAX_NODES, MAX_EDGES = 100, 800, 1500  # nodes and edges per view
@@ -23,7 +24,7 @@ EDGE_VIEWS = (("knowledge",), ("authorship", "affiliation"), ("citation",), ("co
 # A merged relation keeps a few quotes; the reader opens the rest from the papers.
 MAX_EDGE_EVIDENCE, MAX_NODE_EVIDENCE, MAX_QUOTE = 6, 3, 300
 MAX_COMMUNITIES, MAX_COMMUNITY_ENTITIES = 40, 12
-REFERENCE_FIELDS = ("doi", "title", "page_index")  # what the map reads
+REFERENCE_FIELDS = ("doi", "title", "year", "page_index")  # what the map and group analysis read
 PROOF_KEYS = ("source_id", "paper_id", "share_id", "title", "page", "viewer_url")
 
 
@@ -230,7 +231,7 @@ def _group_shares(db, user_id, group_id, *, share_ids, query, tags, author, shar
 def _group_sources(db, chosen):
     data = LibraryGroupShare.data
     # Only the publication keys the map reads.
-    fields = ("bib", "parse_version", "published_complete", "role")
+    fields = ("bib", "parse_version", "published_complete", "role", "member_authors")
     loaded = {row[0]: row for row in db.query(LibraryGroupShare.id, LibraryGroupShare.title,
               LibraryGroupShare.document_id, *(data[key] for key in fields)).filter(
               LibraryGroupShare.id.in_(chosen))} if chosen else {}
@@ -244,7 +245,7 @@ def _group_sources(db, chosen):
 
 
 def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, sharer, days, collection="shared", role=None,
-                 published_only=False, include_semantic_index=True):
+                 published_only=False, include_semantic_index=True, include_references=False):
     """Read the active shares and their frozen evidence. Work identifiers are share IDs."""
     from open_webui.utils.library import groups
 
@@ -255,11 +256,13 @@ def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, share
     if chosen and not published_only:
         groups._settle_legacy_guides(db, group_id, chosen)
         groups.settle_publications(db, group_id, chosen)
-    kinds = ("graph",) if published_only else ("graph", "references")
+    include_references = include_references or not published_only
+    kinds = ("graph", "references") if include_references else ("graph",)
     items = _published_items(db, chosen, kinds) if chosen else {}
     works, published, references, revisions = [], [], {}, []
     for share, source in _group_sources(db, chosen):
         works.append({"id": share.id, "share_id": share.id, "title": share.title, "url": "",
+                      "member_authors": share.data.get("member_authors") or [],
                       "bib": groups.share_bibliography(share), **({"role": share.data["role"]} if "role" in share.data else {})})
         if source is None or not source.parse_version:
             continue
@@ -270,7 +273,7 @@ def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, share
         for item in items.get(share.id, []):
             if item.get("source_version") == version:
                 artifacts.setdefault(item.get("kind"), item.get("data") or {})
-        if not published_only:
+        if include_references:
             references[share.id] = list((artifacts.get("references") or {}).get("items") or [])
         graph = artifacts.get("graph") or {}
         if (graph.get("user_id") == source.user_id and graph.get("document_id") == source.id
@@ -339,7 +342,7 @@ def _snippet(text, label, width=240):
 
 def analyze(db, user_id, *, paper_ids=None, query=None, folder_id=None, tags=None, favorite=None, group_id=None,
             author=None, sharer=None, days=None, collection="shared", role=None, include_semantic_index=True):
-    from open_webui.utils.library.groups import affiliation_institutions
+    from open_webui.utils.library.groups import affiliation_institutions, group_author_roster, _share_author_identities
 
     if group_id:
         total, papers, saved, references, indexed = _group_scope(
@@ -417,9 +420,13 @@ def analyze(db, user_id, *, paper_ids=None, query=None, folder_id=None, tags=Non
     works = {}
     cited_dois = defaultdict(set)
     institution_aliases = defaultdict(dict)
+    institution_keys = {}
+    paper_affiliations = {paper["id"]: affiliation_institutions(paper["bib"]) for paper in papers}
+    roster = group_author_roster(db, group_id) if group_id and any(p.get("member_authors") for p in papers) else ()
+    authors = _share_author_identities(papers, roster, paper_affiliations)
     for paper in papers:
         bib = paper["bib"]
-        affiliations_by_author, affiliations = affiliation_institutions(bib)
+        affiliations_by_author, affiliations = paper_affiliations[paper["id"]]
         identity = node(f"paper:{paper['id']}", paper["title"], "paper", paper["id"])
         works[paper["id"]] = {"id": paper["id"], "title": paper["title"], "url": paper["url"],
             **({"share_id": paper["share_id"]} if paper.get("share_id") else {}),
@@ -430,23 +437,23 @@ def analyze(db, user_id, *, paper_ids=None, query=None, folder_id=None, tags=Non
         if doi:
             dois.setdefault(doi.casefold(), []).append(identity)
             paper_dois[identity] = doi.casefold()
-        for index, author in enumerate(bib.get("authors") or []):
-            if not isinstance(author, dict) or not str(author.get("name") or "").strip():
+        for index, row in enumerate(affiliations_by_author):
+            author = authors.get((paper["id"], index))
+            if author is None:
                 continue
-            name = " ".join(author["name"].split())
-            # Only an explicit ORCID identifies an author across different papers.
-            author_id = (f"author:orcid:{author['orcid']}" if author.get("orcid")
-                         else f"author:{paper['id']}:{author.get('id') or index}")
-            node(author_id, name, "author", paper["id"])
-            if author_id not in {item["id"] for item in works[paper["id"]]["authors"]}:
-                works[paper["id"]]["authors"].append({"id": author_id, "name": name})
+            author_id = node(author.id, author.name, "author", paper["id"])
+            if author.aliases:
+                nodes[author_id]["aliases"] = list(author.aliases)
+            works[paper["id"]]["authors"].append({"id": author_id, "name": author.name})
             edge(author_id, identity, "authorship", paper["id"])
             institutions = set()
-            for raw in affiliations_by_author[index]:
+            for raw in row:
                 key, label, aliases = affiliations[raw]
                 if not key:
                     continue
-                institution = node(f"institution:{stable(key)}", label, "institution", paper["id"])
+                identity_key = f"{paper['id']}:{key}" if key.startswith("ambiguous:") else key
+                institution = node(f"institution:{stable(identity_key)}", label, "institution", paper["id"])
+                institution_keys[institution] = key
                 spellings = institution_aliases[institution]
                 for alias in aliases:
                     normalized = normalize_term(alias)
@@ -459,6 +466,32 @@ def analyze(db, user_id, *, paper_ids=None, query=None, folder_id=None, tags=Non
     for institution, spellings in institution_aliases.items():
         if spellings:
             nodes[institution]["aliases"] = list(spellings.values())
+    label_counts = Counter(nodes[n]["name"].casefold() for n in institution_keys)
+    homonyms = {n: key for n, key in institution_keys.items() if label_counts[nodes[n]["name"].casefold()] > 1}
+    locations = institution_localities(homonyms.values())
+    for n, key in homonyms.items():
+        if place := locations.get(key):
+            nodes[n]["name_detail"] = place
+        elif key.startswith("ambiguous:"):
+            nodes[n]["name_detail"] = works[nodes[n]["paper_ids"][0]]["title"]
+    by_name = defaultdict(list)
+    for n in nodes.values():
+        if n["kind"] == "author":
+            by_name[n["name"].casefold()].append(n)
+    namesakes = [group for group in by_name.values() if len(group) > 1]
+    if namesakes:
+        affiliations = {n["id"]: Counter() for group in namesakes for n in group}
+        for link in edges.values():
+            if link["kind"] == "affiliation" and link["source"] in affiliations:
+                org = nodes[link["target"]]
+                label = " · ".join(filter(None, (org["name"], org.get("name_detail"))))
+                affiliations[link["source"]][label] += link["weight"]
+        for group in namesakes:
+            frequency = Counter(label for n in group for label in affiliations[n["id"]])
+            for n in group:
+                labels = affiliations[n["id"]].most_common()
+                n["name_detail"] = next((label for label, _ in labels if frequency[label] == 1),
+                                        works[n["paper_ids"][0]]["title"])
     co_citations = defaultdict(list)
     for paper in papers:
         seen = set()

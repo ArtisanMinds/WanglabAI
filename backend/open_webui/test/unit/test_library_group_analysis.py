@@ -1,6 +1,9 @@
 import json
 import time
 from datetime import date, datetime
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -9,7 +12,7 @@ from open_webui.models import library as models
 from open_webui.test.unit.test_library_api import setup  # noqa: F401  (fixture reuse)
 from open_webui.test.unit.test_library_groups import act, client, lab, parsed_paper  # noqa: F401  (fixture reuse)
 from open_webui.utils.library import group_analysis as analysis
-from open_webui.utils.library import groups
+from open_webui.utils.library import groups, model_gateway
 
 
 def at(month):
@@ -90,7 +93,7 @@ def test_reading_vs_publishing_compares_available_graphs_without_dates_or_citati
     assert result["opportunities"] == [] and result["bridges"]
 
 
-def test_collaboration_excludes_group_affiliations_and_marks_new_partners():
+def test_collaboration_excludes_group_leads_primary_affiliations_and_marks_new_partners():
     def bib(*authors):
         return {"authors": [{"name": name, "affiliation": [place]} for name, place in authors]}
     papers = [paper("o1", "2022-03", bib=bib(("Ada", "Wang Lab, Tsinghua"), ("Bo", "MIT"))),
@@ -98,9 +101,67 @@ def test_collaboration_excludes_group_affiliations_and_marks_new_partners():
                     members=(1,))]
     result = analysis.collaboration(papers, papers, groups._keyword_terms(["wang lab"]))
     assert [(item["institution"], item["papers"], item["led"], item["participated"]) for item in result["institutions"]] == [
-        ("MIT", 2, 1, 1), ("Stanford", 1, 0, 1)]
-    assert [(p["period"], p["new_institutions"]) for p in result["periods"]] == [("2022", ["MIT"]), ("2023", ["Stanford"])]
+        ("MIT", 2, 1, 1), ("Stanford", 1, 0, 1), ("Wang Lab, Tsinghua", 1, 0, 1)]
+    assert [(p["period"], p["new_institutions"]) for p in result["periods"]] == [
+        ("2022", ["MIT"]), ("2023", ["Stanford", "Wang Lab, Tsinghua"])]
     assert result["recurring_institutions"] == 1 and "Ada" not in json.dumps(result)
+
+
+def test_collaboration_counts_evidenced_author_variants_once():
+    affiliation = ["Massachusetts Institute of Technology"]
+    papers = [paper("a", "2022-02", bib={"authors": [{"name": "Ada"}, {"name": "Lin Yue", "affiliation": affiliation}]}),
+              paper("b", "2023-02", bib={"authors": [{"name": "Ada"}, {"name": "Yue Lin", "affiliation": affiliation}]})]
+    result = analysis.collaboration(papers, papers, [])
+    assert [(author["name"], author["papers"], author["share_ids"]) for author in result["authors"]] == [
+        ("Lin Yue", 2, ["a", "b"])]
+
+
+def test_progress_compares_earlier_and_recent_years(monkeypatch):
+    monkeypatch.setattr(analysis.metadata, "with_metrics", lambda bib: {**bib, "metrics": bib["m"]} if "m" in bib else bib)
+    q1 = {"m": {"impact_factor": 8.0, "jcr_quartile": "Q1", "cas_quartile": "1区"}}
+    papers = [paper("a", "2021-03", role="participated", bib={"item_type": "conferencePaper"}),
+              paper("b", "2021-09", role="participated", bib={"m": {"impact_factor": 2.0, "jcr_quartile": "Q3"}}),
+              paper("c", "2023-02", bib=q1), paper("d", "2023-06", bib={"m": {"impact_factor": 4.0, "jcr_quartile": "Q2"}})]
+    partners = {"by_year": [{"year": "2021", "institutions": 1, "new_institutions": 1},
+                            {"year": "2023", "institutions": 3, "new_institutions": 2}]}
+    result = analysis.progress(papers, partners)
+    years = {row["year"]: row for row in result["years"]}
+    assert list(years) == ["2021", "2022", "2023"] and years["2022"]["papers"] == 0
+    assert (years["2023"]["led"], years["2023"]["jcr_q1"], years["2023"]["cas_1"], years["2023"]["median_impact_factor"]) == (2, 1, 1, 6.0)
+    assert years["2023"]["share_ids"] == ["c", "d"] and years["2023"]["new_institutions"] == 2
+    assert years["2021"]["types"] == {"conferencePaper": 1, "other": 1}
+    assert result["earlier"] == {"years": "2021–2021", "papers_per_year": 2.0, "led_share": 0.0, "jcr_q1_share": 0.0,
+                                 "median_impact_factor": 2.0}
+    assert result["recent"] == {"years": "2022–2023", "papers_per_year": 1.0, "led_share": 1.0, "jcr_q1_share": 0.5,
+                                "median_impact_factor": 6.0}
+
+
+def test_citations_track_reference_age_foundations_and_lineage():
+    base = {"doi": "10.1000/base", "title": "A foundational study of operator workload", "year": 2015}
+    outputs = [paper("o1", "2020-04", "workload", bib={"doi": "10.1000/o1"},
+                     references=[base, {"title": "Older survey of supervisory control systems", "year": 2000}]),
+               paper("o2", "2023-05", "workload", "fatigue", bib={"doi": "10.1000/o2"},
+                     references=[{"title": base["title"]}, {"doi": "https://doi.org/10.1000/O1"},
+                                 {"title": "Recent large models for driver monitoring", "year": 2022}])]
+    shared = [paper("s1", "2024-01", output=False, bib={"doi": "10.1000/base"})]
+    result = analysis.citations(outputs, outputs, shared)
+    assert result["coverage"] == {"papers": 2, "with_references": 2, "distinct_works": 4}
+    foundation, = result["foundations"]
+    assert (foundation["work"], foundation["papers"], foundation["share_ids"], foundation["shared_copy"]) == (
+        "doi:10.1000/base", 2, ["o1", "o2"], "s1")
+    first, second = result["periods"]
+    assert (first["period"], first["median_age"], first["recent_share"]) == ("2020", 12.5, 0.0)
+    # o1 is dated by its publication year when cited: ages 8, 3 and 1.
+    assert (second["median_age"], second["recent_share"], second["own_citations"]) == (3, 0.67, 1)
+    assert [item["work"] for item in second["new_works"]] == ["doi:10.1000/o1", "title:recent large models for driver monitoring"]
+    assert second["new_works"][0]["group_paper"] == "o1"
+    link, = result["lineage"]
+    assert (link["from"]["share_id"], link["to"]["share_id"], link["lag_months"], link["entities"]) == ("o1", "o2", 37, ["workload"])
+    refs = analysis.references(result, {})
+    assert refs["work"]["doi:10.1000/base"] == base["title"] and {"o1", "o2", "s1"} <= set(refs["share"])
+    # Only citing papers inside the window count; earlier papers still set when a work was first cited.
+    later = analysis.citations(outputs[1:], outputs, shared)
+    assert later["foundations"] == [] and later["periods"][0]["new_works"][0]["work"] == "doi:10.1000/o1"
 
 
 def test_member_topics_and_changes_since_previous():
@@ -115,11 +176,17 @@ def test_member_topics_and_changes_since_previous():
     previous = {"created_at": 1, "snapshot": {"range": {"kind": "all"}, "counts": {"led": 1, "participated": 1},
                 "themes": [{"label": "Old", "entities": ["radar", "sonar"]}, {"label": "Kept", "entities": ["a", "b"]}],
                 "institutions": ["MIT"], "entities": ["radar"]}}
-    current = {"counts": {"led": 3, "participated": 1}, "institutions": ["MIT", "ETH"], "entities": ["a", "trust"]}
+    current = {"counts": {"led": 3, "participated": 1}, "institutions": ["MIT", "ETH"], "entities": ["a", "trust"],
+               "foundations": [{"work": "doi:10.1/old", "title": "Old"}, {"work": "doi:10.1/new", "title": "New"}]}
     themes = [{"community": "out:0", "label": "Kept"}, {"community": "out:1", "label": "New"}]
     diff = analysis.changes(current, themes, {"out:0": {"a", "b", "c"}, "out:1": {"trust", "x"}}, previous)
     assert [t["community"] for t in diff["new_themes"]] == ["out:1"] and [t["label"] for t in diff["ended_themes"]] == ["Old"]
     assert diff["new_institutions"] == ["ETH"] and diff["led_share"] == {"before": 0.5, "now": 0.75}
+    # A report from before the citations section has no foundations to compare with.
+    assert diff["new_foundations"] is None
+    previous["snapshot"]["foundations"] = [{"work": "doi:10.1/old", "title": "Old"}]
+    assert analysis.changes(current, themes, {"out:0": set(), "out:1": set()}, previous)["new_foundations"] == [
+        {"work": "doi:10.1/new", "title": "New"}]
     assert analysis.changes(current, themes, {}, None) is None
 
 
@@ -156,6 +223,60 @@ def add_share(db, identity, when, *, collection="shared", user_id="alice", group
                                           **data}))
 
 
+@pytest.mark.asyncio
+async def test_author_filters_and_contribution_counts_share_frozen_byline_evidence(lab):
+    from open_webui.models.users import User
+
+    variants = ("Lin Yue", "Yue Lin")
+    with lab.db() as db:
+        member = db.get(User, "alice")
+        member.name = variants[0]
+        member.aliases = "林月; Private account note"
+        assert dict(groups.group_author_roster(db, "lab"))[member.id] == (variants[0],)
+        for identity, name, institution, lead in (
+            ("first", variants[0], "Massachusetts Institute of Technology", True),
+            ("second", variants[1], "Massachusetts Institute of Technology, Cambridge, Massachusetts, USA", False),
+            ("homonym", variants[0], "Stanford University", True),
+            ("outside", variants[1], "MIT", True),
+            ("revoked", variants[1], "MIT", True),
+        ):
+            bib = {"authors": [{"name": name, "affiliation": [institution]}]}
+            if not lead:
+                bib["authors"].insert(0, {"name": "Mica Endsley"})
+            add_share(db, identity, "2024-01", collection="output", group_id="other" if identity == "outside" else "lab",
+                      role="led" if lead else "participated", bib=bib,
+                      member_authors=[] if identity == "homonym" else groups.author_marks(bib)[-1:])
+        db.flush()
+        db.get(models.LibraryGroupShare, "revoked").revoked_at = at("2024-02")
+        db.commit()
+
+    act(lab, "bob")
+    async with client(lab) as http:
+        shares = "/library/groups/lab/shares"
+        response = await http.get(shares, params={"collection": "output", "author": variants[1]})
+        assert response.status_code == 200, response.text
+        listing = response.json()
+        assert {row["id"] for row in listing["items"]} == {"first", "second"}
+        assert listing["authors"] == [{"name": variants[0], "count": 3}, {"name": "Mica Endsley", "count": 1}]
+        assert (await http.get(shares, params={"author": "林月"})).json()["items"] == []
+        assert (await http.get(shares, params={"author": "Private account note"})).json()["items"] == []
+        graph = await http.post("/library/graph", json={"group_id": "lab", "collection": "output", "author": variants[1]})
+        assert {row["id"] for row in graph.json()["papers"]} == {"first", "second"}
+        stats = await http.get("/library/groups/lab/outputs/stats")
+        assert [(row["name"], row["led"], row["participated"]) for row in stats.json()["authors"]] == [(variants[0], 1, 1)]
+    with lab.db() as db:
+        selection = analysis.conditions({"authors": [variants[1]]})
+        papers, _ = analysis._rows(db, "lab", selection)
+        assert {paper["id"] for paper in papers} == {"first", "second"}
+        db.get(models.LibraryGroupShare, "first").revoked_at = at("2024-02")
+        db.get(User, "alice").name = "林月"
+        db.commit()
+        names, _ = groups.group_author_index(db, "lab", "output")
+        assert names["林月"] == {"second"}
+        assert names["yue lin"] == {"second"}
+        assert names["lin yue"] == {"second", "homonym"}
+
+
 def model(calls, *, first="valid", fail=None):
     async def complete(model_id, system, prompt, **_):
         calls.append((system, json.loads(prompt)))
@@ -164,7 +285,9 @@ def model(calls, *, first="valid", fail=None):
         body = json.loads(prompt)
         if "sections" in body:
             value = {"title": "Group report", "summary": "Summary.",
-                     "recommendations": [{"text": "Read more.", "evidence": [{"type": "share", "id": "s1"}]},
+                     "strengths": [{"text": "Steady.", "evidence": [{"type": "share", "id": "s1"}]}],
+                     "gaps": [{"text": "Invented.", "evidence": [{"type": "work", "id": "doi:elsewhere"}]}],
+                     "recommendations": [{"text": "Read more.", "horizon": "near", "evidence": [{"type": "share", "id": "s1"}]},
                                          {"text": "Outside synthesis.", "evidence": [{"type": "share", "id": "elsewhere"}]}]}
         elif first == "broken" and len(calls) == 1:
             return {"text": "not json", "usage": {"total_cost": 0.01, "total_tokens": 5}}
@@ -182,12 +305,15 @@ def model(calls, *, first="valid", fail=None):
 def reports(lab, monkeypatch):
     monkeypatch.setattr(analysis, "get_db", lab.db)
     monkeypatch.setattr(analysis, "balance", lambda _user_id: 100.0)
+    monkeypatch.setattr(model_gateway, "library_model_catalog", lambda _request, _user: {"m1": {}})
     with lab.db() as db:
+        groups.set_main_manager(db, "lab", "alice", "root")
         add_share(db, "s1", "2024-01", tags=["hf"], bib={"doi": "10.1145/x.1"})
         add_share(db, "s2", "2024-02", user_id="bob")
         add_share(db, "o1", "2024-05", collection="output", role="led",
                   bib={"authors": [{"name": "External Example", "affiliation": ["MIT"]}], "references": [{"doi": "10.1145/x.1"}]})
-        db.add(models.LibraryGroupSetting(group_id="lab", data={"glossary": {"workload": "负荷"}}, updated_at=1))
+        setting = db.get(models.LibraryGroupSetting, "lab")
+        setting.data = {**setting.data, "glossary": {"workload": "负荷"}}
         db.commit()
     return lab
 
@@ -216,10 +342,16 @@ async def test_analysis_runs_sections_bills_and_drops_uncited_findings(reports, 
     assert all(f["evidence"][0]["id"] != "elsewhere" for part in sections.values() for f in part.get("findings", []))
     assert report["report"]["changes_since_previous"]["skipped"]
     recommendation, = report["report"]["recommendations"]
-    assert recommendation["evidence"][0]["id"] == "s1"
+    assert recommendation["evidence"][0]["id"] == "s1" and recommendation["horizon"] == "near"
     assert report["cost"] == pytest.approx(0.01 * len(calls)) and "snapshot" not in report
     assert "read_to_publish" not in report["signals"] and "cited" not in report["signals"]
     assert sections["reading_vs_publishing"]["insufficient_data"] and report["pack_summary"]["total"] == 3
+    assert [part["key"] for part in report["report"]["sections"]][:3] == ["trajectory", "progress", "citations"]
+    assert report["signals"]["citations"]["coverage"]["with_references"] == 1
+    assert report["signals"]["progress"]["years"][0]["year"] == "2024"
+    assert any(body.get("section") == "citations" and "s1" in body["papers"] for _, body in calls)
+    assert report["report"]["position"]["strengths"][0]["evidence"][0]["id"] == "s1"
+    assert report["report"]["position"]["gaps"] == []
     with reports.db() as db:
         assert groups.group_settings(db, "lab")["glossary"] == {"workload": "负荷"}
     # The same conditions over another range compare against this report.
@@ -271,7 +403,7 @@ async def test_budget_confirmation_and_one_running_analysis(reports, monkeypatch
         assert (await http.post("/library/groups/lab/analyses", json={**START, "confirm": True})).status_code == 200
         with reports.db() as db:
             pack = analysis.evidence_pack(db, "alice", "lab", analysis.conditions({}))
-            analysis.begin(db, "lab", "bob", selection=analysis.conditions({}), model_id="m1", pack=pack)
+            analysis.begin(db, "lab", "bob", selection=analysis.conditions({}), model_id="m1", pack=pack, payer_id="bob")
             db.commit()
         busy = await http.post("/library/groups/lab/analyses", json={**START, "confirm": True})
         assert busy.status_code == 409 and "already running" in busy.json()["detail"]
@@ -281,6 +413,126 @@ async def test_budget_confirmation_and_one_running_analysis(reports, monkeypatch
     with reports.db() as db:
         assert not analysis.running(db, "lab")
         assert analysis.summary(analysis.records(db, "lab")[0])["error"] == "interrupted"
+
+
+@pytest.mark.asyncio
+async def test_members_analysis_debits_the_pi_and_keeps_the_creator(reports, monkeypatch):
+    from open_webui.models import credits
+    from open_webui.routers import openai
+    from open_webui.utils import model_prices
+    from open_webui.utils.credit import utils as credit_utils
+
+    monkeypatch.setattr(credits, "get_db", reports.db)
+    monkeypatch.setattr(analysis, "balance", lambda uid: float(credits.Credits.get_credit_by_user_id(uid).credit))
+    monkeypatch.setattr(model_prices, "published_price", lambda _id: {"mode": "tokens", "input": 1000.0, "output": 1000.0})
+    monkeypatch.setattr("open_webui.models.subscriptions.UserSubscriptions.get_subscription_by_user_id", lambda **_: None)
+    monkeypatch.setattr(openai.Models, "get_model_by_id", lambda _id: None)
+    monkeypatch.setattr(openai, "get_headers_and_cookies", AsyncMock(return_value=({}, {})))
+    monkeypatch.setattr(openai, "cleanup_response", AsyncMock())
+    with reports.db() as db:
+        for table in (credits.Credit, credits.CreditLog):
+            table.__table__.create(db.get_bind())
+        groups.set_main_manager(db, "lab", "root", "root")
+        db.add_all(credits.Credit(id=uid, user_id=uid, credit=amount, created_at=1, updated_at=1)
+                   for uid, amount in (("root", Decimal("0.50")), ("alice", Decimal(0))))
+        db.commit()
+
+    catalog = {"m1": {"id": "m1", "urlIdx": 0}}
+    reports.app.state.MODELS = reports.app.state.OPENAI_MODELS = catalog
+    reports.app.state.config = SimpleNamespace(OPENAI_API_CONFIGS={"0": {"api_type": "openai"}},
+                                               OPENAI_API_BASE_URLS=["https://gateway.test/v1"],
+                                               OPENAI_API_KEYS=["fixture-key"])
+    calls = []
+
+    async def upstream(**kwargs):
+        payload = json.loads(kwargs["data"])
+        content = json.loads(payload["messages"][-1]["content"])
+        call_id = f"req-{len(calls) + 1}"
+        calls.append(content)
+        return SimpleNamespace(status=200, headers={"X-Oneapi-Request-Id": call_id}, json=AsyncMock(return_value={
+            "id": call_id, "choices": [{"message": {"content": "{}"}}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 3, "total_tokens": 6}}))
+
+    async def receipt(usage, *, request_id, **_):
+        return {**usage, "new_api_billing_source": "new_api", "new_api_request_id": request_id, "new_api_quota": 5000}, None
+
+    monkeypatch.setattr(openai.aiohttp, "ClientSession", lambda **_: SimpleNamespace(request=upstream))
+    monkeypatch.setattr(openai, "resolve_new_api_usage", receipt)
+    async with client(reports) as http:
+        act(reports, "alice")
+        preview = (await http.post("/library/groups/lab/analyses/preview", json=START)).json()
+        assert preview["paid_by_name"] == "Root" and preview["balance"] is None and preview["over_budget"]
+        refused = await http.post("/library/groups/lab/analyses", json=START)
+        assert refused.status_code == 409 and refused.json()["detail"]["balance"] is None
+        assert not calls
+        started = await http.post("/library/groups/lab/analyses", json={**START, "confirm": True})
+        assert started.status_code == 200, started.text
+        ident = started.json()["id"]
+        item, = (await http.get("/library/groups/lab/analyses")).json()["items"]
+        assert item["status"] == "done" and item["created_by"] == "alice" and item["paid_by"] == "root", item
+        assert len(calls) > 1 and "sections" in calls[-1]
+        act(reports, "root", "admin")
+        own_preview = (await http.post("/library/groups/lab/analyses/preview", json=START)).json()
+        assert own_preview["balance"] == pytest.approx(0.50 - item["cost"])
+        assert "paid_by_name" not in own_preview
+        with reports.db() as db:
+            logs = db.query(credits.CreditLog).all()
+            assert len(logs) == len(calls)
+            assert {log.user_id for log in logs} == {"root"}
+            assert {log.detail["api_params"]["library_job_id"] for log in logs} == {f"group-analysis:{ident}"}
+            assert db.query(credits.Credit).filter_by(user_id="alice").one().credit == Decimal(0)
+            db.query(credits.Credit).filter_by(user_id="root").one().credit = credit_utils.MINIMUM_CHAT_BALANCE
+            db.commit()
+        act(reports, "alice")
+        assert (await http.post("/library/groups/lab/analyses", json={**START, "confirm": True})).status_code == 200
+        failed = (await http.get("/library/groups/lab/analyses")).json()["items"][0]
+        assert failed["error"] == "insufficient_credit" and failed["paid_by"] == "root"
+        assert len(calls) == len(logs)
+
+
+@pytest.mark.asyncio
+async def test_analysis_model_must_be_available_to_member_and_payer(reports, monkeypatch):
+    with reports.db() as db:
+        groups.set_main_manager(db, "lab", "root", "root")
+        db.commit()
+    monkeypatch.setattr(model_gateway, "library_model_catalog", lambda _request, user: {
+        "member-only" if user.id == "alice" else "pi-only": {}, "m1": {},
+    })
+    async with client(reports) as http:
+        act(reports, "alice")
+        for model_id in ("pi-only", "member-only"):
+            form = {**START, "model_id": model_id, "confirm": True}
+            assert (await http.post("/library/groups/lab/analyses/preview", json=form)).status_code == 403
+            assert (await http.post("/library/groups/lab/analyses", json=form)).status_code == 403
+        assert (await http.get("/library/groups/lab/analyses")).json()["items"] == []
+
+
+@pytest.mark.asyncio
+async def test_analysis_requires_pi_and_can_restart_a_legacy_interrupted_run(lab, monkeypatch):
+    from open_webui.utils.library.funding import GROUP_PAYER_UNAVAILABLE
+
+    monkeypatch.setattr(analysis, "get_db", lab.db)
+    monkeypatch.setattr(analysis, "balance", lambda _user_id: 100.0)
+    monkeypatch.setattr(model_gateway, "library_model_catalog", lambda _request, _user: {"m1": {}})
+    monkeypatch.setattr(analysis, "openwebui_complete", model([]))
+    with lab.db() as db:
+        add_share(db, "s1", "2024-01", tags=["hf"])
+        analysis._write(db, "lab", lambda _: [{"id": "legacy", "status": "running", "created_at": int(time.time()),
+                                               "created_by": "alice"}])
+        db.commit()
+    async with client(lab) as http:
+        act(lab, "alice")
+        for path in ("/library/groups/lab/analyses/preview", "/library/groups/lab/analyses"):
+            response = await http.post(path, json={**START, "confirm": True})
+            assert response.status_code == 409 and response.json()["detail"] == GROUP_PAYER_UNAVAILABLE
+        item, = (await http.get("/library/groups/lab/analyses")).json()["items"]
+        assert item["id"] == "legacy" and item["status"] == "failed" and item["error"] == "interrupted"
+        with lab.db() as db:
+            groups.set_main_manager(db, "lab", "root", "root")
+            db.commit()
+        response = await http.post("/library/groups/lab/analyses", json=START)
+        assert response.status_code == 200, response.text
+        assert response.json()["paid_by"] == "root"
 
 
 @pytest.mark.asyncio

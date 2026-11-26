@@ -164,11 +164,13 @@ The smoke check registers the full WebUI-generated schema through
 `session/setTools` and reports the enabled names in `registered_library_tools`.
 
 For a release without a database migration, omit the release record's
-`migration` field. `update-when-idle.py` attempts automatic image rollback only
-when that field is present. For a new Alembic revision, set `previous_revision`
-in the migration record so automatic image rollback requires the database to
-still report the prior revision. Keep the previous Compose configuration and image IDs in the release
-evidence, and provide an explicit recovery procedure for failed health checks.
+`migration` field. Migration and plugin releases use `compose.previous.json`
+from the release directory for automatic Compose rollback. Capture it from the
+currently deployed canonical configuration before updating `compose.json`.
+For a new Alembic revision, set `previous_revision` in the migration record so
+automatic image rollback requires the database to still report the prior
+revision. Keep the previous image IDs with the release evidence, and provide an
+explicit recovery procedure for failed health checks.
 Before the new DSH runtime writes session logs, recovery can restore those
 previous images and configuration. After rc.1 writes a newer log generation,
 the alpha runtime is not guaranteed to read it. Prefer a forward fix; restoring
@@ -234,13 +236,36 @@ The control plane starts the TeX broker when `LIBRARY_TEX_BROKER_SOCKET` is set.
 
 WebUI stages saved source chunks in a job directory allocated by the TeX service under `LIBRARY_TEX_STAGING_DIR`. Production uses the same absolute path on the host and inside the control plane, under the existing SATA harness bind. The service owns each job directory and grants WebUI write access to the source and output subdirectories. The compiler reads the sources through a read-only mount, then writes the PDF to the job's output directory. WebUI streams the PDF and its preview key. Closing the PDF preview releases its browser URL, and saving to a bookshelf or sharing uses the existing Library upload workflow.
 
-The idle updater targets WebUI and the DSH workers explicitly. Before running it, start the separate proofreading service and wait for its health check. The Python health endpoint checks the Java service on the same container's loopback interface.
+Add the optional `plugins` object to `release.json` when a scheduled release
+updates the TeX image, LanguageTool, or the host runtime. Each entry is optional.
+Use the image name from canonical Compose and the full `Id` from `docker image
+inspect` for each image entry.
 
-```bash
-compose=(docker compose --env-file wangh/deploy/production/.env -f wangh/deploy/production/compose.json)
-"${compose[@]}" up -d --no-deps --wait --wait-timeout 90 library-languagetool
-"${compose[@]}" exec -T library-languagetool python3 -c \
-  'from urllib.request import urlopen; print(urlopen("http://127.0.0.1:8080/health", timeout=5).read().decode())'
+```json
+{
+  "plugins": {
+    "languagetool": {"name": "wanglabai-library-languagetool:0.10.2-lt6.8", "id": "sha256:<full image ID>"},
+    "tex": {"name": "wanglabai-library-tex:0.10.2-tl2025.1", "id": "sha256:<full image ID>"},
+    "host_runtime": true
+  }
+}
 ```
 
-WebUI posts an authorized, saved TeX file to `LIBRARY_TEX_PROOFREADING_URL`. WebUI and the proofreading container share a private Compose network. Java runs LanguageTool 6.6 with Java 17, and the wrapper checks English (`en-US`). After cutover, use a disposable writing project to check that an English agreement error produces a suggestion on the matching source span. For rollback, stop the new proofreading service with `docker stop wanglabai-library-languagetool` after restoring the prior WebUI and compiler images.
+With `host_runtime: true`, the updater calls `bash stage/host-runtime.sh
+activate` from the release directory after the final idle check. The hook
+must check host readiness before it returns. It has 600 seconds per invocation.
+When `languagetool` is present, the updater starts that service in the same
+`up --no-deps --wait` as WebUI and the four workers, then checks its running
+image ID and health. With `tex`, it checks the running WebUI's
+`LIBRARY_TEX_IMAGE` and resolves it to the pinned local image ID.
+
+Successful plugin checks are saved in `verification.production_plugins` in
+`release.json`. On failure the updater attempts the staged `rollback` hook
+and the previous Compose restore independently. The `host_runtime_rollback`
+and `rollback` fields in `idle-update-status.json` record their outcomes.
+
+WebUI posts an authorized, saved TeX file to `LIBRARY_TEX_PROOFREADING_URL`.
+WebUI and the proofreading container share a private Compose network. The
+Python health endpoint checks the Java service on the container's loopback
+interface. After cutover, use a disposable writing project to check that an
+English agreement error produces a suggestion on the matching source span.

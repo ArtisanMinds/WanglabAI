@@ -84,6 +84,17 @@ class LibraryGateTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'invalid or for a different build'):
                     self.verify()
 
+    def test_complete_historical_skill_version_check_is_still_accepted(self):
+        checks = [*self.receipt['results'], {'name': 'guide-skill-version', 'exit_code': 0}]
+        historic = {**self.receipt, 'guide_skill_version': 8, 'results': checks}
+        self.receipt_path.write_text(json.dumps(historic))
+        self.verify()
+        for invalid in (checks[1:], [*checks, checks[0]], [*checks[:-1], {**checks[-1], 'exit_code': 1}]):
+            with self.subTest(results=invalid):
+                self.receipt_path.write_text(json.dumps({**historic, 'results': invalid}))
+                with self.assertRaisesRegex(ValueError, 'invalid or for a different build'):
+                    self.verify()
+
     def test_missing_receipt_blocks_library_changes_but_allows_unrelated_changes(self):
         running = [{'Config': {'Labels': {'org.opencontainers.image.revision': 'b' * 40}}}]
         cases = (
@@ -158,7 +169,84 @@ class NativeActivityTests(unittest.TestCase):
         self.assertEqual(output.getvalue(), '')
 
 
-class MigrationCutoverTests(unittest.TestCase):
+class PluginVerificationTests(unittest.TestCase):
+    plugins = {
+        'languagetool': {'name': 'languagetool:candidate', 'id': 'sha256:' + '1' * 64},
+        'tex': {'name': 'tex:candidate', 'id': 'sha256:' + '2' * 64},
+        'host_runtime': True,
+    }
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+
+    def test_plugin_options_only_enable_staged_host_runtime_when_requested(self):
+        self.assertEqual(release.plugin_options(self.directory, {}), ({}, None))
+        self.assertEqual(release.plugin_options(self.directory, {'plugins': {'host_runtime': False}}),
+                         ({'host_runtime': False}, None))
+        self.assertEqual(release.plugin_options(self.directory, {'plugins': {'tex': self.plugins['tex']}}),
+                         ({'tex': self.plugins['tex']}, None))
+        with self.assertRaisesRegex(ValueError, 'Host runtime script is missing'):
+            release.plugin_options(self.directory, {'plugins': self.plugins})
+        path = self.directory / 'stage' / 'host-runtime.sh'
+        path.parent.mkdir()
+        path.touch()
+        self.assertEqual(release.plugin_options(self.directory, {'plugins': self.plugins}), (self.plugins, path))
+        for invalid in (None, {'host_runtime': 'true'}, {'tex': {'name': 'tex:candidate', 'id': 'tag'}}, {'other': self.plugins['tex']}):
+            with self.subTest(plugins=invalid), self.assertRaises(ValueError):
+                release.plugin_options(self.directory, {'plugins': invalid})
+
+    def test_plugin_image_tags_must_match_canonical_compose(self):
+        app_images = {'webui': {'name': 'webui:candidate'}, 'worker': {'name': 'worker:candidate'}}
+        compose = self.directory / 'compose.json'
+        config = {
+            'webui': {'image': app_images['webui']['name'], 'environment': {'LIBRARY_TEX_IMAGE': self.plugins['tex']['name']}},
+            'library-languagetool': {'image': self.plugins['languagetool']['name']},
+            **{f'dsh-worker-{index}': {'image': app_images['worker']['name']} for index in range(1, 5)},
+        }
+        record = {'images': app_images, 'plugins': self.plugins}
+        compose.write_text(json.dumps({'services': config}))
+        release.verify_compose_images(compose, record)
+        config['webui']['environment']['LIBRARY_TEX_IMAGE'] = 'tex:older'
+        compose.write_text(json.dumps({'services': config}))
+        with self.assertRaisesRegex(ValueError, 'LIBRARY_TEX_IMAGE'):
+            release.verify_compose_images(compose, record)
+        config['library-languagetool']['image'] = 'languagetool:older'
+        compose.write_text(json.dumps({'services': config}))
+        with self.assertRaisesRegex(ValueError, 'library-languagetool'):
+            release.verify_compose_images(compose, record)
+
+    def test_pre_cutover_requires_pinned_plugin_image_ids(self):
+        good = [[{'Id': self.plugins[name]['id']}] for name in ('languagetool', 'tex')]
+        with patch.object(release, 'command_json', side_effect=good) as inspect:
+            release.verify_images({'images': {}, 'plugins': self.plugins})
+        self.assertEqual([call.args[0][-1] for call in inspect.call_args_list], ['languagetool:candidate', 'tex:candidate'])
+        with patch.object(release, 'command_json', side_effect=[good[0], [{'Id': 'unexpected'}]]):
+            with self.assertRaisesRegex(ValueError, 'Pinned tex image changed'):
+                release.verify_images({'images': {}, 'plugins': self.plugins})
+
+    def test_running_languagetool_health_and_tex_reference_and_id_are_verified(self):
+        languagetool = {'Image': self.plugins['languagetool']['id'], 'State': {'Health': {'Status': 'healthy'}}}
+        webui = {'Config': {'Env': ['LIBRARY_TEX_IMAGE=tex:candidate']}}
+        tex = {'Id': self.plugins['tex']['id']}
+        with patch.object(release, 'command_json', side_effect=[[languagetool], [webui], [tex]]):
+            self.assertEqual(release.verify_plugin_deployment(self.plugins), {
+                'languagetool': {**self.plugins['languagetool'], 'health': 'healthy'},
+                'tex': self.plugins['tex'], 'host_runtime': 'activated',
+            })
+        for replies, message in (
+            ([[{**languagetool, 'Image': 'unexpected'}]], 'Running LanguageTool image'),
+            ([[{**languagetool, 'State': {}}]], 'LanguageTool is unhealthy'),
+            ([[languagetool], [{'Config': {'Env': ['LIBRARY_TEX_IMAGE=tex:older']}}]], 'Running WebUI LIBRARY_TEX_IMAGE'),
+            ([[languagetool], [webui], [{'Id': 'unexpected'}]], 'TeX image differs'),
+        ):
+            with self.subTest(message=message), patch.object(release, 'command_json', side_effect=replies):
+                with self.assertRaisesRegex(ValueError, message):
+                    release.verify_plugin_deployment(self.plugins)
+
+
+class CutoverTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
@@ -303,6 +391,76 @@ class MigrationCutoverTests(unittest.TestCase):
             release.main()
         self.assertEqual(self.verify_library_gate.call_count, 2)
         self.run.assert_not_called()
+
+    def stage_plugins(self, *, old_languagetool=True):
+        self.record.pop('migration')
+        self.record['plugins'] = PluginVerificationTests.plugins
+        self.save_record()
+        path = self.directory / 'stage' / 'host-runtime.sh'
+        path.parent.mkdir()
+        path.touch()
+        old_services = {'library-languagetool': {'image': 'languagetool:older'}} if old_languagetool else {}
+        (self.directory / 'compose.previous.json').write_text(json.dumps({'services': old_services}))
+        return path
+
+    def test_plugins_activate_only_after_final_idle_and_languagetool_joins_app(self):
+        host_script = self.stage_plugins()
+        self.observe.side_effect = [self.observe.return_value] * 3 + [{**self.observe.return_value, 'active_runs': 1}] + [self.observe.return_value] * 4
+        verified = {'host_runtime': 'activated'}
+
+        def run(command, **_kwargs):
+            self.assertEqual(self.observe.call_count, 8)
+
+        self.run.side_effect = run
+        with patch.object(release, 'verify_plugin_deployment', return_value=verified) as verify:
+            release.main()
+        self.assertEqual(self.run.call_count, 2)
+        self.assertEqual(self.run.call_args_list[0].args[0], ['bash', str(host_script), 'activate'])
+        self.assertEqual(self.run.call_args_list[0].kwargs['timeout'], 600)
+        self.assertEqual(self.run.call_args_list[0].kwargs['cwd'], self.directory)
+        command = self.run.call_args_list[1].args[0]
+        self.assertIn('--no-deps', command)
+        self.assertEqual(command[-6:], [*release.APP_SERVICES, 'library-languagetool'])
+        verify.assert_called_once_with(self.record['plugins'])
+        self.assertEqual(self.status()['plugins'], verified)
+        self.assertEqual(json.loads((self.directory / 'release.json').read_text())['verification']['production_plugins'], verified)
+
+    def test_failed_host_activation_still_restores_compose_if_host_rollback_fails(self):
+        host_script = self.stage_plugins()
+        self.run.side_effect = [subprocess.CalledProcessError(1, 'activate'), subprocess.TimeoutExpired('rollback', 600), None]
+        with self.assertRaises(subprocess.CalledProcessError):
+            release.main()
+        self.assertEqual(self.run.call_args_list[1].args[0], ['bash', str(host_script), 'rollback'])
+        self.assertEqual(self.run.call_args_list[-1].args[0][-6:], [*release.APP_SERVICES, 'library-languagetool'])
+        self.copyfile.assert_called_once()
+        self.verify_deployment.assert_not_called()
+        self.assertEqual(self.status()['stage'], 'host_runtime')
+        self.assertEqual(self.status()['host_runtime_rollback'], 'TimeoutExpired')
+        self.assertEqual(self.status()['rollback'], 'healthy')
+
+    def test_failed_plugin_verification_rolls_back_host_and_new_languagetool(self):
+        self.stage_plugins(old_languagetool=False)
+        self.run.side_effect = [None, None, None, None, subprocess.TimeoutExpired('compose', 240)]
+        with patch.object(release, 'verify_plugin_deployment', side_effect=ValueError('Invalid image')):
+            with self.assertRaisesRegex(ValueError, 'Invalid image'):
+                release.main()
+        commands = [call.args[0] for call in self.run.call_args_list]
+        self.assertEqual(commands[2][-1], 'rollback')
+        self.assertEqual(commands[3][-4:], ['rm', '-f', '-s', 'library-languagetool'])
+        self.assertEqual(commands[4][-5:], list(release.APP_SERVICES))
+        self.assertEqual(self.status()['stage'], 'verification')
+        self.assertEqual(self.status()['host_runtime_rollback'], 'restored')
+        self.assertEqual(self.status()['rollback'], 'TimeoutExpired')
+        self.assertEqual(json.loads((self.directory / 'release.json').read_text())['state'], 'ready')
+
+    def test_release_without_plugins_or_migration_targets_only_app(self):
+        self.record.pop('migration')
+        self.save_record()
+        release.main()
+        self.run.assert_called_once()
+        self.assertEqual(self.run.call_args.args[0][-5:], list(release.APP_SERVICES))
+        self.copyfile.assert_not_called()
+        self.assertNotIn('plugins', self.status())
 
 
 if __name__ == '__main__':

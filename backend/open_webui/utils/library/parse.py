@@ -13,7 +13,7 @@ import hashlib
 import re
 from pathlib import Path
 
-PARSE_VERSION = "pymupdf-1.26.7-doclayout-v4"
+PARSE_VERSION = "pymupdf-2.2-doclayout-v4"
 MAX_PAGES = 2000
 MAX_TEXT_CHARS = 8_000_000
 MAX_BLOCK_CHARS = 12000

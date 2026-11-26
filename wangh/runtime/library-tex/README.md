@@ -12,11 +12,11 @@
 | 项目校验、编译接口 | [library_tex_tools.py](../../../backend/open_webui/routers/library_tex_tools.py) |
 | 编辑器、协作、公式即时预览 | [写作编辑器](../../../src/lib/components/library/LibraryWriting.svelte) 和 [overleaf](../../../src/lib/components/library/overleaf/) |
 
-从仓库根目录构建。TeX Live 版本由 Dockerfile 中固定的 LCPU 基础镜像决定。
+从仓库根目录构建。`0.10.2` 的编译镜像使用 Dockerfile 固定的 LCPU `sharelatex-base:2025.1` Linux amd64 镜像。编译入口为 `latexmk`，按项目选择 `pdfLaTeX`、`XeLaTeX` 或 `LuaLaTeX`，由 `SyncTeX` 在源码和 PDF 之间定位。镜像安装 Noto CJK 字体并保留本地期刊模板依赖。
 
 ```sh
-docker buildx build --load -t wanglabai-library-tex:local ./wangh/runtime/library-tex
-python3 wangh/runtime/library-tex/check_templates.py wanglabai-library-tex:local
+docker buildx build --load -t wanglabai-library-tex:0.10.2-tl2025.1 ./wangh/runtime/library-tex
+python3 wangh/runtime/library-tex/check_templates.py wanglabai-library-tex:0.10.2-tl2025.1
 ```
 
 发布时为验收后的镜像指定独立版本，在 [生产 Compose](../../deploy/production/compose.json) 的 `LIBRARY_TEX_IMAGE` 中选择它。编译和 PDF 定位通过 Unix socket 调用。编译容器只读挂载 SATA 暂存目录中的源码，内存上限 16 GiB，`/tmp` 使用上限 4 GiB 的 tmpfs。latexmk 在 tmpfs 中执行各轮排版，最终 PDF 与 SyncTeX 映射各写入暂存目录一次。BibTeX 从源码根目录读取相对路径引用。

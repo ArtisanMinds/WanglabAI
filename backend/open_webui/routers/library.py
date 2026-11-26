@@ -261,7 +261,7 @@ def _schedule(background_tasks, request, user, job):
         background_tasks.add_task(run_job, request, user, job["id"])
 
 
-def _parse_job(db, user_id, paper, document):
+def _parse_job(db, user_id, paper, document, *, group_id=None):
     """The parse task for a new PDF; one already running for the same document is reused."""
     if document.status != "uploaded":
         return None
@@ -270,7 +270,7 @@ def _parse_job(db, user_id, paper, document):
             user_id=user_id, document_id=document.id, deleted_at=None)),
         LibraryJob.kind == "parse", LibraryJob.status.in_(("queued", "running")),
     ).first()
-    return existing or service.enqueue_job(db, user_id, paper.id, "parse")
+    return existing or service.enqueue_job(db, user_id, paper.id, "parse", guide_group_id=group_id)
 
 
 def _page_count(document) -> int | None:
@@ -629,11 +629,15 @@ def clear_orphaned_corrections(paper_id: str, user=Depends(get_verified_user)):
 
 @router.get("/papers/{paper_id}")
 def get_paper(paper_id: str, user=Depends(get_verified_user), reader: bool = False):
-    from open_webui.utils.library.groups import _public_guide, linked_guide_state, own_shared_groups
+    from open_webui.utils.library.groups import (
+        _public_guide, linked_guide_state, own_shared_groups, sync_reader_published_translations,
+    )
 
     with get_db() as db:
         paper = service.require_paper(db, str(user.id), paper_id)
         document = service.require_document(db, paper)
+        if reader and sync_reader_published_translations(db, paper, document):
+            db.commit()
         shared = {} if (paper.metadata_json or {}).get("group_share_id") else own_shared_groups(db, str(user.id), [document.id])
         result = service.paper_dict(paper, document)
         if (publication_guide := linked_guide_state(db, paper, document)) is not None:
@@ -1224,14 +1228,18 @@ def artifact_pdf(paper_id: str, artifact_id: str, mode: Literal["mono", "dual"] 
 async def create_job(request: Request, paper_id: str, form: JobCreate, background_tasks: BackgroundTasks,
                       user=Depends(get_verified_user)):
     def enqueue():
+        from open_webui.utils.library.funding import paper_task_group, require_group_payer
         from open_webui.utils.library.model_gateway import (
-            DEFAULT_MODEL_TASKS, default_library_model, guide_reasoning_selection, library_model_catalog,
+            DEFAULT_MODEL_TASKS, default_library_model, funded_model_catalog, guide_reasoning_selection,
             library_reasoning_effort,
         )
 
         with get_db() as db:
             values = form.model_dump()
             if form.kind in DEFAULT_MODEL_TASKS:
+                paper = service.require_paper(db, str(user.id), paper_id, lock=True)
+                group_id = paper_task_group(db, paper)
+                payer = require_group_payer(db, group_id) if group_id else user
                 effort = form.options.get("reasoning_effort")
                 previous = db.query(LibraryJob).filter_by(user_id=str(user.id),
                     idempotency_key=form.idempotency_key).first() if form.idempotency_key else None
@@ -1239,9 +1247,11 @@ async def create_job(request: Request, paper_id: str, form: JobCreate, backgroun
                     values["model_id"] = form.model_id or previous.model_id
                 else:
                     settings = service.settings_dict(db, str(user.id))
-                    catalog = library_model_catalog(request, user)
+                    catalog = funded_model_catalog(request, user, payer)
                     model_id = (form.model_id or settings.get(DEFAULT_MODEL_TASKS[form.kind])
                                 or default_library_model(catalog, form.kind))
+                    if group_id and model_id and model_id not in catalog:
+                        raise HTTPException(403, "Model not found")
                     values["model_id"] = model_id
                     # Persist the resolved effort before the background worker can claim the task.
                     if form.kind == "guide" and model_id:
@@ -1254,6 +1264,8 @@ async def create_job(request: Request, paper_id: str, form: JobCreate, backgroun
                         if effort is not None and resolved is None:
                             raise HTTPException(422, "Unsupported reasoning effort for this model")
                         values["reasoning_effort"] = resolved
+                if group_id:
+                    values.update(payer_id=str(payer.id), guide_group_id=group_id)
             if form.kind in {"translate", "guide"}:
                 # Terms and guidance come from server-side settings, never the client payload.
                 from open_webui.utils.library.groups import effective_translation

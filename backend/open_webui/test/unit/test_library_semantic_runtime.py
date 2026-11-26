@@ -4,8 +4,10 @@ import asyncio
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+import httpx
 import pytest
 
+from open_webui.utils.library import gpu_device
 from open_webui.utils.library.semantic_runtime import (
     RetrievalQueue, RetrievalRuntime, aggregate_rerank, create_app, token_windows,
 )
@@ -31,6 +33,20 @@ def test_long_paragraph_windows_include_tail_and_retain_source_mapping():
 
 def test_rerank_preserves_evidence_in_later_windows():
     assert aggregate_rerank([0.1, 0.05, 0.95, 0.3], [0, 1, 1, 2], 3) == [0.1, 0.95, 0.3]
+
+
+def test_physical_gpu_zero_is_selected_by_uuid(monkeypatch):
+    uuid = "GPU-4592c709-0981-ca93-9e3e-2e244c0adc61"
+
+    def read_uuid(command, *, text):
+        assert command == ["nvidia-smi", "--id=0", "--query-gpu=uuid", "--format=csv,noheader"]
+        assert text
+        return f"{uuid}\n"
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    monkeypatch.setattr(gpu_device.subprocess, "check_output", read_uuid)
+    assert gpu_device.bind_physical_gpu() == uuid
+    assert gpu_device.os.environ["CUDA_VISIBLE_DEVICES"] == uuid
 
 
 def test_worker_health_does_not_load_and_auth_precedes_inference():
@@ -136,3 +152,39 @@ def test_query_instruction_forwarded_to_qwen_and_housekeeping_uses_profile():
         assert calls == [(["question"], QWEN.query_instruction)]
         assert client.get("/health").json()["models"]["embed"]["dimension"] == 2560
         assert client.get("/health").json()["rerank_proxied"] is True
+
+
+@pytest.mark.asyncio
+async def test_waiting_for_the_reranker_does_not_block_embeddings(monkeypatch):
+    runtime = RetrievalRuntime(Path("/unused"))
+    runtime.embed = lambda texts: {"vectors": [[1.0] for _ in texts]}
+    upstream_entered = asyncio.Event()
+    upstream_release = asyncio.Event()
+    upstream_requests = []
+    client_class = httpx.AsyncClient
+
+    async def rerank(request):
+        upstream_requests.append(request)
+        upstream_entered.set()
+        await upstream_release.wait()
+        return httpx.Response(200, json={"scores": [0.9]})
+
+    def proxy_client(**kwargs):
+        return client_class(transport=httpx.MockTransport(rerank), **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", proxy_client)
+    app = create_app(runtime, "test-library-token", rerank_url="http://reranker")
+    headers = {"Authorization": "Bearer test-library-token", "X-Library-Scope": "group:a"}
+    async with app.router.lifespan_context(app):
+        async with client_class(transport=httpx.ASGITransport(app=app), base_url="http://encoder", headers=headers) as client:
+            pending = asyncio.create_task(client.post("/rerank", json={"query": "query", "texts": ["document"]}))
+            try:
+                await asyncio.wait_for(upstream_entered.wait(), 2)
+                result = await asyncio.wait_for(client.post("/embed", json={"texts": ["query"]}), 2)
+                assert result.status_code == 200 and result.json()["vectors"] == [[1.0]]
+                assert not pending.done()
+                assert upstream_requests[0].headers["X-Library-Scope"] == "group:a"
+            finally:
+                upstream_release.set()
+                reranked = await pending
+            assert reranked.status_code == 200 and reranked.json()["scores"] == [0.9]

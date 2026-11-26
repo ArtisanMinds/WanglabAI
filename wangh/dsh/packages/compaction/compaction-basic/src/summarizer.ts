@@ -87,6 +87,9 @@ export interface SummarizationInput {
   readonly messages: readonly Message[]
 }
 
+/** Report the original messages represented in one native or text summary request. */
+export type SummaryReplay = (messages: readonly Message[]) => void
+
 /** Safe summary content plus the exact auxiliary call envelope recorded with it. */
 export type SummaryResult = {
   summary: ContentBlock[]
@@ -129,6 +132,7 @@ export async function summarizeWithLlm(
   agent: Agent,
   conversation: SummaryRoute | undefined,
   signal?: AbortSignal,
+  onReplay?: SummaryReplay,
 ): Promise<SummaryResult> {
   const configured = config.summarizationProvider.length === 0
     ? undefined
@@ -144,6 +148,7 @@ export async function summarizeWithLlm(
   const info = await ctx.llm.resolveModelInfo(target.provider, target.model, signal)
   let sourceMessages = agent.session.resolveNativeContext([...input.messages], target)
   if (info.nativeCompaction !== undefined) {
+    onReplay?.(sourceMessages)
     const native = new BlockAssembler()
     for await (const chunk of ctx.llm.stream({
       provider: target.provider, model: target.model, messages: sourceMessages,
@@ -167,6 +172,7 @@ export async function summarizeWithLlm(
   // Text checkpoints never quote opaque ciphertext. Switching models, or an
   // upstream withdrawing compact support, reuses the original durable history.
   sourceMessages = agent.session.resolveNativeContext(sourceMessages, target, true)
+  onReplay?.(sourceMessages)
   // Summarization is a short state-transfer task. A high conversation effort
   // must not consume the entire output allowance before writing the checkpoint.
   const efforts = info.reasoning?.efforts

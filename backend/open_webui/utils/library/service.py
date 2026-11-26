@@ -12,6 +12,7 @@ import uuid
 from fastapi import HTTPException
 from sqlalchemy import Text, and_, case, cast, func, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import aliased
 
 from open_webui.internal.db import get_db
 from open_webui.models.library import (
@@ -20,7 +21,9 @@ from open_webui.models.library import (
 )
 from open_webui.models.users import User
 from open_webui.utils.library.bibliography import MONTH_NAMES, normalize_type_and_month
-from open_webui.utils.library.metadata import keyword_condition, with_metrics
+from open_webui.utils.library.metadata import (
+    CATALOG_BIB_FIELDS, CATALOG_TERM_LISTS, catalog_match, keyword_condition, like_patterns, with_metrics,
+)
 from open_webui.utils.library.search import canonical, entity_keys, mentions, search_term, stem
 from open_webui.utils.library.storage import StoredPDF, discard_staged_pdf, get_document_path, link_pdf
 from open_webui.utils.library.translation_source import TRANSLATION_WHITESPACE
@@ -192,12 +195,11 @@ def conversation_heading(user_id: str, chat_id: str) -> str | None:
 def search_text(paper) -> str:
     """Bilingual lookup text: title, translated title, people, venue, keywords, DOI and tags."""
     bib = (paper.metadata_json or {}).get("bib") or {}
-    parts = [paper.title, bib.get("title_translation"), bib.get("venue"), bib.get("venue_short"), bib.get("doi"),
-             *(author.get("name") or " ".join(filter(None, (author.get("given"), author.get("family"))))
-               for author in bib.get("authors") or []),
-             *(bib.get("keywords_zh") or []), *(bib.get("keywords_en") or []),
-             *(bib.get("keywords") or []), *(bib.get("keywords_translation") or []),
-             *(bib.get("categories") or []), *(paper.tags or [])]
+    authors = [author if isinstance(author, str) else
+               author.get("name") or " ".join(filter(None, (author.get("given"), author.get("family"))))
+               for author in bib.get("authors") or [] if isinstance(author, (dict, str))]
+    parts = [paper.title, *(bib.get(field) for field in CATALOG_BIB_FIELDS), *authors,
+             *(term for field in CATALOG_TERM_LISTS for term in bib.get(field) or []), *(paper.tags or [])]
     return "\n".join(str(part) for part in parts if part).lower()[:20000]
 
 
@@ -409,40 +411,49 @@ def start_auto_guides(user_id: str, document_id: str) -> list[dict]:
     Runs after parse/recognition; a queued recognition finishes first. The flag is cleared either way, and
     the idempotency key keeps one guide per paper and PDF.
     """
-    from open_webui.utils.library.groups import effective_translation
+    from open_webui.models.storage import _begin_sqlite_write
 
     with get_db() as db:
-        document = db.query(LibraryDocument).filter_by(id=document_id, user_id=user_id).first()
-        papers = db.query(LibraryPaper).filter(
-            LibraryPaper.user_id == user_id, LibraryPaper.document_id == document_id, LibraryPaper.deleted_at.is_(None),
-            LibraryPaper.metadata_json["auto_guide"]["model_id"].as_string().isnot(None)).with_for_update().all()
-        if document is None or not papers or db.query(LibraryJob.id).join(
-                LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).filter(
-                LibraryJob.user_id == user_id, LibraryPaper.document_id == document_id,
-                LibraryJob.kind.in_(("parse", "recognize")), LibraryJob.status.in_(("queued", "running"))).first():
-            return []
-        readable = document.parse_version and document.status in {"ready", "partial", "no_text", "needs_ocr"}
-        jobs = []
-        for paper in papers:
-            metadata = dict(paper.metadata_json)
-            options = metadata.pop("auto_guide")
-            paper.metadata_json = metadata
-            if not readable or metadata.get("supplement_of"):
-                continue
-            key = f"auto-guide:{paper.id}:{document.sha256}"
-            job = db.query(LibraryJob).filter_by(user_id=user_id, idempotency_key=key).first()
-            if job is None:
-                # Terms fixed at upload are the uploader's; requests saved before that use the owner's.
-                effective = options if "glossary" in options else effective_translation(db, user_id, paper.id)
-                job = enqueue_job(db, user_id, paper.id, "guide", options["model_id"], {
-                    "target_language": options.get("target_language") or "zh-CN", "mode": options.get("mode") or "parallel",
-                    "glossary": effective["glossary"], "instructions": effective.get("instructions") or "",
-                    **({"citation_repair_budget": options["citation_repair_budget"]} if "citation_repair_budget" in options else {})},
-                    key, reasoning_effort=options.get("reasoning_effort"), payer_id=options.get("payer_id"),
-                    guide_cache_effort=options.get("guide_cache_effort"), guide_group_id=options.get("share_group_id"))
-                jobs.append(record_dict(job))
+        _begin_sqlite_write(db)
+        _lock_document_jobs(db, document_id)
+        jobs = _enqueue_auto_guides(db, user_id, document_id)
         db.commit()
         return jobs
+
+
+def _enqueue_auto_guides(db, user_id, document_id):
+    from open_webui.utils.library.groups import effective_translation
+
+    document = db.query(LibraryDocument).filter_by(id=document_id, user_id=user_id).first()
+    papers = db.query(LibraryPaper).filter(
+        LibraryPaper.user_id == user_id, LibraryPaper.document_id == document_id, LibraryPaper.deleted_at.is_(None),
+        LibraryPaper.metadata_json["auto_guide"]["model_id"].as_string().isnot(None)).with_for_update().all()
+    if document is None or not papers or db.query(LibraryJob.id).join(
+            LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).filter(
+            LibraryJob.user_id == user_id, LibraryPaper.document_id == document_id, LibraryPaper.deleted_at.is_(None),
+            LibraryJob.kind.in_(("parse", "recognize")), LibraryJob.status.in_(("queued", "running"))).first():
+        return []
+    readable = document.parse_version and document.status in {"ready", "partial", "no_text", "needs_ocr"}
+    jobs = []
+    for paper in papers:
+        metadata = dict(paper.metadata_json)
+        options = metadata.pop("auto_guide")
+        paper.metadata_json = metadata
+        if not readable or metadata.get("supplement_of"):
+            continue
+        key = f"auto-guide:{paper.id}:{document.sha256}"
+        job = db.query(LibraryJob).filter_by(user_id=user_id, idempotency_key=key).first()
+        if job is None:
+            # Terms fixed at upload are the uploader's; requests saved before that use the owner's.
+            effective = options if "glossary" in options else effective_translation(db, user_id, paper.id)
+            job = enqueue_job(db, user_id, paper.id, "guide", options["model_id"], {
+                "target_language": options.get("target_language") or "zh-CN", "mode": options.get("mode") or "parallel",
+                "glossary": effective["glossary"], "instructions": effective.get("instructions") or "",
+                **({"citation_repair_budget": options["citation_repair_budget"]} if "citation_repair_budget" in options else {})},
+                key, reasoning_effort=options.get("reasoning_effort"), payer_id=options.get("payer_id"),
+                guide_cache_effort=options.get("guide_cache_effort"), guide_group_id=options.get("share_group_id"))
+            jobs.append(record_dict(job))
+    return jobs
 
 
 VERSION_HISTORY = 5
@@ -621,27 +632,15 @@ def sort_order(sort: str | None):
     return [*order, LibraryPaper.created_at.desc(), LibraryPaper.id]
 
 
-DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2212"
-
-
-def like_patterns(term: str) -> list[str]:
-    """Escaped LIKE patterns for a search term; PDF text keeps typographic hyphens (X‑ray), so a
-    dashed term also matches each dash variant."""
-    term = re.sub(f"[{DASHES}]", "-", term)
-    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return [f"%{escaped.replace('-', dash)}%" for dash in (DASHES if "-" in term else "-")]
-
-
 def paper_query(db, user_id: str, query=None, folder_id=None, tags=None, favorite=None, *, tag=None):
     """Catalog scope, including descendant bookshelves and unprepared papers, for list/graph reuse."""
     rows = db.query(LibraryPaper).join(
         LibraryDocument, LibraryDocument.id == LibraryPaper.document_id,
     ).filter(LibraryDocument.user_id == user_id,
              *paper_filters(db, user_id, favorite=favorite, folder_id=folder_id, tag=tag, tags=tags))
-    for term in (query or "").lower().split()[:8]:
-        rows = rows.filter(or_(*(condition for pattern in like_patterns(term) for condition in (
-            LibraryPaper.title.ilike(pattern, escape="\\"), LibraryDocument.filename.ilike(pattern, escape="\\"),
-            LibraryPaper.search_text.like(pattern, escape="\\")))))
+    if query and query.strip():
+        rows = rows.filter(catalog_match(db, query, LibraryPaper.metadata_json["bib"],
+                                        LibraryPaper.title, LibraryDocument.filename, LibraryPaper.search_text))
     return rows
 
 
@@ -852,10 +851,13 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
     options, result = original.options or {}, original.result or {}
     if document.sha256 != options.get("_source_revision"):
         raise HTTPException(409, "The original guide's PDF has changed")
-    from open_webui.utils.library.funding import shared_guide_assignment
+    from open_webui.utils.library.funding import paper_task_group, require_group_payer, shared_guide_assignment
 
     if funding := shared_guide_assignment(db, original.id, paper.id):
         options = {**options, "_payer_id": funding["payer_id"], "_guide_group_id": funding["group_id"]}
+    elif not options.get("_payer_id") and (paper.metadata_json or {}).get("group_share_id"):
+        group_id = paper_task_group(db, paper)
+        options = {**options, "_payer_id": require_group_payer(db, group_id).id, "_guide_group_id": group_id}
     require_guide_retry_payer(db, paper, document, options)
 
     if not automatic and original.status == "completed" and result.get("recognition_complete"):
@@ -1079,38 +1081,45 @@ def cancel_job(db, user_id: str, job_id: str):
 
 
 def eligible_job_slots(db, now):
-    """One exclusive task, or up to two guides on separate PDFs, per owner."""
-    running = db.query(LibraryJob.user_id, LibraryJob.kind, LibraryPaper.document_id).join(
+    """Serialize writers of one PDF revision and allow readers on its stable source."""
+    peer, peer_paper = aliased(LibraryJob), aliased(LibraryPaper)
+    same_document = select(1).select_from(peer).join(peer_paper, peer_paper.id == peer.paper_id).where(
+        peer.user_id == LibraryJob.user_id, peer_paper.document_id == LibraryPaper.document_id,
+        peer_paper.deleted_at.is_(None), peer.id != LibraryJob.id).correlate(LibraryJob, LibraryPaper)
+    preparing = ("parse", "recognize")
+    changes_source = (*preparing, "guide")
+    conflicts = same_document.where(peer.status == "running", peer.lease_until >= now, or_(
+        peer.kind.in_(changes_source), LibraryJob.kind.in_(changes_source),
+        (peer.kind == "embed") == (LibraryJob.kind == "embed"))).exists()
+    # Pending recognition precedes work on its output. A guide will enqueue
+    # embeddings for the new revision, so give it the same precedence over embedding.
+    dependencies = same_document.where(peer.status == "queued", peer.lease_until <= now, or_(
+        and_(LibraryJob.kind.not_in(preparing), peer.kind.in_(preparing)),
+        and_(LibraryJob.kind == "recognize", peer.kind == "parse"),
+        and_(LibraryJob.kind == "embed", peer.kind == "guide"))).exists()
+    return db.query(LibraryJob.id.label("id")).join(
         LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).filter(
-        LibraryJob.status == "running", LibraryJob.lease_until >= now).subquery()
-    owners = db.query(running.c.user_id, func.count().label("load"),
-        func.count().filter(running.c.kind != "guide").label("exclusive")).group_by(running.c.user_id).subquery()
-    # Let local parsing and embedding drain when the running guides finish.
-    waiting_exclusive = select(LibraryJob.user_id).join(LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).where(
-        LibraryJob.status == "queued", LibraryJob.kind != "guide", LibraryPaper.deleted_at.is_(None)).correlate(None)
-    same_document = select(1).select_from(running).where(
-        running.c.user_id == LibraryJob.user_id, running.c.document_id == LibraryPaper.document_id).exists()
-    return db.query(LibraryJob.id.label("id"), func.coalesce(owners.c.load, 0).label("load")).join(
-        LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).outerjoin(
-        owners, owners.c.user_id == LibraryJob.user_id).filter(
         LibraryJob.status == "queued", LibraryJob.lease_until <= now,
         LibraryPaper.deleted_at.is_(None), LibraryPaper.user_id == LibraryJob.user_id,
-        or_(owners.c.load.is_(None), and_(LibraryJob.kind == "guide", owners.c.load == 1,
-                                          owners.c.exclusive == 0, ~same_document,
-                                          ~LibraryJob.user_id.in_(waiting_exclusive))))
+        ~conflicts, ~dependencies)
+
+
+def _lock_document_jobs(db, document_id):
+    if db.get_bind().dialect.name == "postgresql":
+        lock = func.hashtextextended(f"library-jobs:{document_id}", 0)
+        db.execute(select(func.pg_advisory_xact_lock(lock)))
 
 
 def claim_job(job_id: str, user_id: str, lease_seconds: int = 300):
+    from open_webui.models.storage import _begin_sqlite_write
+
     now = int(time.time())
     token = str(uuid.uuid4())
     with get_db() as db:
-        # Per-owner fairness across WebUI workers, not only within one process.
-        if db.get_bind().dialect.name == "postgresql":
-            db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"library-jobs:{user_id}"))))
-        else:
-            from open_webui.models.storage import _begin_sqlite_write
-            _begin_sqlite_write(db)
+        _begin_sqlite_write(db)
         job = require_job(db, user_id, job_id)
+        document_id = db.query(LibraryPaper.document_id).filter_by(id=job.paper_id, user_id=user_id).scalar()
+        _lock_document_jobs(db, document_id)
         if eligible_job_slots(db, now).filter(LibraryJob.id == job.id).first() is None:
             return None
         # A lost paid call is not automatically retried: that could charge twice.
@@ -1170,6 +1179,10 @@ def _write_job(job_id, user_id, lease_token, *, status=None, result=None,
         if job is None or job.lease_until < now:
             return False
         paper = require_paper(db, user_id, job.paper_id)
+        start_guide = (status == "completed" and job.kind in {"parse", "recognize"}
+                       and not (job.options or {}).get("local_index"))
+        if start_guide:
+            _lock_document_jobs(db, paper.document_id)
         group_id = None
         funding = None
         publish_guide = status == "completed" and job.kind == "guide" and (result or {}).get("paper_key")
@@ -1238,6 +1251,9 @@ def _write_job(job_id, user_id, lease_token, *, status=None, result=None,
             from open_webui.utils.library.funding import settle_shared_guide
 
             settle_shared_guide(db, job, funding)
+        if start_guide:
+            db.flush()
+            _enqueue_auto_guides(db, user_id, paper.document_id)
         db.commit()
         return True
 

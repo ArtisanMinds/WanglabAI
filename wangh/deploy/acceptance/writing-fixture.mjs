@@ -31,7 +31,7 @@ export const getLibraryStorage=(token,group,signal)=>request(token,'/storage'+(g
   'svelte-sonner': 'export const toast={error(){},success(){},info(){},warning(){}};',
 };
 mocks['lucide-svelte'] = [
-  'ArrowLeft', 'BookOpen', 'ChevronDown', 'ChevronRight', 'ChevronUp', 'Copy', 'Download', 'FileCode2', 'FileDown', 'FilePlus', 'FileText', 'Files', 'Folder', 'FolderOpen',
+  'ArrowLeft', 'BookOpen', 'ChevronDown', 'ChevronRight', 'ChevronUp', 'Copy', 'Download', 'File', 'FileCode2', 'FileDown', 'FilePlus', 'FileText', 'Files', 'Folder', 'FolderOpen',
   'FolderTree', 'History', 'Image', 'ImagePlus', 'NotebookPen', 'Pencil', 'Play', 'Plus', 'RefreshCw', 'RotateCw', 'Save', 'Sparkles', 'SpellCheck',
   'Search', 'Trash2', 'TriangleAlert', 'UserRoundPlus', 'X'
 ].map(icon => `export {default as ${icon}} from 'lucide-svelte/icons/${icon.replace(/([a-z])([A-Z0-9])/g, '$1-$2').toLowerCase()}';`).join('\n');

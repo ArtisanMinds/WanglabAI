@@ -350,9 +350,9 @@ const ANTHROPIC_COMPAT_GATE = {
   supportsStrictTools: 'offer',
   sendSessionAffinityHeaders: 'withhold',
   sessionAffinityFormat: 'withhold',
-  supportsMidConvoSystemMessages: 'withhold',
-  supportsMidConvoToolChanges: 'withhold',
-  supportsMidConvoEffort: 'withhold',
+  supportsMidConvoSystemMessages: 'offer',
+  supportsMidConvoToolChanges: 'offer',
+  supportsMidConvoEffort: 'offer',
   allowedFallbackModels: 'withhold',
 } as const satisfies Record<keyof AnthropicMessagesCompat, CompatDisposition>
 
@@ -507,6 +507,10 @@ export interface PiAiCompatProfile {
   allowEmptySignature?: boolean
   /** Whether the endpoint accepts Anthropic strict tool schemas; `anthropic-messages`. */
   supportsStrictTools?: boolean
+  /** Anthropic gateway support for system-role turns carrying prompt, tool or effort changes. */
+  supportsMidConvoSystemMessages?: boolean
+  supportsMidConvoToolChanges?: boolean
+  supportsMidConvoEffort?: boolean
 }
 
 /** Compile-time constraint that `T` is `never`. */

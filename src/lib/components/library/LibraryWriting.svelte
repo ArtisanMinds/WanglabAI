@@ -92,6 +92,7 @@
 	let previewWidth = 0;
 	let previewPane: HTMLDivElement;
 	let sourcePicker: HTMLInputElement;
+	let sourceFolderPicker: HTMLInputElement;
 	let members: string[] = [], viewers: string[] = [];
 	let sharing: Awaited<ReturnType<typeof api.projectSharing>>;
 	let sharedUsers: Record<string, { id: string; name: string; email: string; detail?: string }> = {};
@@ -150,6 +151,7 @@
 	let recoveredDraftKey = '';
 	$: selected = current?.files.find(f => f.path === path);
 	$: activeFigure = current?.figures?.find(f => f.path === path);
+	$: mainFiles = current ? [...current.files, ...current.figures].filter(file => /\.tex$/i.test(file.path)) : [];
 	$: loadFigure(current?.id, activeFigure);
 	$: dirtyTabs = new Set(autosaveRevision >= 0 ? tabs.filter(tab => autosave?.isDirty(tab.path)).map(tab => tab.path) : []);
 	$: sourceLoaded = !!selected && selected.content !== null;
@@ -280,7 +282,7 @@
 			}
 		});
 		const saveAndCompile = (event: KeyboardEvent) => {
-			if (!current || !editable || templatesPage || showing || showHistory || showTrash || showDictionary || showRecoveredDraft || confirmTrash ||
+			if (!current || !entry || templatesPage || showing || showHistory || showTrash || showDictionary || showRecoveredDraft || confirmTrash ||
 				event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey ||
 				event.key.toLowerCase() !== 's' || (event.target instanceof Element && event.target.closest('[role="dialog"], dialog[open]'))) return;
 			event.preventDefault();
@@ -376,7 +378,7 @@
 		if (key === figureKey) return;
 		figureKey = key;
 		clearFigure();
-		if (!projectId || !figure) return;
+		if (!projectId || !figure || figure.download_only) return;
 		const request = new AbortController();
 		figureRequest = request; figurePending = true;
 		try {
@@ -484,13 +486,13 @@
 			(reason, filePath) => { error = api.writingErrorMessage(reason, $i18n, filePath); },
 			() => { autosaveRevision++; }
 		);
-		entry = sameProject && item.files.some(f => f.path === entry) ? entry :
+		entry = sameProject && [...item.files, ...item.figures].some(f => f.path === entry) ? entry :
 			item.entry || item.files.find(f => f.path.toLowerCase().endsWith('.tex'))?.path || '';
 		const changedPreview = !sameProject || entry !== previousEntry;
 		if (changedPreview) clearPreview();
 		current = item;
 		updateRow(item);
-		if (file && item.figures.some(figure => figure.path === file)) openTreeFigure(file);
+		if (item.figures.some(figure => figure.path === (file || entry))) openTreeFigure(file || entry);
 		else select(item.files.find(f => f.path === (file || entry)) ?? item.files[0]);
 		if (sameProject) writingPane = previousPane;
 		if (changedPreview && entry) void restorePreview();
@@ -766,7 +768,7 @@
 			for (let folder = parentFolder(filePath); folder; folder = parentFolder(folder)) folderPaths.add(folder);
 		}
 		while (treeFolder && !folderPaths.has(treeFolder)) treeFolder = parentFolder(treeFolder);
-		if (!latestPaths.has(entry)) entry = snapshot.entry || '';
+		if (!latestPaths.has(entry) && !figurePaths.has(entry)) entry = snapshot.entry || '';
 		if (path && !latestPaths.has(path) && !figurePaths.has(path)) {
 			const pane = writingPane;
 			if (fallbackTab?.figure) { activateTab(fallbackTab); draft = ''; }
@@ -870,33 +872,38 @@
 		void run(() => importItems(picked, folder));
 	}
 	async function importItems(picked: UploadItem[], folder: string) {
-		if (!picked.length) return;
+		if (!current || !editable || !picked.length) return;
+		const projectId = current.id;
 		const targets = picked.map(({file, relativePath}) => ({file, target: [folder, relativePath].filter(Boolean).join('/')}));
 		const replacements = targets.filter(({target}) => [...current.files, ...current.figures].some(item => item.path === target));
 		if (replacements.length && !window.confirm([tr('Replace these files?'), ...replacements.map(item => item.target)].join('\n'))) return;
+		if (replacements.length) {
+			if (autosave) await autosave.saveAll();
+			else if (collaboration?.hasLocalChanges) await collaboration.save();
+		}
 		const failures: string[] = [];
 		let imported = 0;
 		for (const {file, target} of targets) {
+			if (!alive || current?.id !== projectId || !editable) break;
 			try {
-				if (/\.(png|jpe?g|pdf)$/i.test(target)) {
-					if (limits && file.size > limits.upload_bytes) throw api.writingLimit('upload_bytes', limits.upload_bytes, file.size, target);
-					const figures = current.figures;
-					const previous = figures.find(figure => figure.path === target);
-					const saved = await api.uploadFigure(token(), current.id, target, previous?.revision ?? 0, file);
-					figuresChanged([...figures.filter(item => item.path !== target), {path:target, size_bytes:file.size, revision:saved.revision}], saved);
-					imported++;
-					continue;
+				if (limits && file.size > limits.upload_bytes) throw api.writingLimit('upload_bytes', limits.upload_bytes, file.size, target);
+				const previous = [...current.files, ...current.figures].find(item => item.path === target);
+				const saved = await api.uploadProjectFile(token(), projectId, target, previous?.revision ?? 0, file);
+				if (!alive || current?.id !== projectId) return;
+				const uploaded = saved.file;
+				const files = current.files.filter(item => item.path !== target);
+				const figures = current.figures.filter(item => item.path !== target);
+				if ('content' in uploaded) files.push(uploaded);
+				else figures.push(uploaded);
+				current = {...current, files, figures, size_bytes: saved.size_bytes, updated_at: saved.updated_at};
+				updateRow(current);
+				storageRevision++;
+				if ('content' in uploaded) void checkProofreading(current, uploaded);
+				tabs = tabs.map(tab => tab.path === target ? {...tab, figure: !('content' in uploaded)} : tab);
+				if (target === path) {
+					if ('content' in uploaded) select(uploaded);
+					else openTreeFigure(target);
 				}
-				if (!/\.(tex|bib|bst|sty|cls|txt|csv|dat|clo|def|rtx|bbl)$/i.test(target)) throw new Error('Unsupported file type');
-				if (limits && file.size > limits.edit_bytes)
-					throw api.writingLimit('edit_bytes', limits.edit_bytes, file.size, target);
-				const data = await file.arrayBuffer();
-				let content: string;
-				try { content = new TextDecoder('utf-8', {fatal:true}).decode(data); }
-				catch { throw new Error('Use UTF-8 for source files'); }
-				const previous = current.files.find(item => item.path === target);
-				const saved = await persist({path: target, revision: previous?.revision ?? 0, content});
-				if (target === path) select(saved);
 				imported++;
 			} catch (reason) {
 				failures.push(api.writingErrorMessage(reason, $i18n, target));
@@ -931,11 +938,6 @@
 		window.addEventListener('dragend', reset, options);
 		window.addEventListener('blur', reset, options);
 		return { destroy() { reset(); controller.abort(); } };
-	}
-	function figuresChanged(figures: api.Figure[], saved: {size_bytes: number; updated_at: number}) {
-		current = {...current, figures, size_bytes: saved.size_bytes, updated_at: saved.updated_at};
-		storageRevision++;
-		updateRow(current);
 	}
 	async function submit() {
 		if (modal === 'create') {
@@ -1003,15 +1005,22 @@
 		previewRestore?.abort();
 		const controller = previewRestore = new AbortController();
 		const stillCompiling = () => !controller.signal.aborted && alive && current?.id === projectId && mainFile === entry;
-		let saved = false;
+		const saveBeforeCompile = current?.editable === true;
+		let prepared = false;
 		try {
-			if (autosave) await autosave.saveAll();
-			else await save();
+			if (saveBeforeCompile) {
+				if (autosave) await autosave.saveAll();
+				else await save();
+			} else {
+				const snapshot = await readOpenProject(projectId);
+				if (!snapshot || !stillCompiling()) return;
+				if (!applyAccess(snapshot)) updateOpenFiles(snapshot);
+			}
 			if (!stillCompiling() || !current) return;
-			saved = true;
+			prepared = true;
 			const item = current;
 			const cachedKey = pdf && previewEntry === mainFile ? previewKey : '';
-			const canReuseLocalPDF = cachedKey && !item.group_id && !item.shared && previewRevisions === revisionsOf(item);
+			const canReuseLocalPDF = cachedKey && saveBeforeCompile && !item.group_id && !item.shared && previewRevisions === revisionsOf(item);
 			if (!download || !canReuseLocalPDF) {
 				let waiting = true;
 				const queue = setInterval(() => api.compileQueued(token(), projectId, mainFile, controller.signal)
@@ -1026,7 +1035,7 @@
 		} catch (cause) {
 			if (!stillCompiling() || !current) return;
 			const message = api.writingErrorMessage(cause, $i18n);
-			if (!saved) { if (!forSync) error = message; return message; }
+			if (!prepared) { if (!forSync) error = message; return message; }
 			compileLog = message.includes('\n') ? message : '';
 			diagnostics = texDiagnostics(message, current.files.map(f => f.path));
 			compileError = diagnostics.some(d => d.severe) ? '' : tr(texErrorSummary(message));
@@ -1035,11 +1044,13 @@
 			return compileError || tr('TeX compilation failed');
 		} finally {
 			if (previewRestore === controller) compiling = false;
-			if (saved && stillCompiling() && current) {
+			if (prepared && stillCompiling() && current) {
 				attemptedCompile = true;
-				const source = current.files.find(file => file.path === path && /\.tex$/i.test(path)) ??
-					current.files.find(file => file.path === mainFile);
-				if (source) void checkProofreading(current, source);
+				if (saveBeforeCompile) {
+					const source = current.files.find(file => file.path === path && /\.tex$/i.test(path)) ??
+						current.files.find(file => file.path === mainFile);
+					if (source) void checkProofreading(current, source);
+				}
 			}
 		}
 	}
@@ -1364,10 +1375,12 @@
 						<LibraryWritingFileTree files={current.files} figures={current.figures} folders={current.folders} selected={path} folder={treeFolder} {editable} disabled={busy}
 							refreshing={refreshingFiles} onRefresh={refreshFiles} portal={treePortal} openSource={openTreeSource} openFigure={openTreeFigure} onFolder={(folder) => treeFolder = folder}
 							onDownload={downloadTreeFile} onAction={beginTreeAction}>
-							<input type="file" multiple hidden accept=".tex,.bib,.bst,.sty,.cls,.txt,.csv,.dat,.clo,.def,.rtx,.bbl,.png,.jpg,.jpeg,.pdf" bind:this={sourcePicker}
+							<input type="file" multiple hidden bind:this={sourcePicker}
+								on:change={e => importPicked(e.currentTarget, treeFolder)} />
+							<input type="file" webkitdirectory multiple hidden bind:this={sourceFolderPicker}
 								on:change={e => importPicked(e.currentTarget, treeFolder)} />
 							{#if editable}<AttachmentUploadMenu disabled={busy} portal={treePortal} onNewFile={() => beginTreeAction('create')}
-								onNewFolder={() => beginTreeAction('mkdir')} onFiles={() => sourcePicker.click()} />{/if}
+								onNewFolder={() => beginTreeAction('mkdir')} onFiles={() => sourcePicker.click()} onFolder={() => sourceFolderPicker.click()} />{/if}
 						</LibraryWritingFileTree>
 						{#if dropZone?.dataset.writingDrop === 'tree'}<UploadDropHint name={dropFolder || current.title} />{/if}
 					</div>
@@ -1415,7 +1428,7 @@
 				</div>
 			</div>
 					<div class="flex shrink-0 items-center gap-1">
-						<button class="tool" disabled={busy || compiling || !entry || !editable} title={tr('Download PDF')} aria-label={tr('Download PDF')} on:click={() => compile(true)}><Download size={16}/></button>
+						<button class="tool" disabled={busy || compiling || !entry} title={tr('Download PDF')} aria-label={tr('Download PDF')} on:click={() => compile(true)}><Download size={16}/></button>
 						{#if owner}<button class="tool" disabled={busy} title={tr('Invite collaborators')} aria-label={tr('Invite collaborators')} on:click={() => { if (current) manageProject(current, 'share'); }}><UserRoundPlus size={16}/></button>{/if}
 						<WorkspaceFileMenu name={current.title} triggerLabel={'Project actions for {{name}}'} baseActions={false} disabled={busy}
 							extraActions={[{id:'dictionary', label:'Dictionary', icon:BookOpen}, ...(owner ? [{id:'delete', label:'Move to Trash', icon:Trash2}] : [])]}
@@ -1507,7 +1520,9 @@
 					<div class="min-h-56 flex-1 overflow-hidden rounded-lg border border-gray-200 dark:border-gray-800">
 						{#if activeFigure}
 							<div class="flex h-full min-h-56 items-center justify-center bg-gray-50 dark:bg-gray-900">
-								{#if figurePending}<Spinner className="size-5" />
+								{#if activeFigure.download_only}<button type="button" class="control inline-flex items-center gap-1.5" on:click={() => downloadTreeFile(activeFigure.path)}>
+									<Download size={16} />{tr('Download')}</button>
+								{:else if figurePending}<Spinner className="size-5" />
 								{:else if figureError}<p role="alert" class="p-3 text-sm text-red-700 dark:text-red-300">{figureError}</p>
 								{:else if figureUrl && /\.pdf$/i.test(activeFigure.path)}<iframe title={activeFigure.path} src={figureUrl} class="h-full min-h-56 w-full"></iframe>
 								{:else if figureUrl}<img class="max-h-full max-w-full object-contain p-3" src={figureUrl} alt={activeFigure.path} />{/if}
@@ -1554,8 +1569,8 @@
 						</div>
 					{/if}
 					<div class="flex flex-wrap items-center gap-1 pb-2">
-						<select bind:value={entry} on:change={(event) => {entry = event.currentTarget.value; clearPreview(); void restorePreview();}} disabled={busy} class="control" aria-label={tr('Main file')}>{#each current.files.filter(f=>f.path.toLowerCase().endsWith('.tex')) as f}<option value={f.path}>{f.path}</option>{/each}</select>
-						<button class="control inline-flex items-center gap-1" disabled={busy || compiling || !editable} on:click={() => compile()}>
+						<select bind:value={entry} on:change={(event) => {entry = event.currentTarget.value; clearPreview(); void restorePreview();}} disabled={busy} class="control" aria-label={tr('Main file')}>{#each mainFiles as f}<option value={f.path}>{f.path}</option>{/each}</select>
+						<button class="control inline-flex items-center gap-1" disabled={busy || compiling || !entry} on:click={() => compile()}>
 							{#if compiling}<Spinner className="size-3.5" />{:else}<Play size={14} />{/if}{compileQueued ? tr('Queued') : tr('Compile')}
 						</button>
 						<div class="flex shrink-0 items-center gap-1">

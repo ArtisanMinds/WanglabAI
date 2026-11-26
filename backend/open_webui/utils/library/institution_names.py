@@ -15,8 +15,40 @@ def institution_key(name: str) -> str:
     return " ".join(re.findall(r"[^\W_]+", normalize("NFKC", name).casefold())).removeprefix("the ")
 
 
+def institution_localities(identities):
+    """Return the first available ROR locality for each requested organization."""
+    ids = list(dict.fromkeys(identity for identity in identities if identity.startswith("https://ror.org/")))
+    if not ids:
+        return {}
+    localities = {}
+    with closing(sqlite3.connect(f"{REGISTRY.as_uri()}?mode=ro&immutable=1", uri=True)) as db:
+        for offset in range(0, len(ids), 500):
+            batch = ids[offset:offset + 500]
+            placeholders = ",".join("?" for _ in batch)
+            for identity, encoded in db.execute(
+                f"SELECT id, locations FROM organization WHERE id IN ({placeholders})", batch
+            ):
+                if locality := next(filter(None, json.loads(encoded)), ""):
+                    localities[identity] = locality
+    return localities
+
+
+def affiliation_evidence_locations(name, evidence):
+    """Find address fields immediately after the named institution in saved quotations."""
+    target = institution_key(name)
+    locations = []
+    for quote in evidence:
+        parts = re.split(r"[,;，；]", quote)
+        for index, part in enumerate(parts):
+            if institution_key(part) == target:
+                locality = tuple(institution_key(field.split("(", 1)[0]) for field in parts[index + 1:index + 4])
+                if locality:
+                    locations.append(locality)
+    return tuple(dict.fromkeys(locations))
+
+
 @lru_cache(maxsize=8192)
-def registered_institution(name, parts, label):
+def registered_institution(name, parts, label, evidence_locations=()):
     address = institution_key(name)
     candidates = dict.fromkeys(filter(None, (institution_key(text) for text in
         (name, *(f"{a} {b}" for a, b in zip(parts, parts[1:])), label, *parts))))
@@ -49,8 +81,21 @@ def registered_institution(name, parts, label):
         if len(options) > 1:
             if key != address and len(key) <= 4:
                 continue
-            scores = [sum(f" {institution_key(place)} " in f" {address} " for place in json.loads(row[3]))
-                      for row in options]
+            locations = [set(map(institution_key, json.loads(row[3]))) for row in options]
+            scores = [sum(f" {place} " in f" {address} " for place in places) for places in locations]
+            if max(scores) == 0 and evidence_locations:
+                # Only consecutive address fields matching a known candidate count. This excludes a
+                # second institution's location later in the same saved quotation.
+                candidates = set()
+                for fields in evidence_locations:
+                    for field in fields:
+                        matches_in_field = {index for index, places in enumerate(locations) if any(
+                            len(place) > 2 and f" {place} " in f" {field} " for place in places)}
+                        if not matches_in_field:
+                            break
+                        candidates.update(matches_in_field)
+                if len(candidates) == 1:
+                    scores[next(iter(candidates))] = 1
             best = max(scores)
             if best == 0 or scores.count(best) != 1:
                 return "ambiguous:" + address, label or name, ()

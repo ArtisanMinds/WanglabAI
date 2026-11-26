@@ -67,13 +67,15 @@ const graph = account => {
 			node('method', 'Method lattice', 'knowledge', ['paper-two'], {entity_type:'method'}),
 			node('paper:one', 'Test paper', 'paper', ['paper-one']),
 			node('paper:two', 'Other paper', 'paper', ['paper-two']),
-			node('author:one', 'Test author', 'author', ['paper-one']),
-			node(institution, `Regional Science Institute ${account}`, 'institution', ['paper-one'], {aliases:[`RSI-${account}`]})
+			node('author:one', 'Test author', 'author', ['paper-one'], {aliases:['林晓宁']}),
+			node(institution, `Regional Science Institute ${account}`, 'institution', ['paper-one'], {aliases:[`RSI-${account}`], name_detail:'Nanjing'}),
+			node(institution + '-second', `Regional Science Institute ${account}`, 'institution', ['paper-two'], {name_detail:'Dhaka'})
 		],
 		edges:[
 			edge('knowledge', 'concept', 'method', 'knowledge'),
 			edge('authorship', 'paper:one', 'author:one', 'authorship'),
 			edge('affiliation', 'author:one', institution, 'affiliation'),
+			edge('second-affiliation', 'author:one', institution + '-second', 'affiliation'),
 			edge('citation', 'paper:one', 'paper:two', 'citation')
 		],
 		papers:[],
@@ -132,9 +134,9 @@ try {
 	await page.getByRole('button', {name:/Regional Science Institute One.*RSI-One.*Institution/}).click();
 	assert.equal(await mode('Authors').getAttribute('aria-pressed'), 'true');
 	await page.waitForFunction(() => window.releaseLayouts.has('institution:One'));
-	assert.equal(await heading('Regional Science Institute One').count(), 0);
+	assert.equal(await heading('Regional Science Institute One · Nanjing').count(), 0);
 	await page.evaluate(() => window.releaseLayouts.get('institution:One')());
-	await heading('Regional Science Institute One').waitFor();
+	await heading('Regional Science Institute One · Nanjing').waitFor();
 	await frame('institution:One');
 	assert.match(await page.locator('aside').innerText(), /Also known as RSI-One/);
 	await category(/^Authors/).click();
@@ -144,8 +146,17 @@ try {
 	assert.equal(await category(/Methods & tasks/).getAttribute('aria-pressed'), 'false');
 	await search.fill('Regional Science Institute');
 	await search.press('Enter');
-	await heading('Regional Science Institute One').waitFor();
+	await heading('Regional Science Institute One · Nanjing').waitFor();
 	assert.equal(await category(/^Authors/).getAttribute('aria-pressed'), 'false');
+	await search.fill('Dhaka');
+	await page.getByRole('button', {name:/Regional Science Institute One · Dhaka/}).click();
+	await heading('Regional Science Institute One · Dhaka').waitFor();
+	await frame('institution:One-second');
+	await mode('Knowledge').click();
+	await search.fill('林晓宁');
+	await page.getByRole('button', {name:/Test author.*林晓宁/}).click();
+	await heading('Test author').waitFor();
+	await frame('author:one');
 	await mode('References').click();
 	await heading('Test paper').waitFor();
 	await search.fill('RSI-One');

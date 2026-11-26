@@ -5,10 +5,10 @@
 	import type { Writable } from 'svelte/store';
 	import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist';
 	import { positionTextSelectionToolbar } from '$lib/utils/textSelectionToolbar';
-	import type { PDFViewer as PdfViewer, EventBus, PDFLinkService } from 'pdfjs-dist/web/pdf_viewer.mjs';
-	import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
-	import 'pdfjs-dist/web/pdf_viewer.css';
-	import { PdfCMapReader, PdfFontReader, PdfWasmReader } from '$lib/utils/pdfReader/assets';
+	import type { PDFViewer as PdfViewer, EventBus, PDFLinkService } from 'pdfjs-dist/legacy/web/pdf_viewer.mjs';
+	import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
+	import 'pdfjs-dist/legacy/web/pdf_viewer.css';
+	import { PdfBinaryDataFactory } from '$lib/utils/pdfReader/assets';
 	import { TextRange } from '$lib/utils/pdfReader/hypothesis/text-range';
 	import { pdfHighlightLines, pdfPageNumber, pdfSelectionRect, pdfSelectionAnchor, pdfHighlightAtPoint, pdfMaterialAtPoint, pdfDisplayRect, pdfTextReadingOrder, type PdfSelectionRect, type PdfTextSelection, type PdfReadingProgress, type PdfViewState, type PdfHighlight, type PdfReadingPosition, type PdfSourceRegion, type PdfSourceTextLine, type PdfMaterialRegion } from '$lib/utils/pdfReader';
 	import { pdfCitationAtPoint, pdfCitationLinkDestination, pdfCitationTextLayer, pdfNearbyCitationLinks, pdfStructuralLink } from '$lib/utils/libraryReferences';
@@ -681,8 +681,8 @@
 		if (current !== generation) return;
 		if (!source.url && !source.data) { loading = false; ready.resolve(false); return; }
 		try {
-			const engine = await import('pdfjs-dist');
-			const library = await import('pdfjs-dist/web/pdf_viewer.mjs');
+			const engine = await import('pdfjs-dist/legacy/build/pdf.mjs');
+			const library = await import('pdfjs-dist/legacy/web/pdf_viewer.mjs');
 			if (current !== generation) return;
 			engine.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 			lifetime = new AbortController();
@@ -761,8 +761,7 @@
 					: { url: source.url!, withCredentials: true,
 					httpHeaders: new URL(source.url!, window.location.href).origin === window.origin && localStorage.token
 						? { Authorization: `Bearer ${localStorage.token}` } : undefined }),
-				CMapReaderFactory: PdfCMapReader, StandardFontDataFactory: PdfFontReader, WasmFactory: PdfWasmReader,
-				useWorkerFetch: false, isEvalSupported: false
+				BinaryDataFactory: PdfBinaryDataFactory, useWorkerFetch: false
 			});
 			task = loadingTask;
 			const loaded = await loadingTask.promise;

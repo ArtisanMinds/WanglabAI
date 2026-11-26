@@ -22,11 +22,11 @@ import type { TokenMeasurement, TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { SessionSeq, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { frameSummary } from './summarizer.ts'
-import type { SummarizationInput, SummaryResult } from './summarizer.ts'
+import type { SummarizationInput, SummaryReplay, SummaryResult } from './summarizer.ts'
 interface RegionDependencies {
   readonly meter: TokenMeter
-  summarize(input: SummarizationInput, agent: Agent, signal?: AbortSignal): Promise<SummaryResult>
-  recover(error: unknown, agent: Agent, sourceEventSeqs: readonly SessionSeq[], signal?: AbortSignal): boolean
+  summarize(input: SummarizationInput, agent: Agent, signal?: AbortSignal, onReplay?: SummaryReplay): Promise<SummaryResult>
+  recover(error: unknown, agent: Agent, sourceEventSeqs: readonly SessionSeq[], signal?: AbortSignal, messages?: readonly Message[]): boolean
 }
 
 /** One validated inclusive span of current surface positions. */
@@ -403,14 +403,15 @@ async function summarizeCompaction(
   let summaryResult: SummaryResult
   for (;;) {
     signal?.throwIfAborted()
+    let messages = prepared.input.messages
     try {
-      summaryResult = await dependencies.summarize(prepared.input, agent, signal)
+      summaryResult = await dependencies.summarize(prepared.input, agent, signal, replay => { messages = replay })
       break
     } catch (error: unknown) {
       if (signal?.aborted === true) throw error
       assertStable(dependencies, agent.session, prepared)
       let selection: SurfaceSelection
-      if (dependencies.recover(error, agent, prepared.shadowedSeqs, signal)) {
+      if (dependencies.recover(error, agent, prepared.shadowedSeqs, signal, messages)) {
         selection = validateSurfaceRegion(agent.session, prepared.start, prepared.end)
       } else {
         if (!allowSmallerPrefix || !(error instanceof LlmError) || error.code !== CONTEXT_WINDOW_EXCEEDED_CODE) throw error

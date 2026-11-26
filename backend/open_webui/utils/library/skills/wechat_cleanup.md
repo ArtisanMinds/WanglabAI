@@ -2,7 +2,6 @@
 name: wechat-cleanup
 title: 公众号文章清理
 description: Mark the advertising and boilerplate paragraphs of a saved WeChat article so code can drop them; the article itself is never rewritten.
-version: 2
 ---
 
 The model only chooses paragraphs to drop. Code numbers the paragraphs, sends them, removes the

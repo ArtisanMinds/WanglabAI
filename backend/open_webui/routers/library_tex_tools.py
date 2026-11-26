@@ -27,7 +27,7 @@ from open_webui.models.library_writing import iter_writing_blob
 from open_webui.routers.agent_files import MAX_WORKSPACE_ARCHIVE_ENTRIES, WORKSPACE_ARCHIVE_FREE_SPACE_RESERVE
 from open_webui.routers.library_tex_collaboration import proofreading_event, publish_dictionary_word, publish_proofreading
 from open_webui.routers.library_writing import (
-    SOURCE_EXTENSIONS, SourceRevision, _project, add_dictionary_word, dictionary_words, proofreading_source, relative_path,
+    SourceRevision, _project, add_dictionary_word, dictionary_words, is_text_source, proofreading_source, relative_path,
     tool_source_rows,
 )
 from open_webui.utils.auth import get_verified_user
@@ -555,7 +555,7 @@ async def locate_preview(user, project_id, form, direction, position):
             matches = json.load(response)
             if direction == "edit":
                 matches = [{**item, "revision": snapshot.revisions[item["path"]]} for item in matches
-                           if item["path"] in snapshot.revisions and Path(item["path"]).suffix.lower() in SOURCE_EXTENSIONS
+                           if item["path"] in snapshot.revisions and is_text_source(item["path"])
                            and item["line"] > 0]
             return matches
 

@@ -45,6 +45,57 @@ def _ids(response):
 
 
 @pytest.mark.asyncio
+async def test_catalog_matches_saved_bibliography_before_document_indexing(setup):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url='http://library') as client:
+        shelf = await _folder(client, 'Bibliography shelf')
+        first = await _paper(client, setup, 'project file one', folder_id=shelf['id'], favorite=True)
+        second = await _paper(client, setup, 'project file two', folder_id=shelf['id'], favorite=True)
+        hidden = await _paper(client, setup, 'group reading copy', folder_id=shelf['id'], favorite=True)
+        other_shelf = await _paper(client, setup, 'elsewhere', favorite=True)
+        setup.user.id = 'bob'
+        foreign = await _paper(client, setup, 'foreign record', favorite=True)
+        setup.user.id = 'alice'
+        with setup.db() as db:
+            for stamp, item in enumerate((first, second, hidden, other_shelf, foreign), start=1):
+                paper = db.get(models.LibraryPaper, item['id'])
+                paper.metadata_json = {'bib': {
+                    'title': 'Phase‑Field Optimization', 'title_translation': '相场优化',
+                    'venue': 'Journal of Synthetic Textile Physics', 'venue_short': 'J. Synth. Text. Phys.',
+                    'authors': [{'given': 'Amelia', 'family': 'Quinn'}, {'name': '张晓'}, 'Lillian Legacy'],
+                    'doi': '10.1234/Textile_100', 'keywords_zh': ['织物设计'],
+                }}
+                paper.created_at = stamp
+                paper.search_text = 'stale original label' if item is first else None
+                document = db.get(models.LibraryDocument, item['document_id'])
+                document.status, document.parse_version = 'uploaded', None
+                if item is hidden:
+                    paper.metadata_json = {**paper.metadata_json, 'group_share_id': 'synthetic-share'}
+            db.commit()
+
+        scoped = {'folder_id': shelf['id'], 'favorite': True}
+        expected = {first['id'], second['id']}
+        for term in ('optiMIZATION', 'Textile', 'Quinn', 'phase-field optimization', '相场优化', 'Journal of Synthetic Textile Physics',
+                     'J Synth Text Phys', 'Quinn, Amelia', '张晓', 'Lillian Legacy', '织物设计',
+                     'https://doi.org/10.1234/Textile_100', 'doi: 10.1234/Textile_100'):
+            assert _ids(await client.get('/library/papers', params={**scoped, 'query': term})) == expected
+        assert _ids(await client.get('/library/papers', params={'query': '相场优化'})) == expected | {other_shelf['id']}
+        assert _ids(await client.get('/library/papers', params={**scoped, 'query': '10.1234/Textile%100'})) == set()
+
+        filters = {**scoped, 'query': 'Quinn Synthetic', 'page_size': 1, 'timeline': True, 'sort': 'added:asc'}
+        page_one = (await client.get('/library/papers', params=filters)).json()
+        second_response = await client.post('/library/papers/search', json={**filters, 'page': 2})
+        assert _ids(second_response) == {second['id']}
+        page_two = second_response.json()
+        assert [item['id'] for item in page_one['items']] == [first['id']]
+        assert page_one['total'] == page_two['total'] == 2
+        assert page_one['days'] == page_two['days'] == [{'day': '1970-01-01', 'count': 2}]
+
+        passage_search = await client.post('/library/search', json={'query': '相场优化', **scoped})
+        assert passage_search.status_code == 200, passage_search.text
+        assert passage_search.json()['items'] == []
+
+
+@pytest.mark.asyncio
 async def test_timeline_counts_filtered_days_across_pages_in_shanghai(setup):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url='http://library') as client:
         midnight = int(datetime.fromisoformat('2026-11-18T00:00:00+08:00').timestamp())
@@ -388,16 +439,29 @@ async def test_moving_a_paper_moves_its_conversation_unless_it_was_filed_elsewhe
         target = await _folder(client, 'Target')
         followed = await _paper(client, setup, 'followed', folder_id=source['id'])
         elsewhere = await _paper(client, setup, 'elsewhere', folder_id=source['id'])
+        foreign = await _paper(client, setup, 'foreign-conversation', folder_id=source['id'])
+        stale = await _paper(client, setup, 'stale-association', folder_id=source['id'])
         with setup.db() as db:
-            for paper, chat_id, folder_id in ((followed, 'draft-followed', source['id']), (elsewhere, 'draft-elsewhere', 'outside')):
-                db.add(Chat(id=chat_id, user_id='alice', title='Q&A', chat={}, meta={}, folder_id=folder_id, created_at=1, updated_at=1))
+            for paper, chat_id, owner, folder_id, meta in (
+                (followed, 'legacy-followed', 'alice', source['id'], {}),
+                (elsewhere, 'legacy-elsewhere', 'alice', 'outside', {}),
+                (foreign, 'legacy-foreign', 'bob', source['id'], {}),
+                (stale, 'legacy-stale', 'alice', source['id'], {'library': {'paper_id': followed['id']}}),
+            ):
+                db.add(Chat(id=chat_id, user_id=owner, title='Q&A', chat={}, meta=meta, folder_id=folder_id, created_at=1, updated_at=1))
                 row = db.get(models.LibraryPaper, paper['id'])
                 row.metadata_json = {**(row.metadata_json or {}), 'library_chat_id': chat_id}
+            db.add(Chat(id='modern-foreign', user_id='bob', title='Q&A', chat={},
+                        meta={'library': {'paper_id': followed['id']}}, folder_id=source['id'], created_at=1, updated_at=1))
             db.commit()
-        for paper in (followed, elsewhere):
+        for paper in (stale, foreign, elsewhere):
             response = await client.patch('/library/papers/' + paper['id'], json={'folder_id': target['id']})
             assert response.status_code == 200, response.text
-        assert moved_chats == [('draft-followed', target['id'])]
+        assert moved_chats == []
+
+        response = await client.patch('/library/papers/' + followed['id'], json={'folder_id': target['id']})
+        assert response.status_code == 200, response.text
+        assert sorted(moved_chats) == [('legacy-followed', target['id']), ('legacy-stale', target['id'])]
 
 
 def test_postgres_exact_tag_predicate_in_isolated_temporary_table():

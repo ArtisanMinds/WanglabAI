@@ -147,6 +147,22 @@ def _orcid(value):
     return value if _ORCID.fullmatch(value) else None
 
 
+def valid_orcid(value):
+    """Canonical ORCID with the ISO 7064 check digit verified."""
+    text = unicodedata.normalize("NFKC", str(value or "")).strip().upper()
+    text = re.sub(r"^(?:ORCID:\s*|(?:(?:HTTPS?://)?(?:WWW\.)?ORCID\.ORG/))", "", text).rstrip("/")
+    if re.fullmatch(r"[0-9]{15}[0-9X]", text):
+        text = "-".join(text[index:index + 4] for index in range(0, 16, 4))
+    identifier = _orcid(text) if text.isascii() else None
+    if identifier:
+        digits, total = identifier.replace("-", ""), 0
+        for digit in digits[:-1]:
+            total = (total + int(digit)) * 2
+        if digits[-1] == "0123456789X"[(12 - total % 11) % 11]:
+            return identifier
+    return None
+
+
 def clean_url(value):
     """Only explicit web links may become clickable metadata links."""
     value = _text(value, 2000)
@@ -451,7 +467,7 @@ async def crossref_lookup(doi, *, client=None, mailto=None) -> dict | None:
         message = response.json()["message"]
     except (ValueError, KeyError, TypeError) as error:
         raise ValueError("bibliography_unavailable") from error
-    return crossref_metadata(message) if isinstance(message, dict) else None
+    return crossref_metadata(message) if isinstance(message, dict) and clean_doi(message.get("DOI")) == doi else None
 
 
 _ATOM, _ARXIV_NS = "{http://www.w3.org/2005/Atom}", "{http://arxiv.org/schemas/atom}"
@@ -555,6 +571,8 @@ async def openalex_lookup(doi=None, title=None, *, client=None) -> tuple[dict | 
             response = await _get(f"https://api.openalex.org/works/doi:{quote(doi, safe='/')}", client=client,
                                   headers=headers)
             work = response.json() if response is not None else None
+            if isinstance(work, dict) and clean_doi(work.get("doi")) != doi:
+                return None, {}
         elif _text(title, 300):
             response = await _get("https://api.openalex.org/works", client=client, headers=headers,
                                   params={"search": _text(title, 300), "per-page": 5})

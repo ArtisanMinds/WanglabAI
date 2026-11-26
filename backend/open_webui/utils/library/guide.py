@@ -12,6 +12,7 @@ import math
 import re
 from collections import Counter
 from pathlib import Path
+from unicodedata import normalize
 
 from open_webui.utils.library.bibliography import _funding, normalize_type_and_month
 from open_webui.utils.library.metadata import typed_keywords
@@ -19,7 +20,7 @@ from open_webui.utils.library.model_gateway import cache_key, json_response
 
 GUIDE_VERSION = "ai-guide-v8"
 CROP_SPLIT_DEPTH = 3
-PAPER_VERSION = "paper-record-v12"
+PAPER_VERSION = "paper-record-v13"
 PAPER_OUTPUT_POLICY = "segmented-30000-v1"
 SINGLE_PAPER_OUTPUT_POLICY = "compact-30000-v1"
 PAPER_SPLIT_RETRY_ERRORS = frozenset({"model_output_truncated", "invalid_model_result"})
@@ -931,31 +932,80 @@ def _evidence(value) -> list[dict]:
     return result
 
 
-def evidence_roles(author: dict) -> dict[str, bool]:
-    """AI author roles need a printed statement tied to that author's name or symbol."""
-    patterns = {
-        "co_first": r"contribut(?:ed|ion) equally|equal contribution|co[- ]first|共同第一作者|同等贡献|同等貢獻",
-        # Springer Nature prints an envelope beside each corresponding author and before their e-mails.
-        "corresponding": r"correspond(?:ing author|ence)|to whom.{0,30}(?:address|direct)|通讯作者|通訊作者|\u2709",
-    }
-    name = re.sub(r"\W+", "", str(author.get("name") or "")).casefold()
-    email = str(author.get("email") or "").strip().casefold()
-    markers = _strings(author.get("markers"), limit=10, length=20)
-    result = {}
-    for role, pattern in patterns.items():
-        supported = False
-        if author.get(role) is True:
-            for evidence in _evidence(author.get("evidence")):
-                text = evidence["text"]
-                if evidence.get("role") not in (None, role) or not re.search(pattern, text, re.I):
-                    continue
-                text_name = re.sub(r"\W+", "", text).casefold()
-                if ((name and name in text_name) or (email and email in text.casefold())
-                        or any(marker in text for marker in markers)):
-                    supported = True
-                    break
-        result[role] = supported
-    return result
+_AUTHOR_ROLE_PHRASES = {
+    "co_first": re.compile(r"\b(?:contribute[ds]? equally|equal contributions?|co[- ]first)\b"
+                           r"|共同第一作者|同等贡献|同等貢獻|贡献相同|貢獻相同", re.I),
+    "corresponding": re.compile(r"\b(?:corresponding authors?|correspondence|to whom.{0,30}(?:address|direct))\b"
+                                r"|通讯作者|通訊作者|通信作者", re.I),
+}
+_AUTHOR_ROLE_CLAUSES = re.compile(r"(?<!\b[a-z0-9])(?<!\b[0-9]{2})\.(?=\s|$)|[。！；;!?]", re.I)
+_AUTHOR_SYMBOLS = r"[*+†‡§¶‖✉]"
+_AUTHOR_MARK = rf"(?:{_AUTHOR_SYMBOLS}|[0-9]{{1,2}}(?![0-9])|[a-z](?![a-z]))"
+_MARK_GROUP = re.compile(r"\^\{([^{}]+)\}|<sup>([^<]+)</sup>", re.I)
+_MARK_TOKENS = re.compile(_AUTHOR_MARK, re.I)
+_MARK_SUFFIX = re.compile(rf"(?:\s*{_AUTHOR_SYMBOLS}|\^\s*{_AUTHOR_MARK}|[0-9]{{1,2}}(?![0-9]))"
+                          rf"(?:\s*,\s*{_AUTHOR_SYMBOLS}|{_AUTHOR_SYMBOLS})*", re.I)
+_MARK_LEGEND = re.compile(rf"^\s*(?:\^\{{\s*({_AUTHOR_MARK})\s*\}}|({_AUTHOR_SYMBOLS})"
+                          rf"|({_AUTHOR_MARK})(?=[.)：:])|\(\s*({_AUTHOR_MARK})\s*\))")
+_EMAIL_ADDRESS = re.compile(r"[^\s<>()@,;:]+@[^\s<>()@,;:]+\.[\w-]+")
+_EMAIL_NOTE = re.compile(r"^\s*(?:\*\s*)?e-?mail\s*:", re.I)
+
+
+def _author_name_pattern(name):
+    parts = re.findall(r"[^\W\d_]+", normalize("NFKC", name).casefold())
+    text = r"[\W_]*".join(re.escape(part) for part in parts)
+    if len(parts) == 1 and re.fullmatch(r"[\u3400-\u9fff]+", parts[0]):
+        return re.compile(text)
+    return re.compile(rf"(?<![^\W\d_]){text}(?![^\W\d_])") if text else re.compile(r"(?!)")
+
+
+def _author_byline_marks(text, name):
+    text = normalize("NFKC", text).casefold()
+    marks = set()
+    for match in name.finditer(text):
+        tail = text[match.end():]
+        if group := _MARK_GROUP.match(tail.lstrip()):
+            marks.update(token.group() for token in _MARK_TOKENS.finditer(group[1] or group[2]))
+            tail = tail.lstrip()[group.end():]
+        if printed := _MARK_SUFFIX.match(tail):
+            marks.update(_MARK_TOKENS.findall(printed.group()))
+    return marks
+
+
+def evidence_roles(author: dict, regions: dict, byline: str) -> dict[str, bool]:
+    """Bind a claimed role to an explicit name, or a printed mark and its role legend."""
+    name = _author_name_pattern(author["name"])
+    byline_marks = _author_byline_marks(byline, name)
+    supported = {role: False for role in _AUTHOR_ROLE_PHRASES}
+    for evidence in author["evidence"]:
+        region = regions.get((evidence["page_index"], evidence["region_id"]), {})
+        text = normalize("NFKC", evidence["text"])
+        kind = region.get("metadata_type")
+        claimed_correspondence = author.get("corresponding") is True and evidence.get("role") in (None, "corresponding")
+        if kind == "authors":
+            if claimed_correspondence and "✉" in _author_byline_marks(text, name):
+                supported["corresponding"] = True
+            continue
+        if (kind == "correspondence" and claimed_correspondence and "✉" in byline_marks and text.lstrip().startswith("✉")
+                and str(author.get("email") or "").casefold() in _EMAIL_ADDRESS.findall(text.casefold())):
+            supported["corresponding"] = True
+        if (kind == "correspondence" and claimed_correspondence and "*" in byline_marks and byline.count("*") == 1
+                and _EMAIL_NOTE.match(text) and isinstance(author.get("email"), str)):
+            email = author["email"].strip().casefold()
+            contacts = {addr for r in regions.values() if r.get("metadata_type") == "correspondence"
+                        for addr in _EMAIL_ADDRESS.findall(r["text"].casefold())}
+            star_used_for_contribution = any(r.get("metadata_type") == "contribution"
+                                             and r["text"].lstrip().startswith("*") for r in regions.values())
+            if contacts == {email} and email in _EMAIL_ADDRESS.findall(text.casefold()) and not star_used_for_contribution:
+                supported["corresponding"] = True
+        for clause in _AUTHOR_ROLE_CLAUSES.split(text):
+            legend = {token.casefold() for match in _MARK_LEGEND.finditer(clause) for token in match.groups() if token}
+            for role, phrase in _AUTHOR_ROLE_PHRASES.items():
+                expected = "contribution" if role == "co_first" else "correspondence"
+                if (author.get(role) is True and evidence.get("role") in (None, role) and phrase.search(clause)
+                        and (name.search(clause.casefold()) or kind == expected and not legend.isdisjoint(byline_marks))):
+                    supported[role] = True
+    return supported
 
 
 def paper_guide_sections(value) -> list[dict]:
@@ -976,6 +1026,7 @@ def paper_record(value: dict, *, pages: dict[int, dict] | None = None) -> dict:
     """Model output → bib fields, guide sections and keywords in both languages."""
     regions = {(index, region["region_id"]): region
                for index, page in (pages or {}).items() for region in _anchor_regions(page["regions"], index)}
+    byline = "\n".join(region["text"] for region in regions.values() if region.get("metadata_type") == "authors")
     def checked_evidence(entries):
         entries = _evidence(entries)
         if pages is None:
@@ -992,7 +1043,7 @@ def paper_record(value: dict, *, pages: dict[int, dict] | None = None) -> dict:
         if isinstance(author, dict) and isinstance(author.get("name"), str) and author["name"].strip():
             author = {**author, "evidence": checked_evidence(author.get("evidence"))}
             item = {"name": author["name"].strip()[:500], "affiliation": _strings(author.get("affiliation")),
-                    **evidence_roles(author)}
+                    **evidence_roles(author, regions, byline)}
             for field in ("id", "given", "family", "email", "orcid", "url"):
                 if isinstance(author.get(field), str) and author[field].strip():
                     item[field] = author[field].strip()[:1000]

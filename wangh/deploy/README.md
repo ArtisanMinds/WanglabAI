@@ -23,8 +23,9 @@ source records below identify an upstream baseline plus our compatibility
 overlay; a baseline version does not imply that incompatible upstream APIs or
 database migrations have been adopted.
 
-See audits/2026-11-15-three-module-sync.md for the current source update and
-the separately reviewed plugin opportunities.
+See [the 2026-11-15 integration](audits/2026-11-15-three-module-sync.md)
+and [the 2026-11-26 component and plugin plan](audits/2026-11-26-upstream-plan.md)
+for the deployed baselines, proposed candidates, and release order.
 
 ## Source records
 

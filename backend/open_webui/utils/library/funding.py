@@ -9,6 +9,33 @@ main manager, everyone pays for their own use.
 from open_webui.env import ENABLE_LIBRARY
 from open_webui.internal.db import get_db
 
+GROUP_PAYER_UNAVAILABLE = "No PI is available to fund this group request. Contact the site administrator."
+
+
+def require_group_payer(db, group_id: str):
+    from fastapi import HTTPException
+    from open_webui.models.users import User, UserModel
+    from open_webui.utils.library.groups import funding_manager
+
+    payer_id = funding_manager(db, group_id)
+    payer = db.get(User, payer_id) if payer_id else None
+    if payer is None or payer.role not in {"user", "admin"}:
+        raise HTTPException(409, GROUP_PAYER_UNAVAILABLE)
+    return UserModel.model_validate(payer)
+
+
+def paper_task_group(db, paper) -> str | None:
+    from open_webui.utils.library import groups
+
+    metadata = paper.metadata_json or {}
+    if share_id := metadata.get("group_share_id"):
+        share, _ = groups.require_share(db, paper.user_id, share_id)
+        return share.group_id
+    if group_id := metadata.get("group_upload"):
+        groups.require_member(db, paper.user_id, group_id)
+        return group_id
+    return None
+
 
 def active_share_guide(db, paper, document):
     from open_webui.models.library import LibraryJob

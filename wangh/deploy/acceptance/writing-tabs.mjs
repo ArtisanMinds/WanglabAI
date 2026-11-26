@@ -40,12 +40,15 @@ try {
   const dictionaryMutations = [];
   let figureRequests = 0;
   const calls = [];
+  const uploadedSources = [];
   const conversationRequests = [];
   const pdfRequests = [];
+  const viewerWrites = [];
   let syncMapExpired = false, holdSyncCompile;
   const trashRequests = [];
   let storageRequests = 0;
   const fixturePDF = '%PDF-1.4\n%%EOF';
+  const viewerPDF = '%PDF-1.4\n% Updated source saved by the owner\n%%EOF';
   const sharedPDF = '%PDF-1.4\n% Shared preview from the owner\n%%EOF';
   const updatedSharedPDF = '%PDF-1.4\n% Updated shared preview from another collaborator\n%%EOF';
   const longHistoryPath = `drafts/${'longfilename'.repeat(12)}.tex`;
@@ -107,6 +110,11 @@ try {
   });
   await page.route('https://writing.invalid/**', async route => {
     const {pathname,searchParams} = new URL(route.request().url());
+    if (pathname.includes(`/projects/${noCollaboratorProject.id}`) && route.request().method() !== 'GET' &&
+        !/\/tools\/(?:compile|preview|synctex\/(?:pdf|source))$/.test(pathname)) {
+      viewerWrites.push([route.request().method(),pathname]);
+      return route.fulfill({status:403,json:{detail:'You have read-only access to this project'}});
+    }
     if (pathname === '/') return route.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'});
     if (pathname === '/api/storage') {
       storageRequests++;
@@ -186,8 +194,10 @@ try {
       const [id,,action] = pathname.split('/').slice(-3);
       if (invitations.some(invitation => invitation.project_id === id))
         return route.fulfill({status:404,json:{detail:'Writing project not found'}});
+      if (route.request().method() === 'GET') return route.fulfill({json:{queued:false}});
       const form = route.request().postDataJSON();
-      const digest = previewKey(id, {entry:form.entry,revisions:snapshot(id === incoming.id ? incomingServerSnapshot : project).revisions});
+      const item = id === incoming.id ? incomingServerSnapshot : id === noCollaboratorProject.id ? noCollaboratorProject : project;
+      const digest = previewKey(id, {entry:form.entry,revisions:snapshot(item).revisions});
       let key = previews.get(digest);
       const rebuildMapping = action === 'compile' && syncMapExpired;
       pdfRequests.push({id,action,form,hit:!!key});
@@ -199,7 +209,9 @@ try {
         syncMapExpired = false;
       }
       if (!key || (action === 'compile' && key === form.preview_key && !rebuildMapping)) return route.fulfill({status:204});
-      const body = id === incoming.id ? (incomingServerSnapshot === incoming ? sharedPDF : updatedSharedPDF) : fixturePDF;
+      let body = fixturePDF;
+      if (id === incoming.id) body = incomingServerSnapshot === incoming ? sharedPDF : updatedSharedPDF;
+      if (item === noCollaboratorProject && item.files[0].revision > 1) body = viewerPDF;
       return route.fulfill({contentType:'application/pdf',body,headers:pdfHeaders(key)});
     }
     if (/\/compilation-logs\/[a-f0-9]{64}$/.test(pathname)) {
@@ -216,7 +228,8 @@ try {
     if (pathname.endsWith('/tools/synctex/source')) {
       pdfRequests.push({action:'locate-source',form:route.request().postDataJSON()});
       if (syncMapExpired) return route.fulfill({status:409,json:{detail:'Compile to update source and PDF positions'}});
-      return route.fulfill({json:{position:{path:'main.tex',line:1,revision:project.files.find(file => file.path === 'main.tex').revision}}});
+      const item = pathname.includes(`/projects/${noCollaboratorProject.id}/`) ? noCollaboratorProject : project;
+      return route.fulfill({json:{position:{path:'main.tex',line:1,revision:item.files.find(file => file.path === 'main.tex').revision}}});
     }
     if (pathname.endsWith('/tools/lint')) return route.fulfill({json:{items:[]}});
     const dictionaryRoute = /\/([^/]+)\/tools\/dictionaries\/project$/.exec(pathname);
@@ -235,6 +248,21 @@ try {
       const path = searchParams.get('path');
       sourceReads.push(path);
       return route.fulfill({json:{path,revision:1,content:metadataContent,size_bytes:Buffer.byteLength(metadataContent)}});
+    }
+    if (pathname.endsWith('/paper/files/upload') && route.request().method() === 'PUT') {
+      const request = route.request();
+      const form = await new Response(request.postDataBuffer(), {
+        headers: {'Content-Type':request.headers()['content-type']},
+      }).formData();
+      const file = form.get('file');
+      const path = form.get('path');
+      const revision = Number(form.get('revision'));
+      const content = await file.text();
+      uploadedSources.push({path,name:file.name,content,revision});
+      const updated = {path,content,size_bytes:file.size,revision:revision+1};
+      project.files = [...project.files.filter(file => file.path !== path),updated];
+      project.size_bytes += file.size;
+      return route.fulfill({json:{file:updated,updated_at:2,size_bytes:project.size_bytes}});
     }
     if (pathname.endsWith('/files') && route.request().method() === 'PUT') {
       const saved = route.request().postDataJSON(); calls.push(['save',saved]);
@@ -767,7 +795,7 @@ m_t=\left\{
   await page.getByRole('status').filter({hasText:'Drop to upload'}).waitFor();
   await folder.dispatchEvent('drop',{dataTransfer});
   await tree.getByRole('button',{name:'captions.txt',exact:true}).waitFor();
-  assert.equal(calls.at(-1)[1].path,'figures/captions.txt');
+  assert.deepEqual(uploadedSources.at(-1),{path:'figures/captions.txt',name:'captions.txt',content:'fixture',revision:0});
   await page.getByRole('button',{name:'Invite collaborators',exact:true}).click();
   const projectAction = page.getByRole('dialog',{name:'Project action'});
   await projectAction.getByRole('button',{name:'Member 32 Awaiting acceptance'}).waitFor();
@@ -1120,26 +1148,70 @@ m_t=\left\{
   await refreshTree.click();
   await tree.getByRole('button',{name:'reader-directory',exact:true}).waitFor();
   assert.equal(await editor.getAttribute('contenteditable'),'false');
-  const beforeViewerActions = calls.length;
   await editor.click();
   await editor.press('Control+a');
   await page.keyboard.type('viewer typing');
   await pasteWritingText(page,'viewer paste');
-  await page.keyboard.press('Control+s');
   assert.equal(await editor.textContent(),'Alpha beta gamma');
   assert.equal(await page.getByRole('button',{name:'Save',exact:true}).isDisabled(),true);
+  const readerCompilePath = `/projects/${noCollaboratorProject.id}/tools/compile`;
+  const waitForReaderCompile = () => page.waitForResponse(response =>
+    response.url().endsWith(readerCompilePath) && response.request().method() === 'POST');
+  const [shortcutCompile] = await Promise.all([waitForReaderCompile(), page.keyboard.press('Control+s')]);
+  assert.equal(shortcutCompile.status(),200);
+  assert.deepEqual(shortcutCompile.request().postDataJSON(),{...snapshot(noCollaboratorProject),preview_key:null});
+  await pdf.waitFor();
+  assert.equal(await previewBytes(),fixturePDF);
   await tree.getByRole('button',{name:'refs.bib',exact:true}).click();
   assert.equal(await editor.textContent(),'Bibliography');
   assert.equal(await editor.getAttribute('contenteditable'),'false');
   await tree.getByRole('button',{name:'main.tex',exact:true}).click();
   assert.equal(await editor.textContent(),'Alpha beta gamma');
-  assert.equal(calls.length,beforeViewerActions);
   assert.equal(viewerCollaborationConnections,0);
   await openFileMenu('attachment.pdf');
   assert.deepEqual(await fileMenuLabels(),['Download']);
   assert.equal((await menuDownload('attachment.pdf')).toString(),fixturePDF);
   await openFileMenu('main.tex');
   assert.equal((await menuDownload('main.tex')).toString(),'Alpha beta gamma');
+  const updatedReaderContent = 'The owner updated this file.';
+  noCollaboratorProject.files = noCollaboratorProject.files.map(file =>
+    file.path === 'main.tex' ? {...file,content:updatedReaderContent,revision:2} : file);
+  const previousReaderPDF = await pdf.getAttribute('data-test-pdf-url');
+  const [buttonCompile] = await Promise.all([
+    waitForReaderCompile(), page.getByRole('button',{name:'Compile',exact:true}).click()
+  ]);
+  assert.equal(buttonCompile.request().postDataJSON().revisions['main.tex'],2);
+  await page.waitForFunction(previous => document.querySelector('[data-test-pdf-url]')?.dataset.testPdfUrl !== previous, previousReaderPDF);
+  assert.equal(await previewBytes(),viewerPDF);
+  assert.equal(await editor.textContent(),updatedReaderContent);
+  assert.equal(await downloadPDF(noCollaboratorProject.title),viewerPDF);
+  await page.evaluate(() => window.lastPdfRegion = undefined);
+  await locatePDF.click();
+  await page.waitForFunction(() => window.lastPdfRegion?.width === 22);
+  assert.equal(pdfRequests.at(-1).form.revisions['main.tex'],2);
+  await editor.press('Home');
+  assert.equal(await page.evaluate(() => window.getSelection().toString()),'');
+  syncMapExpired = true;
+  const beforeViewerReverse = pdfRequests.length;
+  await locateSource.click();
+  await page.waitForFunction(text => window.getSelection().toString() === text, updatedReaderContent);
+  assert.deepEqual(pdfRequests.slice(beforeViewerReverse).map(request => request.action),['locate-source','compile','locate-source']);
+  await back.click();
+  const [rowDownload] = await Promise.all([
+    page.waitForEvent('download'), page.getByRole('button',{name:`Download PDF for ${noCollaboratorProject.title}`,exact:true}).click()
+  ]);
+  assert.equal(rowDownload.suggestedFilename(),`${noCollaboratorProject.title}.pdf`);
+  assert.equal(fs.readFileSync(await rowDownload.path(),'utf8'),viewerPDF);
+  await projectTable.getByRole('checkbox',{name:noCollaboratorProject.title,exact:true}).click();
+  await projectTable.getByRole('checkbox',{name:project.title,exact:true}).click();
+  const [listedViewerPDF, listedOwnerPDF] = await Promise.all([
+    page.waitForEvent('download', download => download.suggestedFilename() === `${noCollaboratorProject.title}.pdf`),
+    page.waitForEvent('download', download => download.suggestedFilename() === `${project.title}.pdf`),
+    page.getByRole('button',{name:'Download PDF',exact:true}).click()
+  ]);
+  assert.equal(fs.readFileSync(await listedViewerPDF.path(),'utf8'),viewerPDF);
+  assert.equal(fs.readFileSync(await listedOwnerPDF.path(),'utf8'),fixturePDF);
+  await openFromList(noCollaboratorProject.title);
   await openDictionary();
   await dictionaryDialog.getByText('Read-only',{exact:true}).waitFor();
   assert.equal(await wordInput.count(),0);
@@ -1161,11 +1233,11 @@ m_t=\left\{
   await dictionaryDialog.waitFor({state:'hidden'});
   await projectMore.waitFor();
   projectListUnavailable = true;
-  const updatedReaderContent = 'The owner updated this file.';
+  const nextReaderContent = 'The owner saved a second update.';
   noCollaboratorProject.files = noCollaboratorProject.files.map(file =>
-    file.path === 'main.tex' ? {...file,content:updatedReaderContent,revision:2} : file);
+    file.path === 'main.tex' ? {...file,content:nextReaderContent,revision:3} : file);
   await page.evaluate(() => window.writingInvitationEvent({invitation_id:'viewer-access-change'}));
-  await editor.getByText(updatedReaderContent,{exact:true}).waitFor();
+  await editor.getByText(nextReaderContent,{exact:true}).waitFor();
   assert.equal(await editor.getAttribute('contenteditable'),'false');
   assert.equal(viewerCollaborationConnections,0);
 
@@ -1175,6 +1247,7 @@ m_t=\left\{
   await projectMore.waitFor({state:'hidden'});
   assert.equal(await editor.count(),0);
   assert.equal(await projectButton(noCollaboratorProject.title).count(),0);
+  assert.deepEqual(viewerWrites,[]);
   assert.deepEqual(errors,[]);
   console.log('PASS: writing tabs and toolbar, version history, scoped dictionary management, personal clipboard paste, desktop and compact SyncTeX, PDF and file downloads, cache recovery, storage breakdown, Trash lifecycle, annotations, AI conversation drafts, KaTeX preview, file sorting, online avatars, collaborator list, invitations, and moving projects');
 } finally {

@@ -9,7 +9,7 @@ from pathlib import PurePosixPath
 
 import httpx
 from fastapi import HTTPException, Request
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
 
 from open_webui.internal.db import get_db
@@ -272,11 +272,18 @@ async def move_chat(request: Request, user, chat_id: str, folder_id: str):
 async def move_linked_conversation(request: Request, user, paper_id: str, folder_id: str):
     """The paper's Q&A conversations follow the paper, except those the reader filed outside the Library."""
     from open_webui.models.chats import Chat
+
+    user_id = str(user.id)
+    linked_paper = Chat.meta["library"]["paper_id"].as_string()
     with get_db() as db:
+        legacy_chat = db.query(LibraryPaper.metadata_json["library_chat_id"].as_string()).filter_by(
+            id=paper_id, user_id=user_id, deleted_at=None,
+        ).scalar_subquery()
         chats = db.query(Chat.id, Chat.folder_id).filter(
-            Chat.user_id == str(user.id), Chat.meta["library"]["paper_id"].as_string() == paper_id,
+            Chat.user_id == user_id,
+            or_(linked_paper == paper_id, and_(linked_paper.is_(None), Chat.id == legacy_chat)),
         ).all()
-        _, _, included, _ = library_tree(db, str(user.id))
+        _, _, included, _ = library_tree(db, user_id)
     for chat in chats:
         if chat.folder_id != folder_id and chat.folder_id in included:
             await move_chat(request, user, chat.id, folder_id)

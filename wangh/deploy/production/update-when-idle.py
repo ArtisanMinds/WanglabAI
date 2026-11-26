@@ -21,6 +21,9 @@ LIBRARY_CHANGE = re.compile(
     r'library|pdf.reader|pdfmathtranslate|chat|conversation|dsh_web|src/routes/\(app\)/c/',
     re.IGNORECASE,
 )
+APP_SERVICES = ('dsh-worker-1', 'dsh-worker-2', 'dsh-worker-3', 'dsh-worker-4', 'webui')
+LANGUAGETOOL_SERVICE = 'library-languagetool'
+HOST_RUNTIME_TIMEOUT = 600
 
 
 DATABASE_ACTIVITY = r'''
@@ -112,6 +115,31 @@ def verify_images(release):
         assert info['Id'] == entry['id'], 'Pinned release image changed'
         assert info['Config']['Labels']['org.opencontainers.image.version'] == release['version']
         assert info['Config']['Labels']['org.opencontainers.image.revision'] == release['build_hash']
+    for plugin in ('languagetool', 'tex'):
+        entry = release.get('plugins', {}).get(plugin)
+        if entry:
+            info = command_json(['docker', 'image', 'inspect', entry['name']])[0]
+            if info['Id'] != entry['id']:
+                raise ValueError(f'Pinned {plugin} image changed')
+
+
+def plugin_options(directory, release):
+    plugins = release.get('plugins', {})
+    if not isinstance(plugins, dict) or set(plugins) - {'languagetool', 'tex', 'host_runtime'}:
+        raise ValueError('Invalid release plugins')
+    for name in ('languagetool', 'tex'):
+        if name in plugins:
+            entry = plugins[name]
+            if (not isinstance(entry, dict) or set(entry) != {'name', 'id'}
+                    or not isinstance(entry['name'], str) or not entry['name']
+                    or not isinstance(entry['id'], str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', entry['id'])):
+                raise ValueError(f'Invalid release image for {name}')
+    if 'host_runtime' in plugins and type(plugins['host_runtime']) is not bool:
+        raise ValueError('Invalid host_runtime flag')
+    host_runtime = directory / 'stage' / 'host-runtime.sh' if plugins.get('host_runtime') else None
+    if host_runtime and not host_runtime.is_file():
+        raise ValueError(f'Host runtime script is missing: {host_runtime}')
+    return plugins, host_runtime
 
 
 def library_gate_required(candidate):
@@ -143,11 +171,12 @@ def verify_library_gate(directory, release):
     receipt = json.loads(path.read_text())
     expected_checks = set(json.loads((ACCEPTANCE / 'library-gate-checks.json').read_text()))
     results = receipt.get('results', [])
+    checks = {result['name'] for result in results}
     if (receipt.get('passed') is not True
             or receipt.get('read_only') is not True
             or receipt.get('build_hash') != release['build_hash']
-            or len(results) != len(expected_checks)
-            or {result['name'] for result in results} != expected_checks
+            or len(results) != len(checks)
+            or checks not in (expected_checks, expected_checks | {'guide-skill-version'})
             or any(type(result['exit_code']) is not int or result['exit_code'] != 0 for result in results)):
         raise ValueError(f'Library release gate receipt invalid or for a different build: {path}')
 
@@ -156,9 +185,15 @@ def verify_compose_images(compose_path, release):
     services = json.loads(compose_path.read_text())['services']
     expected = {'webui': release['images']['webui']['name']}
     expected.update({f'dsh-worker-{index}': release['images']['worker']['name'] for index in range(1, 5)})
+    plugins = release.get('plugins', {})
+    if 'languagetool' in plugins:
+        expected[LANGUAGETOOL_SERVICE] = plugins['languagetool']['name']
     for service, image in expected.items():
         if services[service]['image'] != image:
             raise ValueError(f'Canonical Compose image for {service} differs from the release record')
+    if ('tex' in plugins
+            and services['webui']['environment'].get('LIBRARY_TEX_IMAGE') != plugins['tex']['name']):
+        raise ValueError('Canonical Compose LIBRARY_TEX_IMAGE differs from the release record')
 
 
 def production_schema_revision():
@@ -190,6 +225,30 @@ def verify_deployment(release):
     return version
 
 
+def verify_plugin_deployment(plugins):
+    verified = {}
+    if 'languagetool' in plugins:
+        expected = plugins['languagetool']
+        running = command_json(['docker', 'inspect', 'wanglabai-library-languagetool'])[0]
+        if running['Image'] != expected['id']:
+            raise ValueError('Running LanguageTool image differs from the release record')
+        if running['State'].get('Health', {}).get('Status') != 'healthy':
+            raise ValueError('LanguageTool is unhealthy')
+        verified['languagetool'] = {**expected, 'health': 'healthy'}
+    if 'tex' in plugins:
+        expected = plugins['tex']
+        running = command_json(['docker', 'inspect', 'wanglabai-webui'])[0]
+        if f"LIBRARY_TEX_IMAGE={expected['name']}" not in (running['Config'].get('Env') or []):
+            raise ValueError('Running WebUI LIBRARY_TEX_IMAGE differs from the release record')
+        actual = command_json(['docker', 'image', 'inspect', expected['name']])[0]
+        if actual['Id'] != expected['id']:
+            raise ValueError('TeX image differs from the release record')
+        verified['tex'] = expected
+    if plugins.get('host_runtime'):
+        verified['host_runtime'] = 'activated'
+    return verified
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('release_directory', type=Path)
@@ -210,13 +269,23 @@ def main():
         assert record['state'] == 'ready' and record['deployment_authorized'] is True
         assert record['verification']['image_smokes_passed'] is True
         compose_path = Path(__file__).with_name('compose.json').resolve()
+        plugins, host_runtime = plugin_options(directory, record)
         verify_library_gate(directory, record)
         verify_compose_images(compose_path, record)
         migration = record.get('migration')
+        rollback_compose = directory / 'compose.previous.json'
+        automatic_rollback = bool(migration or host_runtime or 'languagetool' in plugins or 'tex' in plugins)
+        if automatic_rollback:
+            assert rollback_compose.is_file(), 'Rollback Compose is missing'
+        services = list(APP_SERVICES)
+        rollback_services = list(APP_SERVICES)
+        if 'languagetool' in plugins:
+            services.append(LANGUAGETOOL_SERVICE)
+            if LANGUAGETOOL_SERVICE in json.loads(rollback_compose.read_text())['services']:
+                rollback_services.append(LANGUAGETOOL_SERVICE)
         if migration:
             assert Path(migration['backup_complete']).is_file(), 'Migration backup is incomplete'
             assert Path(migration['pre_deploy_script']).is_file(), 'Migration cutover script is missing'
-            assert (directory / 'compose.previous.json').is_file(), 'Rollback Compose is missing'
             migration_timeout = migration.get('timeout_seconds', 600)
             assert type(migration_timeout) is int and 1 <= migration_timeout <= 1800, 'Invalid migration timeout'
             previous_revision = migration.get('previous_revision')
@@ -252,42 +321,77 @@ def main():
                 observations = 0
             time.sleep(30)
         compose = ['docker', 'compose', '--env-file', str(args.env_file.resolve()), '-f', str(compose_path)]
-        services = ['dsh-worker-1', 'dsh-worker-2', 'dsh-worker-3', 'dsh-worker-4', 'webui']
+        compose_up = compose + ['up', '-d', '--no-deps', '--wait', '--wait-timeout', '180']
         write_json(directory / 'idle-update-status.json', {'state': 'deploying', 'started_at': int(time.time())})
         with (directory / 'deploy.log').open('w') as output:
+            host_attempted = False
+            stage = 'migration'
             try:
                 if migration:
                     subprocess.run(['python3', migration['pre_deploy_script']],
                                    stdout=output, stderr=subprocess.STDOUT, check=True, timeout=migration_timeout)
-                subprocess.run(compose + ['up', '-d', '--no-deps', '--wait', '--wait-timeout', '180'] + services,
+                if host_runtime:
+                    stage = 'host_runtime'
+                    host_attempted = True
+                    subprocess.run(['bash', str(host_runtime), 'activate'], cwd=directory,
+                                   stdout=output, stderr=subprocess.STDOUT, check=True, timeout=HOST_RUNTIME_TIMEOUT)
+                stage = 'compose'
+                subprocess.run(compose_up + services,
                                stdout=output, stderr=subprocess.STDOUT, check=True, timeout=240)
+                stage = 'verification'
                 version = verify_deployment(record)
+                plugin_verification = verify_plugin_deployment(plugins)
                 if migration and target_revision:
                     revision = production_schema_revision()
                     assert revision == target_revision, f'Unexpected production schema revision: {revision}'
                     record['verification']['production_schema_revision'] = revision
             except Exception as error:
                 rollback = 'not_requested'
-                if migration:
+                host_rollback = 'not_started'
+                if host_attempted:
+                    try:
+                        subprocess.run(['bash', str(host_runtime), 'rollback'], cwd=directory,
+                                       stdout=output, stderr=subprocess.STDOUT, check=True, timeout=HOST_RUNTIME_TIMEOUT)
+                        host_rollback = 'restored'
+                    except Exception as rollback_error:
+                        print(f'Host runtime rollback failed: {rollback_error}', file=output)
+                        host_rollback = type(rollback_error).__name__
+                if automatic_rollback:
                     try:
                         # Old images cannot start against an Alembic revision they do not ship.
-                        if previous_revision and production_schema_revision() != previous_revision:
+                        if migration and previous_revision and production_schema_revision() != previous_revision:
                             rollback = 'schema_changed'
                         else:
-                            shutil.copyfile(directory / 'compose.previous.json', compose_path)
-                            subprocess.run(compose + ['up', '-d', '--no-deps', '--wait', '--wait-timeout', '180'] + services,
+                            if services != rollback_services:
+                                try:
+                                    subprocess.run(compose + ['rm', '-f', '-s', LANGUAGETOOL_SERVICE],
+                                                   stdout=output, stderr=subprocess.STDOUT, check=True, timeout=60)
+                                except Exception as cleanup_error:
+                                    print(f'LanguageTool cleanup failed: {cleanup_error}', file=output)
+                                    rollback = type(cleanup_error).__name__
+                            shutil.copyfile(rollback_compose, compose_path)
+                            subprocess.run(compose_up + rollback_services,
                                            stdout=output, stderr=subprocess.STDOUT, check=True, timeout=240)
-                            rollback = 'healthy'
+                            if rollback == 'not_requested':
+                                rollback = 'healthy'
                     except Exception as rollback_error:
+                        print(f'Compose rollback failed: {rollback_error}', file=output)
                         rollback = type(rollback_error).__name__
-                write_json(directory / 'idle-update-status.json', {'state': 'deployment_failed', 'error': type(error).__name__,
-                                                                  'rollback': rollback, 'at': int(time.time())})
+                failure = {'state': 'deployment_failed', 'stage': stage, 'error': type(error).__name__,
+                           'rollback': rollback, 'at': int(time.time())}
+                if host_runtime:
+                    failure['host_runtime_rollback'] = host_rollback
+                write_json(directory / 'idle-update-status.json', failure)
                 raise
         record.update(state='deployed', deployed=True, deployed_at=int(time.time()))
         record['verification']['production_version'] = version
+        status = {'state': 'deployed', 'version': version}
+        if plugin_verification:
+            record['verification']['production_plugins'] = plugin_verification
+            status['plugins'] = plugin_verification
         write_json(directory / 'release.json', record)
-        write_json(directory / 'idle-update-status.json', {'state': 'deployed', 'version': version, 'at': int(time.time())})
-        print(json.dumps({'state': 'deployed', 'version': version}), flush=True)
+        write_json(directory / 'idle-update-status.json', {**status, 'at': int(time.time())})
+        print(json.dumps(status), flush=True)
 
 
 if __name__ == '__main__':

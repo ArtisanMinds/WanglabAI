@@ -159,6 +159,19 @@ def test_model_page_reasoning_fields_are_not_written_to_dsh_profile():
     assert model == {}
 
 
+@pytest.mark.parametrize("model, protocol", [
+    ({"id": "claude-opus-5-5", "api_type": "anthropic"}, None),
+    ({"id": "saved-alias"}, "anthropic-messages"),
+])
+def test_anthropic_messages_relay_declares_its_wire_capabilities(model, protocol):
+    route, _ = harness_runtime._dsh_profile_overrides(model, protocol=protocol)
+    assert route["compat"] == {
+        "supportsMidConvoSystemMessages": False,
+        "supportsMidConvoToolChanges": False,
+        "supportsMidConvoEffort": False,
+    }
+
+
 def test_deepseek_catalog_route_is_explicit_and_not_name_inferred():
     assert (
         harness_runtime._catalog_provider_for_model({"provider_family": "deepseek"})

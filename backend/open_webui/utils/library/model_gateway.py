@@ -164,6 +164,14 @@ def library_model_catalog(request, user) -> dict:
     return _authorized_model_catalog(request, user, include_images=False)
 
 
+def funded_model_catalog(request, user, payer) -> dict:
+    catalog = library_model_catalog(request, user)
+    if payer.id == user.id:
+        return catalog
+    allowed = library_model_catalog(request, payer)
+    return {model_id: model for model_id, model in catalog.items() if model_id in allowed}
+
+
 def library_reasoning_effort(model: dict, model_id: str | None, requested: str | None = None, *, user=None) -> str | None:
     native_id = _deepseek_model_id(model, model_id)
     if native_id is None:

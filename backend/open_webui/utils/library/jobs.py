@@ -19,8 +19,10 @@ from aiohttp import ClientConnectionError, ClientPayloadError
 from fastapi import HTTPException
 
 from open_webui.utils.library.graph_index import GRAPH_VERSION, extract_graph, merge_graphs
-from open_webui.utils.library.model_gateway import (OutputTruncated, cache_key, json_response, openwebui_complete,
-                                                    translate_block, translation_key)
+from open_webui.utils.library.model_gateway import (
+    DEFAULT_MODEL_TASKS, OutputTruncated, cache_key, funded_model_catalog, json_response,
+    openwebui_complete, translate_block, translation_key,
+)
 from open_webui.utils.library.parse import parse_pdf_isolated
 
 log = logging.getLogger(__name__)
@@ -74,6 +76,7 @@ async def _while_active(awaitable, stopped):
 def _source(job):
     from open_webui.internal.db import get_db
     from open_webui.models.library import LibraryBlock
+    from open_webui.utils.library import funding
     from open_webui.utils.library.service import GUIDE_RETRY_KEY, LEGACY_GUIDE_RETRY_KEY, SUPPLEMENT_TASKS, require_guide_retry_payer, require_paper, require_document, record_dict
     from open_webui.utils.library.storage import get_document_path
 
@@ -83,6 +86,13 @@ def _source(job):
         if (paper.metadata_json or {}).get("supplement_of") and job["kind"] not in SUPPLEMENT_TASKS:
             raise ValueError("unsupported_supplement_task")
         options = job["options"]
+        if job["kind"] in DEFAULT_MODEL_TASKS and (paper.metadata_json or {}).get("group_share_id"):
+            group_id = funding.paper_task_group(db, paper)
+            payer = funding.require_group_payer(db, group_id)
+            if options.get("_payer_id", payer.id) != payer.id:
+                raise HTTPException(409, funding.GROUP_PAYER_UNAVAILABLE)
+            options.update(_payer_id=payer.id, _guide_group_id=group_id)
+            job["shared_reader_payer"] = payer
         resuming_guide = job["kind"] == "guide" and options.get("_guide_resume")
         if (resuming_guide or (job["kind"] == "guide" and (job.get("idempotency_key") or "").startswith((GUIDE_RETRY_KEY, LEGACY_GUIDE_RETRY_KEY)))
                 or (job["kind"] == "translate" and options.get("rerecognize_source") is True)):
@@ -308,6 +318,7 @@ def _save_parse(job, document, parsed, *, request=None, user=None):
 
             supplements.save_local_graph(db, paper, source, parsed["blocks"])
         settings = settings_dict(db, job["user_id"])
+        group_id = job["options"].get("_guide_group_id")
         recognition_model, effort = None, None
         supplement = bool((paper.metadata_json or {}).get("supplement_of"))
         if missing and not local_index and not supplement and settings.get("auto_recognize"):
@@ -323,13 +334,11 @@ def _save_parse(job, document, parsed, *, request=None, user=None):
             enqueue_job(db, job["user_id"], job["paper_id"], "recognize",
                         model_id=recognition_model, options={"page_indices": missing},
                         idempotency_key=f"parse-recognize:{job['id']}",
-                        reasoning_effort=effort)
+                        reasoning_effort=effort, guide_group_id=group_id)
         elif parsed["blocks"] and (not supplement or local_index):
-            # Commit this free local task with the parsed blocks. The dispatcher
-            # claims it after this owner's parse task finishes, never inline.
             db.flush()
             enqueue_job(db, job["user_id"], job["paper_id"], "embed",
-                        idempotency_key=f"parse-embed:{job['id']}")
+                        idempotency_key=f"parse-embed:{job['id']}", guide_group_id=group_id)
     return apply
 
 
@@ -525,12 +534,14 @@ def _save_recognition(job, document, blocks, recognized):
         if merged:
             db.flush()
             key = f"recognize-embed:{job['id']}"
-            if (job.get("options") or {}).get("_guide_resume"):
+            options = job.get("options") or {}
+            if options.get("_guide_resume"):
                 prior = db.query(LibraryJob).filter_by(user_id=job["user_id"], idempotency_key=key).first()
                 if prior is not None and prior.options.get("_parse_version") != version:
                     key = f"{key}:{version}"
             return enqueue_job(db, job["user_id"], job["paper_id"], "embed",
-                               options={"parent_job_id": job["id"]}, idempotency_key=key).id
+                               options={"parent_job_id": job["id"]}, idempotency_key=key,
+                               guide_group_id=options.get("_guide_group_id")).id
     return apply
 
 
@@ -1360,7 +1371,7 @@ async def _local_graph(job, source, pages, checkpoint, progress, language, *, ca
 
 async def run_job(request, user, job_id: str) -> None:
     from open_webui.internal.db import get_db
-    from open_webui.utils.library import service
+    from open_webui.utils.library import funding, service
 
     job = await asyncio.to_thread(service.claim_job, job_id, str(user.id))
     if not job:
@@ -1390,26 +1401,45 @@ async def run_job(request, user, job_id: str) -> None:
 
     pulse = asyncio.create_task(heartbeat())
     try:
+        if job["kind"] == "embed":
+            from open_webui.utils.library.semantic import index_document
+
+            options = job["options"]
+            await ensure_active()
+            result = await _while_active(index_document(
+                str(user.id), job["paper_id"], job_id=job_id, lease_token=token,
+                expected_revision=(options["_source_revision"], options["_parse_version"]),
+                task_group_id=options.get("_guide_group_id")), stopped)
+            if result["status"] == "no_text":
+                raise ValueError("no_source_blocks")
+            if result["status"] != "ready":
+                raise ValueError("semantic_unavailable")
+            await ensure_active()
+            await asyncio.to_thread(service.finish_job, job_id, str(user.id), token, "completed", result)
+            return
+        document, path, blocks = await asyncio.to_thread(_source, job)
         # Model calls are billed to the payer: the group PI for a member's group paper, otherwise the owner.
-        payer = user
-        if job["options"].get("_payer_id"):
+        shared_payer = job.get("shared_reader_payer")
+        payer = shared_payer or user
+        if shared_payer is None and job["options"].get("_payer_id") not in (None, str(user.id)):
             from open_webui.models.users import Users
             payer = await asyncio.to_thread(Users.get_user_by_id, job["options"]["_payer_id"])
             if payer is None:
                 raise ValueError("group_payer_unavailable")
-        document, path, blocks = await asyncio.to_thread(_source, job)
+        if shared_payer is not None and job["model_id"] not in await asyncio.to_thread(
+            funded_model_catalog, request, user, payer,
+        ):
+            raise ValueError("text_model_required")
         if job["kind"] == "parse":
             async with _CPU_SLOTS:
                 await ensure_active()
                 ocr_language = {"ocr_language": "chi_sim+eng"} if job["options"].get("local_index") else {}
                 parsed = await _while_active(parse_pdf_isolated(path, document_id=document["id"], user_id=str(user.id),
                                                  expected_sha256=document["sha256"], **ocr_language), stopped)
-            if await asyncio.to_thread(service.finish_job, job_id, str(user.id), token, "completed",
-                                       {"status": parsed["status"], "page_count": parsed["page_count"],
-                                        "block_count": len(parsed["blocks"]), "parse_version": parsed["parse_version"]},
-                                       apply=_save_parse(job, document, parsed, request=request, user=user)) and not ocr_language:
-                # An AI guide asked for at upload joins the queue; the dispatcher runs it as this owner.
-                await asyncio.to_thread(service.start_auto_guides, str(user.id), document["id"])
+            await asyncio.to_thread(service.finish_job, job_id, str(user.id), token, "completed",
+                                    {"status": parsed["status"], "page_count": parsed["page_count"],
+                                     "block_count": len(parsed["blocks"]), "parse_version": parsed["parse_version"]},
+                                    apply=_save_parse(job, document, parsed, request=request, user=user))
             return
         if job["kind"] == "guide":
             result, apply = await _while_active(_guide(request, payer, job, document, path, blocks,
@@ -1457,10 +1487,9 @@ async def run_job(request, user, job_id: str) -> None:
             with get_db() as db:
                 saved = service.require_job(db, str(user.id), job_id).result
             failed = bool(recognized["page_errors"])
-            if await asyncio.to_thread(service.finish_job, job_id, str(user.id), token,
-                                       "failed" if failed else "completed", saved,
-                                       error="recognition_incomplete" if failed else None):
-                await asyncio.to_thread(service.start_auto_guides, str(user.id), document["id"])
+            await asyncio.to_thread(service.finish_job, job_id, str(user.id), token,
+                                    "failed" if failed else "completed", saved,
+                                    error="recognition_incomplete" if failed else None)
             return
         if job["kind"] == "metadata":
             from open_webui.utils.library.metadata import run_metadata
@@ -1469,18 +1498,6 @@ async def run_job(request, user, job_id: str) -> None:
             result, apply = await _while_active(run_metadata(job, document, blocks), stopped)
             await asyncio.to_thread(service.finish_job, job_id, str(user.id), token, "completed", result,
                                     apply=apply)
-            return
-        if job["kind"] == "embed":
-            from open_webui.utils.library.semantic import index_document
-
-            await ensure_active()
-            result = await _while_active(index_document(
-                str(user.id), job["paper_id"], job_id=job_id, lease_token=token,
-                block_ids=[block["id"] for block in blocks]), stopped)
-            if result.get("status") != "ready":
-                raise ValueError("semantic_unavailable")
-            await ensure_active()
-            await asyncio.to_thread(service.finish_job, job_id, str(user.id), token, "completed", result)
             return
         if job["kind"] == "render":
             from open_webui.utils.library.render import render_isolated, RENDER_VERSION
@@ -1665,7 +1682,9 @@ async def run_job(request, user, job_id: str) -> None:
         code = str(error) if isinstance(error, ValueError) and str(error).replace("_", "").isalnum() else "library_task_failed"
         if isinstance(error, HTTPException):
             from open_webui.utils.credit.utils import DEFAULT_NO_CREDIT_MESSAGE_EN, DEFAULT_NO_CREDIT_MESSAGE_ZH
-            if error.detail in {DEFAULT_NO_CREDIT_MESSAGE_ZH, DEFAULT_NO_CREDIT_MESSAGE_EN}:
+            if error.detail == funding.GROUP_PAYER_UNAVAILABLE:
+                code = "group_payer_unavailable"
+            elif error.detail in (DEFAULT_NO_CREDIT_MESSAGE_ZH, DEFAULT_NO_CREDIT_MESSAGE_EN):
                 code = ("group_funding_required" if job["options"].get("_payer_id") not in (None, job["user_id"])
                         else "insufficient_credit")
         log.warning("Library task %s failed (%s)", job_id, type(error).__name__)

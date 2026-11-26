@@ -7,6 +7,9 @@ import os
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import Future
+from itertools import groupby
+from operator import itemgetter
 
 import httpx
 import numpy as np
@@ -63,21 +66,29 @@ def readiness(db, user_id: str, *, paper_ids=None) -> dict:
             "source_version": source, "model_id": EMBED_MODEL, "revision": EMBED_REVISION, "retrieval": "not_used"}
 
 
-def retrieval_scope(db, user_id, paper_ids):
-    """Use a group only for requests scoped to that group's reading entries."""
-    if not QUERY_INSTRUCTION or not paper_ids:
-        return f"user:{user_id}"
+def retrieval_scope(db, user_id, paper_ids, *, task_group_id=None):
+    """Assign the GPU queue scope for an owned set of papers or a server-owned job."""
+    private = f"user:{user_id}"
+    if not paper_ids:
+        return private
+    paper_ids = set(paper_ids)
     metadata = [row[0] or {} for row in db.query(LibraryPaper.metadata_json).filter(
         LibraryPaper.user_id == user_id, LibraryPaper.deleted_at.is_(None), LibraryPaper.id.in_(paper_ids))]
-    share_ids = {item["group_share_id"] for item in metadata if item.get("group_share_id")}
+    if len(metadata) != len(paper_ids) or any("supplement_copy" in item for item in metadata):
+        return private
+    origins = [item.get("group_share_id") or (item.get("supplement_of") or {}).get("share_id") for item in metadata]
+    share_ids = set(origins) - {None}
     shares = dict(db.query(LibraryGroupShare.id, LibraryGroupShare.group_id).filter(
         LibraryGroupShare.id.in_(share_ids), LibraryGroupShare.revoked_at.is_(None))) if share_ids else {}
-    groups = {shares.get(item.get("group_share_id")) or item.get("group_upload") for item in metadata}
+    if share_ids - shares.keys():
+        return private
+    groups = {shares.get(origin) or item.get("group_upload") or task_group_id
+              for item, origin in zip(metadata, origins, strict=True)}
     if len(groups) == 1:
         group = groups.pop()
         if group:
             return f"group:{group}"
-    return f"user:{user_id}"
+    return private
 
 
 def _request(path: str, body: dict, *, timeout=45, scope=None):
@@ -108,32 +119,20 @@ def _normalize_vector(vector):
     return [value / norm for value in vector]
 
 
-async def _index_document(user_id: str, paper_id: str, *, source, job_id=None, lease_token=None, block_ids=None) -> dict:
+async def _index_document(user_id: str, paper_id: str, *, source, document_id, scope, blocks,
+                          job_id=None, lease_token=None, block_ids=None) -> dict:
     """Checkpoint reusable vectors without a paid LLM call or a cross-user cache."""
-    if not configured():
-        return {"status": "unavailable", "blocks": 0}
     from open_webui.utils.library import service
+
+    selected = {identity for identity, _ in blocks}
     with get_db() as db:
-        paper = service.require_paper(db, user_id, paper_id)
-        document = service.require_document(db, paper)
-        if f"{document.sha256}:{document.parse_version}" != source:
-            raise ValueError("document_parser_changed")
-        document_id, parser = document.id, document.parse_version
-        scope = retrieval_scope(db, user_id, [paper_id])
-        block_query = db.query(LibraryBlock).filter_by(user_id=user_id, document_id=document_id, parse_version=parser)
-        if block_ids is not None:
-            block_query = block_query.filter(LibraryBlock.id.in_(block_ids))
-        selected = [(block.id, block.text) for block in block_query.order_by(LibraryBlock.id)]
-        if block_ids is not None and set(block_ids) - {identity for identity, _ in selected}:
-            return {"status": "partial", "blocks": 0, "error": "source_block_not_found"}
-        blocks = [(identity, text) for identity, text in selected if text.strip()]
-        if not blocks:
-            return {"status": "no_text", "blocks": 0}
         rows = db.query(LibraryEmbedding.block_id, LibraryEmbedding.vector).filter_by(
             user_id=user_id, document_id=document_id, source_version=source,
-            model_id=EMBED_MODEL, model_revision=EMBED_REVISION, dimension=DIMENSION).filter(
-                LibraryEmbedding.block_id.in_([identity for identity, _ in blocks])).yield_per(128)
-        existing = {identity for identity, vector in rows if is_valid_vector(vector, DIMENSION)}
+            model_id=EMBED_MODEL, model_revision=EMBED_REVISION, dimension=DIMENSION)
+        if block_ids is not None:
+            rows = rows.filter(LibraryEmbedding.block_id.in_(selected))
+        existing = {identity for identity, vector in rows.yield_per(128)
+                    if identity in selected and is_valid_vector(vector, DIMENSION)}
     pending = [(identity, text) for identity, text in blocks if identity not in existing]
     completed = len(existing)
     try:
@@ -150,7 +149,7 @@ async def _index_document(user_id: str, paper_id: str, *, source, job_id=None, l
             for offset in range(0, len(segments), 32):
                 texts = segments[offset:offset + 32]
                 value = await asyncio.to_thread(_request, "embed", {"texts": texts}, timeout=180,
-                                                **({"scope": scope} if QUERY_INSTRUCTION else {}))
+                                                scope=scope)
                 vectors.extend(_vectors(value, len(texts)))
             pooled = [[0.0] * DIMENSION for _ in batch]
             for owner, vector in zip(owners, vectors):
@@ -192,27 +191,45 @@ async def _index_document(user_id: str, paper_id: str, *, source, job_id=None, l
         return {"status": "partial" if completed else "unavailable", "blocks": completed}
 
 
-async def index_document(user_id: str, paper_id: str, *, job_id=None, lease_token=None, block_ids=None) -> dict:
+async def index_document(user_id: str, paper_id: str, *, job_id=None, lease_token=None, block_ids=None,
+                         expected_revision=None, task_group_id=None) -> dict:
     """Publish actual local index coverage for the exact source being embedded."""
     from open_webui.utils.library import guide, service
 
     with get_db() as db:
         paper = service.require_paper(db, user_id, paper_id)
         document = service.require_document(db, paper)
+        document_id = document.id
         source = f"{document.sha256}:{document.parse_version}"
-        query = db.query(LibraryBlock.id).filter_by(user_id=user_id, document_id=document.id,
-            parse_version=document.parse_version).filter(has_source_text())
+        if expected_revision is not None:
+            if document.sha256 != expected_revision[0]:
+                raise ValueError("document_revision_changed")
+            if document.parse_version != expected_revision[1]:
+                raise ValueError("document_parser_changed")
+        available = configured()
+        query = db.query(LibraryBlock.id, LibraryBlock.text).filter_by(user_id=user_id, document_id=document_id,
+            parse_version=document.parse_version)
         if block_ids is not None:
             query = query.filter(LibraryBlock.id.in_(block_ids))
-        total = query.count()
-    value = await _index_document(user_id, paper_id, source=source, job_id=job_id,
-                                 lease_token=lease_token, block_ids=block_ids)
-    value.update(source_version=source, total_blocks=total, indexed_blocks=value.get("blocks", 0))
+        selected = query.order_by(LibraryBlock.id).all() if available else ()
+        blocks = [(identity, text) for identity, text in selected if text.strip()]
+        total = len(blocks) if available else query.filter(has_source_text()).count()
+        scope = retrieval_scope(db, user_id, [paper_id], task_group_id=task_group_id) if blocks else None
+    if not available:
+        value = {"status": "unavailable", "blocks": 0}
+    elif block_ids is not None and set(block_ids) - {identity for identity, _ in selected}:
+        value = {"status": "partial", "blocks": 0, "error": "source_block_not_found"}
+    elif not blocks:
+        value = {"status": "no_text", "blocks": 0}
+    else:
+        value = await _index_document(user_id, paper_id, source=source, document_id=document_id,
+            scope=scope, blocks=blocks, job_id=job_id, lease_token=lease_token, block_ids=block_ids)
+    value.update(source_version=source, total_blocks=total, indexed_blocks=value["blocks"])
 
     def publish(db, _job=None):
         paper = service.require_paper(db, user_id, paper_id, lock=True)
         document = db.query(LibraryDocument).filter_by(id=paper.document_id, user_id=user_id).with_for_update().one()
-        if f"{document.sha256}:{document.parse_version}" != source:
+        if document.id != document_id or f"{document.sha256}:{document.parse_version}" != source:
             raise ValueError("document_parser_changed")
         if block_ids is None and value["status"] == "ready":
             scope = (user_id, document.id, source)
@@ -255,6 +272,7 @@ async def index_document(user_id: str, paper_id: str, *, job_id=None, lease_toke
 # when that row does not hold the newest timestamp within the document.
 _VECTOR_CACHE_BYTES = int(os.environ.get("LIBRARY_VECTOR_CACHE_MB", "256")) * 1024 ** 2
 _vector_cache: OrderedDict = OrderedDict()
+_matrix_loads: dict[tuple, Future] = {}
 _coverage_cache: OrderedDict = OrderedDict()
 _vector_cache_lock = threading.Lock()
 _vector_cache_bytes = 0
@@ -373,7 +391,7 @@ def _matrix(rows):
 
 def _document_matrices(db, user_id: str, paper_ids):
     query = _current_embeddings(db, user_id, paper_ids)
-    found, stale = [], {}
+    found, pending, loading = [], [], {}
     signatures = _embedding_signatures(query)
     with _vector_cache_lock:
         for scope, signature in signatures.items():
@@ -382,28 +400,47 @@ def _document_matrices(db, user_id: str, paper_ids):
             if entry is not None and entry[0] == signature:
                 _vector_cache.move_to_end(key)
                 found.append(entry)
-            else:
-                stale[scope] = (key, signature)
-    loaded = {}
-    scopes = list(stale)
-    for offset in range(0, len(scopes), 200):
-        for user, document, source, block_id, vector in query.filter(
-                _SCOPE.in_(scopes[offset:offset + 200])).with_entities(
-                *_SCOPE_COLUMNS, LibraryEmbedding.block_id, LibraryEmbedding.vector):
-            loaded.setdefault((user, document, source), []).append((block_id, vector))
-    global _vector_cache_bytes
-    with _vector_cache_lock:
-        for scope, (key, signature) in stale.items():
-            entry = (signature, *_matrix(loaded.get(scope, [])))
-            found.append(entry)
+                continue
+            load_key = (key, signature)
+            future = _matrix_loads.get(load_key)
+            if future is None:
+                future = _matrix_loads[load_key] = Future()
+                loading[scope] = load_key
+            pending.append(future)
+
+    def publish(scope, vectors):
+        key, signature = loading[scope]
+        entry = (signature, *_matrix(vectors))
+        global _vector_cache_bytes
+        with _vector_cache_lock:
             _cache_coverage(key, signature, len(entry[1]))
             previous = _vector_cache.pop(key, None)
             _vector_cache_bytes -= previous[2].nbytes if previous else 0
             _vector_cache[key] = entry
             _vector_cache_bytes += entry[2].nbytes
-        while _vector_cache_bytes > _VECTOR_CACHE_BYTES and _vector_cache:
-            _vector_cache_bytes -= _vector_cache.popitem(last=False)[1][2].nbytes
-    return found
+            while _vector_cache_bytes > _VECTOR_CACHE_BYTES and _vector_cache:
+                _vector_cache_bytes -= _vector_cache.popitem(last=False)[1][2].nbytes
+            _matrix_loads.pop(loading.pop(scope)).set_result(entry)
+
+    scopes = list(loading)
+    try:
+        for offset in range(0, len(scopes), 200):
+            batch = scopes[offset:offset + 200]
+            rows = query.filter(_SCOPE.in_(batch)).with_entities(
+                *_SCOPE_COLUMNS, LibraryEmbedding.block_id, LibraryEmbedding.vector
+            ).order_by(*_SCOPE_COLUMNS).yield_per(64)
+            for scope, items in groupby(rows, key=itemgetter(0, 1, 2)):
+                publish(scope, [(row.block_id, row.vector) for row in items])
+            for scope in batch:
+                if scope in loading:
+                    publish(scope, [])
+    except BaseException as exc:
+        with _vector_cache_lock:
+            for load_key in loading.values():
+                _matrix_loads.pop(load_key).set_exception(exc)
+        raise
+    # Complete this request's loads before waiting for a concurrent request.
+    return found + [future.result() for future in pending]
 
 
 def recall(db, user_id: str, query: str, *, paper_ids=None, limit=40):

@@ -7,7 +7,6 @@ from bisect import bisect_right
 from collections import Counter, OrderedDict, deque
 from contextlib import suppress
 from dataclasses import dataclass, field
-from pathlib import Path
 from time import monotonic
 from uuid import uuid4
 
@@ -392,7 +391,7 @@ async def _start_room(room, user_id, project_id, path):
 @router.websocket("/{project_id}/collaboration")
 async def collaborate(ws: WebSocket, project_id: str, path: str):
     await ws.accept()
-    if len(path) > writing.PATH_LIMIT or not writing.relative_path(path) or Path(path).suffix.lower() not in writing.SOURCE_EXTENSIONS:
+    if len(path) > writing.PATH_LIMIT or not writing.relative_path(path) or not writing.is_text_source(path):
         await _close(ws, 4404)
         return
     user = await _authenticated(ws)
@@ -513,7 +512,7 @@ def _presence_position(command):
         return None
     line, column = command.get("line"), command.get("column")
     if (not isinstance(path, str) or len(path) > writing.PATH_LIMIT or not writing.relative_path(path)
-            or Path(path).suffix.lower() not in writing.SOURCE_EXTENSIONS
+            or not writing.is_text_source(path)
             or type(line) is not int or not 1 <= line <= writing.MAX_WORKSPACE_EDIT_BYTES
             or type(column) is not int or not 0 <= column <= writing.MAX_WORKSPACE_EDIT_BYTES):
         raise ValueError("Invalid writing cursor")

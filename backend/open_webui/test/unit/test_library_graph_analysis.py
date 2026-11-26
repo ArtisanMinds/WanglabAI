@@ -45,7 +45,8 @@ async def test_author_homonyms_stay_separate_orcid_links_and_doi_citations_are_g
                                   + ([{'doi': '10.1000/paper1'}] if i == 0 else [])}}
             db.commit()
         result = (await client.post('/library/graph', json={})).json()
-        assert len([n for n in result['nodes'] if n['name'] == 'Alex Smith']) == 2
+        smiths = [n for n in result['nodes'] if n['name'] == 'Alex Smith']
+        assert len(smiths) == 2 and {n['name_detail'] for n in smiths} == {'Paper 0', 'Paper 1'}
         known = [n for n in result['nodes'] if n['name'] == 'Known Researcher']
         assert len(known) == 1 and len(known[0]['paper_ids']) == 2
         cites = [e for e in result['edges'] if e['kind'] == 'citation']
@@ -56,6 +57,39 @@ async def test_author_homonyms_stay_separate_orcid_links_and_doi_citations_are_g
         works = {p['id']: p for p in result['papers']}
         assert works[papers[0]['id']]['year'] == 2020
         assert works[papers[0]['id']]['related'] == [{'paper_id': papers[1]['id'], 'shared_references': 1}]
+
+
+@pytest.mark.asyncio
+async def test_authorship_and_affiliations_merge_only_within_the_selected_papers(setup):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url='http://library') as client:
+        first, second, third = [await _paper(client, setup, title) for title in ('First', 'Second', 'Third')]
+        location = 'School of Engineering, University of Toronto, Toronto, Canada'
+        with setup.db() as db:
+            for paper, name, affiliations in (
+                (first, 'Sam Rivera', [location, 'University of Toronto']),
+                (second, 'Rivera, Sam', [location]),
+                (third, 'Sam Rivera', ['University of Melbourne, Melbourne, Australia']),
+            ):
+                db.get(LibraryPaper, paper['id']).metadata_json = {'bib': {'authors': [
+                    {'name': name, 'affiliation': affiliations}]}}
+            db.commit()
+        response = await client.post('/library/graph', json={})
+        assert response.status_code == 200, response.text
+        graph = response.json()
+        publications = {first['id'], second['id']}
+        authors = [n for n in graph['nodes'] if n['kind'] == 'author']
+        assert len(authors) == 2
+        merged, = [n for n in authors if set(n['paper_ids']) == publications]
+        assert {merged['name'], *merged['aliases']} == {'Sam Rivera', 'Rivera, Sam'}
+        assert {p['id'] for p in graph['papers'] if p['authors'][0]['id'] == merged['id']} == publications
+        affiliation, = [e for e in graph['edges'] if e['source'] == merged['id'] and e['kind'] == 'affiliation']
+        assert affiliation['weight'] == 2 and set(affiliation['paper_ids']) == publications
+        works = [e for e in graph['edges'] if e['source'] == merged['id'] and e['kind'] == 'authorship']
+        assert {e['target'] for e in works} == {f'paper:{identity}' for identity in publications}
+        scoped = (await client.post('/library/graph', json={'paper_ids': [first['id']]})).json()
+        author, = [n for n in scoped['nodes'] if n['kind'] == 'author']
+        assert author['name'] == 'Sam Rivera' and not author.get('aliases')
+        assert author['paper_ids'] == [first['id']]
 
 
 @pytest.mark.asyncio
@@ -216,6 +250,8 @@ async def test_institution_graph_keeps_home_and_collaborators_with_printed_and_r
     unidentified = next(node for node in names['Chen'] if node['name'] == 'Southeast University')
     overseas = next(node for node in names['Bina'] if node['name'] == 'Southeast University')
     assert len({local['id'], unidentified['id'], overseas['id']}) == 3
+    assert local['name_detail'] == 'Nanjing' and overseas['name_detail'] == 'Dhaka'
+    assert unidentified['name_detail'] == graph['papers'][0]['title']
     assert dhaka in overseas['aliases']
     assert {home, '东南大学'} <= set(local['aliases'])
     assert not unidentified.get('aliases')

@@ -57,7 +57,7 @@ export function EmbeddedWorkspaceSeat({
       children.set(directory.parentId, group)
     }
     const choices: Choice[] = (binding?.folders ?? []).flatMap(folder => {
-      const label = folder.label ?? folder.name
+      const label = folder.label?.trim() || folder.name
       return [
         { key: `folder:${folder.id}`, name: folder.name, label, folderId: folder.id, parentId: folder.parentId ?? null },
         ...(children.get(folder.id) ?? []).map(directory => ({
@@ -70,9 +70,9 @@ export function EmbeddedWorkspaceSeat({
     for (const choice of choices) counts.set(choice.parentId, (counts.get(choice.parentId) ?? 0) + 1)
     return { choices, parents: new Set(counts.keys()), rows: Math.min(8, Math.max(1, ...counts.values())) }
   }, [binding?.folders, subdirectories])
-  if (binding === null) return null
+  if (binding === null) return <WorkspaceChip disabled t={t} />
   const selected = binding.folders.find(folder => folder.id === binding.folderId)
-  const label = selected?.label ?? selected?.name ?? t('workspace.conversationScope')
+  const label = selected?.label?.trim() || selected?.name || t('workspace.defaultName')
   const locked = binding.locked
   const unavailable = disabled || locked || pending
   const menuOpen = open && !unavailable
@@ -93,7 +93,7 @@ export function EmbeddedWorkspaceSeat({
     else void selectFolder(choice.folderId).catch(fail)
   }
   return <>
-    <Menu open={menuOpen} onClose={close} side="top" portal listClassName={css.menu}
+    <Menu open={menuOpen} onClose={close} side="top" portal className={css.trigger} listClassName={css.menu}
       anchor={<Tooltip label={locked ? t('workspace.bindingLocked') : label} side="top">
         <WorkspaceChip label={label} disabled={unavailable} menuOpen={menuOpen}
           onClick={() => { setError(null); if (menuOpen) close(); else setOpen(true) }} t={t} />

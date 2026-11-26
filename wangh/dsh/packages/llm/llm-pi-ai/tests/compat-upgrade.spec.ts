@@ -51,8 +51,7 @@ describe('pi-ai gateway compatibility declarations', () => {
   })
 
   it.each([
-    'supportsMidConvoEffort', 'allowedFallbackModels', 'supportsMidConvoSystemMessages',
-    'supportsMidConvoToolAdditions', 'supportsMidConvoToolChanges', 'sessionAffinityFormat',
+    'allowedFallbackModels', 'supportsMidConvoToolAdditions', 'sessionAffinityFormat',
   ])('withholds catalog-owned %s', (field) => {
     expect(() => resolved({ [field]: true }, 'anthropic-messages'))
       .toThrow(/which is not configurable here/)
@@ -60,9 +59,9 @@ describe('pi-ai gateway compatibility declarations', () => {
 
   it('withholds Mistral conversation capabilities', () => {
     expect(() => resolveProfiles({
-      mistral: { compat: { supportsMidConvoSystemMessages: true } as never },
+      mistral: { models: [{ id: 'mistral-small-latest', compat: { supportsMidConvoSystemMessages: true } }] },
     }))
-      .toThrow(/which is not configurable here/)
+      .toThrow(/does not take it/)
   })
 
   it('keeps generic additions absent unless configured', () => {

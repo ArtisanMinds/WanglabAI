@@ -32,7 +32,7 @@ alembic==1.18.4
 peewee==3.19.0
 peewee-migrate==1.14.3
 
-pycrdt==0.12.47
+pycrdt==0.14.13
 # 8.0.1 fixes a regression where async PubSub.listen() times out on an idle
 # channel, which made python-socketio's redis manager spam
 # "Cannot receive from redis... retrying" every ~5s. Do not drop below 8.0.1.
@@ -56,8 +56,9 @@ langchain-core==1.4.9
 fake-useragent==2.2.0
 
 fpdf2==2.8.7
-pymupdf==1.26.7
+pymupdf-lite==2.2
 networkx==3.6.1
+pypinyin==0.55.0
 numpy==2.5.2
 pymdown-extensions==10.21
 Markdown==3.10.2

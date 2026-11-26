@@ -27,6 +27,23 @@ PDF revisions with Chromium. It checks that the viewer preserves page, zoom,
 and scroll position on reload and retry, then resets the view for a different
 project.
 
+## Writing access and uploads
+
+Serve the candidate build from a loopback WebUI instance with Library enabled,
+a disposable database, and a local TeX broker connected to the compiler image.
+
+```bash
+node wangh/deploy/acceptance/writing-access.mjs http://127.0.0.1:8080
+```
+
+For a separate development frontend, pass its URL first and the loopback API
+URL second. The script creates fixture accounts, a research group, and writing
+projects. It creates the administrator on a fresh database or uses
+`WRITING_ACCEPTANCE_ADMIN_TOKEN` from the disposable instance on a repeat run.
+Chromium opens uploaded `doc/makefile` and `elsarticle.dtx` from the file tree
+and a ZIP import. A read-only member compiles and downloads a real PDF, and the
+script verifies the downloaded bytes and rejects a source write.
+
 ## Audit a research-group batch
 
 Set `LIBRARY_BATCH_DATABASE_URL` to the PostgreSQL or SQLite database to inspect.

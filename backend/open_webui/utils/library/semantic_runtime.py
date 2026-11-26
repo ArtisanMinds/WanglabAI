@@ -22,9 +22,11 @@ import time
 
 try:
     from .embedding_profiles import BGE, EMBEDDING_PROFILES, QWEN
+    from .gpu_device import PHYSICAL_GPU_INDEX, bind_physical_gpu
 except ImportError:
     # Keep the existing direct script launcher working.
     from embedding_profiles import BGE, EMBEDDING_PROFILES, QWEN
+    from gpu_device import PHYSICAL_GPU_INDEX, bind_physical_gpu
 
 MEMORY_BYTES = int(os.environ.get("LIBRARY_SEMANTIC_MEMORY_MIB", "18432")) * 1024**2
 # The query encoder stays warm between questions (cold start ~4.8 s); the reranker keeps the short budget.
@@ -137,16 +139,24 @@ class QwenEncoder:
         import numpy as np
         import torch
 
-        # Group similar lengths to limit padding and the activation memory of short passages.
-        ordered = sorted(range(len(chunks)), key=lambda index: len(chunks[index]))
-        merged = np.empty((len(chunks), QWEN.dimension), dtype=np.float32)
-        for start in range(0, len(ordered), batch_size):
-            indices = ordered[start:start + batch_size]
-            tokens = self.tokenizer([chunks[index] for index in indices],
-                padding=True, truncation=True, max_length=WINDOW_TOKENS, return_tensors="pt").to("cuda:0")
+        encoded = self.tokenizer(chunks, truncation=True, max_length=WINDOW_TOKENS,
+                                 return_attention_mask=False)["input_ids"]
+        ordered = sorted(range(len(encoded)), key=lambda index: len(encoded[index]), reverse=True)
+        merged = np.empty((len(encoded), QWEN.dimension), dtype=np.float32)
+        # Expand short batches within the same padded-token budget as the full windows.
+        token_budget = batch_size * WINDOW_TOKENS
+        max_batch_size = batch_size * 4
+        start = 0
+        while start < len(ordered):
+            longest = len(encoded[ordered[start]])
+            size = min(max_batch_size, token_budget // longest) if longest else max_batch_size
+            indices = ordered[start:start + size]
+            tokens = self.tokenizer.pad({"input_ids": [encoded[index] for index in indices]},
+                                        return_attention_mask=True, return_tensors="pt").to("cuda:0")
             hidden = self.model(**tokens, use_cache=False).last_hidden_state[:, -1, :]
             outputs = torch.nn.functional.normalize(hidden.float(), dim=-1).cpu().numpy()
             merged[indices] = outputs
+            start += size
         return merged
 
 
@@ -170,7 +180,7 @@ class RetrievalRuntime:
         path = model_path(self.models_root, kind, self.profile)
         if not model_installed(self.models_root, kind, self.profile):
             raise ValueError("retrieval_model_not_installed")
-        if not torch.cuda.is_available():
+        if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
             raise ValueError("retrieval_cuda_unavailable")
         if self.gpu_lock is None:
             self.models_root.mkdir(parents=True, exist_ok=True)
@@ -434,8 +444,9 @@ class RetrievalQueue:
                 self.scopes.move_to_end(scope)
 
 
-def create_app(runtime: RetrievalRuntime, token: str, *, rerank_url=None, queue_seconds=120):
+def create_app(runtime: RetrievalRuntime, token: str, *, rerank_url=None, queue_seconds=120, gpu_uuid=None):
     from fastapi import Depends, FastAPI, Header, HTTPException
+    import httpx
     from pydantic import BaseModel, Field
 
     if not token:
@@ -458,6 +469,8 @@ def create_app(runtime: RetrievalRuntime, token: str, *, rerank_url=None, queue_
     async def lifespan(app):
         timer = asyncio.create_task(expire())
         worker = asyncio.create_task(queue.run())
+        reranker = httpx.AsyncClient(timeout=httpx.Timeout(305, connect=3), trust_env=False) if rerank_url else None
+        app.state.reranker = reranker
         try:
             yield
         finally:
@@ -467,6 +480,8 @@ def create_app(runtime: RetrievalRuntime, token: str, *, rerank_url=None, queue_
                 await timer
             with suppress(asyncio.CancelledError):
                 await worker
+            if reranker is not None:
+                await reranker.aclose()
             await submit(runtime.unload)
             executor.shutdown(wait=True)
 
@@ -488,22 +503,22 @@ def create_app(runtime: RetrievalRuntime, token: str, *, rerank_url=None, queue_
     async def execute(kind, payload, scope):
         if any(not text.strip() or len(text) > 16000 for text in payload.texts):
             raise HTTPException(422, "invalid_retrieval_text")
+        if kind == "rerank" and rerank_url:
+            # The upstream reranker owns its GPU queue. A proxy wait cannot block Qwen.
+            try:
+                response = await app.state.reranker.post(f"{rerank_url.rstrip('/')}/rerank",
+                    headers={"Authorization": f"Bearer {token}", "X-Library-Scope": scope},
+                    json={"query": payload.query, "texts": payload.texts})
+                response.raise_for_status()
+                return response.json()
+            except httpx.HTTPError:
+                raise HTTPException(503, "retrieval_rerank_upstream_unavailable") from None
+
         async def infer():
             if kind == "embed":
                 args = (payload.texts, payload.instruction) if payload.instruction else (payload.texts,)
                 return await submit(runtime.embed, *args)
-            if not rerank_url:
-                return await submit(runtime.rerank, payload.query, payload.texts)
-            import httpx
-            try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=3), trust_env=False) as client:
-                    response = await client.post(f"{rerank_url.rstrip('/')}/rerank",
-                        headers={"Authorization": f"Bearer {token}", "X-Library-Scope": scope},
-                        json={"query": payload.query, "texts": payload.texts})
-                    response.raise_for_status()
-                    return response.json()
-            except httpx.HTTPError:
-                raise ValueError("retrieval_rerank_upstream_unavailable") from None
+            return await submit(runtime.rerank, payload.query, payload.texts)
 
         try:
             return await queue.enqueue(scope, infer, queue_seconds)
@@ -519,6 +534,7 @@ def create_app(runtime: RetrievalRuntime, token: str, *, rerank_url=None, queue_
                             "dimension": profile.dimension},
                   "rerank": {key: MODELS["rerank"][key] for key in ("model_id", "revision", "license")}}
         return {"status": "ready", "loaded": list(runtime.models), "device": "cuda:0",
+                "physical_gpu_index": PHYSICAL_GPU_INDEX if gpu_uuid else None, "gpu_uuid": gpu_uuid,
                 "memory_budget_bytes": MEMORY_BYTES, "models": models, "rerank_proxied": bool(rerank_url),
                 "installed": {kind: model_installed(runtime.models_root, kind, profile) for kind in MODELS}}
 
@@ -549,8 +565,10 @@ if __name__ == "__main__":
         download_models(args.models_root)
     else:
         import uvicorn
+        gpu_uuid = bind_physical_gpu()
         runtime = RetrievalProcess(args.models_root, idle_seconds=args.idle_seconds,
                                    embed_idle_seconds=args.embed_idle_seconds,
                                    profile=EMBEDDING_PROFILES[args.embed_profile])
-        uvicorn.run(create_app(runtime, os.environ.get("LIBRARY_SEMANTIC_TOKEN", ""), rerank_url=args.rerank_url),
+        uvicorn.run(create_app(runtime, os.environ.get("LIBRARY_SEMANTIC_TOKEN", ""), rerank_url=args.rerank_url,
+                               gpu_uuid=gpu_uuid),
                     host=args.host, port=args.port, access_log=False)

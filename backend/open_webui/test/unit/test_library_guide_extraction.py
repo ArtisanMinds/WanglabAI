@@ -202,11 +202,13 @@ def test_unlabelled_material_does_not_take_a_nearby_caption_of_another_kind():
 
 def test_author_roles_use_printed_matching_symbols_and_validated_source_evidence_with_language_keywords():
     regions = guide.page_regions({"regions": [
+        region("metadata", "A. Author1,+, B. Author2,*, Last Author2", [60, 100, 940, 140], metadata_type="authors"),
         region("metadata", "+These authors contributed equally. *Corresponding author: B. Author.",
                [60, 800, 940, 900], metadata_type="contribution"),
     ]}, [0, 0, 1, 1])
     anchored = guide._anchor_regions(regions, 0)
-    evidence = {"page_index": 0, "region_id": anchored[0]["region_id"], "text": anchored[0]["text"]}
+    statement = next(item for item in anchored if item["metadata_type"] == "contribution")
+    evidence = {"page_index": 0, "region_id": statement["region_id"], "text": statement["text"]}
     value = {"authors": [
         {"id": "author-a", "name": "A. Author", "markers": ["+"], "co_first": True, "corresponding": False,
          "affiliation": ["Example Institute"], "affiliation_ids": ["aff-1"], "evidence": [{**evidence, "role": "co_first"}]},
@@ -243,10 +245,66 @@ def test_envelope_marks_corresponding_authors_in_bylines_and_email_notes():
         {"name": "Ben Wang", "markers": ["1", "✉"], "email": "benwang@szu.edu.cn", "corresponding": True,
          "evidence": [{"page_index": 0, "region_id": note_id, "text": note, "role": "corresponding"}]},
         # An envelope beside another author's e-mail is no evidence for this one.
-        {"name": "Tiantian Xu", "markers": ["3"], "corresponding": True,
-         "evidence": [{"page_index": 0, "region_id": note_id, "text": note, "role": "corresponding"}]},
+        {"name": "Tiantian Xu", "markers": ["3", "✉"], "corresponding": True,
+         "evidence": [{"page_index": 0, "region_id": byline_id, "text": "Li Zhang2,✉", "role": "corresponding"},
+                      {"page_index": 0, "region_id": note_id, "text": note, "role": "corresponding"}]},
     ]}, pages={0: {"regions": regions}})
     assert [author["corresponding"] for author in record["bib"]["authors"]] == [True, True, False]
+
+
+def test_author_role_legend_binds_printed_markers_and_keeps_multiple_named_authors():
+    texts = (
+        ("authors", "Marta Blake^{1,†}, Rowan Vega^{b,†}, J. K. Wu^{2}, Jo Chen^{a,2}"),
+        ("contribution", "†These authors contributed equally in 2024."),
+        ("correspondence", "Correspondence: J. K. Wu (wu@example.org) and Jo Chen (chen@example.org)."),
+    )
+    regions = guide.page_regions({"regions": [
+        region("metadata", text, [60, 100 + index * 100, 940, 140 + index * 100], metadata_type=kind)
+        for index, (kind, text) in enumerate(texts)
+    ]}, [0, 0, 1, 1])
+    quotes = {r["metadata_type"]: {"page_index": 0, "region_id": r["region_id"], "text": r["text"]}
+              for r in guide._anchor_regions(regions, 0)}
+    authors = [{"name": name, "markers": markers, "email": email, "co_first": True, "corresponding": True,
+                "evidence": [{**quotes["contribution"], "role": "co_first"},
+                             {**quotes["correspondence"], "role": "corresponding"}]}
+               for name, markers, email in (("Marta Blake", ["1", "†"], "wu@example.org"),
+                                            ("Rowan Vega", ["b", "†"], ""),
+                                            ("J. K. Wu", ["2"], ""), ("Jo Chen", ["a", "2"], ""))]
+    record = guide.paper_record({"authors": authors}, pages={0: {"regions": regions}})
+    assert [(a["co_first"], a["corresponding"]) for a in record["bib"]["authors"]] == [
+        (True, False), (True, False), (False, True), (False, True),
+    ]
+
+
+@pytest.mark.parametrize(("byline", "note", "expected"), [
+    ("Ava Moore, Sam Vega*", "E-mail: sam@example.org", [False, True]),
+    ("Ava Moore*, Sam Vega*", "E-mail: sam@example.org", [False, False]),
+    ("Ava Moore, Sam Vega*", "E-mail: ava@example.org, sam@example.org", [False, False]),
+])
+def test_starred_author_and_contact_note(byline, note, expected):
+    regions = guide.page_regions({"regions": [
+        region("metadata", byline, [60, 100, 940, 140], metadata_type="authors"),
+        region("metadata", note, [60, 900, 940, 940], metadata_type="correspondence"),
+    ]}, [0, 0, 1, 1])
+    contact = next(r for r in guide._anchor_regions(regions, 0) if r["metadata_type"] == "correspondence")
+    authors = [{"name": name, "email": "sam@example.org", "corresponding": True, "evidence": [
+        {"page_index": 0, "region_id": contact["region_id"], "text": note, "role": "corresponding"}]}
+        for name in ("Ava Moore", "Sam Vega")]
+    record = guide.paper_record({"authors": authors}, pages={0: {"regions": regions}})
+    assert [a["corresponding"] for a in record["bib"]["authors"]] == expected
+
+
+def test_numeric_role_marker_requires_a_printed_legend():
+    regions = guide.page_regions({"regions": [
+        region("metadata", "王倩倩^{12}, 张三^{2}", [60, 100, 940, 140], metadata_type="authors"),
+        region("metadata", "12. 同等贡献", [60, 200, 940, 240], metadata_type="contribution"),
+    ]}, [0, 0, 1, 1])
+    legend = next(r for r in guide._anchor_regions(regions, 0) if r["metadata_type"] == "contribution")
+    authors = [{"name": name, "co_first": True, "evidence": [
+        {"page_index": 0, "region_id": legend["region_id"], "text": legend["text"], "role": "co_first"}]}
+        for name in ("王倩倩", "张三")]
+    record = guide.paper_record({"authors": authors}, pages={0: {"regions": regions}})
+    assert [author["co_first"] for author in record["bib"]["authors"]] == [True, False]
 
 
 def test_funding_metadata_keeps_grants_and_recipient_with_exact_source_and_rejects_invented_evidence():

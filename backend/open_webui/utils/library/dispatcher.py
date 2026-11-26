@@ -5,49 +5,88 @@ No parser or model process is kept alive between tasks.
 """
 
 import asyncio
+from collections import Counter
 import logging
 import time
 
 from sqlalchemy import and_, case, func
 
 from open_webui.internal.db import get_db
-from open_webui.models.library import LibraryJob, LibraryPaper
+from open_webui.models.library import LibraryGroupShare, LibraryJob, LibraryPaper
 from open_webui.models.users import Users
+from open_webui.utils.library import graph_client
 from open_webui.utils.library.service import eligible_job_slots, recover_interrupted_jobs
 
 log = logging.getLogger(__name__)
 
 
-def pending_jobs(limit=3, active_ids=(), *, include_retry_at=False):
+def pending_jobs(limit=3, active_ids=(), *, include_retry_at=False, available=None):
     now = int(time.time())
     with get_db() as db:
         recover_interrupted_jobs(db, now=now)
         slots = eligible_job_slots(db, now).subquery()
-        # A PI can own multiple groups. Give another waiting group its turn.
-        scope = func.coalesce(LibraryJob.options["_guide_group_id"].as_string(), "")
-        last_guide = db.query(LibraryJob.user_id.label("owner"), scope.label("scope"),
-            func.max(LibraryJob.updated_at).label("finished")).filter(
-            LibraryJob.kind == "guide", LibraryJob.status.in_(("completed", "failed"))).group_by(
-                LibraryJob.user_id, scope).subquery()
-        candidates = db.query(
-            LibraryJob.id.label("id"), LibraryJob.user_id.label("user_id"),
-            LibraryJob.created_at.label("created_at"),
-            slots.c.load,
-            func.row_number().over(partition_by=LibraryJob.user_id,
-                order_by=(case((LibraryJob.kind == "parse", 0), (LibraryJob.kind == "recognize", 1),
-                               (LibraryJob.kind == "embed", 2), else_=3),
-                          case((LibraryJob.kind == "guide", func.coalesce(last_guide.c.finished, 0)), else_=0),
-                          LibraryJob.created_at, LibraryJob.id)).label("position"),
-        ).select_from(LibraryJob).join(slots, slots.c.id == LibraryJob.id).outerjoin(
-            last_guide, and_(last_guide.c.owner == LibraryJob.user_id, last_guide.c.scope == scope))
+        share_id = func.coalesce(LibraryPaper.metadata_json["group_share_id"].as_string(),
+            LibraryPaper.metadata_json["supplement_of"]["share_id"].as_string())
+        group = case(
+            (LibraryPaper.metadata_json["supplement_copy"].as_string().is_not(None), None),
+            (and_(share_id.is_not(None), LibraryGroupShare.id.is_(None)), None),
+            else_=func.coalesce(LibraryGroupShare.group_id, LibraryPaper.metadata_json["group_upload"].as_string(),
+                                LibraryJob.options["_guide_group_id"].as_string()))
+        scope = func.coalesce("group:" + group, "user:" + LibraryJob.user_id)
+        local_graph = and_(LibraryJob.kind == "index", LibraryJob.model_id == graph_client.MODEL,
+                           graph_client.configured())
+        resource = case(
+            (LibraryJob.kind == "embed", "embedding"),
+            (LibraryJob.kind.in_(("parse", "render")), "cpu"),
+            (local_graph, "graph"),
+            (LibraryJob.kind.in_(("recognize", "translate", "index")), "model"),
+            else_="other")
+        scoped = db.query(LibraryJob.id, LibraryJob.user_id, LibraryJob.kind, LibraryJob.status,
+            LibraryJob.lease_until, LibraryJob.created_at, LibraryJob.updated_at, LibraryPaper.document_id,
+            scope.label("scope"), resource.label("resource")).join(
+                LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).outerjoin(
+                    LibraryGroupShare, and_(LibraryGroupShare.id == share_id, LibraryGroupShare.revoked_at.is_(None))).cte()
+        # Keep one writer and one embedding candidate per PDF. A queued source
+        # update already excludes the embedding candidate in eligible_job_slots.
+        candidates = db.query(scoped, func.row_number().over(
+            partition_by=(scoped.c.document_id, scoped.c.kind == "embed"),
+            order_by=(scoped.c.created_at, scoped.c.id)).label("document_position")).join(
+                slots, slots.c.id == scoped.c.id).subquery()
+        heads = db.query(candidates).filter(candidates.c.document_position == 1)
         if active_ids:
-            candidates = candidates.filter(~LibraryJob.id.in_(list(active_ids)))
-        ranked = candidates.subquery()
-        rows = db.query(ranked.c.id, ranked.c.user_id).filter(ranked.c.position == 1).order_by(
-            ranked.c.load, ranked.c.created_at, ranked.c.id).limit(limit).all()
-        jobs = [{"id": row.id, "user_id": row.user_id} for row in rows]
+            heads = heads.filter(candidates.c.id.not_in(active_ids))
+        if available is not None:
+            heads = heads.filter(candidates.c.resource.in_(available))
+        heads = heads.subquery()
+        buckets = [scoped.c.scope]
+        head_buckets = [heads.c.scope]
+        if available is not None:
+            buckets.append(scoped.c.resource)
+            head_buckets.append(heads.c.resource)
+        history = db.query(*buckets,
+            func.count().filter(scoped.c.status == "running", scoped.c.lease_until >= now).label("running"),
+            func.max(scoped.c.updated_at).filter(scoped.c.status.in_(("completed", "failed"))).label("finished"),
+        ).group_by(*buckets).subquery()
+        position = func.row_number().over(partition_by=head_buckets, order_by=(heads.c.created_at, heads.c.id))
+        load = position + func.coalesce(history.c.running, 0)
+        last_served = func.coalesce(history.c.finished, 0)
+        matches = [history.c.scope == heads.c.scope]
+        if available is None:
+            rows = db.query(heads.c.id, heads.c.user_id).outerjoin(history, *matches).order_by(
+                load, last_served, heads.c.created_at, heads.c.id).limit(limit).all()
+        else:
+            matches.append(history.c.resource == heads.c.resource)
+            scored = db.query(heads, load.label("load"), last_served.label("last_served")).outerjoin(
+                history, and_(*matches)).subquery()
+            ranked = db.query(scored, func.row_number().over(partition_by=scored.c.resource,
+                order_by=(scored.c.load, scored.c.last_served, scored.c.created_at, scored.c.id)).label("position")
+                ).subquery()
+            rows = db.query(ranked.c.id, ranked.c.user_id, ranked.c.resource).filter(
+                ranked.c.position <= case(available, value=ranked.c.resource, else_=0)).order_by(
+                    ranked.c.resource, ranked.c.position).all()
+        jobs = [row._asdict() for row in rows]
         retry_at = None
-        if include_retry_at and len(jobs) < limit:
+        if include_retry_at and len(jobs) < (limit if available is None else sum(available.values())):
             retry_at = db.query(func.min(LibraryJob.lease_until)).join(
                 LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).filter(
                 LibraryJob.status == "queued", LibraryJob.lease_until > now,
@@ -67,7 +106,10 @@ def unavailable_owner(job):
 class LibraryDispatcher:
     def __init__(self, app, *, concurrency=3, poll_seconds=10):
         self.app = app
-        self.concurrency = max(1, min(4, concurrency))
+        # Bound in-flight submissions to the local model services. Their own
+        # schedulers enforce GPU capacity across batches and interactive requests.
+        self.capacity = {"cpu": 1, "model": 2, "embedding": 3, "graph": 3,
+                         "other": max(1, min(4, concurrency))}
         self.poll_seconds = poll_seconds
         self.wake = asyncio.Event()
         self.active = {}
@@ -85,7 +127,7 @@ class LibraryDispatcher:
 
     async def stop(self):
         self.stopping = True
-        tasks = [self.task, *self.active.values()]
+        tasks = [self.task, *(task for _, task in self.active.values())]
         for task in tasks:
             if task is not None:
                 task.cancel()
@@ -117,14 +159,17 @@ class LibraryDispatcher:
         while not self.stopping:
             self.wake.clear()
             try:
-                capacity = self.concurrency - len(self.active)
+                running = Counter(resource for resource, _ in self.active.values())
+                available = {resource: capacity - running[resource] for resource, capacity in self.capacity.items()
+                             if running[resource] < capacity}
                 timeout = self.poll_seconds
-                if capacity:
-                    jobs, retry_at = await asyncio.to_thread(pending_jobs, capacity, tuple(self.active), include_retry_at=True)
+                if available:
+                    jobs, retry_at = await asyncio.to_thread(pending_jobs, active_ids=tuple(self.active),
+                                                             include_retry_at=True, available=available)
                     for job in jobs:
                         if not self.stopping:
-                            self.active[job["id"]] = asyncio.create_task(
-                                self._execute(job), name=f"library-job:{job['id']}")
+                            self.active[job["id"]] = (job["resource"], asyncio.create_task(
+                                self._execute(job), name=f"library-job:{job['id']}"))
                     if retry_at is not None:
                         timeout = min(timeout, max(0, retry_at - time.time()))
                 await asyncio.wait_for(self.wake.wait(), timeout=timeout)

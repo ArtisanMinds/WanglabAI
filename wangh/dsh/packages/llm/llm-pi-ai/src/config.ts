@@ -321,6 +321,9 @@ const compatProfile: z<PiAiCompatProfile> = z.object({
   forceAdaptiveThinking: z.boolean(),
   allowEmptySignature: z.boolean(),
   supportsStrictTools: z.boolean(),
+  supportsMidConvoSystemMessages: z.boolean(),
+  supportsMidConvoToolChanges: z.boolean(),
+  supportsMidConvoEffort: z.boolean(),
 })
 
 /**

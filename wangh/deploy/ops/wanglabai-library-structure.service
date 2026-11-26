@@ -1,0 +1,14 @@
+[Unit]
+Description=WanglabAI Library document layout detection on GPU 0
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/bash /home/wanglab/member/WanglabAI/wangh/runtime/library-structure/start.sh
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+UMask=0077
+
+[Install]
+WantedBy=default.target

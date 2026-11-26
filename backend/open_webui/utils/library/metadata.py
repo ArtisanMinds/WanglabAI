@@ -7,11 +7,12 @@ Fields the reader edited are recorded in ``edited`` and are never overwritten au
 
 import re
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import JSON, case, column, func, or_, select
+from sqlalchemy import JSON, and_, case, column, func, or_, select, true
 
 from open_webui.utils.library import bibliography
 
@@ -22,6 +23,62 @@ _WORD = re.compile(r"[a-z0-9]{3,}")
 _CJK = re.compile(r"[㐀-鿿]")
 KeywordType = Literal["method", "task", "dataset", "concept"]
 KEYWORD_TYPES = get_args(KeywordType)
+
+CATALOG_BIB_FIELDS = ("title", "title_translation", "venue", "venue_short", "doi", "arxiv_id", "publisher")
+CATALOG_TERM_LISTS = ("keywords_zh", "keywords_en", "keywords", "keywords_translation", "categories")
+DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2212"
+
+
+def like_patterns(term: str) -> list[str]:
+    """Escape LIKE characters and accept the typographic hyphens preserved by PDF parsing."""
+    term = re.sub(f"[{DASHES}]", "-", term)
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return [f"%{escaped.replace('-', dash)}%" for dash in (DASHES if "-" in term else "-")]
+
+
+def catalog_match(db, query: str, bib, *columns):
+    """Match each query term in visible catalogue fields, including records with no search cache."""
+    query = re.sub(r"\bdoi:\s+(?=10\.\d{4,9}/)", "", query, flags=re.IGNORECASE)
+    terms = [bibliography.clean_doi(term) or term.rstrip(",") or term
+             for term in query.split()[:8]]
+    if not terms:
+        return true()
+
+    sqlite = db.get_bind().dialect.name == "sqlite"
+    author_data = bib["authors"]
+    if sqlite:
+        authors = func.json_each(author_data).table_valued(column("value", JSON), "type")
+        author = case((authors.c.type == "object", authors.c.value), else_="{}")
+        legacy_name = case((authors.c.type == "text", authors.c.value))
+        keywords = [func.json_each(bib[field]).table_valued("value", "type") for field in CATALOG_TERM_LISTS]
+    else:
+        author_array = case((func.json_typeof(author_data) == "array", author_data))
+        authors = func.json_array_elements(author_array).table_valued(column("value", JSON)).render_derived()
+        author = authors.c.value
+        legacy_name = case((func.json_typeof(author) == "string", author.op("#>>")("{}")))
+        keywords = [func.json_array_elements_text(case((func.json_typeof(bib[field]) == "array", bib[field])))
+                    .table_valued("value").render_derived() for field in CATALOG_TERM_LISTS]
+
+    fields = [*columns, *(bib[field].as_string() for field in CATALOG_BIB_FIELDS),
+              bib["metrics"]["journal"].as_string()]
+    names = [legacy_name, *(author[field].as_string() for field in ("name", "given", "family"))]
+    abbreviations = [func.replace(bib[field].as_string(), ".", "") for field in ("venue", "venue_short")]
+    conditions = []
+    for term in terms:
+        patterns = like_patterns(term)
+
+        def matches(*values):
+            return or_(*(value.ilike(pattern, escape="\\") for value in values for pattern in patterns))
+
+        matches_author = select(1).select_from(authors).where(matches(*names)).exists()
+        matches_keywords = [select(1).select_from(entries).where(
+            matches(entries.c.value), *([entries.c.type == "text"] if sqlite else []),
+        ).exists() for entries in keywords]
+        abbreviation = term.replace(".", "")
+        matches_abbreviation = [value.ilike(pattern, escape="\\") for pattern in like_patterns(abbreviation)
+                                for value in abbreviations] if abbreviation else []
+        conditions.append(or_(matches(*fields), *matches_abbreviation, matches_author, *matches_keywords))
+    return and_(*conditions)
 
 
 class KeywordFilter(BaseModel):
@@ -156,6 +213,34 @@ def with_metrics(bib: dict) -> dict:
     return {**bib, "metrics": metrics} if metrics else bib
 
 
+def with_author_evidence(bib, extracted):
+    """Attach page references by unique printed byline within the same paper."""
+    def named(authors):
+        return [(" ".join(str(a.get("name") or "").split()).casefold() if isinstance(a, dict) else "")
+                for a in authors]
+
+    authors = bib.get("authors") or []
+    source = extracted.get("authors") or []
+    if not authors or not source:
+        return bib
+    names, printed = named(authors), named(source)
+    unique = {key for key, count in Counter(names).items() if key and count == 1}
+    unique &= {key for key, count in Counter(printed).items() if count == 1}
+    quotes = {key: row.get("evidence") or [] for key, row in zip(printed, source) if key in unique}
+    result = list(authors)
+    for index, (name, author) in enumerate(zip(names, authors)):
+        if not quotes.get(name):
+            continue
+        evidence = list(author.get("evidence") or [])
+        for entry in quotes[name]:
+            if (isinstance(entry, dict) and type(entry.get("page_index")) is int and entry["page_index"] >= 0
+                    and entry.get("region_id") and entry.get("text") and entry not in evidence and len(evidence) < 20):
+                evidence.append(entry)
+        if evidence != (author.get("evidence") or []):
+            result[index] = {**author, "evidence": evidence}
+    return {**bib, "authors": result} if result != authors else bib
+
+
 def merge(current: dict, incoming: dict, *, source: str, fill_only: bool = False) -> dict:
     """Apply fetched or suggested values without touching fields the reader edited."""
     current, incoming = clean(current), clean(incoming)
@@ -177,6 +262,10 @@ def merge(current: dict, incoming: dict, *, source: str, fill_only: bool = False
         if merged.get(field) != value:
             merged[field], changed = value, True
             provenance.pop(field, None)
+    if source == "ai" and "authors" in provenance and "authors" not in edited:
+        enriched = with_author_evidence(merged, incoming)
+        changed |= enriched is not merged
+        merged = enriched
     merged.pop("provenance", None)
     if provenance:
         merged["provenance"] = provenance

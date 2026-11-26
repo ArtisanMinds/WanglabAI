@@ -115,9 +115,9 @@
 	}, new Map<string, { nodes: Set<string>; edges: Set<string> }>());
 	$: void arrange(view, degree);
 	$: rendered = layout ? view.nodes.filter(node => !hidden.has(category(node)) && layout!.has(node.id)) : [];
-	$: institutions = mode === 'knowledge' ? select(data, 'authors').nodes.filter(node => node.kind === 'institution') : [];
+	$: bylineNodes = mode === 'knowledge' ? select(data, 'authors').nodes.filter(node => node.kind === 'institution' || node.kind === 'author') : [];
 	$: searchable = mode === 'knowledge' || mode === 'authors'
-		? [...view.nodes.filter(node => !hidden.has(category(node))), ...institutions] : rendered;
+		? [...view.nodes.filter(node => !hidden.has(category(node))), ...bylineNodes] : rendered;
 	$: legend = categoryOrder.map(key => ({ key, count: view.nodes.filter(node => category(node) === key).length })).filter(item => item.count);
 	$: communities = data?.communities ?? [];
 	$: themeColor = new Map(communities.slice(0, colors.themes.length).map((item, index) => [item.id, colors.themes[index]]));
@@ -128,8 +128,8 @@
 		: key in slots ? colors.series[slots[key]] : colors.other;
 	$: paint = (node: LibraryGraphNode) => themed ? themeColor.get(node.community ?? -1) ?? colors.other : colorOf(category(node));
 	$: query = search.trim().toLocaleLowerCase();
-	$: matches = query ? searchable.filter(node => [node.name, ...node.aliases ?? []].some(text => text.toLocaleLowerCase().includes(query))).slice(0, 8) : [];
-	$: aliasMatch = (node: LibraryGraphNode) => node.name.toLocaleLowerCase().includes(query) ? '' : node.aliases?.find(alias => alias.toLocaleLowerCase().includes(query)) ?? '';
+	$: matches = query ? searchable.filter(node => [nodeLabel(node), ...node.aliases ?? []].some(text => text.toLocaleLowerCase().includes(query))).slice(0, 8) : [];
+	$: aliasMatch = (node: LibraryGraphNode) => nodeLabel(node).toLocaleLowerCase().includes(query) ? '' : node.aliases?.find(alias => alias.toLocaleLowerCase().includes(query)) ?? '';
 	$: if (engine) mount(view, layout);
 	$: pin(focus, renderer);
 	$: applySearchFocus(pendingNode, renderer);
@@ -157,6 +157,11 @@
 	const edgeText = (edge: LibraryGraphEdge) => edge.kind === 'co_citation' ? $i18n.t('Cited together by {{count}} papers', { count: edge.weight })
 		: edge.label || $i18n.t(edgeLabels[edge.kind] ?? edge.kind);
 	const clip = (text: string) => text.length > 30 ? `${text.slice(0, 29).trimEnd()}…` : text;
+	function nodeLabel(node?: Pick<LibraryGraphNode, 'name' | 'name_detail'>, shorten = false) {
+		if (!node) return '';
+		const parts = node.name_detail ? [node.name, node.name_detail] : [node.name];
+		return (shorten ? parts.map(clip) : parts).join(' · ');
+	}
 	/** Opaque blend toward the canvas: faded nodes never show edges through, and WebGL alpha stays out of the picture. */
 	const mix = (color: string, base: string, amount: number) => `#${[1, 3, 5].map(at =>
 		Math.round(parseInt(color.slice(at, at + 2), 16) * amount + parseInt(base.slice(at, at + 2), 16) * (1 - amount)).toString(16).padStart(2, '0')).join('')}`;
@@ -334,7 +339,7 @@
 		const graph = new engine.Graph({ multi: true, type: mode === 'citations' ? 'directed' : 'undirected' });
 		for (const node of current.nodes) {
 			const point = positions.get(node.id);
-			if (point) graph.addNode(node.id, { x: point[0] * stretch, y: -point[1], size: sizeOf(node, max) * shrink, label: clip(node.name), name: node.name,
+			if (point) graph.addNode(node.id, { x: point[0] * stretch, y: -point[1], size: sizeOf(node, max) * shrink, label: nodeLabel(node, true), name: nodeLabel(node),
 				category: category(node), type: node.kind === 'paper' ? 'ring' : 'circle' });
 		}
 		const pairs = new Map<string, number>();
@@ -361,7 +366,7 @@
 		instance.on('enterEdge', ({ edge, event }) => {
 			const item = edgeById.get(edge);
 			hoveredEdge = edge; pointer('pointer');
-			if (item) tip = { x: event.x, y: event.y, text: `${nodeById.get(item.source)?.name ?? ''} ${mode === 'co_citations' || mode === 'authors' ? '—' : '→'} ${nodeById.get(item.target)?.name ?? ''} · ${edgeText(item)}` };
+			if (item) tip = { x: event.x, y: event.y, text: `${nodeLabel(nodeById.get(item.source))} ${mode === 'co_citations' || mode === 'authors' ? '—' : '→'} ${nodeLabel(nodeById.get(item.target))} · ${edgeText(item)}` };
 		});
 		instance.on('leaveEdge', () => { hoveredEdge = ''; tip = null; pointer(''); });
 		instance.on('clickNode', ({ node }) => { selected = nodeById.get(node) ?? null; });
@@ -418,9 +423,9 @@
 		frame([node.id]);
 	}
 	function selectResult(node: LibraryGraphNode) {
-		if (mode === 'knowledge' && node.kind === 'institution') {
+		if (mode === 'knowledge' && (node.kind === 'institution' || node.kind === 'author')) {
 			setMode('authors');
-			hidden = new Set([...hidden].filter(key => key !== 'institution'));
+			hidden = new Set([...hidden].filter(key => key !== node.kind));
 		}
 		search = '';
 		pendingNode = node;
@@ -503,7 +508,7 @@
 				.nodeThreeObject(({ id }) => {
 					const node = nodeById.get(String(id));
 					if (!node) return new Sprite();
-					return makeLabel(clip(node.name));
+					return makeLabel(nodeLabel(node, true));
 				})
 				.onNodeClick(({ id }) => { selected = nodeById.get(String(id)) ?? null; })
 				.onBackgroundClick(() => { selected = null; });
@@ -579,7 +584,7 @@
 						{#each matches as node (node.id)}
 							<button type="button" class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-gray-50 dark:hover:bg-gray-850" on:click={() => selectResult(node)}>
 								<span class="size-2 shrink-0 rounded-full" style="background: {paint(node)}"></span>
-								<span class="min-w-0 flex-1 truncate">{node.name}{#if aliasMatch(node)}<span class="text-gray-400"> · {aliasMatch(node)}</span>{/if}</span><span class="shrink-0 text-gray-400">{typeOf(node)}</span>
+								<span class="min-w-0 flex-1 truncate" title={nodeLabel(node)}>{nodeLabel(node)}{#if aliasMatch(node)}<span class="text-gray-400"> · {aliasMatch(node)}</span>{/if}</span><span class="shrink-0 text-gray-400">{typeOf(node)}</span>
 							</button>
 						{:else}<p class="px-3 py-1.5 text-xs text-gray-500">{$i18n.t('No results found')}</p>{/each}
 					</div>{/if}
@@ -616,11 +621,11 @@
 					{#if selectedNode}<span class="mt-1.5 size-2.5 shrink-0 rounded-full" style="background: {paint(selectedNode)}"></span>{/if}
 					<div class="min-w-0 flex-1">
 						{#if selectedNode}
-							<h3 class="font-medium leading-snug break-words">{selectedNode.name}</h3>
+							<h3 class="font-medium leading-snug break-words">{nodeLabel(selectedNode)}</h3>
 							<p class="mt-0.5 text-xs text-gray-500">{typeOf(selectedNode)}{#if selectedNode.role} · {$i18n.t(categoryLabels[selectedNode.role])}{/if} · {$i18n.t('{{count}} connections', { count: degree.get(selectedNode.id) ?? 0 })}</p>
 							{#if selectedNode.aliases?.length}<p class="mt-1 text-xs leading-relaxed break-words text-gray-700 dark:text-gray-300"><span class="text-gray-500">{$i18n.t('Also known as')}</span> {selectedNode.aliases.join(' · ')}</p>{/if}
 						{:else if selectedEdge}
-							<h3 class="font-medium leading-snug break-words">{nodeById.get(selectedEdge.source)?.name} <span class="text-gray-400">→</span> {nodeById.get(selectedEdge.target)?.name}</h3>
+							<h3 class="font-medium leading-snug break-words">{nodeLabel(nodeById.get(selectedEdge.source))} <span class="text-gray-400">→</span> {nodeLabel(nodeById.get(selectedEdge.target))}</h3>
 							<p class="mt-0.5 text-xs text-gray-500">{edgeText(selectedEdge)}</p>
 						{/if}
 					</div>
@@ -645,7 +650,7 @@
 					{#each neighbours as item (item.edge.id)}
 						<button type="button" class="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-xs hover:bg-gray-50 dark:hover:bg-gray-850" on:click={() => choose(item.other ?? null)}>
 							<span class="size-2 shrink-0 rounded-full" style="background: {item.other ? paint(item.other) : colors.other}"></span>
-							<span class="min-w-0 flex-1 truncate">{item.other?.name}</span>
+							<span class="min-w-0 flex-1 truncate">{nodeLabel(item.other)}</span>
 							<span class="max-w-[45%] shrink-0 truncate text-gray-400">{item.outgoing ? '' : '← '}{edgeText(item.edge)}</span>
 						</button>
 					{/each}
@@ -672,7 +677,7 @@
 	</div>
 
 	{#if mode === 'timeline'}
-		<div class="w-64"><Selector bind:value={author} items={[{value:'', label:$i18n.t('All authors')}, ...authors.map(item => ({value:item.id, label:item.name}))]} placeholder={$i18n.t('All authors')} ariaLabel={$i18n.t('Authors')} /></div>
+		<div class="w-64"><Selector bind:value={author} items={[{value:'', label:$i18n.t('All authors')}, ...authors.map(item => ({value:item.id, label:nodeLabel(nodeById.get(item.id) ?? item)}))]} placeholder={$i18n.t('All authors')} ariaLabel={$i18n.t('Authors')} /></div>
 		<div class="h-[min(58vh,560px)] min-h-[320px] overflow-y-auto [scrollbar-gutter:stable]">
 		{#if loading}<div class="flex h-full items-center justify-center"><Spinner className="size-5" /></div>{:else}
 		<ol class="divide-y divide-gray-100 dark:divide-gray-850">

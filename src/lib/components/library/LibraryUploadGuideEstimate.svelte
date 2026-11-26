@@ -2,7 +2,7 @@
 	import { getContext, onDestroy } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
-	import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
+	import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 	import { estimateUploadGuide, type LibraryUploadCitationRepair, type LibraryUploadGuideEstimate } from '$lib/apis/library';
 	import { formatCreditEstimate } from '$lib/utils/subscription';
 
@@ -35,13 +35,13 @@
 		if (!selected.length) return;
 		const request = new AbortController();
 		pageController = request;
-		const engine = await import('pdfjs-dist');
+		const engine = await import('pdfjs-dist/legacy/build/pdf.mjs');
 		engine.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 		const counts: (number | null)[] = [];
 		for (const file of selected) {
 			if (request.signal.aborted) return;
 			const url = URL.createObjectURL(file);
-			const task = engine.getDocument({ url, disableAutoFetch: true, disableStream: true, isEvalSupported: false });
+			const task = engine.getDocument({ url, disableAutoFetch: true, disableStream: true });
 			const stop = () => { void task.destroy().catch(() => {}); };
 			request.signal.addEventListener('abort', stop, { once: true });
 			try { counts.push((await task.promise).numPages); }

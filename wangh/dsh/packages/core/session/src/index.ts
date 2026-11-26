@@ -1030,7 +1030,8 @@ export class Session {
   deriveEventMessage(event: SessionEvent): Message | null {
     return this.surfaceManager.deriveEventMessage(event)
   }
-  private readonly nativeSourceMessages = new WeakMap<Message, Message[]>()
+  private nativeSourceMessages = new WeakMap<Message, Message[]>()
+  private nativeSourceGeneration = -1
 
   /**
    * Recover incompatible native checkpoints from their existing durable source
@@ -1052,6 +1053,11 @@ export class Session {
         : block.provider === target.provider)
     if (!messages.some((message, index) => message.content.some(block => block.type === 'native-context'
       && (force || !compatible(block, index))))) return messages
+    const generation = this.surface.contentGeneration
+    if (generation !== this.nativeSourceGeneration) {
+      this.nativeSourceMessages = new WeakMap()
+      this.nativeSourceGeneration = generation
+    }
     return messages.flatMap((message, index) => {
       const native = message.content.find(block => block.type === 'native-context')
       if (native === undefined || !force && compatible(native, index)) return [message]

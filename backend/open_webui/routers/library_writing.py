@@ -76,7 +76,14 @@ PATH_LIMIT = 240
 HISTORY_EDIT_IDLE_SECONDS = 120
 HISTORY_EDIT_SPAN_SECONDS = 300
 SOURCE_ZIP_COMMENT = b"WanglabAI writing project sources"
-SOURCE_EXTENSIONS = {".tex", ".bib", ".bst", ".sty", ".cls", ".txt", ".csv", ".dat", ".clo", ".def", ".rtx", ".bbl"}
+# Standard editable types from the local Overleaf import, plus existing writing data formats.
+SOURCE_EXTENSIONS = frozenset({
+    ".asy", ".bbl", ".bbx", ".bib", ".bibtex", ".bst", ".cbx", ".cfg", ".clo", ".cls", ".csv",
+    ".dat", ".def", ".dtx", ".gv", ".inc", ".ins", ".ist", ".latex", ".lbx", ".lco", ".ldf", ".lhs",
+    ".ltx", ".lua", ".m", ".md", ".mf", ".mk", ".mtx", ".rmd", ".rnw", ".rtex", ".rtx", ".sty",
+    ".tex", ".tikz", ".txt", ".xmpdata", ".yaml", ".yml",
+})
+SOURCE_NAMES = frozenset({"authors", "changelog", "copying", "gnumakefile", "install", "latexmkrc", "license", "makefile", "news", "readme"})
 FIGURE_HEADERS = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".pdf": b"%PDF-"}
 RASTER_HEADERS = (FIGURE_HEADERS[".png"], FIGURE_HEADERS[".jpg"])
 SYSTEM_FILES = {"__macosx", ".ds_store", "thumbs.db", "desktop.ini"}
@@ -96,6 +103,17 @@ def _writing_file_error(kind, path):
 
 def relative_path(path):
     return all(re.fullmatch(r"[\w][\w .-]*", part) and not part.endswith((" ", ".")) for part in path.split("/"))
+
+
+def is_text_source(path):
+    name = PurePosixPath(path).name.lower()
+    return PurePosixPath(name).suffix in SOURCE_EXTENSIONS or name in SOURCE_NAMES
+
+
+def _download_only(path, size):
+    return PurePosixPath(path).suffix.lower() not in FIGURE_HEADERS and (
+        not is_text_source(path) or size > MAX_WORKSPACE_EDIT_BYTES
+    )
 
 
 class ProjectTitle(BaseModel):
@@ -131,7 +149,7 @@ class SourceRevision(BaseModel):
     @field_validator("path")
     @classmethod
     def source_path(cls, path):
-        if not relative_path(path) or Path(path).suffix.lower() not in SOURCE_EXTENSIONS:
+        if not relative_path(path) or not is_text_source(path):
             raise ValueError("Choose a relative source file path")
         return path
 
@@ -271,7 +289,7 @@ def _main_source(files):
         path = file["path"]
         if Path(path).suffix.lower() != ".tex":
             continue
-        source = re.sub(r"(\\.)|%[^\r\n]*", lambda match: match[1] or "", file["content"] or "")
+        source = re.sub(r"(\\.)|%[^\r\n]*", lambda match: match[1] or "", file.get("content") or "")
         declares_document = bool(re.search(r"(?<!\\)\\documentclass(?=\s*[\[{])", source))
         begins_document = bool(re.search(r"(?<!\\)\\begin\s*\{document\}", source))
         candidates.append((not declares_document, not begins_document, path.count("/"), Path(path).name.lower() != "main.tex", path))
@@ -290,8 +308,10 @@ def _snapshot(db, project, user_id):
     files, figures = [], []
     remaining = MAX_WORKSPACE_EDIT_BYTES
     for path, revision, size, digest in rows:
-        if Path(path).suffix.lower() in FIGURE_HEADERS:
-            figures.append({"path": path, "revision": revision, "size_bytes": size})
+        download_only = _download_only(path, size)
+        if download_only or Path(path).suffix.lower() in FIGURE_HEADERS:
+            figures.append({"path": path, "revision": revision, "size_bytes": size,
+                            **({"download_only": True} if download_only else {})})
         else:
             content = writing_content(db, digest) if size <= remaining else None
             if content is not None:
@@ -305,7 +325,7 @@ def _snapshot(db, project, user_id):
     return {**_summary(project, owner_name, shared_with), "members": sorted(item["user_id"] for item in shared_with),
             "annotation_counts": annotation_counts,
             "editable": _can_edit(db, project, user_id),
-            "files": files, "figures": figures, "entry": _main_source(files),
+            "files": files, "figures": figures, "entry": _main_source(chain(files, figures)),
             "folders": [path.removesuffix("/") for path, in _folder_paths(db, project.id)]}
 
 
@@ -553,8 +573,10 @@ def create_project(request: Request, form: CreateProject, user=Depends(get_verif
     return _create_project(request, user, form, contents)
 
 
-def _validate_source(path, open_source):
-    suffix = Path(path).suffix.lower()
+def _validate_source(path, size, open_source):
+    suffix = PurePosixPath(path).suffix.lower()
+    if path != DICTIONARY_PATH and _download_only(path, size):
+        return
     with open_source() as source:
         if suffix in FIGURE_HEADERS:
             headers = (FIGURE_HEADERS[".pdf"],) if suffix == ".pdf" else RASTER_HEADERS
@@ -564,8 +586,9 @@ def _validate_source(path, open_source):
         decoder = codecs.getincrementaldecoder("utf-8")()
         try:
             while chunk := source.read(1024**2):
-                if "\x00" in decoder.decode(chunk):
+                if b"\x00" in chunk:
                     raise _writing_file_error("source_encoding", path)
+                decoder.decode(chunk)
             decoder.decode(b"", final=True)
         except UnicodeDecodeError as exc:
             raise _writing_file_error("source_encoding", path) from exc
@@ -590,10 +613,10 @@ def _create_project(request, user, form, contents, *, folders=(), archive_import
         for path, source_size, open_source in contents:
             if path == DICTIONARY_PATH and source_size > MAX_WORKSPACE_EDIT_BYTES:
                 raise _writing_limit("edit_bytes", MAX_WORKSPACE_EDIT_BYTES, source_size, path)
-            _validate_source(path, open_source)
+            _validate_source(path, source_size, open_source)
             digest = writing_blob_digest(open_source, source_size)
             blobs[digest] = (open_source, source_size)
-            files.append((path, digest))
+            files.append((path, digest, source_size))
         _reserve_blobs(db, request, user, form.group_id, set(blobs),
                        sizes={digest: size for digest, (_, size) in blobs.items()}, storage=storage)
         # Imports and purges acquire content locks in the same order.
@@ -604,7 +627,7 @@ def _create_project(request, user, form, contents, *, folders=(), archive_import
                                  size_bytes=size, updated_at=now)
         db.add(project)
         db.flush()
-        db.add_all(WritingFile(project_id=project_id, path=path, revision=1, blob_hash=digest) for path, digest in files)
+        db.add_all(WritingFile(project_id=project_id, path=path, revision=1, blob_hash=digest) for path, digest, _ in files)
         db.add_all(WritingFile(project_id=project_id, path=path, revision=0) for path in folders)
         _record_initial_sources(db, project, user, "project_created", files, folders)
         db.flush()
@@ -614,10 +637,11 @@ def _create_project(request, user, form, contents, *, folders=(), archive_import
 
 
 def _ignored_import_path(path, *, preserve_paths=False):
-    if path.rpartition("/")[2] == LEGACY_DICTIONARY_PATH or path.lower().endswith(BUILD_SUFFIXES):
+    if path.rpartition("/")[2] == LEGACY_DICTIONARY_PATH:
         return True
-    return not preserve_paths and any(
-        part.lower() in SYSTEM_FILES or part.startswith(SYSTEM_FILE_PREFIX) for part in path.split("/")
+    return not preserve_paths and (
+        path.lower().endswith(BUILD_SUFFIXES)
+        or any(part.lower() in SYSTEM_FILES or part.startswith(SYSTEM_FILE_PREFIX) for part in path.split("/"))
     )
 
 
@@ -639,9 +663,6 @@ def _project_members(members, *, preserve_paths=False):
     for path in files:
         if len(path) > PATH_LIMIT or (path != DICTIONARY_PATH and not relative_path(path)):
             raise HTTPException(422, "Choose a relative source file path")
-        suffix = Path(path).suffix.lower()
-        if suffix not in FIGURE_HEADERS and suffix not in SOURCE_EXTENSIONS:
-            raise _writing_file_error("unsupported_file", path)
     return files.items()
 
 
@@ -854,7 +875,7 @@ def clone_project(project_id: str, request: Request, user=Depends(get_verified_u
                    for path, digest, _ in files)
         folders = [path for path, in _folder_paths(db, source.id)]
         db.add_all(WritingFile(project_id=project.id, path=path, revision=0) for path in folders)
-        _record_initial_sources(db, project, user, "project_cloned", [(path, digest) for path, digest, _ in files], folders)
+        _record_initial_sources(db, project, user, "project_cloned", files, folders)
         owner_name = db.query(User.name).filter(User.id == user_id).scalar()
         result = _summary(project, owner_name, [])
         db.commit()
@@ -966,14 +987,16 @@ def read_source(project_id: str, path: str, user=Depends(get_verified_user)):
     with get_db() as db:
         _project(db, str(user.id), project_id)
         row = db.get(WritingFile, (project_id, path))
-        if path in DICTIONARY_PATHS or not row or row.revision <= 0 or Path(path).suffix.lower() in FIGURE_HEADERS:
+        if path in DICTIONARY_PATHS or not row or row.revision <= 0 or not is_text_source(path):
             raise HTTPException(404, "Writing source not found")
         return _source_payload(db, path, row.revision, row.blob_hash)
 
 
-def _change_file(path, *, previous_path=None, before=None, after=None):
+def _change_file(path, *, previous_path=None, before=None, after=None, size=0):
+    directory = path.endswith("/")
     return {"path": path, "previous_path": previous_path, "before_key": before, "after_key": after,
-            "binary": Path(path).suffix.lower() in FIGURE_HEADERS, "directory": path.endswith("/")}
+            "binary": not directory and (not is_text_source(path) or size > MAX_WORKSPACE_EDIT_BYTES),
+            "directory": directory}
 
 
 def _record_change(db, project, user, action, files=(), *, participants=None, context=None, created_at=None):
@@ -986,13 +1009,13 @@ def _record_change(db, project, user, action, files=(), *, participants=None, co
 
 def _record_initial_sources(db, project, user, action, files, folders):
     entries = [_change_file(path) for path in folders]
-    for path, digest in files:
+    for path, digest, size in files:
         recorded = path not in DICTIONARY_PATHS
         key = uuid.uuid4().hex
         db.add(WritingRevision(project_id=project.id, path=path, revision=1, blob_hash=digest,
                                created_at=project.updated_at, history_key=key, recorded=recorded))
         if recorded:
-            entries.append(_change_file(path, after=key))
+            entries.append(_change_file(path, after=key, size=size))
     _record_change(db, project, user, action, entries)
 
 
@@ -1105,7 +1128,7 @@ def rename_file_or_folder(project_id: str, form: RenameProjectPath, user=Depends
         active_paths = _active_project_paths(db, project.id)
         _check_path_available(form.new_path, active_paths)
         changes = []
-        for row, _ in affected:
+        for row, size in affected:
             new_path = form.new_path + row.path[len(form.path):]
             if len(new_path.removesuffix("/")) > PATH_LIMIT:
                 raise _writing_file_error("unsupported_file", new_path)
@@ -1115,12 +1138,12 @@ def rename_file_or_folder(project_id: str, form: RenameProjectPath, user=Depends
                 if old_suffix in FIGURE_HEADERS:
                     if new_suffix not in FIGURE_HEADERS or (old_suffix == ".pdf") != (new_suffix == ".pdf"):
                         raise _writing_file_error("figure_format", new_path)
-                elif new_suffix not in SOURCE_EXTENSIONS:
+                elif new_suffix in FIGURE_HEADERS or is_text_source(row.path) != is_text_source(new_path):
                     raise _writing_file_error("unsupported_file", new_path)
             active_paths.remove(row.path)
             active_paths.add(new_path)
             key = _current_history_key(db, row)
-            changes.append(_change_file(new_path, previous_path=row.path, before=key, after=key))
+            changes.append(_change_file(new_path, previous_path=row.path, before=key, after=key, size=size))
             if row.revision == 0:
                 row.path = new_path
             else:
@@ -1138,7 +1161,7 @@ def delete_file_or_folder(project_id: str, form: DeleteProjectPath, user=Depends
         active_paths = _active_project_paths(db, project.id)
         changes = []
         for row, size in affected:
-            changes.append(_change_file(row.path, before=_current_history_key(db, row)))
+            changes.append(_change_file(row.path, before=_current_history_key(db, row), size=size))
             active_paths.remove(row.path)
             if row.revision == 0:
                 db.delete(row)
@@ -1220,19 +1243,53 @@ def read_figure(project_id: str, path: str, revision: int, user=Depends(get_veri
     suffix = Path(path).suffix.lower()
     media_type = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".pdf": "application/pdf"}.get(suffix)
     row = db.get(WritingFile, (project_id, path))
-    if not media_type or not row or row.revision <= 0:
+    if path in DICTIONARY_PATHS or not row or row.revision <= 0:
+        raise HTTPException(404, "Writing figure not found")
+    blob = db.get(WritingBlob, row.blob_hash)
+    download_only = _download_only(path, blob.size_bytes)
+    if not media_type and not download_only:
         raise HTTPException(404, "Writing figure not found")
     if row.revision != revision:
         raise HTTPException(409, "The figure was updated")
-    blob = db.get(WritingBlob, row.blob_hash)
     chunks = iter_writing_blob(db, blob.digest)
-    first = next(chunks)
-    if suffix != ".pdf":
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+               "Content-Length": str(blob.size_bytes)}
+    if download_only:
+        media_type = "application/octet-stream"
+        headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(PurePosixPath(path).name, safe='')}"
+    elif suffix != ".pdf":
+        first = next(chunks)
+        chunks = chain((first,), chunks)
         media_type = "image/png" if first.startswith(FIGURE_HEADERS[".png"]) else "image/jpeg"
-    from itertools import chain
-    return StreamingResponse(chain((first,), chunks), media_type=media_type, headers={
-        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Length": str(blob.size_bytes),
-    })
+    return StreamingResponse(chunks, media_type=media_type, headers=headers)
+
+
+@router.put("/{project_id}/files/upload")
+async def upload_project_file(request: Request, project_id: str, user=Depends(get_verified_user)):
+    async with _writing_upload(request, max_files=1, max_fields=2) as payload:
+        file, path, revision = (payload.get(key) for key in ("file", "path", "revision"))
+        if not isinstance(file, WritingUpload) or not isinstance(path, str) or not isinstance(revision, str) or not revision.isdecimal():
+            raise HTTPException(422, "Choose a project file")
+        result = await run_in_threadpool(_upload_project_file, request, user, project_id, path, int(revision), file)
+    if result["file"]["revision"] != int(revision):
+        from open_webui.routers.library_tex_collaboration import revalidate_project
+
+        await revalidate_project(project_id)
+    return result
+
+
+def _upload_project_file(request, user, project_id, path, revision, file):
+    if len(path) > PATH_LIMIT or not relative_path(path):
+        raise HTTPException(422, "Choose a relative project path")
+    _validate_source(path, file.size, file.open)
+    result = _save_file(request, user, project_id, path, revision, file.open, file.size)
+    current = {"path": path, "revision": result["revision"], "size_bytes": file.size}
+    if _download_only(path, file.size):
+        current["download_only"] = True
+    elif is_text_source(path):
+        with file.open() as source:
+            current["content"] = source.read().decode()
+    return {"file": current, "size_bytes": result["size_bytes"], "updated_at": result["updated_at"]}
 
 
 @router.put("/{project_id}/figures")
@@ -1248,7 +1305,7 @@ def _upload_figure(request, user, project_id, path, revision, file):
     header = FIGURE_HEADERS.get(Path(path).suffix.lower())
     if not header or len(path) > PATH_LIMIT or not relative_path(path):
         raise HTTPException(422, "Choose a PNG, JPEG or PDF file")
-    _validate_source(path, file.open)
+    _validate_source(path, file.size, file.open)
     return _save_file(request, user, project_id, path, revision, file.open, file.size)
 
 
@@ -1318,7 +1375,7 @@ def _save_locked_file(db, project, request, user, path, revision, source, size, 
                            blob_hash=digest, created_at=project.updated_at, history_key=key, recorded=recorded))
     if recorded:
         action = "restore" if restore is not None else "edit" if previous_revision > 0 else "add"
-        _record_change(db, project, user, action, [_change_file(path, before=before, after=key)], participants=participants,
+        _record_change(db, project, user, action, [_change_file(path, before=before, after=key, size=size)], participants=participants,
                        context=context)
     result = {"path": row.path, "revision": row.revision, "size_bytes": project.size_bytes,
               "updated_at": project.updated_at}
@@ -1349,7 +1406,7 @@ def compare_source_history(project_id: str, path: str, base: int, target: int | 
             target = current.revision if current else 0
         old = db.get(WritingRevision, (project_id, path, base))
         new = db.get(WritingRevision, (project_id, path, target))
-        if not old or not new or path in DICTIONARY_PATHS or Path(path).suffix.lower() in FIGURE_HEADERS:
+        if not old or not new or path in DICTIONARY_PATHS or not is_text_source(path):
             raise HTTPException(404, "Writing revision not found")
         return _text_diff(db, old.blob_hash, new.blob_hash, path, path)
 
@@ -1361,7 +1418,7 @@ def read_source_history(project_id: str, revision: int, path: str, user=Depends(
         if path in DICTIONARY_PATHS:
             raise HTTPException(404, "Writing revision not found")
         row = db.get(WritingRevision, (project_id, path, revision))
-        if not row or Path(path).suffix.lower() in FIGURE_HEADERS:
+        if not row or not is_text_source(path):
             raise HTTPException(404, "Writing revision not found")
         return _source_payload(db, path, revision, row.blob_hash)
 

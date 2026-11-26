@@ -257,22 +257,30 @@ class GuideEstimateOptions(BaseModel):
 
 @router.post("/papers/{paper_id}/guide/estimate")
 def estimate_guide(request: Request, paper_id: str, form: GuideEstimateOptions, user=Depends(get_verified_user)):
-    from open_webui.utils.library.group_analysis import balance
+    from open_webui.utils.library.funding import paper_task_group, require_group_payer
+    from open_webui.utils.library.group_analysis import balance, over_budget
     from open_webui.utils.library.groups import effective_translation
-    from open_webui.utils.library.model_gateway import guide_reasoning_selection, library_model_catalog
+    from open_webui.utils.library.model_gateway import funded_model_catalog, guide_reasoning_selection
 
-    catalog = library_model_catalog(request, user)
     with get_db() as db:
         reader = str(user.id)
         paper = service.require_paper(db, reader, paper_id)
+        group_id = paper_task_group(db, paper)
+        payer = require_group_payer(db, group_id) if group_id else user
+        catalog = funded_model_catalog(request, user, payer)
+        if group_id and form.model_id not in catalog:
+            raise HTTPException(403, "Model not found")
         terms = effective_translation(db, reader, paper_id, tables_off=form.glossary_tables_off,
                                       personal_glossary=form.personal_glossary)
         _, cache_effort = guide_reasoning_selection(catalog, service.settings_dict(db, reader), form.model_id,
             form.reasoning_effort, inherit_saved="reasoning_effort" not in form.model_fields_set)
         estimate = _estimate(db, paper, service.require_document(db, paper), form.model_id, form.target_language,
-                             terms=terms, page_indices=form.page_indices, reasoning_effort=cache_effort,
+                             terms=terms, page_indices=form.page_indices, reasoning_effort=cache_effort, group_id=group_id,
                              citation_repair_limit=float("inf"))
-        return {"estimate": estimate, "balance": balance(reader)}
+        credit = balance(str(payer.id))
+        return {"estimate": estimate, "balance": credit if payer.id == reader else None,
+                "over_budget": over_budget(estimate, credit),
+                **({"paid_by_name": payer.name} if payer.id != reader else {})}
 
 
 @router.get("/papers/{paper_id}/guide")
@@ -297,20 +305,16 @@ def guide_status(paper_id: str, model_id: str | None = None, user=Depends(get_ve
                 LibraryJob.id.desc()).first()
             latest[kind] = {key: getattr(row, key) for key in ("id", "status", "result", "error", "model_id",
                                                                 "created_at", "updated_at")} if row else None
-        from open_webui.models.credits import Credits
+        from open_webui.utils.library.group_analysis import balance
 
-        # The balance lets the reader be warned before a run the estimate says it cannot afford.
-        credit = Credits.get_credit_by_user_id(user_id=str(user.id))
-        try:
-            balance = float(credit.credit) if credit is not None else 0.0
-        except (TypeError, ValueError):
-            balance = None
+        metadata = paper.metadata_json or {}
+        private = not (metadata.get("group_share_id") or metadata.get("group_upload"))
         return {"guide": (paper.metadata_json or {}).get("guide"), "job": latest["guide"], "graph": latest["index"],
                 "summary": ((paper.metadata_json or {}).get("bib") or {}).get("summary"),
                 "estimate": _estimate(db, paper, document, model_id, language,
                                       **({"reasoning_effort": cache_effort} if cache_effort else {})),
                 "model_id": model_id,
-                "target_language": language, "balance": balance}
+                "target_language": language, "balance": balance(str(user.id)) if private else None}
 
 
 def _artifact_items(db, paper_id: str, user_id: str, document, kind: str) -> list[dict]:

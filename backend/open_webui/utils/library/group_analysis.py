@@ -21,27 +21,34 @@ from fastapi import HTTPException
 
 from open_webui.internal.db import get_db
 from open_webui.models.library import LibraryGroupSetting, LibraryGroupShare
-from open_webui.utils.library import groups
+from open_webui.utils.library import groups, metadata
+from open_webui.utils.library.bibliography import CAS_YEAR, IMPACT_FACTOR_YEAR, clean_doi
 from open_webui.utils.library.graph_analysis import MAX_PAPERS, _communities, _concepts, _group_scope
 from open_webui.utils.library.guide import cost_of
 from open_webui.utils.library.model_gateway import OutputTruncated, json_response, openwebui_complete
+from open_webui.utils.library.references import normalize_title
 from open_webui.utils.library.usage import add_receipt
 from open_webui.utils.user_memory.text import estimate_tokens, normalize_term
 
-SECTIONS = ("trajectory", "led_vs_participated", "collaboration", "reading_vs_publishing", "member_topics", "changes")
-EVIDENCE = {"share": ("share_id", "share_ids", "paper_ids"), "entity": ("entity", "entities", "new_entities"),
-            "community": ("community",), "institution": ("institution", "new_institutions"), "member": ("member",)}
+SECTIONS = ("trajectory", "progress", "citations", "led_vs_participated", "collaboration", "reading_vs_publishing",
+            "member_topics", "changes")
+EVIDENCE = {"share": ("share_id", "share_ids", "paper_ids", "group_paper", "shared_copy"),
+            "entity": ("entity", "entities", "new_entities"), "community": ("community",),
+            "institution": ("institution", "new_institutions"), "member": ("member",), "work": ("work",)}
+HORIZONS = ("near", "mid")
 # Everything but the time range: reports with equal values are compared with each other.
 CONDITIONS = ("collection", "role", "members", "tags", "authors", "types", "entities")
 MAX_REPORTS, MAX_ROWS = 30, 200
 STALE_SECONDS = 30 * 60
 SECTION_CONCURRENCY = 4
-SECTION_TOKENS = 3800  # with the trajectory's larger share, the signals stay within about 25k tokens
+SECTION_TOKENS = 3800  # with the trajectory's larger share, the signals stay within about 30k tokens
 TRAJECTORY_TOKENS = 6000
-SECTION_OUTPUT, SYNTHESIS_OUTPUT = 2500, 2000
+SECTION_OUTPUT, SYNTHESIS_OUTPUT = 2500, 3000
 CONTINUES = 0.2  # entity Jaccard between consecutive periods' themes
 HALF_YEARS_FROM = 8  # a year with this many group papers is read as two halves
 MAX_PERIODS, PERIOD_THEMES, MAX_MEMBERS = 8, 6, 12
+RECENT_YEARS = 3  # a reference at most this many years older than the citing paper is recent
+MIN_TITLE_KEY = 20  # shorter normalized titles match unrelated works
 
 
 # ---------------------------------------------------------------- range and storage
@@ -104,7 +111,7 @@ def _write(db, group_id: str, change) -> list[dict]:
 
 
 def _state(item: dict, now: int) -> dict:
-    if item.get("status") == "running" and now - item.get("created_at", 0) > STALE_SECONDS:
+    if item.get("status") == "running" and (not item.get("paid_by") or now - item.get("created_at", 0) > STALE_SECONDS):
         return {**item, "status": "failed", "error": "interrupted"}
     return item
 
@@ -141,10 +148,11 @@ def running(db, group_id: str) -> bool:
     return any(_state(item, now)["status"] == "running" for item in records(db, group_id))
 
 
-def begin(db, group_id: str, user_id: str, *, selection: dict, model_id: str, pack: dict) -> dict:
+def begin(db, group_id: str, user_id: str, *, selection: dict, model_id: str, pack: dict, payer_id: str) -> dict:
     now = int(time.time())
     item = {"id": uuid.uuid4().hex, "status": "running", "created_at": now, "finished_at": None,
-            "created_by": user_id, "conditions": selection, "range": selection["range"], "model_id": model_id,
+            "created_by": user_id, "paid_by": payer_id, "conditions": selection,
+            "range": selection["range"], "model_id": model_id,
             "cost": 0.0, "tokens": 0, "pack_summary": pack["counts"]}
 
     def add(items):
@@ -191,14 +199,16 @@ def _rows(db, group_id: str, conditions: dict) -> tuple[list[dict], int]:
         LibraryGroupShare.id, LibraryGroupShare.title, LibraryGroupShare.user_id, groups.timeline_at(),
         *(data[key] for key in fields))
     members, tags, types = set(conditions["members"]), set(conditions["tags"]), set(conditions["types"])
-    authors = {name.casefold() for name in conditions["authors"]}
+    if conditions["authors"]:
+        by_name, _ = groups.group_author_index(db, group_id, "all")
+        author_papers = {paper for name in conditions["authors"] for paper in by_name.get(groups._normalized(name), ())}
+        rows = rows.filter(LibraryGroupShare.id.in_(author_papers))
     papers, kept = [], Counter()
     for identity, title, sharer, at, *values in rows:
         info = dict(zip(fields, values))
         bib, output = info["bib"] if isinstance(info["bib"], dict) else {}, info["collection"] == "output"
-        names = {str(author.get("name") or "").strip().casefold() for author in bib.get("authors") or [] if isinstance(author, dict)}
         if ((members and sharer not in members) or (tags and not tags <= set(groups._share_tag_names(info["tags"], info["category"])))
-                or (authors and not authors & names) or (types and groups._share_type(bib) not in types)
+                or (types and groups._share_type(bib) not in types)
                 or kept[output] >= MAX_ROWS * (4 if conditions["entities"] else 1)):
             continue
         kept[output] += 1
@@ -207,7 +217,7 @@ def _rows(db, group_id: str, conditions: dict) -> tuple[list[dict], int]:
                        "role": info["role"] if output else None,
                        "when": str(info["published"] or month) if output else month, "bib": bib,
                        "members": [item for item in info["member_authors"] or [] if isinstance(item, dict)],
-                       "entities": set(), "terms": set()})
+                       "entities": set(), "terms": set(), "references": []})
     return papers, start
 
 
@@ -234,15 +244,21 @@ def counts(papers, start: int) -> dict:
 
 
 def attach_graph(db, user_id: str, group_id: str, papers) -> dict:
-    """Each paper's published graph concepts, merged across papers as in the group graph."""
-    entities, relations = [], []
+    """Each paper's published graph concepts, merged across papers as in the group graph, and each group
+    paper's published reference list beside the references of its bibliographic record."""
+    entities, relations, references = [], [], {}
     ids = [paper["id"] for paper in papers]
     for offset in range(0, len(ids), MAX_PAPERS):
-        _, _, saved, _, _ = _group_scope(db, user_id, group_id, share_ids=ids[offset:offset + MAX_PAPERS],
-                                        query=None, tags=None, author=None, sharer=None, days=None,
-                                        collection="all", published_only=True, include_semantic_index=False)
+        _, _, saved, found, _ = _group_scope(db, user_id, group_id, share_ids=ids[offset:offset + MAX_PAPERS],
+                                            query=None, tags=None, author=None, sharer=None, days=None,
+                                            collection="all", published_only=True, include_semantic_index=False,
+                                            include_references=True)
         entities.extend(saved["entities"])
         relations.extend(saved["relations"])
+        references.update(found)
+    for paper in papers:
+        if paper["output"]:
+            paper["references"] = [*references.get(paper["id"], []), *(paper["bib"].get("references") or [])]
     names = {}
     for members in _concepts(entities):
         name = min(Counter(label for label, _ in members).items(), key=lambda item: (-item[1], -len(item[0]), item[0]))[0]
@@ -421,32 +437,37 @@ def led_vs_participated(window_outputs, all_outputs, graph, start: int) -> dict:
             "led_to_participated": carried(all_outputs, is_role("led"), is_role("participated"), start)}
 
 
-def _partners(paper, terms) -> tuple[dict, dict]:
+def _partners(paper, terms, identities, affiliations) -> tuple[dict, dict]:
     bib = paper["bib"]
-    authors = [author if isinstance(author, dict) else {} for author in bib.get("authors") or []]
     member_indices = {item.get("index") for item in paper["members"]}
     people = {}
-    for index, author in enumerate(authors):
-        if index in member_indices:
-            continue
-        if name := " ".join(str(author.get("name") or "").split()):
-            people.setdefault(normalize_term(name), (name, groups.author_affiliations(author, bib)[:2]))
-    return people, groups._output_institutions(bib, paper["members"], terms)
+    for index, author in enumerate(bib.get("authors") or []):
+        if index not in member_indices and (identity := identities.get((paper["id"], index))):
+            people[identity.id] = (identity.name, groups.author_affiliations(author, bib)[:2])
+    return people, groups._output_institutions(bib, paper["members"], terms, affiliations=affiliations)
 
 
-def collaboration(window_outputs, all_outputs, terms) -> dict:
-    """External co-authors and institutions: who is new in each period, who recurs, and what each yields."""
+def collaboration(window_outputs, all_outputs, terms, *, roster=()) -> dict:
+    """External co-authors and institutions: who is new in each period, who recurs, what each yields, and how
+    many partner institutions each publication year reaches."""
     label = {paper["id"]: name for name, items in periods(window_outputs) for paper in items}
     first, tally = {}, {"institution": defaultdict(list), "author": defaultdict(list)}
-    names = {}
+    names, first_year, yearly = {}, {}, defaultdict(set)
+    papers = [{**paper, "member_authors": paper["members"]} for paper in all_outputs]
+    affiliations = {paper["id"]: groups.affiliation_institutions(paper["bib"]) for paper in papers}
+    identities = groups._share_author_identities(papers, roster, affiliations)
     for paper in sorted(all_outputs, key=lambda p: (_month_index(p), p["id"])):
-        people, places = _partners(paper, terms)
+        people, places = _partners(paper, terms, identities, affiliations[paper["id"]])
         for kind, found in (("author", people), ("institution", places)):
             for key, value in found.items():
                 first.setdefault((kind, key), label.get(paper["id"], "before"))
                 names.setdefault((kind, key), value)
                 if paper["id"] in label:
                     tally[kind][key].append(paper)
+        for key in places:
+            first_year.setdefault(key, paper["when"][:4])
+            if paper["id"] in label:
+                yearly[paper["when"][:4]].add(key)
     per_period = []
     for period, items in periods(window_outputs):
         new = {kind: [names[(kind, key)] for (k, key), at in first.items() if k == kind and at == period] for kind in tally}
@@ -465,9 +486,155 @@ def collaboration(window_outputs, all_outputs, terms) -> dict:
                            "periods": sorted({label[p["id"]] for p in found}), "first_seen": first[(kind, key)],
                            "share_ids": [p["id"] for p in found][:3]})
         return result
-    return {"configured": bool(terms), "periods": per_period, "institutions": ranked("institution", 12),
+    by_year = [{"year": year, "institutions": len(keys), "new_institutions": sum(first_year[key] == year for key in keys)}
+               for year, keys in sorted(yearly.items())]
+    return {"configured": bool(terms), "periods": per_period, "by_year": by_year, "institutions": ranked("institution", 12),
             "authors": ranked("author", 10),
             "recurring_institutions": sum(len({label[p["id"]] for p in found}) > 1 for found in tally["institution"].values())}
+
+
+def _year(value) -> int | None:
+    found = re.search(r"(?<!\d)(1[89]\d\d|20\d\d)(?!\d)", str(value or ""))
+    return int(found.group(1)) if found else None
+
+
+def _median(values):
+    values = sorted(values)
+    if not values:
+        return None
+    middle = len(values) // 2
+    return round(values[middle] if len(values) % 2 else (values[middle - 1] + values[middle]) / 2, 2)
+
+
+def _share(count, total):
+    return round(count / total, 2) if total else None
+
+
+def _venue_level(items, venues: dict) -> dict:
+    metrics = [found for paper in items if (found := venues[paper["id"]])]
+    return {"with_metrics": len(metrics), "jcr_q1": sum(item.get("jcr_quartile") == "Q1" for item in metrics),
+            "cas_1": sum(item.get("cas_quartile") == "1区" for item in metrics),
+            "median_impact_factor": _median([item["impact_factor"] for item in metrics if item.get("impact_factor")])}
+
+
+def progress(window_outputs, partners: dict) -> dict:
+    """Per publication year of the group's papers: output, leadership, member positions, venue level and partner
+    breadth; then the earlier half of the active years beside the recent half."""
+    years = defaultdict(list)
+    for paper in window_outputs:
+        years[paper["when"][:4]].append(paper)
+    if not years:
+        return {"years": []}
+    breadth = {row["year"]: row for row in partners["by_year"]}
+    venues = {paper["id"]: metadata.with_metrics(paper["bib"]).get("metrics") or {} for paper in window_outputs}
+
+    def summary(items, span):
+        roles = _role_counts(items)
+        level = _venue_level(items, venues)
+        return {"papers_per_year": round(len(items) / span, 2), "led_share": _share(roles["led"], roles["led"] + roles["participated"]),
+                "jcr_q1_share": _share(level["jcr_q1"], level["with_metrics"]), "median_impact_factor": level["median_impact_factor"]}
+    rows = []
+    for year in map(str, range(int(min(years)), int(max(years)) + 1)):
+        items = years.get(year, [])
+        positions = Counter()
+        for paper in items:
+            positions.update(groups.publication_positions(paper["members"], paper["role"]))
+        ranked = sorted(items, key=lambda p: (-(venues[p["id"]].get("impact_factor") or 0), p["role"] != "led", p["id"]))
+        roles = _role_counts(items)
+        rows.append({"year": year, "papers": len(items), "led": roles["led"], "participated": roles["participated"],
+                     "types": dict(Counter(groups._share_type(p["bib"]) for p in items)),
+                     "positions": {key: positions[key] for key in ("first", "co_first", "corresponding") if positions[key]},
+                     **_venue_level(items, venues), "institutions": breadth.get(year, {}).get("institutions", 0),
+                     "new_institutions": breadth.get(year, {}).get("new_institutions", 0),
+                     "share_ids": [p["id"] for p in ranked[:3]]})
+    result = {"metrics_edition": {"impact_factor": IMPACT_FACTOR_YEAR, "cas": CAS_YEAR}, "years": rows}
+    active = [row["year"] for row in rows]
+    if len(active) >= 2:
+        middle = len(active) // 2
+        for name, span in (("earlier", active[:middle]), ("recent", active[middle:])):
+            result[name] = {"years": f"{span[0]}–{span[-1]}",
+                            **summary([p for year in span for p in years.get(year, [])], len(span))}
+    return result
+
+
+def work_key(doi=None, title=None) -> str | None:
+    """A cited work by DOI, else by its normalized title."""
+    if found := clean_doi(doi):
+        return f"doi:{found.casefold()}"
+    name = normalize_title(title)
+    return f"title:{name}" if len(name) >= MIN_TITLE_KEY else None
+
+
+def _papers_by_work(papers) -> dict:
+    found = {}
+    for paper in papers:
+        for key in (work_key(paper["bib"].get("doi")), work_key(title=paper["bib"].get("title") or paper["title"])):
+            if key:
+                found.setdefault(key, paper)
+    return found
+
+
+def citations(window_outputs, all_outputs, all_shared) -> dict:
+    """What the group's papers cite: reference age per period, works cited by several group papers, works first
+    cited in each period, and group papers citing earlier group papers. A shared copy only marks that the group
+    library holds the work."""
+    canonical = {}  # a title-only reference counts with the DOI another reference gives the same title
+    for paper in all_outputs:
+        for item in paper["references"]:
+            if isinstance(item, dict) and (doi := work_key(item.get("doi"))) and (title := work_key(title=item.get("title"))):
+                canonical.setdefault(title, doi)
+    ours, copies = _papers_by_work(all_outputs), _papers_by_work(all_shared)
+    works, cites, lineage = {}, defaultdict(list), []
+    in_window = {paper["id"] for paper in window_outputs}
+    for paper in sorted(all_outputs, key=lambda p: (_month_index(p), p["id"])):
+        for item in paper["references"]:
+            if not isinstance(item, dict):
+                continue
+            keys = [key for key in (work_key(item.get("doi")), work_key(title=item.get("title"))) if key]
+            if not keys:
+                continue
+            identity = keys[0] if keys[0].startswith("doi:") else canonical.get(keys[0], keys[0])
+            own = next((ours[key] for key in (identity, *keys) if key in ours), None)
+            if identity in cites[paper["id"]] or (own is not None and own["id"] == paper["id"]):
+                continue
+            cites[paper["id"]].append(identity)
+            title = " ".join(str(item.get("title") or "").split())[:300]
+            work = works.setdefault(identity, {"title": "", "year": None, "papers": [], "own": own,
+                                               "copy": next((copies[key] for key in (identity, *keys) if key in copies), None)})
+            work["title"] = work["title"] or title or (own or {}).get("title") or identity.partition(":")[2]
+            work["year"] = work["year"] or _year(item.get("year")) or (_year(own["when"]) if own else None)
+            work["papers"].append(paper)
+            if own is not None and paper["id"] in in_window:
+                lineage.append({"from": _ref(own), "to": _ref(paper), "lag_months": _month_index(paper) - _month_index(own),
+                                "entities": sorted(own["entities"] & paper["entities"])[:6]})
+
+    def row(identity, citing=None):
+        work = works[identity]
+        return {"work": identity, "title": work["title"], **({"year": work["year"]} if work["year"] else {}),
+                **({"papers": len(citing), "share_ids": [p["id"] for p in citing][:4],
+                    "first_cited": citing[0]["when"], "last_cited": citing[-1]["when"]} if citing else {}),
+                **({"group_paper": work["own"]["id"]} if work["own"] else {}),
+                **({"shared_copy": work["copy"]["id"]} if work["copy"] else {})}
+    windowed = {identity: [p for p in work["papers"] if p["id"] in in_window] for identity, work in works.items()}
+    per_period = []
+    for label, items in periods(window_outputs):
+        ids = {p["id"] for p in items}
+        ages = [age for p in items if (year := _year(p["when"])) for identity in cites[p["id"]]
+                if works[identity]["year"] and (age := year - works[identity]["year"]) >= 0]
+        listed = [len(cites[p["id"]]) for p in items if cites[p["id"]]]
+        new = sorted((identity for identity, work in works.items() if work["papers"][0]["id"] in ids),
+                     key=lambda identity: (-len(windowed[identity]), identity))
+        per_period.append({"period": label, "papers": len(items), "with_references": len(listed),
+                           "references": sum(listed), "median_references": _median(listed), "median_age": _median(ages),
+                           "recent_share": _share(sum(age <= RECENT_YEARS for age in ages), len(ages)),
+                           "own_citations": sum(works[identity]["own"] is not None for p in items for identity in cites[p["id"]]),
+                           "new_works": [row(identity) for identity in new[:5]]})
+    foundations = sorted((identity for identity, citing in windowed.items() if len(citing) >= 2),
+                         key=lambda identity: (-len(windowed[identity]), identity))
+    return {"coverage": {"papers": len(window_outputs), "with_references": sum(bool(cites[p["id"]]) for p in window_outputs),
+                         "distinct_works": sum(bool(citing) for citing in windowed.values())},
+            "periods": per_period, "foundations": [row(identity, windowed[identity]) for identity in foundations[:12]],
+            "lineage": sorted(lineage, key=lambda item: (item["to"]["when"], item["from"]["share_id"]))[-12:]}
 
 
 def reading_vs_publishing(window_shared, window_outputs, graph) -> dict:
@@ -528,11 +695,13 @@ def member_topics(window_shared, all_shared, output_members: dict, names: dict) 
     return {"members": result}
 
 
-def snapshot(span: dict, counts: dict, themes: list[dict], members: dict, collaborators: dict, outputs) -> dict:
+def snapshot(span: dict, counts: dict, themes: list[dict], members: dict, collaborators: dict, outputs,
+             cited: dict) -> dict:
     entities = Counter()
     for paper in outputs:
         entities.update(paper["entities"])
-    return {"range": span, "counts": counts,
+    return {"range": span, "counts": counts, "foundations": [{"work": item["work"], "title": item["title"]}
+                                                             for item in cited["foundations"]],
             "themes": [{"label": theme["label"], "entities": sorted(members[theme["community"]])[:20]} for theme in themes],
             "institutions": [item["institution"] for item in collaborators["institutions"]],
             "entities": [name for name, _ in sorted(entities.items(), key=lambda item: (-item[1], item[0]))[:20]]}
@@ -553,6 +722,9 @@ def changes(current: dict, themes: list[dict], members: dict, prior: dict | None
         "ended_themes": [{"label": theme["label"], "entities": theme["entities"][:6]} for theme, found in zip(before.get("themes") or [], old)
                          if all(_jaccard(found, other) < CONTINUES for other in now)],
         "new_institutions": [name for name in current["institutions"] if name not in set(before.get("institutions") or [])],
+        # Reports from before the citations section saved no foundations to compare with.
+        "new_foundations": [item for item in current["foundations"] if item["work"] not in
+                            {known["work"] for known in before["foundations"]}][:8] if "foundations" in before else None,
         "new_entities": [name for name in current["entities"] if name not in set(before.get("entities") or [])][:12]}
 
 
@@ -591,7 +763,8 @@ def references(value, titles: dict) -> dict:
                     if kind and isinstance(identity, str) and identity:
                         label = (titles.get(identity, "") if kind == "share" else
                                  item.get("label") or identity if kind == "community" else
-                                 item.get("name") or identity if kind == "member" else identity)
+                                 item.get("name") or identity if kind == "member" else
+                                 item.get("title") or identity if kind == "work" else identity)
                         found[kind].setdefault(identity, label)
                 walk(child)
         elif isinstance(item, list):
@@ -605,7 +778,8 @@ def applicable(counts: dict, selection: dict, prior: dict | None) -> list[str]:
     """Sections the selection can answer; led beside participated needs both roles selectable."""
     shared = counts["total"] - counts["outputs"]
     return [name for name, ready in (
-        ("trajectory", counts["total"] > 0), ("led_vs_participated", counts["outputs"] > 0 and not selection["role"]),
+        ("trajectory", counts["total"] > 0), ("progress", counts["outputs"] > 0), ("citations", counts["outputs"] > 0),
+        ("led_vs_participated", counts["outputs"] > 0 and not selection["role"]),
         ("collaboration", counts["outputs"] > 0), ("reading_vs_publishing", counts["outputs"] > 0 and shared > 0),
         ("member_topics", shared > 0), ("changes", counts["total"] > 0 and prior is not None)) if ready]
 
@@ -619,14 +793,18 @@ def evidence_pack(db, user_id: str, group_id: str, selection: dict, prior: dict 
     window_shared = [p for p in shared if p["at"] >= start]
     terms = groups._keyword_terms(groups.group_settings(db, group_id)["affiliation_keywords"])
     output_themes, output_members = _themes(window_outputs, graph, "out:", 12)
-    partners = collaboration(window_outputs, outputs, terms)
+    roster = groups.group_author_roster(db, group_id) if any(p["members"] for p in outputs) else ()
+    partners = collaboration(window_outputs, outputs, terms, roster=roster)
+    cited = citations(window_outputs, outputs, shared)
     total = {**counts(papers, start), "graph_papers": sum(bool(p["entities"]) for p in [*window_outputs, *window_shared])}
-    current = snapshot(selection["range"], total, output_themes, output_members, partners, window_outputs)
+    current = snapshot(selection["range"], total, output_themes, output_members, partners, window_outputs, cited)
     names = applicable(total, selection, prior)
     subject = window_outputs or window_shared
     builders = {
         "trajectory": lambda: {"subject": "group_papers" if window_outputs else "shared_papers",
                                **trajectory(subject, graph), "group_paper_themes": output_themes},
+        "progress": lambda: progress(window_outputs, partners),
+        "citations": lambda: cited,
         "led_vs_participated": lambda: led_vs_participated(window_outputs, outputs, graph, start),
         "collaboration": lambda: partners,
         "reading_vs_publishing": lambda: reading_vs_publishing(window_shared, window_outputs, graph),
@@ -649,6 +827,8 @@ def empty(pack: dict, name: str) -> bool:
         return True
     if name == "reading_vs_publishing":
         return not (signals["shared_graph_papers"] and signals["output_graph_papers"])
+    if name == "citations":
+        return not signals["coverage"]["with_references"]
     return name == "trajectory" and not any(period["themes"] for period in signals.get("periods", []))
 
 
@@ -656,7 +836,7 @@ def empty(pack: dict, name: str) -> bool:
 
 def skill() -> dict[str, str]:
     text = (Path(__file__).with_name("skills") / "group_analysis.md").read_text(encoding="utf-8")
-    sections = {"version": re.search(r"^version:\s*(\d+)", text, re.M).group(1)}
+    sections = {}
     for part in re.split(r"^## ", text, flags=re.M)[1:]:
         name, _, body = part.partition("\n")
         sections[name.strip()] = body.strip()
@@ -703,7 +883,6 @@ def pack_estimate(pack: dict, model_id: str | None) -> dict:
 
 def preview(db, user_id: str, group_id: str, selection: dict, model_id: str | None) -> dict:
     """The live count of the condition panel and a rough price; the start call prices the real signals."""
-    groups.require_member(db, user_id, group_id)
     papers, start, _ = selected(db, user_id, group_id, selection)
     total = counts(papers, start)
     names = applicable(total, selection, previous(db, group_id, selection))
@@ -767,10 +946,10 @@ def error_code(error: BaseException) -> str:
     return "group_analysis_failed"
 
 
-async def run(request, user, group_id: str, analysis_id: str, pack: dict, *, model_id: str, language: str,
+async def run(request, payer, group_id: str, analysis_id: str, pack: dict, *, model_id: str, language: str,
               reasoning_effort: str | None = None) -> None:
     """One call per section with signals (bounded parallel, as the guide's parallel mode), then a synthesis."""
-    provider = openwebui_complete(request, user, job_id=f"group-analysis:{analysis_id}", purpose="group_analysis",
+    provider = openwebui_complete(request, payer, job_id=f"group-analysis:{analysis_id}", purpose="group_analysis",
                                   reasoning_effort=reasoning_effort)
     usage, spent = {}, [0.0]
     titles = {identity: paper["title"] for identity, paper in pack["papers"].items()}
@@ -811,10 +990,10 @@ async def run(request, user, group_id: str, analysis_id: str, pack: dict, *, mod
     report, error = {}, None
     try:
         parts = await asyncio.gather(*(section(name) for name in SECTIONS))
-        report = {"skill_version": skill()["version"], "language": language, "title": "", "summary": "",
+        report = {"language": language, "title": "", "summary": "",
                   "sections": [part for part in parts if part["key"] != "changes"],
                   "changes_since_previous": next(part for part in parts if part["key"] == "changes"),
-                  "recommendations": []}
+                  "position": {"strengths": [], "gaps": []}, "recommendations": []}
         failures = [part["error"] for part in parts if part.get("error")]
         if "insufficient_credit" in failures or (failures and len(failures) == sum(not empty(pack, name) for name in SECTIONS)):
             error = "insufficient_credit" if "insufficient_credit" in failures else failures[0]
@@ -830,7 +1009,10 @@ async def run(request, user, group_id: str, analysis_id: str, pack: dict, *, mod
                         refs[evidence["type"]][evidence["id"]] = evidence["label"]
             report.update(title=" ".join(str(value.get("title") or "").split())[:160],
                           summary=str(value.get("summary") or "").strip()[:2000],
-                          recommendations=findings(value.get("recommendations"), refs, limit=6))
+                          position={key: findings(value.get(key), refs, limit=4) for key in ("strengths", "gaps")},
+                          recommendations=[{key: entry for key, entry in item.items() if key != "horizon" or entry in HORIZONS}
+                                           for item in findings(value.get("recommendations"), refs, limit=6,
+                                                                extra=("horizon",))])
     except asyncio.CancelledError:
         await asyncio.to_thread(_finish, group_id, analysis_id, {"status": "failed", "error": "interrupted",
                                 "finished_at": int(time.time()), "cost": round(spent[0], 6)})
@@ -838,7 +1020,10 @@ async def run(request, user, group_id: str, analysis_id: str, pack: dict, *, mod
     except Exception as failure:
         error = error_code(failure)
     trajectory_signals = pack["sections"]["trajectory"] or {}
+    cited_signals = pack["sections"]["citations"] or {}
     signals = {"trajectory": {key: trajectory_signals.get(key) for key in ("subject", "periods", "transitions")},
+               "progress": pack["sections"]["progress"],
+               "citations": {key: cited_signals.get(key) for key in ("coverage", "periods", "foundations", "lineage")},
                **{key: (pack["sections"]["led_vs_participated"] or {}).get(key) for key in ("participated_to_led", "led_to_participated")},
                "members": [{key: item[key] for key in ("member", "name", "shared", "entities", "distinctive")}
                            for item in (pack["sections"]["member_topics"] or {}).get("members", [])]}

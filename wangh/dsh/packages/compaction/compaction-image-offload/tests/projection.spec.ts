@@ -4,6 +4,7 @@ import type { ContentBlock, ImageBlock } from '@deepseek-ai/dsh-llm'
 import { deriveEventMessage, foldSurface, Session, SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionEventMap } from '@deepseek-ai/dsh-session'
 import { imageOffloadProjection } from '../src/projection.ts'
+import { offloadOldestImages } from '../src/image-offload.ts'
 
 function createSession(...args: Parameters<typeof Session.create>): Session {
   args[4] = [imageOffloadProjection]
@@ -19,6 +20,13 @@ function input(session: Session, content: ContentBlock[] = [image, image]) {
   return session.append('user/message', createUserMessage({ content, source: { kind: 'user' } }), { surfaceOp: 'append' })
 }
 
+function inputCheckpoint(session: Session, source: SessionSeq) {
+  return session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{
+    type: 'native-context', protocol: 'openai-responses', provider: 'mock', model: 'original',
+    output: [{ type: 'compaction', encrypted_content: 'opaque' }], tokens: 1,
+  }] }), { surfaceOp: { op: 'replace', startSeq: source, endSeq: source }, sourceEventSeqs: [source] })
+}
+
 function marked(session: Session): boolean[] {
   const result: boolean[] = []
   for (const message of session.deriveMessages()) {
@@ -30,6 +38,22 @@ function marked(session: Session): boolean[] {
 }
 
 describe('durable image selections', () => {
+  it('offloads the oldest images in expanded checkpoint order and preserves the decision after restore', () => {
+    const session = createSession(SessionId('expanded-images'))
+    const first = input(session)
+    const checkpoint = inputCheckpoint(session, first.seq)
+    inputCheckpoint(session, checkpoint.seq)
+    input(session, [image])
+    const replay = (s: Session) => s.resolveNativeContext(s.deriveMessages(), { provider: 'other', model: 'other' })
+    const request = replay(session)
+    expect(offloadOldestImages(session, session.surface.nodes, 2, request)).toBe(true)
+    for (const s of [session, createSession(session.id, session.snapshotEvents())]) {
+      expect(replay(s).flatMap(m => m.content).filter(b => b.type === 'image').map(b => Boolean(b.offloaded)))
+        .toEqual([true, true, false])
+      expect(s.deriveMessages()[0]?.content[0]?.type).toBe('native-context')
+    }
+  })
+
   it('preserves message identity, original data, and previously derived snapshots', () => {
     const session = createSession(SessionId('images'))
     const source = input(session, [

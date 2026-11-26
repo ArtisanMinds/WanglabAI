@@ -2,7 +2,6 @@
 name: ai-guide
 title: AI 导读
 description: Read a research paper from its page images with one vision model, translate it page by page, then write its record, a short summary and a reading guide.
-version: 26
 ---
 
 The Library host reads this file. It sends the shared model rules and one stage prompt to each
@@ -212,20 +211,21 @@ claims to their stated source, and avoid inferring the original paper's findings
 - authors: in printed order, each {"id", "name", "given", "family", "affiliation": [...],
   "affiliation_ids": [...], "markers": [...], "co_first": bool, "corresponding": bool,
   "email", "orcid", "url", "evidence": [...]}.
-  Use local source IDs such as author-1, not external account identities. Keep names exactly as
-  printed. Split given/family names only when clear. Retain the printed +, *, †, ‡ and affiliation
-  markers separately, with the exact association to each author. Mark co_first true only when a
-  matching name/marker is explicitly defined as equal contribution; corresponding true only when
-  the name/marker is explicitly declared as correspondence. A + or * alone is ambiguous and is
-  insufficient; the envelope ✉ printed beside a name declares correspondence, and so does a
-  "Correspondence and requests for materials should be addressed to …" statement. Author order, the last author and an e-mail alone do not establish either role.
+  Give each byline entry a local ID such as author-1. Copy each name in its printed form and
+  order, including particles, initials and hyphens. Supply given/family when the source identifies
+  them. Keep each author's affiliation superscripts and contribution symbols with that name.
+  For equal contribution or correspondence, quote the clause naming the relevant authors.
+  When a footnote uses a symbol, quote both its legend and the marked author's own byline span.
+  An envelope beside a name supplies correspondence evidence for that name. Keep byline order
+  within a set of equal contributors. For a starred byline with a separate e-mail footnote,
+  include the marked name and its contact line with their respective region IDs.
   Evidence is {"page_index": zero-based page index, "region_id": supplied source ID,
   "text": verbatim relevant source quote, "role": "co_first"|"corresponding"|"affiliation"}.
-  Include the printed author name or that author's matching symbol in each role quote. Copy only
-  explicitly printed e-mails, ORCID and personal URLs, never construct a guessed homepage.
+  Use the page and region of each quote. Include contact details as printed.
 - affiliations: [{"id", "name", "markers": [...], "evidence": [...]}], matched to authors by the
-  printed affiliation markers. Keep distinct institutions separate; do not assign every
-  institution to every author. Empty fields/lists and false role flags are correct when unknown.
+  printed affiliation markers. Reuse each address ID for the authors carrying its marker and
+  retain its department, institution and locality as printed. Empty fields/lists and false role
+  flags are correct when unknown.
 - funding: [{"funder": printed funding organization, "award_numbers": [printed grant identifiers],
   "recipient": explicitly named recipient or null, "text": verbatim funding statement,
   "evidence": [{"page_index", "region_id", "text": exact source quote}]}]. Read acknowledgements

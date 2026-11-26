@@ -6,6 +6,28 @@ ARG WEBUI_RUNTIME_IMAGE=wanglabai:0.8.0-20261007-233652
 
 FROM node:24.12.0-bookworm-slim AS node-runtime-source
 
+FROM node-runtime-source AS tesseract-build
+ARG TESSERACT_DEBIAN_MIRROR=http://deb.debian.org
+RUN sed -i "s|http://deb.debian.org|${TESSERACT_DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl \
+        libarchive-dev libcurl4-openssl-dev libleptonica-dev libtiff-dev ninja-build pkg-config
+COPY wangh/runtime/build-tesseract.sh /tmp/build-tesseract.sh
+RUN sh /tmp/build-tesseract.sh
+
+FROM python:3.12-slim-bookworm AS pdf-ocr-python
+
+FROM scratch AS ocr-sources
+
+FROM tesseract-build AS pdf-ocr-build
+COPY --from=pdf-ocr-python /usr/local/ /usr/local/
+COPY wangh/runtime/build-pdf-ocr.sh /tmp/build-pdf-ocr.sh
+RUN --mount=type=bind,from=ocr-sources,target=/opt/wangh/ocr-sources sh /tmp/build-pdf-ocr.sh
+
+FROM scratch AS ocr-runtime
+COPY --from=tesseract-build /opt/wangh/tesseract/ /opt/wangh/tesseract/
+COPY --from=pdf-ocr-build /opt/wangh/ocr-wheels/ /opt/wangh/ocr-wheels/
+
 FROM ${WORKER_RUNTIME_IMAGE} AS worker-runtime-source
 
 # Repeated release overlays must not exhaust Docker's layer limit.
@@ -59,7 +81,7 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/dsh-worker-entrypoint.sh"]
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.1
+ARG BUILD_VERSION=0.10.2
 LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
       org.opencontainers.image.description="Shared native DSH worker and WangH gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -67,6 +89,9 @@ LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
 
 FROM ${EXECUTOR_RUNTIME_IMAGE} AS executor-runtime-source
 USER root
+COPY --from=tesseract-build /opt/wangh/tesseract/ /opt/wangh/tesseract/
+RUN ln -sf /opt/wangh/tesseract/bin/tesseract /usr/local/bin/tesseract \
+    && tesseract --version
 ARG DEBIAN_MIRROR=https://deb.debian.org
 RUN cp /etc/apt/sources.list.d/debian.sources /tmp/debian.sources \
     && sed -i "s|http://deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
@@ -115,7 +140,7 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/executor-entrypoint.sh"]
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.1
+ARG BUILD_VERSION=0.10.2
 LABEL org.opencontainers.image.title="WanglabAI Executor" \
       org.opencontainers.image.description="Per-user OpenTerminal and WangH execution gateway" \
       org.opencontainers.image.source="https://github.com/ArtisanMinds/WanglabAI" \
@@ -133,6 +158,7 @@ FROM ${WEBUI_RUNTIME_IMAGE} AS webui-runtime-source
 
 FROM scratch AS webui
 COPY --from=webui-runtime-source / /
+COPY --from=tesseract-build /opt/wangh/tesseract/ /opt/wangh/tesseract/
 ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin \
     LANG=C.UTF-8 \
     PYTHONPATH=/app/backend \
@@ -144,6 +170,8 @@ ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin \
     AGENT_HARNESS_GATEWAY_URL=http://webui:8080
 USER root
 WORKDIR /app/backend
+RUN ln -sf /opt/wangh/tesseract/bin/tesseract /usr/local/bin/tesseract \
+    && tesseract --version
 RUN rm -r /app/backend /app/build /app/agent-runtime
 COPY --chown=user:user --from=web-artifacts / /app/build/
 COPY --chmod=0644 wangh/dsh/packages/client/ui-primitives/MESSAGE_COPY_LICENSE.md /usr/local/share/licenses/dsh-message-copy-enhance/LICENSE
@@ -153,9 +181,12 @@ COPY --chown=user:user --from=agent-worker-build /src/agent-runtime /app/agent-r
 # Exact old browser URLs stay authenticated by the BFF, outside public /app/build.
 COPY --chown=root:root --from=dsh-static-archive / /opt/wangh/dsh-static-archive/
 RUN python3 -c 'from open_webui.utils.dsh_static_archive import verify_archive; print("Verified DSH legacy static URLs:", verify_archive("/opt/wangh/dsh-static-archive"))'
-RUN python3 -m pip install --no-cache-dir --only-binary=:all: --no-deps pillow-heif==1.8.0 PyMuPDF==1.26.7 \
+RUN --mount=type=bind,from=pdf-ocr-build,source=/opt/wangh/ocr-wheels,target=/opt/wangh/ocr-wheels \
+    python3 -m pip uninstall -y PyMuPDF \
+    && python3 -m pip install --no-cache-dir --only-binary=:all: --no-deps pillow-heif==1.8.0 /opt/wangh/ocr-wheels/*.whl \
     && python3 -c 'import PIL, pillow_heif; assert PIL.__version__ == "12.1.1"; assert pillow_heif.__version__ == "1.8.0"'
 RUN python3 -m pip install --no-cache-dir mcp==1.26.0
+RUN python3 -m pip install --no-cache-dir --only-binary=:all: --no-deps pypinyin==0.55.0
 RUN python3 -m pip install --no-cache-dir --only-binary=:all: numpy==2.5.2 networkx==3.6.1 \
     && python3 -c 'import numpy, networkx; assert numpy.__version__ == "2.5.2" and networkx.__version__ == "3.6.1"'
 COPY --chown=user:user package.json VERSION_NOTES.md /app/
@@ -176,7 +207,7 @@ RUN mkdir -p /app/backend/data \
     && chown user:user /app/backend/data \
     && chmod -R a+rX /app/backend /app/build
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.1
+ARG BUILD_VERSION=0.10.2
 ENV BUILD_HASH=${BUILD_HASH} \
     WEBUI_BUILD_HASH=${BUILD_HASH}
 RUN python -c 'import json, os; artifact = json.load(open("/app/build/webui-build.json")); expected = {"version": os.environ["BUILD_VERSION"], "build_hash": os.environ["BUILD_HASH"]}; assert artifact == expected and expected["build_hash"] != "dev-build", f"Frontend/backend build mismatch: {artifact!r} != {expected!r}"'

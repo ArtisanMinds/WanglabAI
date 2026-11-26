@@ -5,7 +5,6 @@ development_root="${LIBRARY_DEVELOPMENT_ROOT:-/home/SATA/WanglabAI/library-devel
 set -a
 source "${development_root}/.env"
 set +a
-export CUDA_VISIBLE_DEVICES=0
 export HF_HOME="${development_root}/cache/huggingface"
 cd "${repo_root}"
 exec "${LIBRARY_STRUCTURE_PYTHON:-${development_root}/runtime/bin/python}" \

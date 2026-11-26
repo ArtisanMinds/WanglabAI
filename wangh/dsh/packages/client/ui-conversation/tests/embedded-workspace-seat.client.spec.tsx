@@ -3,18 +3,19 @@ import type { ComponentProps } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import { EmbeddedWorkspaceSeat } from '../src/client/skeleton/EmbeddedWorkspaceSeat.tsx'
-import { en } from '../src/client/locales.ts'
+import { en, zh } from '../src/client/locales.ts'
 
 afterEach(() => { cleanup() })
 
 type Props = ComponentProps<typeof EmbeddedWorkspaceSeat>
 const folders = [
-  { id: 'robot', name: 'industrial_robot' },
+  { id: 'robot', name: 'industrial_robot', label: '  ' },
   { id: 'patent', name: 'patent' },
 ]
 
-function mount(folderId: string | null = null) {
+function mount(folderId: string | null = null, t = makeTranslate(en)) {
   const state = { binding: { chatId: 'draft', sessionId: 's', root: '/r', chatPath: '/', folderId, locked: false, folders }, pending: false }
   // Only the folder-picker injection is under test; the remaining slot props are unused here.
   const props: Pick<Props, 'useFolderBinding' | 'selectFolder' | 'listSubdirectories' | 'selectSubdirectory' | 'createFolder' | 't'> = {
@@ -23,12 +24,18 @@ function mount(folderId: string | null = null) {
     listSubdirectories: vi.fn(async () => [{ parentId: 'robot', name: '两页PPT设计' }]),
     selectSubdirectory: vi.fn(async () => {}),
     createFolder: vi.fn(),
-    t: makeTranslate(en),
+    t,
   }
   render(<EmbeddedWorkspaceSeat {...props as Props} />)
-  fireEvent.click(screen.getByRole('button', { name: en['hero.chooseWorkspace'] }))
+  fireEvent.click(screen.getByRole('button', { name: t('hero.chooseWorkspace') }))
   return props
 }
+
+it.each([[null, '默认工作区'], ['robot', 'industrial_robot']] as const)('labels the input selector for %s', (id, expected) => {
+  const t = makeTranslate(zh, commonZh)
+  mount(id, t)
+  expect(screen.getByRole('button', { name: t('hero.chooseWorkspace') }).textContent).toBe(expected)
+})
 
 it('searches folders and their subdirectories and pins the folder actions below the list', async () => {
   const props = mount('robot')

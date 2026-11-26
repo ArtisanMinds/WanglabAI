@@ -1,6 +1,8 @@
 """SQL-side Library retrieval: cached vector recall, keyword candidate order and graph name matching."""
 
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import numpy as np
 import pytest
@@ -172,6 +174,58 @@ def test_vector_recall_is_cached_scoped_and_refreshed_when_rows_change(db, monke
     semantic._vector_cache_bytes = 0
     assert len(semantic.recall(db, "owner", "q")) == 4
     assert semantic._vector_cache_bytes <= 4 * semantic.DIMENSION
+
+
+def test_concurrent_readers_share_a_cold_document_without_blocking_other_users(db, monkeypatch):
+    add_paper(db, "a", {"a1": "first"}, vectors={"a1": unit(0)})
+    add_paper(db, "b", {"b1": "second"}, user="other", vectors={"b1": unit(1)})
+    sessions = sessionmaker(db.bind)
+    started, same_waiting, release = Event(), Event(), Event()
+    original = semantic._matrix
+    calls = []
+
+    class TrackedFuture(semantic.Future):
+        def result(self, *args, **kwargs):
+            if not self.done():
+                same_waiting.set()
+            return super().result(*args, **kwargs)
+
+    def matrix(rows):
+        calls.append(rows[0][0])
+        if rows[0][0] == "a1":
+            started.set()
+            assert release.wait(5)
+        return original(rows)
+
+    def load(owner):
+        with sessions() as session:
+            return semantic._document_matrices(session, owner, None)[0][1]
+
+    monkeypatch.setattr(semantic, "Future", TrackedFuture)
+    monkeypatch.setattr(semantic, "_matrix", matrix)
+    with ThreadPoolExecutor(3) as pool:
+        first = pool.submit(load, "owner")
+        try:
+            assert started.wait(3)
+            duplicate = pool.submit(load, "owner")
+            assert same_waiting.wait(3)
+            assert pool.submit(load, "other").result(timeout=3) == ["b1"]
+        finally:
+            release.set()
+        assert first.result() == duplicate.result() == ["a1"]
+    assert calls == ["a1", "b1"]
+
+
+def test_failed_matrix_load_leaves_document_retryable(db, monkeypatch):
+    add_paper(db, "a", {"a1": "first"}, vectors={"a1": unit(0)})
+    with monkeypatch.context() as patch:
+        def fail(_rows):
+            raise ValueError("load failed")
+        patch.setattr(semantic, "_matrix", fail)
+        with pytest.raises(ValueError, match="load failed"):
+            semantic._document_matrices(db, "owner", None)
+    assert not semantic._matrix_loads
+    assert semantic._document_matrices(db, "owner", None)[0][1] == ["a1"]
 
 
 def test_keyword_candidates_rank_rare_terms_before_the_truncation(db):

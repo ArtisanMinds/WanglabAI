@@ -6,6 +6,7 @@ import type { GenerateOptions, ToolSchema, ToolUpdate } from '@deepseek-ai/dsh-l
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import type { Api, Model } from '@earendil-works/pi-ai'
 import { resolveProfiles } from '../src/config.ts'
+import type { PiAiCompatProfile } from '../src/catalog.ts'
 import { memoryAuth } from './auth-double.ts'
 import { conversationUpdates } from '../src/models.ts'
 import { assemble } from './assemble.ts'
@@ -52,7 +53,7 @@ describe('conversation capability mapping', () => {
 
 afterEach(closeMockServers)
 
-async function send(provider: string, modelId: string, options: Omit<GenerateOptions, 'provider' | 'model'>, apiKey = 'fixture-key') {
+async function send(provider: string, modelId: string, options: Omit<GenerateOptions, 'provider' | 'model'>, apiKey = 'fixture-key', compat?: PiAiCompatProfile) {
   const server = await mockServer([{ status: 401, body: JSON.stringify({ error: { message: 'fixture rejection' } }) }])
   const ctx = new Context()
   const runtime = ctx.plugin(LlmRuntime)
@@ -60,7 +61,7 @@ async function send(provider: string, modelId: string, options: Omit<GenerateOpt
     await runtime
     // The serializer requires an API key even though the local server does not authenticate.
     const adapter = new LlmPiAi.PiAiAdapter({
-      profiles: () => resolveProfiles({ [provider]: { baseURL: server.url, apiKeyEnv: 'PI_CONVERSATION_TEST_KEY', transport: 'sse' } }),
+      profiles: () => resolveProfiles({ [provider]: { baseURL: server.url, apiKeyEnv: 'PI_CONVERSATION_TEST_KEY', transport: 'sse', ...compat && { compat } } }),
       resolveApiKey: () => Promise.resolve(apiKey),
       auth: memoryAuth(),
     })
@@ -79,6 +80,39 @@ const addition = () => createDeveloperMessage({ source: { kind: 'tool-registry' 
 ] })
 
 describe('serialized conversation updates', () => {
+  it('keeps the selected effort out of the message list on the first relay request', async () => {
+    const options = { messages: [system('initial'), user('hello')], reasoningEffort: ReasoningEffortId('high') }
+    const { requests: native } = await send('anthropic', 'claude-opus-5-5', options)
+    expect(native[0]).toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({ role: 'system' })]) })
+    const { requests } = await send('anthropic', 'claude-opus-5-5', options, undefined, {
+      supportsMidConvoSystemMessages: false, supportsMidConvoToolChanges: false, supportsMidConvoEffort: false,
+    })
+    expect(requests[0]).toMatchObject({
+      system: [{ type: 'text', text: 'initial' }],
+      messages: [expect.objectContaining({ role: 'user' })], output_config: { effort: 'high' },
+    })
+  })
+
+  it.each(['claude-opus-5-5', 'claude-sonnet-5-5'])('sends standard Messages roles and top-level effort for %s on the relay', async modelId => {
+    const compat = { supportsMidConvoSystemMessages: false, supportsMidConvoToolChanges: false, supportsMidConvoEffort: false }
+    const update = addition()
+    const { requests } = await send('anthropic', modelId, {
+      reasoningEffort: ReasoningEffortId('low'),
+      messages: [system('initial'), user('first'), createAssistantMessage({
+        source: { provider: 'anthropic', model: modelId }, content: [{ type: 'text', text: 'answer' }],
+      }), system('updated prompt'), update, user('next')],
+      tools: [baseline, added], toolHistory: { tools: [baseline], updates: [{ messageId: update.id, additions: [added] }] },
+    }, undefined, compat)
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toMatchObject({
+      system: [{ type: 'text', text: 'initial' }], output_config: { effort: 'low' },
+      tools: [expect.objectContaining({ name: 'read' }), expect.objectContaining({ name: 'search' })],
+    })
+    const { messages } = requests[0] as { messages: { role: string }[] }
+    expect(messages.every(message => ['user', 'assistant'].includes(message.role))).toBe(true)
+    expect(JSON.stringify(messages)).toContain('updated prompt')
+  })
+
   it('retains catalog OpenAI effort in replay while changing the next effort', async () => {
     const item = { type: 'message', id: 'message_effort', role: 'assistant', content: [{ type: 'output_text', text: 'reply', annotations: [] }] }
     const events = [

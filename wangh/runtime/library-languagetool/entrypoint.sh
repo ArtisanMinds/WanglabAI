@@ -2,7 +2,7 @@
 set -euo pipefail
 
 java -Xms64m -Xmx1536m -XX:ActiveProcessorCount=4 \
-    -cp /opt/languagetool/languagetool-server.jar org.languagetool.server.HTTPServer \
+    -cp '/opt/languagetool/*' org.languagetool.server.HTTPServer \
     --port 8081 --config /opt/library-languagetool/languagetool.properties &
 language_tool=$!
 python3 /opt/library-languagetool/server.py &

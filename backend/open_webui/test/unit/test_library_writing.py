@@ -1245,7 +1245,7 @@ async def test_synctex_rejects_other_previews_and_rebuilds_missing_or_expired_ma
 
 
 @pytest.mark.asyncio
-async def test_personal_project_artifacts_follow_consent_and_revocation(writing, compile_broker, monkeypatch):
+async def test_personal_project_artifacts_follow_reader_consent_and_revocation(writing, compile_broker):
     base = "/library/tex/projects"
     async with client(writing) as http:
         project = (await http.post(base, json={"title": "Shared draft"})).json()
@@ -1261,7 +1261,7 @@ async def test_personal_project_artifacts_follow_consent_and_revocation(writing,
         compiled = await http.post(url + "/tools/compile", json=form)
         assert compiled.content == b"%PDF-test"
         form["preview_key"] = compiled.headers["X-Preview-Key"]
-        assert (await http.put(url + "/sharing", json={"user_ids": ["bob"]})).is_success
+        assert (await http.put(url + "/sharing", json={"user_ids": ["bob"], "viewer_ids": ["bob"]})).is_success
 
         def read_artifacts():
             return asyncio.gather(
@@ -1273,19 +1273,23 @@ async def test_personal_project_artifacts_follow_consent_and_revocation(writing,
                 http.post(url + "/tools/preview", json=form),
                 http.post(url + "/tools/compile", json=form),
                 http.post(url + "/tools/synctex/pdf", json={**form, "path": path, "line": 1}),
+                http.post(url + "/tools/synctex/source", json={**form, "page": 1, "x": 135, "y": 165}),
+                http.get(url + "/tools/compile"),
             )
 
         act(writing, "bob")
-        assert [result.status_code for result in await read_artifacts()] == [404] * 8
+        assert all(result.status_code == 404 for result in await read_artifacts())
         await accept_writing_invitation(http, url)
+        assert (await http.get(url)).json()["editable"] is False
+        assert (await http.put(url + "/files", json={**source, "content": "Review edits"})).status_code == 403
         results = await read_artifacts()
-        assert [result.status_code for result in results] == [200, 200, 200, 200, 200, 200, 204, 200]
+        assert [result.status_code for result in results] == [200, 200, 200, 200, 200, 200, 204, 200, 200, 200]
         assert results[4].content == PDF and results[5].content == compiled.content
 
         act(writing, "alice")
         assert (await http.put(url + "/sharing", json={"user_ids": []})).is_success
         act(writing, "bob")
-        assert [result.status_code for result in await read_artifacts()] == [404] * 8
+        assert all(result.status_code == 404 for result in await read_artifacts())
         compile_broker.compile.assert_awaited_once()
 
 
@@ -1393,7 +1397,7 @@ async def test_waiting_compile_caches_under_the_staged_snapshot(writing, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_reopening_project_restores_only_authorized_current_compilation(writing, compile_broker):
+async def test_reopening_project_restores_only_authorized_current_compilation(writing, compile_broker, monkeypatch):
     real_compile = compile_broker.compile.side_effect
 
     async def compile_with_log(job, entry):
@@ -1401,20 +1405,35 @@ async def test_reopening_project_restores_only_authorized_current_compilation(wr
         return await real_compile(job, entry)
 
     compile_broker.compile.side_effect = compile_with_log
+    slots = asyncio.Semaphore(0)
+    monkeypatch.setattr(library_tex_tools, "slots", slots)
     base = "/library/tex/projects"
     async with client(writing) as http:
         project = (await http.post(base, json={"title": "Group draft", "group_id": "lab"})).json()
         url = f"{base}/{project['id']}"
         compile_url, preview_url = url + "/tools/compile", url + "/tools/preview"
         form = {"revisions": {"main.tex": 1}}
+        saved_source = project["files"][0]["content"]
+
+        act(writing, "bob")
+        assert (await http.get(url)).json()["editable"] is False
         assert (await http.post(preview_url, json=form)).status_code == 204
         compile_broker.compile.assert_not_awaited()
-        cold = await http.post(compile_url, json=form)
+        compiling = asyncio.create_task(http.post(compile_url, json={"revisions": {"main.tex": 0}}))
+        try:
+            async with asyncio.timeout(3):
+                while not (await http.get(compile_url)).json()["queued"]:
+                    await asyncio.sleep(0.01)
+            compile_broker.compile.assert_not_awaited()
+        finally:
+            slots.release()
+            cold = await asyncio.wait_for(compiling, 3)
+        assert (await http.get(compile_url)).json() == {"queued": False}
         assert cold.content == b"%PDF-test"
+        assert compile_broker.staged == [("main.tex", {"main.tex": saved_source.encode()})]
         key = cold.headers["X-Preview-Key"]
         assert cold.headers["X-Compile-Log"] == key
 
-        act(writing, "bob")
         recovered = await http.post(preview_url, json=form)
         assert recovered.content == cold.content
         assert recovered.headers["X-Preview-Key"] == key
@@ -1423,11 +1442,17 @@ async def test_reopening_project_restores_only_authorized_current_compilation(wr
         assert (await http.get(url + "/compilation-logs/" + key)).text == "XeLaTeX finished"
         assert (await http.post(compile_url, json=form)).content == cold.content
         assert (await http.post(compile_url, json={**form, "preview_key": key})).status_code == 204
+        sync = {**form, "preview_key": key}
+        forward = await http.post(url + "/tools/synctex/pdf", json={**sync, "path": "main.tex", "line": 3})
+        assert forward.json() == {"position": {"page": 1, "x": 135.5, "y": 165.2}}
+        reverse = await http.post(url + "/tools/synctex/source", json={**sync, **forward.json()["position"]})
+        assert reverse.json() == {"position": {"path": "main.tex", "line": 3, "revision": 1}}
         compile_broker.compile.assert_awaited_once()
 
         act(writing, "carol")
         assert (await http.post(preview_url, json=form)).status_code == 404
         assert (await http.post(compile_url, json=form)).status_code == 404
+        assert (await http.get(url + "/compilation-logs/" + key)).status_code == 404
 
         act(writing, "alice")
         compile_broker.image_id = "replaced-image"

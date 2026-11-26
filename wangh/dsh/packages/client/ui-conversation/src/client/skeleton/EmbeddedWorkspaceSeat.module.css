@@ -90,3 +90,7 @@
 }
 .back:hover, .back:focus-visible { background: var(--dsw-alias-interactive-bg-hover); }
 .choiceRow { flex-shrink: 0; }
+.trigger {
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}

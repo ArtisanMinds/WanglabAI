@@ -160,14 +160,12 @@
   padding-left: 8px;
 }
 
-/* Folder + label + chevron — transparent at rest; fill only on hover / open.
-   Overflow-driven degradation, no breakpoint: the label shrinks with an
-   ellipsis down to nothing, so folder and chevron always sit snug against
-   whatever text remains — full text, ellipsized text, or none. */
 .workspace {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  box-sizing: border-box;
+  width: max-content;
   max-width: min(100%, 360px);
   min-height: 28px;
   padding: 0 8px;

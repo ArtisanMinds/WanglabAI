@@ -225,7 +225,7 @@ async def test_guide_effort_persists_for_its_model_and_allows_single_run_overrid
     monkeypatch.setattr(library_metadata, "get_db", setup.db)
     monkeypatch.setattr(group_analysis, "balance", lambda _user: 10)
     monkeypatch.setattr(library_metadata, "_estimate", lambda *_args, reasoning_effort, **_kwargs:
-                        {"available": True, "reuse_variant": reasoning_effort})
+                        {"available": True, "high": 0.1, "reuse_variant": reasoning_effort})
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
         uploaded = await upload(client)
         with setup.db() as db:
@@ -519,6 +519,7 @@ async def test_jobs_idempotency_owner_payer_and_lease_fencing(setup, monkeypatch
         with setup.db() as db:
             document = db.get(models.LibraryDocument, paper["document_id"])
             document.status, document.parse_version, document.page_count = "ready", "parser-v1", 2
+            db.get(models.LibraryJob, paper["job"]["id"]).status = "completed"
             db.commit()
         form = {"kind": "translate", "model_id": "allowed-model", "idempotency_key": "click-1", "options": {"target_language": "zh-CN"}}
         first = (await client.post(base + "/jobs", json=form)).json()
@@ -1240,6 +1241,7 @@ async def test_reader_and_progress_match_verified_citation_corrections_and_curre
         with setup.db() as db:
             document = db.get(models.LibraryDocument, paper["document_id"])
             document.status, document.parse_version, document.page_count = "ready", "current", 1
+            db.get(models.LibraryJob, paper["job"]["id"]).status = "completed"
             version = f"{document.sha256}:current"
             labels = ("legacy", "corrected", "new", "old", "blank", "wrong-language", "manual", "stale")
             for index, label in enumerate(labels):

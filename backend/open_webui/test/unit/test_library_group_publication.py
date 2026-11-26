@@ -2,10 +2,13 @@
 
 import time
 
+import pymupdf
 import pytest
 
 from open_webui.models import library as models
+from open_webui.test.unit.test_library_api import upload
 from open_webui.test.unit.test_library_groups import act, client, lab, parsed_paper, setup  # noqa: F401
+from open_webui.utils.library import parse, semantic, service
 
 
 @pytest.fixture(autouse=True)
@@ -13,6 +16,265 @@ def isolate_metadata_db(lab, monkeypatch):
     from open_webui.routers import library_metadata
 
     monkeypatch.setattr(library_metadata, "get_db", lab.db)
+
+
+VISION_VERSION = "vision-8e6b85aaef9300374a4da65a"
+PUBLISHED_BODY = ("Attention and workload", "Situation awareness")
+PUBLISHED_TRANSLATIONS = ("注意与负荷", "态势感知")
+NATIVE_BODY = ("Attention and work load", "Situation awareness")
+
+
+@pytest.fixture
+def reader_pdf():
+    with pymupdf.open() as pdf:
+        for paragraph in PUBLISHED_BODY:
+            pdf.new_page().insert_text((50, 150), paragraph)
+        return pdf.tobytes()
+
+
+def seed_reader_parse(db, paper_id, version, body, *, translations=()):
+    paper = db.get(models.LibraryPaper, paper_id)
+    document = db.get(models.LibraryDocument, paper.document_id)
+    extraction = "vision" if version.startswith("vision-") else "text_layer"
+    document.status, document.parse_version, document.page_count = "ready", version, len(body)
+    document.meta = {"pages": [{"page_index": i, "extraction": extraction} for i in range(len(body))]}
+    source_version = f"{document.sha256}:{version}"
+    now = int(time.time())
+    for page_index, paragraph in enumerate(body):
+        block_id = parse.block_id(document.id, page_index, 0, version)
+        db.add(models.LibraryBlock(id=block_id, document_id=document.id, user_id=paper.user_id,
+            page_index=page_index, block_index=0, text=paragraph, kind="paragraph", bbox=[.08, .16, .65, .20],
+            meta={"extraction": extraction}, parse_version=version))
+        if page_index < len(translations):
+            db.add(models.LibraryArtifact(id=f"{paper.id}:{page_index}", paper_id=paper.id, document_id=document.id,
+                user_id=paper.user_id, kind="translation", cache_key=f"saved:{page_index}", model_id="vision-model",
+                source_version=source_version, created_at=now, data={"block_id": block_id, "page_index": page_index,
+                    "source": paragraph, "target_language": "zh-CN", "translation": translations[page_index]}))
+    if translations:
+        paper.metadata_json = {**paper.metadata_json, "guide": {"source_version": source_version, "status": "ready",
+            "target_language": "zh-CN", "pages": list(range(len(body))),
+            "sections": [{"title": "Overview", "content": "Published overview"}]}}
+    db.query(models.LibraryJob).filter_by(paper_id=paper.id).delete()
+    db.flush()
+    return paper, document, source_version
+
+
+async def publish_reader_paper(lab, http, paper_id, *, include_translations=True):
+    act(lab, "alice")
+    response = await http.post("/library/groups/lab/shares", json={
+        "paper_id": paper_id, "include_translations": include_translations})
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_open", ["group", "personal", "existing-group-entry"])
+async def test_reader_reuses_published_vision_for_existing_native_pdf(lab, reader_pdf, first_open):
+    async with client(lab) as http:
+        act(lab, "alice")
+        publisher = await upload(http, reader_pdf)
+        linked = first_open == "existing-group-entry"
+        personal = None
+        if linked:
+            with lab.db() as db:
+                seed_reader_parse(db, publisher["id"], parse.PARSE_VERSION, NATIVE_BODY)
+                db.commit()
+            share_id = await publish_reader_paper(lab, http, publisher["id"])
+            act(lab, "bob")
+            opened = await http.post(f"/library/groups/shares/{share_id}/library")
+            assert opened.status_code == 200, opened.text
+            entry = opened.json()
+            assert entry["parse_version"] == parse.PARSE_VERSION
+            added = await http.post("/library/papers", params={"duplicate_policy": "add"},
+                files={"file": ("personal.pdf", reader_pdf, "application/pdf")})
+            assert added.status_code == 200, added.text
+            personal = added.json()
+            assert personal["id"] != entry["id"] and personal["document_id"] == entry["document_id"]
+            with lab.db() as db:
+                db.query(models.LibraryJob).filter_by(paper_id=entry["id"]).delete()
+                db.commit()
+        else:
+            act(lab, "bob")
+            entry = await upload(http, reader_pdf)
+            with lab.db() as db:
+                seed_reader_parse(db, entry["id"], parse.PARSE_VERSION, NATIVE_BODY)
+                db.commit()
+
+        path = f"/library/papers/{entry['id']}"
+        params = {"kind": "translation", "reading": True}
+        assert (await http.get(f"{path}/artifacts", params=params)).json()["items"] == []
+        assert (await http.patch(path, json={"favorite": True, "read_progress": {"page": 2}})).status_code == 200
+        note = await http.post(f"{path}/notes", json={"content": "Private reading note"})
+        assert note.status_code == 200, note.text
+        annotation = await http.post(f"{path}/annotations", json={
+            "page_index": 0, "anchor": {"quote": PUBLISHED_BODY[0]}})
+        assert annotation.status_code == 200, annotation.text
+        bibliography = await http.put(f"{path}/bibliography", json={"bib": {"title": "My edited title"}})
+        assert bibliography.status_code == 200, bibliography.text
+
+        with lab.db() as db:
+            paper, document, source_version = seed_reader_parse(db, publisher["id"], VISION_VERSION,
+                PUBLISHED_BODY, translations=PUBLISHED_TRANSLATIONS)
+            for index in range(len(PUBLISHED_BODY)):
+                block = parse.block_id(document.id, index, 0, VISION_VERSION)
+                db.add(models.LibraryEmbedding(id=f"published-{block}", user_id=paper.user_id, document_id=document.id,
+                    block_id=block, source_version=source_version, model_id=semantic.EMBED_MODEL,
+                    model_revision=semantic.EMBED_REVISION, dimension=semantic.DIMENSION,
+                    vector=[1.] + [0.] * (semantic.DIMENSION - 1), created_at=1))
+            if linked:
+                now = int(time.time())
+                db.add(models.LibraryArtifact(id="publisher-guide", paper_id=paper.id, document_id=document.id,
+                    user_id="alice", kind="guide_paper", cache_key="guide", source_version=source_version,
+                    data={"guide": paper.metadata_json["guide"]["sections"]}, created_at=now))
+                db.add(models.LibraryJob(id="publisher-guide", paper_id=paper.id, user_id="alice", kind="guide",
+                    status="running", options={"_guide_group_id": "lab", "_source_revision": document.sha256},
+                    lease_token="active", lease_until=now + 300, created_at=now, updated_at=now))
+            db.commit()
+        if linked:
+            assert service.finish_job("publisher-guide", "alice", "active", "completed",
+                {"paper_key": "guide", "source_version": source_version})
+        else:
+            share_id = await publish_reader_paper(lab, http, publisher["id"])
+
+        act(lab, "bob")
+        shared_path = f"/library/groups/shares/{share_id}/library"
+        if first_open == "personal":
+            opened = await http.get(path, params={"reader": True})
+        else:
+            opened = await http.post(shared_path)
+        assert opened.status_code == 200, opened.text
+        assert opened.json()["id"] == entry["id"]
+        assert opened.json()["source_version"] == source_version
+        assert opened.json()["favorite"] is True
+        assert opened.json()["read_progress"]["page"] == 2
+        assert opened.json()["document_id"] == entry["document_id"]
+
+        reader = (await http.get(path, params={"reader": True})).json()
+        if linked:
+            assert reader["metadata"]["guide"]["source_version"] == source_version
+            assert reader["metadata"]["guide"]["parse_version"] == VISION_VERSION
+        else:
+            assert "group_share_id" not in reader["metadata"]
+        blocks = (await http.get(f"{path}/blocks")).json()
+        assert blocks["parse_version"] == VISION_VERSION
+        assert [block["text"] for block in blocks["items"]] == list(PUBLISHED_BODY)
+        saved = await http.get(f"{path}/artifacts", params=params)
+        assert saved.status_code == 200, saved.text
+        items = saved.json()["items"]
+        assert {item["data"]["block_id"]: item["data"]["translation"] for item in items} == {
+            block["id"]: PUBLISHED_TRANSLATIONS[block["page_index"]] for block in blocks["items"]}
+        assert {item["source_version"] for item in items} == {source_version}
+        with lab.db() as db:
+            indexed = db.query(models.LibraryEmbedding.block_id).filter_by(user_id="bob",
+                document_id=entry["document_id"], source_version=source_version)
+            assert {row.block_id for row in indexed} == {block["id"] for block in blocks["items"]}
+
+        if not linked:
+            selected = items[0]
+            edit = await http.patch(f"{path}/artifacts/{selected['id']}", json={
+                "revision": selected["data"]["revision"], "translation": "My private translation"})
+            assert edit.status_code == 200, edit.text
+            items[0] = edit.json()
+
+        for _ in range(2):
+            reopened = await http.post(shared_path, params={"identity_only": True})
+            assert reopened.status_code == 200, reopened.text
+            assert reopened.json() == {"id": entry["id"]}
+            reading = (await http.get(f"{path}/artifacts", params=params)).json()
+            assert reading["total"] == 2
+            assert {item["id"]: item["data"] for item in reading["items"]} == {item["id"]: item["data"] for item in items}
+
+        assert (await http.get(path)).json()["metadata"]["bib"]["title"] == "My edited title"
+        assert (await http.get(f"{path}/notes")).json()["items"] == [note.json()]
+        assert (await http.get(f"{path}/annotations")).json()["items"] == [annotation.json()]
+        pdf = await http.get(f"{path}/content")
+        assert pdf.status_code == 200 and pdf.content == reader_pdf
+        if personal is not None:
+            personal_path = f"/library/papers/{personal['id']}"
+            personal_reader = await http.get(personal_path, params={"reader": True})
+            assert personal_reader.status_code == 200, personal_reader.text
+            assert personal_reader.json()["source_version"] == source_version
+            personal_artefacts = await http.get(f"{personal_path}/artifacts", params=params)
+            assert personal_artefacts.status_code == 200, personal_artefacts.text
+            assert {item["data"]["translation"] for item in personal_artefacts.json()["items"]} == set(PUBLISHED_TRANSLATIONS)
+        with lab.db() as db:
+            assert db.query(models.LibraryPaper).filter_by(user_id="bob").count() == (2 if linked else 1)
+            assert db.query(models.LibraryJob).filter_by(user_id="bob").count() == 0
+            share = db.get(models.LibraryGroupShare, share_id)
+            assert "My edited title" not in str(share.data)
+            assert {item["data"]["translation"] for item in share.published["published_artifacts"]
+                    if item["kind"] == "translation"} == set(PUBLISHED_TRANSLATIONS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["non-member", "opt-out", "private-vision", "edited-native"])
+async def test_reader_respects_publication_scope_and_preserves_private_processing(lab, reader_pdf, scope):
+    async with client(lab) as http:
+        act(lab, "alice")
+        publisher = await upload(http, reader_pdf)
+        member = "carol" if scope == "non-member" else "bob"
+        act(lab, member)
+        entry = await upload(http, reader_pdf)
+        own_version = "vision-6d31af92e83550151776e930" if scope == "private-vision" else parse.PARSE_VERSION
+        own_body = PUBLISHED_BODY if scope == "private-vision" else NATIVE_BODY
+        own_translations = ("My private translation",) if scope == "edited-native" else ()
+        with lab.db() as db:
+            seed_reader_parse(db, publisher["id"], VISION_VERSION, PUBLISHED_BODY, translations=PUBLISHED_TRANSLATIONS)
+            _, _, source_version = seed_reader_parse(db, entry["id"], own_version, own_body, translations=own_translations)
+            if own_translations:
+                edited = db.get(models.LibraryArtifact, f"{entry['id']}:0")
+                edited.data = {**edited.data, "manually_edited": True, "revision": 2}
+            db.commit()
+        share_id = await publish_reader_paper(lab, http, publisher["id"], include_translations=scope != "opt-out")
+
+        act(lab, member)
+        path = f"/library/papers/{entry['id']}"
+        reader = await http.get(path, params={"reader": True})
+        assert reader.status_code == 200, reader.text
+        assert reader.json()["source_version"] == source_version
+        opened = await http.post(f"/library/groups/shares/{share_id}/library")
+        if scope == "non-member":
+            assert opened.status_code == 404
+        else:
+            assert opened.status_code == 200, opened.text
+            assert opened.json()["source_version"] == source_version
+        translations = await http.get(f"{path}/artifacts", params={"kind": "translation", "reading": True})
+        assert translations.status_code == 200, translations.text
+        assert [item["data"]["translation"] for item in translations.json()["items"]] == list(own_translations)
+        with lab.db() as db:
+            assert db.query(models.LibraryJob).filter_by(user_id=member).count() == 0
+
+
+@pytest.mark.asyncio
+async def test_reader_fills_missing_same_version_translation_without_replacing_private_edit(lab, reader_pdf):
+    async with client(lab) as http:
+        act(lab, "alice")
+        publisher = await upload(http, reader_pdf)
+        act(lab, "bob")
+        entry = await upload(http, reader_pdf)
+        with lab.db() as db:
+            seed_reader_parse(db, publisher["id"], VISION_VERSION, PUBLISHED_BODY, translations=PUBLISHED_TRANSLATIONS)
+            seed_reader_parse(db, entry["id"], VISION_VERSION, PUBLISHED_BODY, translations=("Previous private draft",))
+            db.commit()
+        path = f"/library/papers/{entry['id']}"
+        edited = await http.patch(f"{path}/artifacts/{entry['id']}:0", json={
+            "revision": 1, "translation": "My private translation"})
+        assert edited.status_code == 200, edited.text
+        share_id = await publish_reader_paper(lab, http, publisher["id"])
+
+        act(lab, "bob")
+        for _ in range(2):
+            opened = await http.post(f"/library/groups/shares/{share_id}/library")
+            assert opened.status_code == 200, opened.text
+            assert opened.json()["id"] == entry["id"]
+            saved = await http.get(f"{path}/artifacts", params={"kind": "translation", "reading": True})
+            assert saved.status_code == 200, saved.text
+            assert saved.json()["total"] == 2
+            own, published = sorted(saved.json()["items"], key=lambda item: item["data"]["page_index"])
+            assert own == edited.json()
+            assert published["data"]["translation"] == PUBLISHED_TRANSLATIONS[1]
+        with lab.db() as db:
+            assert db.query(models.LibraryJob).filter_by(user_id="bob").count() == 0
 
 
 @pytest.mark.asyncio
@@ -193,6 +455,92 @@ async def test_reference_model_checks_membership_at_call_and_uses_the_current_gr
 
 
 @pytest.mark.asyncio
+async def test_shared_reader_jobs_and_guide_quote_use_pi_and_saved_copy_uses_reader(lab, reader_pdf, monkeypatch):
+    from open_webui.internal import db as internal_db
+    from open_webui.routers import library_metadata
+    from open_webui.utils.library import group_analysis, groups, jobs, model_gateway
+    from open_webui.utils.library.funding import GROUP_PAYER_UNAVAILABLE
+    from open_webui.utils.local_agent_dispatch import _local_request
+
+    monkeypatch.setattr(internal_db, "get_db", lab.db)
+    monkeypatch.setattr(model_gateway, "library_model_catalog", lambda *_: {"reading-model": {}})
+    monkeypatch.setattr(library_metadata, "_estimate", lambda *_args, **_kwargs: {"available": True, "high": 1.5})
+    accounts = []
+    model_payers = []
+
+    def complete(_request, payer, **_):
+        model_payers.append(payer.id)
+
+        async def translate(*_args):
+            return {"text": '{"translation":"注意与负荷"}', "usage": {}}
+
+        return translate
+
+    def balance(user_id):
+        accounts.append(user_id)
+        return {"root": 0.5, "bob": 100.0}[user_id]
+
+    monkeypatch.setattr(group_analysis, "balance", balance)
+    monkeypatch.setattr(jobs, "openwebui_complete", complete)
+    quote_form = {"model_id": "reading-model", "target_language": "zh-CN"}
+    task_form = {"model_id": "reading-model", "options": {"_payer_id": "alice"}}
+    async with client(lab) as http:
+        paper = await parsed_paper(lab, http, translated=False)
+        share_id = await publish_reader_paper(lab, http, paper["id"], include_translations=False)
+        act(lab, "bob")
+        entry = (await http.post(f"/library/groups/shares/{share_id}/library")).json()
+        path = f"/library/papers/{entry['id']}"
+        for route, form in (("/guide/estimate", quote_form), ("/jobs", {**task_form, "kind": "guide"})):
+            missing = await http.post(path + route, json=form)
+            assert missing.status_code == 409 and missing.json()["detail"] == GROUP_PAYER_UNAVAILABLE
+        assert not accounts
+        with lab.db() as db:
+            groups.set_main_manager(db, "lab", "root", "root")
+            db.commit()
+        quote = await http.post(path + "/guide/estimate", json=quote_form)
+        assert quote.status_code == 200, quote.text
+        assert quote.json()["paid_by_name"] == "Root" and quote.json()["balance"] is None
+        assert quote.json()["over_budget"] and accounts == ["root"]
+        for kind in ("guide", "translate", "recognize"):
+            response = await http.post(path + "/jobs", json={**task_form, "kind": kind})
+            assert response.status_code == 200, response.text
+            job = response.json()
+            assert job["user_id"] == "bob" and job["options"]["_payer_id"] == "root"
+            assert job["options"]["_guide_group_id"] == "lab"
+            # A queued reading task written before the change acquires the same payer at execution.
+            legacy = {**job, "options": {key: value for key, value in job["options"].items()
+                                         if key not in ("_payer_id", "_guide_group_id")}}
+            jobs._source(legacy)
+            assert legacy["options"]["_payer_id"] == "root"
+            if kind == "translate":
+                with lab.db() as db:
+                    db.get(models.LibraryJob, job["id"]).options = {
+                        key: value for key, value in job["options"].items() if key not in ("_payer_id", "_guide_group_id")
+                    }
+                    db.commit()
+                await jobs.run_job(_local_request(lab.app, "shared-reader"), lab.user, job["id"])
+                with lab.db() as db:
+                    translated = db.get(models.LibraryJob, job["id"])
+                    assert translated.status == "completed", translated.error
+                assert model_payers == ["root"]
+        with lab.db() as db:
+            db.query(models.LibraryJob).filter_by(user_id="bob").update({"status": "completed"})
+            db.commit()
+        saved = await http.post(f"/library/groups/shares/{share_id}/save", json={})
+        assert saved.status_code == 200, saved.text
+        personal = f"/library/papers/{saved.json()['id']}"
+        quote = (await http.post(personal + "/guide/estimate", json=quote_form)).json()
+        assert quote["balance"] == 100.0 and "paid_by_name" not in quote and accounts == ["root", "bob"]
+        for kind in ("guide", "translate", "recognize"):
+            response = await http.post(personal + "/jobs", json={**task_form, "kind": kind})
+            assert response.status_code == 200, response.text
+            assert "_payer_id" not in response.json()["options"]
+            if kind == "translate":
+                await jobs.run_job(_local_request(lab.app, "personal-reader"), lab.user, response.json()["id"])
+                assert model_payers == ["root", "bob"]
+
+
+@pytest.mark.asyncio
 async def test_duplicate_publications_keep_separate_reading_entries_on_one_stored_document(lab):
     async with client(lab) as http:
         act(lab, "alice")
@@ -297,12 +645,20 @@ async def test_pending_source_uses_completed_generated_cache_without_private_met
 
 
 @pytest.mark.asyncio
-async def test_finished_group_guide_publishes_a_frozen_snapshot_without_a_reader(lab):
+@pytest.mark.parametrize("edited", [True, False])
+async def test_finished_group_guide_publishes_a_frozen_snapshot_without_a_reader(lab, edited):
     from open_webui.utils.library import service
 
     async with client(lab) as http:
         act(lab, "alice")
         paper = await parsed_paper(lab, http, translated=False)
+        author = {"name": "Alex Rivera", "co_first": True}
+        quote = {"page_index": 0, "region_id": "byline", "text": "Alex Rivera contributed equally.", "role": "co_first"}
+        with lab.db() as db:
+            owner = db.get(models.LibraryPaper, paper["id"])
+            owner.metadata_json = {**(owner.metadata_json or {}), "bib": {
+                "authors": [author], "edited": ["authors"] if edited else []}}
+            db.commit()
         share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"], "tags": ["Our tag"]})).json()
         with lab.db() as db:
             publication = db.get(models.LibraryGroupShare, share["id"])
@@ -313,7 +669,8 @@ async def test_finished_group_guide_publishes_a_frozen_snapshot_without_a_reader
             db.add(models.LibraryJob(id="recovery", user_id="alice", paper_id=paper["id"], kind="guide",
                 status="running", options={"_guide_group_id": "lab", "_source_revision": doc.sha256},
                 lease_token="active", lease_until=now + 300, created_at=now, updated_at=now))
-            for kind, data in (("guide_paper", {"bib": {"summary": "From the PDF"},
+            for kind, data in (("guide_paper", {"bib": {"summary": "From the PDF",
+                                                        "authors": [{"name": "Alex Rivera", "evidence": [quote]}]},
                                                 "guide": [{"title": "Results", "content": "Shared result"}]}),
                                ("graph", {"status": "ready", "entities": []})):
                 db.add(models.LibraryArtifact(id=kind, user_id="alice", paper_id=paper["id"], document_id=doc.id,
@@ -326,6 +683,7 @@ async def test_finished_group_guide_publishes_a_frozen_snapshot_without_a_reader
             published = db.get(models.LibraryGroupShare, share["id"]).data
             assert published["published_complete"] and published["tags"] == ["Our tag"]
             assert published["bib"]["summary"] == "From the PDF"
+            assert published["bib"]["authors"] == [author if edited else {**author, "evidence": [quote]}]
             assert published["guide"]["sections"][0]["content"] == "Shared result"
             row = db.get(models.LibraryGroupShare, share["id"])
             assert "published_artifacts" not in published

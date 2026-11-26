@@ -1,13 +1,13 @@
 /** Browser-safe durable image selection declaration and pure replay definition. */
 
 import type { Message } from '@deepseek-ai/dsh-llm'
-import type { SessionSeq } from '@deepseek-ai/dsh-session/types'
+import type { SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { SessionMessageProjection } from '@deepseek-ai/dsh-session/surface'
 import { offloadMessageImages } from './project-message.ts'
 
 /** Exact input-image occurrences selected by one durable offload decision. */
 export interface ImageOffloadTarget {
-  /** Current message-producing event containing these occurrences. */
+  /** Input event on the surface or in a replayed native checkpoint. */
   seq: SessionSeq
   /** Zero-based depth-first image indexes within the immutable message. */
   imageIndexes: number[]
@@ -17,7 +17,7 @@ declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
     /**
      * Permanently omit selected input-image occurrences from subsequent model requests.
-     * Targets name unique current user/message or tool/result nodes. Nonempty, strictly
+     * Targets name unique user/message or tool/result nodes reachable from the surface. Nonempty, strictly
      * increasing indexes count all images in depth-first order, including nested tool
      * results and already omitted images. Message nodes and identities remain unchanged.
      * @messageProjection
@@ -36,6 +36,18 @@ function isIndex(value: unknown): value is SessionSeq {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && !Object.is(value, -0)
 }
 
+/** A native checkpoint can replay its originals, including earlier native checkpoints. */
+export function replayInputs(nodes: readonly SessionSeq[], eventAt: (seq: SessionSeq) => SessionEvent | undefined) {
+  const reachable = new Set(nodes)
+  for (const seq of reachable) {
+    const event = eventAt(seq)
+    if (event?.type === 'user/message' && event.data.content.some(block => block.type === 'native-context')) {
+      for (const source of event.sourceEventSeqs ?? []) reachable.add(source)
+    }
+  }
+  return reachable
+}
+
 /** Atomic validation and reconstruction shared by live sessions and detached replay. */
 export const imageOffloadProjection: SessionMessageProjection<'image/offload'> = {
   type: 'image/offload',
@@ -45,7 +57,7 @@ export const imageOffloadProjection: SessionMessageProjection<'image/offload'> =
       throw new Error('image/offload: data must contain a nonempty targets array')
     }
     const messages = new Map<SessionSeq, Message>()
-    const nodes = new Set(context.nodes)
+    const nodes = replayInputs(context.nodes, seq => context.events[seq - context.baseSeq])
     for (const target of data['targets'] as unknown[]) {
       if (!isRecord(target) || Object.keys(target).length !== 2 || !isIndex(target['seq'])
         || !Array.isArray(target['imageIndexes']) || target['imageIndexes'].length === 0) {

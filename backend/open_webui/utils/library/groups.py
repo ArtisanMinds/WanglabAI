@@ -4,12 +4,15 @@ A member reads a share through a private reading entry kept in the group space, 
 reads another member's library, notes, progress or conversations.
 """
 
+import hashlib
+import json
 import re
 import time
 import uuid
-from collections import Counter
+from collections import Counter, OrderedDict
 from copy import deepcopy
 from html import unescape
+from threading import Lock
 from types import SimpleNamespace
 from datetime import date, datetime, timedelta
 from unicodedata import normalize
@@ -27,7 +30,9 @@ from open_webui.models.users import User
 from open_webui.models.library_writing import WritingBlob, WritingProject, WritingRevision
 from open_webui.utils.library import metadata, service, storage, supplements
 from open_webui.utils.library.bibliography import normalize_item_type, normalize_month, normalize_type_and_month
-from open_webui.utils.library.institution_names import institution_key, registered_institution
+from open_webui.utils.library.institution_names import (
+    affiliation_evidence_locations, institution_key, institution_localities, registered_institution,
+)
 from open_webui.utils.user_tags import replace_user_tag
 
 ROLES = ("manager", "member")
@@ -1082,13 +1087,19 @@ def _publication_record(paper):
 
 def publication_snapshot(db, paper, document, *, include_translations, group_id=None):
     record = _publication_record(paper)
+    edited = ((paper.metadata_json or {}).get("bib") or {}).get("edited") or []
+    if "authors" in edited:
+        record["bib_edited"] = ["authors"]
     if group_id:
         record["bib"] = _publication_bib(db, group_id, paper, record["bib"])
+    artifacts = _publication_artifacts(db, paper, document, include_translations=include_translations, group_id=group_id)
+    if "authors" not in edited:
+        guide = next((item["data"] for item in artifacts if item["kind"] == "guide_paper"), {})
+        record["bib"] = metadata.with_author_evidence(record["bib"], guide.get("bib") or {})
     return {**record, "awaiting_guide": bool((paper.metadata_json or {}).get("auto_guide")),
             "published_complete": _publication_complete(db, paper, document),
             "published_parse": _publication_parse(document),
-            "published_artifacts": _publication_artifacts(
-        db, paper, document, include_translations=include_translations, group_id=group_id)}
+            "published_artifacts": artifacts}
 
 
 def _publication_bib(db, group_id, paper, bib):
@@ -1145,14 +1156,18 @@ def _notify_published_paper(db, share, version):
             kind=kind, actor_id=share.user_id, share_id=share.id, created_at=now))
 
 
-def _published_source(db, share):
+def _published_source(db, share, *, frozen=False):
     source = db.get(LibraryDocument, share.document_id)
     if source is None:
         return None
     data = share.data or {}
     version = data.get("parse_version")
-    if version and data.get("published_complete"):
-        published = published_of(share).get("published_parse") or {"parse_version": version, "status": "ready"}
+    if frozen or (version and data.get("published_complete")):
+        published = published_of(share).get("published_parse")
+        if published is None:
+            if not (version and data.get("published_complete")):
+                return None
+            published = {"parse_version": version, "status": "ready"}
         source = SimpleNamespace(**{**service.record_dict(source), **published})
     return source
 
@@ -1225,6 +1240,8 @@ def _published_artifacts(db, share, source):
             **{field: value for field, value in generated.items() if field not in protected},
             **(data.get("bib") or {}),
         })
+        if "authors" not in protected:
+            data["bib"] = metadata.with_author_evidence(data["bib"], generated)
         if "guide_tag_base" in data:
             data["tags"] = list(dict.fromkeys([*data["guide_tag_base"], *data["bib"].get("categories", [])]))[:100]
         # A PDF uploaded straight to the group is named by its file until the guide reads its title.
@@ -1351,26 +1368,74 @@ def group_tags(db, group_id: str, collection: str = "shared") -> list[dict]:
     return [{"name": name, "count": count} for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0].casefold()))]
 
 
-def _author_names(share) -> list[str]:
-    names = (str(author.get("name") or "").strip() for author in share_bibliography(share).get("authors") or []
-             if isinstance(author, dict))
-    return list(dict.fromkeys(name for name in names if name))
+def group_author_roster(db, group_id: str) -> list[tuple[str, tuple[str, ...]]]:
+    """Group-visible display names. An administrator's alias field can contain private notes."""
+    rows = db.query(User.id, User.name).join(GroupMember, GroupMember.user_id == User.id).filter(
+        GroupMember.group_id == group_id).distinct()
+    return [(user_id, (name,)) for user_id, name in rows if name and name.strip()]
 
 
-def group_facets(db, group_id: str, collection: str = "shared") -> dict:
-    rows = db.query(LibraryGroupShare).filter_by(group_id=group_id, revoked_at=None).filter(in_collection(collection)).all()
-    authors = Counter(name for share in rows for name in _author_names(share))
-    sharers = Counter(share.user_id for share in rows if share.user_id is not None)
+def _share_author_identities(papers, roster, affiliations):
+    from open_webui.utils.library.author_identity import resolve_authors
+
+    return resolve_authors(papers, {
+        paper_id: [{entries[raw][0] for raw in row if entries[raw][0].startswith("https://ror.org/")}
+                   for row in rows]
+        for paper_id, (rows, entries) in affiliations.items()
+    }, roster=roster)
+
+
+_AUTHOR_INDEX_CACHE = OrderedDict()
+_AUTHOR_INDEX_LOCK = Lock()
+
+
+def group_author_index(db, group_id: str, collection: str) -> tuple[dict, list[dict]]:
+    """Build the author filter from the same frozen bylines as its facet counts."""
+    data = LibraryGroupShare.data
+    rows = db.query(LibraryGroupShare.id, data["bib"]["authors"], data["bib"]["affiliations"],
+                    data["member_authors"]).filter_by(group_id=group_id, revoked_at=None).filter(
+        in_collection(collection)).order_by(LibraryGroupShare.id)
+    papers = [{"id": identity, "bib": {"authors": authors, "affiliations": affiliations}, "member_authors": members}
+              for identity, authors, affiliations, members in rows if authors]
+    roster = sorted(group_author_roster(db, group_id)) if any(paper["member_authors"] for paper in papers) else ()
+    # Reuse only results for the exact current publication and membership evidence.
+    digest = hashlib.sha256(json.dumps((papers, roster), separators=(",", ":")).encode()).digest()
+    key = group_id, collection, digest
+    with _AUTHOR_INDEX_LOCK:
+        if key in _AUTHOR_INDEX_CACHE:
+            _AUTHOR_INDEX_CACHE.move_to_end(key)
+            return _AUTHOR_INDEX_CACHE[key]
+    byline = _share_author_identities(papers, roster,
+                                      {paper["id"]: affiliation_institutions(paper["bib"]) for paper in papers})
+    papers_by_name, labels = {}, {}
+    for (paper_id, _), author in byline.items():
+        labels.setdefault(_normalized(author.name), author.name)
+        for name in (author.name, *author.aliases):
+            papers_by_name.setdefault(_normalized(name), set()).add(paper_id)
+    facets = [{"name": name, "count": len(papers_by_name[key])} for key, name in labels.items()]
+    result = papers_by_name, sorted(facets, key=lambda item: (-item["count"], item["name"].casefold()))[:200]
+    with _AUTHOR_INDEX_LOCK:
+        _AUTHOR_INDEX_CACHE[key] = result
+        _AUTHOR_INDEX_CACHE.move_to_end(key)
+        if len(_AUTHOR_INDEX_CACHE) > 8:
+            _AUTHOR_INDEX_CACHE.popitem(last=False)
+    return result
+
+
+def group_facets(db, group_id: str, collection: str = "shared", *, author_index=None) -> dict:
+    if author_index is None:
+        author_index = group_author_index(db, group_id, collection)
+    rows = db.query(LibraryGroupShare.user_id).filter_by(group_id=group_id, revoked_at=None).filter(in_collection(collection))
+    sharers = Counter(user_id for user_id, in rows if user_id is not None)
     names = user_names(db, sharers)
     return {"tags": group_tags(db, group_id, collection),
-            "authors": [{"name": name, "count": count} for name, count in
-                        sorted(authors.items(), key=lambda item: (-item[1], item[0].casefold()))[:200]],
+            "authors": author_index[1],
             "sharers": [{"user_id": user_id, "name": names.get(user_id, ""), "count": count} for user_id, count in
                         sorted(sharers.items(), key=lambda item: (-item[1], names.get(item[0], "").casefold()))]}
 
 
 def filter_shares(db, rows, group_id: str, *, author: str | None = None, sharer: str | list[str] | None = None,
-                  days: int | None = None, collection: str = "shared", role: str | None = None, tags=None):
+                  days: int | None = None, collection: str = "shared", role: str | None = None, tags=None, author_index=None):
     rows = rows.filter(in_collection(collection))
     if role:
         rows = rows.filter(in_collection("output"), LibraryGroupShare.data["role"].as_string() == role)
@@ -1379,10 +1444,9 @@ def filter_shares(db, rows, group_id: str, *, author: str | None = None, sharer:
     if sharer:
         rows = rows.filter(LibraryGroupShare.user_id.in_([sharer] if isinstance(sharer, str) else sharer))
     if author:
-        wanted = author.strip().casefold()
-        ids = [share.id for share in db.query(LibraryGroupShare).filter_by(group_id=group_id, revoked_at=None).filter(
-               in_collection(collection)) if any(name.casefold() == wanted for name in _author_names(share))]
-        rows = rows.filter(LibraryGroupShare.id.in_(ids))
+        if author_index is None:
+            author_index = group_author_index(db, group_id, collection)
+        rows = rows.filter(LibraryGroupShare.id.in_(author_index[0].get(_normalized(author), ())))
     selected = list(dict.fromkeys(tags or []))
     if selected:
         column = LibraryGroupShare.data["tags"]
@@ -1563,18 +1627,21 @@ def share_dict(db, share, *, viewer_id: str, progress=None, work=None, context=N
 def list_shares(db, group_id: str, viewer_id: str, *, target_language: str, query: str | None = None,
                 category: str | None = None, days: int | None = None, tags=None, sort="newest",
                 author: str | None = None, sharer: str | None = None, collection: str = "all",
-                role: str | None = None, offset: int = 0, limit: int = 200, keyword_filter=None) -> dict:
+                role: str | None = None, offset: int = 0, limit: int = 200, keyword_filter=None, author_index=None) -> dict:
     rows = filter_shares(db, db.query(LibraryGroupShare).filter_by(group_id=group_id, revoked_at=None),
-                         group_id, author=author, sharer=sharer, days=days, collection=collection, role=role, tags=tags)
+                         group_id, author=author, sharer=sharer, days=days, collection=collection, role=role, tags=tags,
+                         author_index=author_index)
     if category is not None:
         rows = rows.filter(func.coalesce(LibraryGroupShare.data["category"].as_string(), "") == category)
     if keyword_filter:
         rows = rows.filter(metadata.keyword_condition(db, LibraryGroupShare.data["bib"], keyword_filter))
-    hits = supplement_hits(db, group_id, query) if query and query.strip() else {}
+    query = (query or "").strip()
+    hits = supplement_hits(db, group_id, query) if query else {}
     if query:
-        rows = rows.filter(or_(*(condition for pattern in service.like_patterns(query.strip()) for condition in (
-            LibraryGroupShare.title.ilike(pattern, escape="\\"), LibraryGroupShare.note.ilike(pattern, escape="\\"))),
-            LibraryGroupShare.id.in_(list(hits))))
+        match = metadata.catalog_match(
+            db, query, LibraryGroupShare.data["bib"], LibraryGroupShare.title, LibraryGroupShare.note,
+        )
+        rows = rows.filter(or_(match, LibraryGroupShare.id.in_(list(hits))))
     dated = timeline_at()
     ordering = dated.asc() if sort == "oldest" else dated.desc()
     bucket = service.shanghai_day_bucket(dated)
@@ -2379,13 +2446,15 @@ def decide_share_request(db, user_id, group_id, request_id, outcome, reply=""):
     return _public_share_request(share, item, _request_names(db, [item]))
 
 
-def _copy_parse(db, source, target):
+def _copy_parse(db, source, target, *, blocks=None):
     """Copy the sharer's current local extraction; IDs are rebuilt for the new document."""
     from open_webui.utils.library.parse import block_id
 
+    if blocks is None:
+        blocks = db.query(LibraryBlock).filter_by(document_id=source.id, user_id=source.user_id,
+                                                 parse_version=source.parse_version)
     id_map = {}
-    for block in db.query(LibraryBlock).filter_by(document_id=source.id, user_id=source.user_id,
-                                                  parse_version=source.parse_version):
+    for block in blocks:
         new_id = block_id(target.id, block.page_index, block.block_index, source.parse_version)
         id_map[block.id] = new_id
         db.add(LibraryBlock(id=new_id, document_id=target.id, user_id=target.user_id, page_index=block.page_index,
@@ -2394,6 +2463,14 @@ def _copy_parse(db, source, target):
     target.parse_version, target.page_count, target.status = source.parse_version, source.page_count, source.status
     target.meta = {key: value for key, value in (source.meta or {}).items() if key != "embedding_coverage"}
     return id_map
+
+
+def _matching_block_ids(db, source, target):
+    current = {(row.page_index, row.block_index, row.text): row.id for row in db.query(LibraryBlock).filter_by(
+        user_id=target.user_id, document_id=target.id, parse_version=target.parse_version)}
+    return {row.id: current[key] for row in db.query(LibraryBlock).filter_by(user_id=source.user_id,
+        document_id=source.id, parse_version=source.parse_version)
+        if (key := (row.page_index, row.block_index, row.text)) in current}
 
 
 def _clear_translation_issue(meta, block):
@@ -2523,66 +2600,81 @@ def _publish_verified_translation(db, share, paper, document, block, artifact, o
         share.data = {**values, "guide": updated}
 
 
-def _sync_verified_translations(db, share, source, paper, target, id_map):
-    from open_webui.utils.library.model_gateway import cache_key
-    from open_webui.utils.library.translation_source import saved_source
+def _published_translations(share, source):
+    if (source is None or source.sha256 != share.sha256 or not source.parse_version or source.status not in READABLE
+            or not (share.data or {}).get("include_translations")):
+        return []
+    version = f"{source.sha256}:{source.parse_version}"
+    return [item for item in published_of(share).get("published_artifacts") or []
+            if item["kind"] == "translation" and item["source_version"] == version
+            and item["data"].get("target_language") and not item["data"].get("translation_stale")
+            and (item["data"].get("translation") or "").strip()]
 
-    version = f"{target.sha256}:{target.parse_version}"
-    if version != f"{source.sha256}:{source.parse_version}":
-        return
-    incoming = [item for item in _published_artifacts(db, share, source) if item["kind"] == "translation"
-                and item["data"].get("native_repair") and not item["data"].get("translation_stale")
-                and item["data"].get("block_id") in id_map and (item["data"].get("translation") or "").strip()]
-    if not incoming:
-        return
-    targets = {id_map[item["data"]["block_id"]] for item in incoming}
+
+def _sync_published_translations(db, share, paper, target, id_map, incoming):
+    from open_webui.utils.library.model_gateway import cache_key
+    from open_webui.utils.library.translation_source import matches_printed_source, saved_source
+
+    targets = {id_map[item["data"]["block_id"]] for item in incoming if item["data"].get("block_id") in id_map}
+    if not targets:
+        return False
     blocks = {block.id: block for block in db.query(LibraryBlock).filter_by(user_id=paper.user_id,
         document_id=target.id, parse_version=target.parse_version).filter(LibraryBlock.id.in_(targets))}
-    existing = {(row.data.get("block_id"), row.data.get("target_language")): row for row in
-                db.query(LibraryArtifact).filter_by(user_id=paper.user_id, paper_id=paper.id, document_id=target.id,
-                    source_version=version, kind="translation").filter(LibraryArtifact.data["block_id"].as_string().in_(targets))
-                .order_by(LibraryArtifact.created_at, LibraryArtifact.id)}
+    version = f"{target.sha256}:{target.parse_version}"
+    existing = {}
+    for row in db.query(LibraryArtifact).filter_by(user_id=paper.user_id, paper_id=paper.id, document_id=target.id,
+            source_version=version, kind="translation").order_by(LibraryArtifact.created_at.desc(), LibraryArtifact.id.desc()):
+        data = row.data or {}
+        existing.setdefault((data.get("block_id"), data.get("target_language")), []).append(row)
+    changed = False
+    linked = (paper.metadata_json or {}).get("group_share_id") == share.id
+    pages = {}
     for item in incoming:
         data = item["data"]
-        block = blocks.get(id_map[data["block_id"]])
+        block = blocks.get(id_map.get(data.get("block_id")))
         if block is None or saved_source(data) != block.text:
             continue
-        own = existing.get((block.id, data.get("target_language")))
-        if own is not None:
-            if own.data.get("manually_edited") or own.data.get("corrected_at"):
-                continue
-            if not own.data.get("translation_stale") and (own.data.get("translation") or "").strip():
-                if own.data.get("native_repair") and saved_source(own.data) == block.text:
-                    target.meta = _clear_translation_issue(target.meta, block)
-                continue
+        identity = block.id, data["target_language"]
+        rows = existing.get(identity, [])
+        if any(row.data.get("manually_edited") for row in rows):
+            continue
+        key = cache_key("group-share", share.id, item["id"], version)
+        legacy_key = cache_key("group-share", share.id, item["id"])
+        group_copy = next((row for row in rows if row.cache_key in (key, legacy_key)
+                           or row.cache_key.startswith(f"group-correction:{share.id}:")), None)
+        readable_rows = [row for row in rows if not row.data.get("translation_stale")
+                         and (row.data.get("translation") or "").strip()
+                         and (saved_source(row.data) == block.text or matches_printed_source(row.data, block, target, pages))]
+        readable = next((row for row in readable_rows if row != group_copy), next(iter(readable_rows), None))
+        if readable is not None and not (readable == group_copy and linked and data.get("corrected_at")
+                and data["corrected_at"] >= (readable.data.get("corrected_at") or 0)
+                and readable.data.get("translation") != data["translation"]):
+            if readable.data.get("native_repair"):
+                updated = _clear_translation_issue(target.meta, block)
+                changed |= updated is not target.meta
+                target.meta = updated
+            continue
+        copied = {**{name: value for name, value in data.items() if name not in {"corrected_by", "shared_from", "receipt"}},
+                  "block_id": block.id, "manually_edited": False}
+        if group_copy is None:
+            row = LibraryArtifact(id=str(uuid.uuid4()), paper_id=paper.id, document_id=target.id, user_id=paper.user_id,
+                kind="translation", cache_key=key, model_id=item["model_id"], source_version=version,
+                data={**copied, "revision": 1}, created_at=int(time.time()))
+            db.add(row)
+            existing.setdefault(identity, []).append(row)
         else:
-            own = LibraryArtifact(id=str(uuid.uuid4()), user_id=paper.user_id, paper_id=paper.id,
-                document_id=target.id, kind="translation", cache_key=cache_key("group-share", share.id, item["id"]),
-                model_id=item["model_id"], source_version=version, created_at=int(time.time()))
-            db.add(own)
-        own.data = {**data, "block_id": block.id, "revision": int((own.data or {}).get("revision") or 0) + 1}
-        target.meta = _clear_translation_issue(target.meta, block)
-
-
-def _copy_translations(db, share, source, paper, target, id_map):
-    from open_webui.utils.library.model_gateway import cache_key
-
-    copied = 0
-    for row in _published_artifacts(db, share, source):
-        if row["kind"] != "translation":
-            continue
-        data = row["data"]
-        if data.get("translation_stale") or data.get("block_id") not in id_map:
-            continue
-        db.add(LibraryArtifact(id=str(uuid.uuid4()), paper_id=paper.id, document_id=target.id, user_id=paper.user_id,
-            kind="translation", cache_key=cache_key("group-share", share.id, row["id"]), model_id=row["model_id"],
-            source_version=f"{target.sha256}:{target.parse_version}",
-            # Text only: no trace of whose library produced it.
-            data={**{k: v for k, v in data.items() if k not in {"shared_from", "receipt"}},
-                  "block_id": id_map[data["block_id"]], "revision": 1, "manually_edited": False},
-            created_at=int(time.time())))
-        copied += 1
-    return copied
+            # A manual edit commits with a revision check, including edits made after leaving the group.
+            revision = int(group_copy.data.get("revision") or 1)
+            updated = db.query(LibraryArtifact).filter(LibraryArtifact.id == group_copy.id,
+                func.coalesce(LibraryArtifact.data["revision"].as_integer(), 1) == revision,
+                LibraryArtifact.data["manually_edited"].as_boolean().is_not(True)).update(
+                    {LibraryArtifact.data: {**copied, "revision": revision + 1}}, synchronize_session=False)
+            if not updated:
+                continue
+        changed = True
+        if data.get("native_repair"):
+            target.meta = _clear_translation_issue(target.meta, block)
+    return changed
 
 
 def _block_twin(db, block_id, document, user_id, counterpart):
@@ -2635,38 +2727,104 @@ def publish_translation_correction(db, user_id: str, paper, document, artifact: 
     return share
 
 
-def _sync_corrections(db, share, source, paper, target, id_map):
-    """Bring the group's corrected translations into a member's reading entry; a later edit of their own stays."""
+def _publication_upgrades_parse(source, target):
+    return target.parse_version is None or (target.parse_version.startswith("pymupdf-")
+                                            and source.parse_version.startswith("vision-"))
+
+
+def _can_adopt_published_parse(db, source, target):
+    # All of the member's entries for this PDF share the same parse pointer.
+    siblings = db.query(LibraryPaper.id).filter_by(user_id=target.user_id, document_id=target.id, deleted_at=None)
+    if db.query(LibraryJob.id).filter(LibraryJob.user_id == target.user_id,
+            LibraryJob.paper_id.in_(siblings.statement), LibraryJob.status.in_(("queued", "running", "paused")),
+            LibraryJob.kind != "embed").first():
+        return False
     version = f"{target.sha256}:{target.parse_version}"
-    for item in _published_artifacts(db, share, source):
-        data = item["data"]
-        if item["kind"] != "translation" or not data.get("corrected_at") or data.get("block_id") not in id_map:
-            continue
-        block_id = id_map[data["block_id"]]
-        own = db.query(LibraryArtifact).filter(LibraryArtifact.user_id == paper.user_id, LibraryArtifact.paper_id == paper.id,
-            LibraryArtifact.kind == "translation", LibraryArtifact.source_version == version,
-            LibraryArtifact.data["block_id"].as_string() == block_id,
-            LibraryArtifact.data["target_language"].as_string() == data.get("target_language")).first()
-        if own is None:
-            db.add(LibraryArtifact(id=str(uuid.uuid4()), paper_id=paper.id, document_id=target.id, user_id=paper.user_id,
-                kind="translation", source_version=version, model_id=item["model_id"],
-                cache_key=f"group-correction:{share.id}:{block_id}:{data['corrected_at']}",
-                data={**data, "block_id": block_id, "revision": 1, "manually_edited": False}, created_at=int(time.time())))
-        elif own.data.get("translation") != data["translation"] and not (
-                own.data.get("manually_edited") and int(own.data.get("updated_at") or 0) >= data["corrected_at"]):
-            own.data = {**(own.data or {}), "translation": data["translation"], "translation_stale": False,
-                        "revision": int((own.data or {}).get("revision") or 1) + 1, "updated_at": data["corrected_at"]}
+    if siblings.filter(LibraryPaper.metadata_json["guide"]["source_version"].as_string() == version).first():
+        return False
+    translations = LibraryArtifact.data
+    if db.query(LibraryArtifact.id).filter_by(document_id=target.id, user_id=target.user_id,
+            source_version=version, kind="translation").filter(LibraryArtifact.paper_id.in_(siblings.statement), or_(
+                translations["manually_edited"].as_boolean().is_(True),
+                and_(translations["translation_stale"].as_boolean().is_not(True),
+                     func.length(func.trim(translations["translation"].as_string(), service.TRANSLATION_WHITESPACE)) > 0),
+            )).first():
+        return False
+    return db.query(LibraryBlock.id).filter_by(document_id=target.id, user_id=target.user_id,
+        parse_version=source.parse_version).first() is None
+
+
+def _sync_reader_share(db, share, paper, target, *, copy_vectors=True):
+    """Apply an authorized frozen publication to the reader's entry. The caller holds the group lock."""
+    from open_webui.utils.library.translation_source import saved_source
+
+    source = _published_source(db, share, frozen=True)
+    incoming = _published_translations(share, source)
+    if not incoming or source.id == target.id or source.sha256 != target.sha256:
+        return False, {}
+    target = db.query(LibraryDocument).filter_by(id=target.id, user_id=paper.user_id).populate_existing().with_for_update().one()
+    adopted = False
+    if source.parse_version == target.parse_version:
+        id_map = _matching_block_ids(db, source, target)
+    elif _publication_upgrades_parse(source, target) and _can_adopt_published_parse(db, source, target):
+        blocks = db.query(LibraryBlock).filter_by(document_id=source.id, user_id=source.user_id,
+                                                 parse_version=source.parse_version).all()
+        originals = {block.id: block.text for block in blocks}
+        if not any(item["data"].get("block_id") in originals
+                   and originals[item["data"]["block_id"]] == saved_source(item["data"]) for item in incoming):
+            return False, {}
+        id_map = _copy_parse(db, source, target, blocks=blocks)
+        db.flush()
+        if copy_vectors:
+            _copy_published_vectors(db, source, target, id_map)
+        adopted = True
+    else:
+        return False, {}
+    changed = _sync_published_translations(db, share, paper, target, id_map, incoming)
+    return adopted or changed, id_map
+
+
+def sync_reader_published_translations(db, paper, document) -> bool:
+    """Reuse saved group translations on direct opens of personal and linked reading entries."""
+    entry = paper.metadata_json or {}
+    if entry.get("group_upload") or entry.get("supplement_of"):
+        return False
+    share_id = entry.get("group_share_id")
+    if not share_id:
+        allowed = [group.id for group in research_groups(db, paper.user_id)]
+        if not allowed:
+            return False
+        candidates = db.query(LibraryGroupShare).filter_by(sha256=document.sha256, revoked_at=None).filter(
+            LibraryGroupShare.group_id.in_(allowed), LibraryGroupShare.paper_id != paper.id,
+            LibraryGroupShare.data["include_translations"].as_boolean().is_(True)).order_by(
+                case((LibraryGroupShare.data["parse_version"].as_string() == document.parse_version, 0), else_=1),
+                LibraryGroupShare.created_at.desc(), LibraryGroupShare.id)
+        for candidate in candidates:
+            source = _published_source(db, candidate, frozen=True)
+            if (_published_translations(candidate, source) and (source.parse_version == document.parse_version
+                    or _publication_upgrades_parse(source, document))):
+                share_id = candidate.id
+                db.expire(candidate)
+                break
+        if not share_id:
+            return False
+    try:
+        share, _ = _lock_share(db, paper.user_id, share_id)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        return False
+    changed, _ = _sync_reader_share(db, share, paper, document)
+    return changed
 
 
 def _copy_shared_evidence(db, share, source, paper, target, id_map) -> bool:
     """Reuse published source evidence, without personal notes or another paid run."""
-    from open_webui.utils.library import graph_index, semantic
-    from open_webui.utils.library.embedding_profiles import is_valid_vector
+    from open_webui.utils.library import graph_index
     from open_webui.utils.library.model_gateway import cache_key
 
     if source.sha256 != target.sha256:
         return False
-    source_version = f"{source.sha256}:{source.parse_version}"
     version = f"{target.sha256}:{target.parse_version}"
     now = int(time.time())
     existing = {row.kind for row in db.query(LibraryArtifact.kind).filter_by(
@@ -2701,8 +2859,18 @@ def _copy_shared_evidence(db, share, source, paper, target, id_map) -> bool:
             document_id=target.id, kind=kind, source_version=version, model_id=row["model_id"],
             cache_key=cache_key("group-evidence", share.id, row["id"]), data=data, created_at=now))
 
+    return _copy_published_vectors(db, source, target, id_map)
+
+
+def _copy_published_vectors(db, source, target, id_map):
+    from open_webui.utils.library import semantic
+    from open_webui.utils.library.embedding_profiles import is_valid_vector
+
+    source_version = f"{source.sha256}:{source.parse_version}"
+    version = f"{target.sha256}:{target.parse_version}"
+    now = int(time.time())
     target_vectors = {row.block_id: row for row in db.query(LibraryEmbedding).filter_by(
-        user_id=paper.user_id, document_id=target.id, source_version=version,
+        user_id=target.user_id, document_id=target.id, source_version=version,
         model_id=semantic.EMBED_MODEL, model_revision=semantic.EMBED_REVISION)}
     indexed = {block_id for block_id, row in target_vectors.items()
                if row.dimension == semantic.DIMENSION and is_valid_vector(row.vector, semantic.DIMENSION)}
@@ -2715,14 +2883,14 @@ def _copy_shared_evidence(db, share, source, paper, target, id_map) -> bool:
             continue
         row = target_vectors.get(block_id)
         if row is None:
-            row = LibraryEmbedding(id=str(uuid.uuid4()), user_id=paper.user_id, document_id=target.id,
+            row = LibraryEmbedding(id=str(uuid.uuid4()), user_id=target.user_id, document_id=target.id,
                 block_id=block_id, source_version=version, model_id=vector.model_id, model_revision=vector.model_revision)
             db.add(row)
         row.dimension, row.vector = vector.dimension, vector.vector
         row.created_at = max(now, (row.created_at or 0) + 1)
         indexed.add(block_id)
     needed = {row.id for row in db.query(LibraryBlock.id).filter(
-        LibraryBlock.document_id == target.id, LibraryBlock.user_id == paper.user_id,
+        LibraryBlock.document_id == target.id, LibraryBlock.user_id == target.user_id,
         LibraryBlock.parse_version == target.parse_version, semantic.has_source_text())}
     return needed <= indexed
 
@@ -2742,23 +2910,18 @@ def open_share(db, user_id: str, share_id: str) -> tuple[dict, bool]:
         source = _published_source(db, share)
         if source:
             _published_artifacts(db, share, source)
+        _, id_map = _sync_reader_share(db, share, linked, target, copy_vectors=False)
         _copy_published_record(db, share, linked)
         if source and source.sha256 == target.sha256:
-            current = {(row.page_index, row.block_index): row for row in db.query(LibraryBlock).filter_by(
-                user_id=user_id, document_id=target.id, parse_version=target.parse_version)}
-            id_map = {row.id: current[(row.page_index, row.block_index)].id
-                      for row in db.query(LibraryBlock).filter_by(user_id=source.user_id,
-                          document_id=source.id, parse_version=source.parse_version)
-                      if (row.page_index, row.block_index) in current
-                      and current[(row.page_index, row.block_index)].text == row.text}
+            if not id_map:
+                id_map = _matching_block_ids(db, source, target)
             _copy_shared_evidence(db, share, source, linked, target, id_map)
-            if (share.data or {}).get("include_translations"):
-                _sync_corrections(db, share, source, linked, target, id_map)
-                _sync_verified_translations(db, share, source, linked, target, id_map)
         return {**service.paper_dict(linked, target), "job": None}, False
     personal = personal_copy(db, user_id, share.sha256)
     if personal is not None:
-        return {**service.paper_dict(personal, service.require_document(db, personal)), "job": None}, False
+        target = service.require_document(db, personal)
+        _sync_reader_share(db, share, personal, target)
+        return {**service.paper_dict(personal, target), "job": None}, False
     source = _published_source(db, share)
     if source is None or source.sha256 != share.sha256:
         raise HTTPException(404, "Shared document not found")
@@ -2775,19 +2938,18 @@ def open_share(db, user_id: str, share_id: str) -> tuple[dict, bool]:
         _copy_published_record(db, share, paper)
         service.refresh_search(paper)
         job = None
-        if source.parse_version and source.status in {"ready", "partial", "no_text", "needs_ocr"}:
-            if reused and document.parse_version:
-                current = {(row.page_index, row.block_index): row for row in db.query(LibraryBlock).filter_by(
-                    user_id=user_id, document_id=document.id, parse_version=document.parse_version)}
-                id_map = {row.id: current[(row.page_index, row.block_index)].id
-                          for row in db.query(LibraryBlock).filter_by(user_id=source.user_id,
-                              document_id=source.id, parse_version=source.parse_version)
-                          if (row.page_index, row.block_index) in current
-                          and current[(row.page_index, row.block_index)].text == row.text}
+        if source.parse_version and source.status in READABLE:
+            if reused:
+                _, id_map = _sync_reader_share(db, share, paper, document, copy_vectors=False)
             else:
-                id_map = _copy_parse(db, source, document)
-            if (share.data or {}).get("include_translations"):
-                _copy_translations(db, share, source, paper, document, id_map)
+                id_map = {}
+            if not id_map:
+                if document.parse_version:
+                    id_map = _matching_block_ids(db, source, document)
+                else:
+                    id_map = _copy_parse(db, source, document)
+                    db.flush()
+                _sync_published_translations(db, share, paper, document, id_map, _published_translations(share, source))
             db.flush()
             indexed = _copy_shared_evidence(db, share, source, paper, document, id_map)
             if id_map and not indexed:
@@ -2812,7 +2974,9 @@ def save_share(db, user_id: str, share_id: str, folder_id: str | None = None) ->
     share, _ = _lock_share(db, user_id, share_id)
     existing = personal_copy(db, user_id, share.sha256)
     if existing is not None:
-        return {**service.paper_dict(existing, service.require_document(db, existing)), "job": None}, True
+        target = service.require_document(db, existing)
+        _sync_reader_share(db, share, existing, target)
+        return {**service.paper_dict(existing, target), "job": None}, True
     folder = require_library_folder(db, user_id, folder_id) if folder_id else ensure_library_folder(db, user_id)
     result, _ = open_share(db, user_id, share_id)
     paper = db.get(LibraryPaper, result["id"])
@@ -3487,10 +3651,32 @@ _HOSPITAL_PARENT = re.compile(r"\bhospital of (.+? university(?: of .+)?)$", re.
 def affiliation_institutions(bib: dict):
     """Return author affiliations and their paper-local parent names and aliases."""
     authors = bib.get("authors") or []
-    by_author = [author_affiliations(author, bib) if isinstance(author, dict) else [] for author in authors]
+    numbered, marked, directory = {}, {}, {}
+    for item in bib.get("affiliations") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not (name := " ".join(item["name"].split())):
+            continue
+        quotations = directory.setdefault(name, [])
+        quotations.extend(unescape(evidence["text"]) for evidence in item.get("evidence") or []
+                          if isinstance(evidence, dict) and evidence.get("role") in (None, "affiliation")
+                          and isinstance(evidence.get("text"), str))
+        if identity := item.get("id"):
+            numbered[identity] = name
+        for marker in item.get("markers") or []:
+            marked.setdefault(marker, set()).add(name)
+
+    by_author = []
+    for author in authors:
+        if not isinstance(author, dict):
+            by_author.append([])
+            continue
+        linked = [numbered[identity] for identity in author.get("affiliation_ids") or [] if identity in numbered]
+        if not linked:
+            linked = [next(iter(names)) for marker in author.get("markers") or [] if len(names := marked.get(marker, ())) == 1]
+        by_author.append(list(dict.fromkeys([*linked, *author_affiliations(author, bib)])))
     parsed = {}
     registered = {}
-    for raw in dict.fromkeys(name for affiliations in by_author for name in affiliations):
+    byline_names = dict.fromkeys(name for affiliations in by_author for name in affiliations)
+    for raw in dict.fromkeys((*byline_names, *directory)):
         name = unescape(raw)
         parts = [part.strip() for part in re.split(r"[,;，；]", name)]
         # The parent institution follows its units in the publisher's address.
@@ -3503,7 +3689,8 @@ def affiliation_institutions(bib: dict):
             elif len(_INSTITUTION.findall(label)) > 1:
                 label = ""
         parsed[raw] = (name, label)
-        if match := registered_institution(name, tuple(parts), label):
+        locality = affiliation_evidence_locations(name, directory.get(raw, ()))
+        if match := registered_institution(name, tuple(parts), label, locality):
             registered[raw] = match
 
     labels = {institution_key(label): label for _, label in parsed.values() if label}
@@ -3549,13 +3736,65 @@ def affiliation_institutions(bib: dict):
                 if not resolved_key.startswith("ambiguous:"):
                     key, label, variants = resolved_key, resolved_label, names
         resolved[raw] = (key, label, (*variants, parsed[raw][0]))
-    return by_author, resolved
+
+    def identities_by_name(names):
+        identities = {}
+        for raw in names:
+            key, label, variants = resolved[raw]
+            if key.startswith("https://ror.org/"):
+                aliases = {institution_key(name) for name in (label, *variants)}
+                address_parts = re.split(r"[,;，；]", parsed[raw][0])
+                for end in range(1, len(address_parts)):
+                    prefix = institution_key(" ".join(address_parts[:end]))
+                    if any(prefix.endswith(" " + alias) for alias in aliases if " " in alias):
+                        identities.setdefault(prefix, {})[key] = raw
+                for name in aliases:
+                    identities.setdefault(name, {})[key] = raw
+        return identities
+
+    directory_matches = identities_by_name(directory)
+    published_matches = identities_by_name(resolved)
+    directory_prefixes = [(institution_key(raw), raw, resolved[raw][0]) for raw in directory
+                          if resolved[raw][0].startswith("https://ror.org/")]
+    # An unpunctuated address can match an exact published affiliation followed by its locality.
+    address_matches = {}
+    for raw in byline_names:
+        if resolved[raw][0].startswith("ambiguous:"):
+            name = institution_key(raw)
+            address_matches[raw] = [(target, key, name[len(prefix):]) for prefix, target, key in directory_prefixes
+                                    if name.startswith(prefix + " ")]
+    localities = {key: institution_key(name) for key, name in institution_localities(
+        key for matches in address_matches.values() for _, key, _ in matches).items()}
+    for author_index, affiliations in enumerate(by_author):
+        own_matches = identities_by_name(affiliations)
+        for index, raw in enumerate(affiliations):
+            if not resolved[raw][0].startswith("ambiguous:"):
+                continue
+            name = institution_key(raw)
+            matches = own_matches.get(name, {})
+            parent = institution_key(parsed[raw][1])
+            if parent and parent != name and len(own_matches.get(parent, ())) > 1:
+                continue
+            # An unlinked directory entry can supply a location only when the publication has one matching identity.
+            if (not matches and len(published_matches.get(name, ())) == 1
+                    and len(published_matches.get(parent, ())) <= 1):
+                matches = directory_matches.get(name, {})
+            if not matches:
+                matches = {key: target for target, key, remainder in address_matches[raw]
+                           if (locality := localities.get(key)) and f" {locality} " in f"{remainder} "}
+            if len(matches) == 1:
+                target = next(iter(matches.values()))
+                key, label, variants = resolved[target]
+                resolved[target] = (key, label, tuple(dict.fromkeys((*variants, parsed[raw][0]))))
+                affiliations[index] = target
+        by_author[author_index] = list(dict.fromkeys(affiliations))
+    active = {raw for affiliations in by_author for raw in affiliations}
+    return by_author, {raw: item for raw, item in resolved.items() if raw in active}
 
 
-def _output_institutions(bib: dict, members: list[dict], _terms: list[str], *, roster_names=()) -> dict[str, str]:
+def _output_institutions(bib: dict, members: list[dict], _terms: list[str], *, roster_names=(), affiliations=None) -> dict[str, str]:
     """Count collaborators once per paper, excluding each group lead author's primary institution."""
-    authors = bib.get("authors") or []
-    by_author, resolved = affiliation_institutions(bib)
+    by_author, resolved = affiliations if affiliations is not None else affiliation_institutions(bib)
     marks = author_marks(bib)
     if members:
         member_keys = {(index, _normalized(member.get("name"))) for member in members
@@ -3566,17 +3805,12 @@ def _output_institutions(bib: dict, members: list[dict], _terms: list[str], *, r
         byline_counts = Counter(_normalized(mark["name"]) for mark in marks)
         member_keys = {(mark["index"], name) for mark in marks if (name := _normalized(mark["name"]))
                        and roster_counts[name] == byline_counts[name] == 1}
-    numbered = {item["id"]: " ".join(item["name"].split()) for item in bib.get("affiliations") or []
-                if isinstance(item, dict) and item.get("id") and isinstance(item.get("name"), str)}
     home = set()
     for mark in marks:
         index, name = mark["index"], _normalized(mark["name"])
         if ((index, name) in member_keys and by_author[index]
                 and (mark["first"] or mark["co_first"] or mark["corresponding"])):
-            # Numbered author markers preserve the printed association even when the inline list supplies aliases.
-            primary = next((numbered.get(marker) for marker in authors[index].get("affiliation_ids") or []
-                            if numbered.get(marker) in resolved), by_author[index][0])
-            key = resolved[primary][0]
+            key = resolved[by_author[index][0]][0]
             if not key.startswith("ambiguous:"):
                 home.add(key)
     return {key: label for key, label, _ in resolved.values() if key and key not in home}
@@ -3640,11 +3874,15 @@ def output_stats(db, group_id: str, year: int | None = None) -> dict:
     rows.sort(key=lambda share: (_output_period(share), share.created_at), reverse=True)
     this_year = _beijing_day(int(time.time())).year
     terms = _keyword_terms(group_settings(db, group_id)["affiliation_keywords"])
-    roster_names = [name for name, in db.query(User.name).join(GroupMember, GroupMember.user_id == User.id)
-                    .filter(GroupMember.group_id == group_id)]
+    roster = group_author_roster(db, group_id)
+    roster_names = [name for _, names in roster for name in names]
     topics_by_share, keyword_labels = _topic_index(rows)
     all_years = [(value, (share.data or {}).get("role")) for share in rows if (value := _output_year(share))]
     selected = [share for share in rows if year is None or _output_year(share) == year]
+    papers = [{"id": share.id, "bib": (share.data or {}).get("bib") or {},
+               "member_authors": (share.data or {}).get("member_authors") or []} for share in selected]
+    affiliations = {paper["id"]: affiliation_institutions(paper["bib"]) for paper in papers}
+    identities = _share_author_identities(papers, roster, affiliations)
     roles, positions, types, venues, institutions, labels, months = Counter(), Counter(), Counter(), Counter(), Counter(), {}, []
     guided = 0
     keywords = Counter()
@@ -3666,14 +3904,20 @@ def output_stats(db, group_id: str, year: int | None = None) -> dict:
             side["topics"].update(topics_by_share[share.id])
         keywords.update(topics_by_share[share.id])
         # A member author leads a paper as its first, co-first or corresponding author.
+        byline = bib.get("authors") or []
         for item in members:
-            key = _normalized(item.get("name") or "")
-            if key:
-                author_labels.setdefault(key, " ".join(str(item["name"]).split()))
-                row = authors.setdefault(key, Counter())
-                row["led" if item["first"] or item["co_first"] or item["corresponding"] else "participated"] += 1
-                row["first"] += bool(item["first"] or item["co_first"])
-                row["corresponding"] += bool(item["corresponding"])
+            index, name = item.get("index"), " ".join(str(item.get("name") or "").split())
+            if not name:
+                continue
+            identity = identities.get((share.id, index))
+            if identity and _normalized(byline[index].get("name")) != _normalized(name):
+                identity = None
+            key = identity.id if identity else (share.id, index, name)
+            author_labels.setdefault(key, identity.name if identity else name)
+            row = authors.setdefault(key, Counter())
+            row["led" if item["first"] or item["co_first"] or item["corresponding"] else "participated"] += 1
+            row["first"] += bool(item["first"] or item["co_first"])
+            row["corresponding"] += bool(item["corresponding"])
         types[_share_type(bib)] += 1
         published = _output_period(share)
         if len(published) == 7:
@@ -3683,7 +3927,8 @@ def output_stats(db, group_id: str, year: int | None = None) -> dict:
             venues[_normalized(venue)] += 1
             if side is not None:
                 side["venues"][_normalized(venue)] += 1
-        for key, name in _output_institutions(bib, members, terms, roster_names=roster_names).items():
+        for key, name in _output_institutions(bib, members, terms, roster_names=roster_names,
+                                              affiliations=affiliations[share.id]).items():
             labels.setdefault(key, name)
             institutions[key] += 1
             if side is not None:

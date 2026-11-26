@@ -234,6 +234,66 @@ async def test_shared_timeline_counts_all_filtered_pages_by_shanghai_day(lab):
 
 
 @pytest.mark.asyncio
+async def test_shared_catalog_search_matches_published_bibliography_before_pagination(lab):
+    now = int(time.time())
+    with lab.db() as db:
+        first_bib = {
+            "title_translation": "低速感知",
+            "authors": [{"name": "Chen Researcher"}],
+            "venue": "International Journal of Sensing",
+            "venue_short": "IJ Sensing",
+            "doi": "10.1000/motion.1",
+        }
+        for index, (identity, group, bib, revoked) in enumerate((
+            ("older", "lab", first_bib, False),
+            ("newer", "lab", {"venue": "Sensors and Sensing"}, False),
+            ("legacy", "lab", None, False),
+            ("revoked", "lab", first_bib, True),
+            ("outside", "elsewhere", first_bib, False),
+        )):
+            db.add(models.LibraryGroupShare(
+                id=identity, group_id=group, user_id="alice", paper_id=identity,
+                document_id=identity, sha256=identity, title=f"Shared paper {index}",
+                note="Legacy annotation" if bib is None else "", data={"bib": bib} if bib else {},
+                created_at=now + index, updated_at=now, revoked_at=now if revoked else None,
+            ))
+        db.commit()
+
+    act(lab, "bob")
+    url = "/library/groups/lab/shares"
+    async with client(lab) as http:
+        response = await http.get(url, params={"query": "   ", "limit": 1})
+        assert response.status_code == 200
+        assert response.json()["items"][0]["id"] == "legacy"
+        assert response.json()["total"] == 3
+
+        response = await http.get(url, params={"query": "sensing", "limit": 1})
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert [row["id"] for row in page["items"]] == ["newer"]
+        assert page["total"] == sum(page["day_counts"].values()) == 2
+
+        response = await http.post(f"{url}/search", json={"query": "sensing", "limit": 1, "offset": 1})
+        assert response.status_code == 200, response.text
+        second = response.json()
+        assert [row["id"] for row in second["items"]] == ["older"]
+        assert second["total"] == page["total"]
+        assert second["day_counts"] == page["day_counts"]
+
+        for query, expected in (
+            ("journal", "older"), ("IJ Sensing", "older"), ("Chen", "older"),
+            ("低速", "older"), ("motion.1", "older"), ("annotation", "legacy"),
+        ):
+            response = await http.get(url, params={"query": query})
+            assert response.status_code == 200, response.text
+            assert [row["id"] for row in response.json()["items"]] == [expected], query
+
+        act(lab, "carol")
+        assert (await http.get(url, params={"query": "sensing"})).status_code == 404
+        assert (await http.post(f"{url}/search", json={"query": "sensing"})).status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_shared_tags_metadata_filters_and_date_order(lab):
     async with client(lab) as http:
         act(lab, "alice")

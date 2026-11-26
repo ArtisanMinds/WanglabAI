@@ -547,7 +547,7 @@ async def publish_group_upload(request, group_id, background_tasks, file, user, 
                 groups._lock_group(db, group_id)
                 payer = _payer(db, group_id, user)
                 paper, document = service.group_upload_paper(db, payer.id, stored, group_id)
-                job = _parse_job(db, payer.id, paper, document)
+                job = _parse_job(db, payer.id, paper, document, group_id=group_id)
                 guide = _auto_guide(request, payer, db, paper, document, uploader=None if archive_as_group else user,
                                     group_id=group_id, citation_repair_model_id=citation_repair_model_id,
                                     citation_repair_budget=citation_repair_budget) if auto_guide else {}
@@ -675,8 +675,10 @@ def _search_shares(group_id, user_id, **filters):
         groups.require_member(db, user_id, group_id)
         groups.settle_finished(db, group_id)
         db.commit()
-        result = groups.list_shares(db, group_id, user_id, target_language=_target_language(db, user_id), **filters)
-        return {**result, **groups.group_facets(db, group_id, filters["collection"])}
+        author_index = groups.group_author_index(db, group_id, filters["collection"])
+        result = groups.list_shares(db, group_id, user_id, target_language=_target_language(db, user_id),
+                                    author_index=author_index, **filters)
+        return {**result, **groups.group_facets(db, group_id, filters["collection"], author_index=author_index)}
 
 
 @router.post("/groups/{group_id}/shares")
@@ -1361,16 +1363,23 @@ class AnalysisRequest(BaseModel):
     confirm: bool = False
 
 
-def _analysis_model(request, user, db, requested: str | None):
-    """The reader's Library model, as the AI guide resolves it."""
+def _analysis_model(request, user, payer, db, requested: str | None):
     from open_webui.utils.library.model_gateway import (
-        default_library_model, library_model_catalog, library_reasoning_effort,
+        default_library_model, funded_model_catalog, library_reasoning_effort,
     )
 
-    catalog = library_model_catalog(request, user)
-    model_id = (requested or service.settings_dict(db, str(user.id)).get("translation_model_id")
-                or default_library_model(catalog, "translate"))
+    catalog = funded_model_catalog(request, user, payer)
+    if requested and requested not in catalog:
+        raise HTTPException(403, "Model not found")
+    saved = service.settings_dict(db, str(user.id)).get("translation_model_id")
+    model_id = requested or (saved if saved in catalog else default_library_model(catalog, "translate"))
     return model_id, library_reasoning_effort(catalog.get(model_id, {}), model_id, user=user) if model_id else None
+
+
+def _analysis_budget(user_id: str, payer, estimate: dict) -> dict:
+    balance = group_analysis.balance(str(payer.id))
+    return {"balance": balance if payer.id == user_id else None,
+            "over_budget": group_analysis.over_budget(estimate, balance)}
 
 
 @router.get("/groups/{group_id}/analyses")
@@ -1386,17 +1395,25 @@ def list_analyses(group_id: str, facets: bool = False, user=Depends(get_verified
 
 @router.post("/groups/{group_id}/analyses/preview")
 def preview_analysis(request: Request, group_id: str, form: AnalysisRequest, user=Depends(get_verified_user)):
+    from open_webui.utils.library.funding import require_group_payer
+
+    user_id = str(user.id)
     with get_db() as db:
+        groups.require_member(db, user_id, group_id)
+        payer = require_group_payer(db, group_id)
         selection = group_analysis.conditions(form.conditions.model_dump())
-        model_id, _ = _analysis_model(request, user, db, form.model_id)
-        result = group_analysis.preview(db, str(user.id), group_id, selection, model_id)
-        return {**result, "balance": group_analysis.balance(str(user.id)),
+        model_id, _ = _analysis_model(request, user, payer, db, form.model_id)
+        result = group_analysis.preview(db, user_id, group_id, selection, model_id)
+        return {**result, **_analysis_budget(user_id, payer, result["estimate"]),
+                **({"paid_by_name": payer.name} if payer.id != user_id else {}),
                 "running": group_analysis.running(db, group_id)}
 
 
 @router.post("/groups/{group_id}/analyses")
 async def create_analysis(request: Request, group_id: str, form: AnalysisRequest, background_tasks: BackgroundTasks,
                           user=Depends(get_verified_user)):
+    from open_webui.utils.library.funding import require_group_payer
+
     user_id = str(user.id)
 
     def prepare():
@@ -1404,23 +1421,26 @@ async def create_analysis(request: Request, group_id: str, form: AnalysisRequest
             groups.require_member(db, user_id, group_id)
             if group_analysis.running(db, group_id):
                 raise HTTPException(409, "An analysis is already running for this group")
+            payer = require_group_payer(db, group_id)
             selection = group_analysis.conditions(form.conditions.model_dump())
-            model_id, effort = _analysis_model(request, user, db, form.model_id)
+            model_id, effort = _analysis_model(request, user, payer, db, form.model_id)
             if not model_id:
                 raise HTTPException(409, "Choose a model in Library settings first")
             pack = group_analysis.evidence_pack(db, user_id, group_id, selection,
                                                 group_analysis.previous(db, group_id, selection))
             if not pack["counts"]["total"]:
                 raise HTTPException(422, "No papers match these conditions")
-            cost, credit = group_analysis.pack_estimate(pack, model_id), group_analysis.balance(user_id)
-            if not form.confirm and group_analysis.over_budget(cost, credit):
-                raise HTTPException(409, {"code": "over_budget", "estimate": cost, "balance": credit})
-            item = group_analysis.begin(db, group_id, user_id, selection=selection, model_id=model_id, pack=pack)
+            cost = group_analysis.pack_estimate(pack, model_id)
+            budget = _analysis_budget(user_id, payer, cost)
+            if not form.confirm and budget["over_budget"]:
+                raise HTTPException(409, {"code": "over_budget", "estimate": cost, "balance": budget["balance"]})
+            item = group_analysis.begin(db, group_id, user_id, selection=selection, model_id=model_id,
+                                        pack=pack, payer_id=str(payer.id))
             db.commit()
-            return item, pack, model_id, effort, _target_language(db, user_id)
+            return item, pack, model_id, effort, _target_language(db, user_id), payer
 
-    item, pack, model_id, effort, language = await asyncio.to_thread(prepare)
-    background_tasks.add_task(group_analysis.run, request, user, group_id, item["id"], pack, model_id=model_id,
+    item, pack, model_id, effort, language, payer = await asyncio.to_thread(prepare)
+    background_tasks.add_task(group_analysis.run, request, payer, group_id, item["id"], pack, model_id=model_id,
                               language=language, reasoning_effort=effort)
     return group_analysis.summary(item)
 

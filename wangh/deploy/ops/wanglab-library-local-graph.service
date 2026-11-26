@@ -1,5 +1,5 @@
 [Unit]
-Description=Wanglab Library local graph inference on GPU 1
+Description=Wanglab Library local graph inference on GPU 0
 StartLimitIntervalSec=0
 
 [Service]

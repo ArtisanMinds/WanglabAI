@@ -26,6 +26,8 @@ COMMENT = re.compile(r"(?<!\\)%.*")
 # TeX's default main memory is sized for small documents; large TikZ/pgfplots figures need more.
 TEX_ENV = {"openin_any": "p", "openout_any": "p", "extra_mem_bot": "20000000", "save_size": "200000"}
 TEXLIVE_ROOT = "/usr/local/texlive"
+LUA_FONT_INDEX = Path("/opt/library-tex/luaotfload-names")
+LUA_CACHE = Path("/tmp/tex-font-cache")
 # pdfTeX re-encodes PNG figures on every pass; megapixel figures cost seconds per pass at the default
 # level 9. Draft passes skip images and PDF output, and level 3 keeps the final PDF within ~10% of size.
 DRAFT_PNG_BYTES = 1024**2
@@ -50,9 +52,11 @@ def compile_project(root, entry, log, *, staged=False, engine="xelatex", force=F
     command = ["latexmk", "-norc", ENGINES[engine], "-no-shell-escape",
                "-interaction=nonstopmode", "-file-line-error"]
     if engine == "lualatex":
+        # luaotfload loads the names index from its writable cache, even with a read-only system index.
+        shutil.copytree(LUA_FONT_INDEX, LUA_CACHE / "luatex-cache/generic/names", dirs_exist_ok=True)
         # LuaLaTeX opens TeX Live's bundled files by absolute path. Set TEXMFOUTPUT
         # for LuaLaTeX alone because latexmk sets it to the auxiliary directory for BibTeX.
-        command.append(f"-lualatex=env TEXMFOUTPUT={TEXLIVE_ROOT} lualatex %O %S")
+        command.append(f"-lualatex=env TEXMFOUTPUT={TEXLIVE_ROOT} TEXMFVAR={LUA_CACHE} lualatex %O %S")
     if not staged:
         command.append("-halt-on-error")
     else:

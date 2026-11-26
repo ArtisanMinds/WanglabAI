@@ -531,9 +531,9 @@ export type LibraryAnalysisConditions = {
 	/** Labels the entities chosen from a graph community. */
 	community?: { id?: number | string | null; label: string } | null;
 };
-export type LibraryAnalysisSectionKey = 'trajectory' | 'led_vs_participated' | 'collaboration' | 'reading_vs_publishing' | 'member_topics' | 'changes';
-export type LibraryAnalysisEvidence = { type: 'share' | 'entity' | 'community' | 'institution' | 'member'; id: string; label: string };
-export type LibraryAnalysisFinding = { text: string; evidence: LibraryAnalysisEvidence[]; period?: string; member?: string };
+export type LibraryAnalysisSectionKey = 'trajectory' | 'progress' | 'citations' | 'led_vs_participated' | 'collaboration' | 'reading_vs_publishing' | 'member_topics' | 'changes';
+export type LibraryAnalysisEvidence = { type: 'share' | 'entity' | 'community' | 'institution' | 'member' | 'work'; id: string; label: string };
+export type LibraryAnalysisFinding = { text: string; evidence: LibraryAnalysisEvidence[]; period?: string; member?: string; horizon?: 'near' | 'mid' };
 export type LibraryAnalysisSection = {
 	key: LibraryAnalysisSectionKey; findings: LibraryAnalysisFinding[]; periods?: LibraryAnalysisFinding[]; members?: LibraryAnalysisFinding[];
 	insufficient_data?: boolean; skipped?: boolean; error?: string;
@@ -549,21 +549,43 @@ export type LibraryAnalysisTransition = {
 export type LibraryAnalysisPaperRef = { share_id: string; when: string; role?: LibraryOutputRole };
 /** Entities first seen in `from` that appear in `to` a later month. */
 export type LibraryAnalysisCarried = { from: LibraryAnalysisPaperRef; to: LibraryAnalysisPaperRef; lag_months: number; entities: string[] };
+export type LibraryAnalysisProgressYear = {
+	year: string; papers: number; led: number; participated: number; with_metrics: number; jcr_q1: number; cas_1: number;
+	median_impact_factor: number | null; institutions: number; new_institutions: number; share_ids: string[];
+};
+export type LibraryAnalysisProgress = {
+	metrics_edition?: { impact_factor: number; cas: number }; years: LibraryAnalysisProgressYear[];
+};
+/** A cited work: `doi:…` or `title:…`; `group_paper` and `shared_copy` are share ids. */
+export type LibraryAnalysisWork = {
+	work: string; title: string; year?: number; papers?: number; share_ids?: string[]; first_cited?: string; last_cited?: string;
+	group_paper?: string; shared_copy?: string;
+};
+export type LibraryAnalysisCitationPeriod = {
+	period: string; papers: number; with_references: number; references: number; median_references: number | null;
+	median_age: number | null; recent_share: number | null; own_citations: number; new_works: LibraryAnalysisWork[];
+};
+export type LibraryAnalysisCitations = {
+	coverage?: { papers: number; with_references: number; distinct_works: number };
+	periods?: LibraryAnalysisCitationPeriod[]; foundations?: LibraryAnalysisWork[]; lineage?: LibraryAnalysisCarried[];
+};
 export type LibraryAnalysisCounts = { total: number; outputs: number; led: number; participated: number; shared: number; graph_papers?: number };
 export type LibraryAnalysisEstimate = { available: boolean; calls: number; total?: number; low?: number; high?: number; input_tokens?: number; output_tokens?: number };
 export type LibraryAnalysisSummary = {
 	id: string; status: 'running' | 'done' | 'failed'; created_at: number; finished_at: number | null;
-	created_by: string; created_by_name?: string; conditions: LibraryAnalysisConditions; model_id: string;
+	created_by: string; created_by_name?: string; paid_by?: string; conditions: LibraryAnalysisConditions; model_id: string;
 	cost: number; tokens: number; pack_summary: LibraryAnalysisCounts; title: string; summary: string; error?: string;
 };
 export type LibraryAnalysis = LibraryAnalysisSummary & {
 	report?: {
 		title: string; summary: string; language: string; sections: LibraryAnalysisSection[];
 		changes_since_previous: LibraryAnalysisSection; recommendations: LibraryAnalysisFinding[];
+		position?: { strengths: LibraryAnalysisFinding[]; gaps: LibraryAnalysisFinding[] };
 	};
 	signals?: {
 		trajectory: { subject?: 'group_papers' | 'shared_papers'; periods?: { period: string; outputs: number; themes: LibraryAnalysisTheme[] }[]; transitions?: LibraryAnalysisTransition[] };
 		participated_to_led?: LibraryAnalysisCarried[] | null; led_to_participated?: LibraryAnalysisCarried[] | null;
+		progress?: LibraryAnalysisProgress | null; citations?: LibraryAnalysisCitations;
 		members: { member: string; name: string; shared: number; entities: string[]; distinctive: { entity: string; ratio: number }[] }[];
 		papers: Record<string, { title: string; when: string; kind: 'output' | 'shared'; role?: LibraryOutputRole }>;
 	};
@@ -574,7 +596,7 @@ export type LibraryAnalysisFacets = {
 };
 export type LibraryAnalysisPreview = {
 	counts: LibraryAnalysisCounts; sections: LibraryAnalysisSectionKey[]; model_id: string | null;
-	estimate: LibraryAnalysisEstimate; balance: number | null; running: boolean;
+	estimate: LibraryAnalysisEstimate; balance: number | null; over_budget: boolean; paid_by_name?: string; running: boolean;
 };
 const analysesPath = (groupId: string) => `/groups/${id(groupId)}/analyses`;
 export const listGroupAnalyses = (token: string, groupId: string, facets = false) =>
@@ -730,13 +752,16 @@ export type LibraryGuideStatus = {
 	summary: string | null; estimate: LibraryGuideEstimate; model_id: string | null; target_language: string;
 	balance?: number | null;
 };
+export type LibraryGuideQuote = {
+	estimate: LibraryGuideEstimate; balance: number | null; over_budget: boolean; paid_by_name?: string;
+};
 export const getGuideStatus = (token: string, paperId: string, modelId?: string | null, signal?: AbortSignal) =>
 	request<LibraryGuideStatus>(token, `/papers/${id(paperId)}/guide${modelId ? `?model_id=${id(modelId)}` : ''}`, { signal });
 export const estimateGuide = (token: string, paperId: string, options: {
 	model_id: string; reasoning_effort?: string | null; target_language: string;
 	glossary_tables_off: string[]; personal_glossary: boolean; page_indices: number[] | null
 }, signal?: AbortSignal) =>
-	request<Pick<LibraryGuideStatus, 'estimate' | 'balance'>>(token, `/papers/${id(paperId)}/guide/estimate`,
+	request<LibraryGuideQuote>(token, `/papers/${id(paperId)}/guide/estimate`,
 		{ method: 'POST', body: JSON.stringify(options), signal });
 export type LibraryMaterial = {
 	index: number; page_index: number; kind: 'figure' | 'table' | 'algorithm' | 'formula'; label: string;
@@ -782,7 +807,7 @@ export type LibraryGraphScope = { folder_id?: string | null; group_id?: string; 
 /** With `group_id` the graph maps the group's active shares: `paper_ids` are share IDs and items
  * carry `share_id` with an empty `viewer_url`, because they open through the share. */
 export type LibraryGraphProof = { source_id: string; paper_id: string; share_id?: string; title: string; page: number; quote: string; viewer_url: string };
-export type LibraryGraphNode = { id: string; name: string; kind: string; paper_ids: string[]; entity_type?: string; aliases?: string[];
+export type LibraryGraphNode = { id: string; name: string; name_detail?: string; kind: string; paper_ids: string[]; entity_type?: string; aliases?: string[];
 	community?: number; evidence?: LibraryGraphProof[]; role?: LibraryOutputRole };
 export type LibraryGraphEdge = { id: string; source: string; target: string; kind: string; label?: string; weight: number;
 	evidence?: LibraryGraphProof[]; sources?: LibraryGraphProof[] };

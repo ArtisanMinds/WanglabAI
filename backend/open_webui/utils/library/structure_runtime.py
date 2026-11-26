@@ -11,6 +11,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 import hashlib
+from importlib.metadata import version as package_version
 import json
 import multiprocessing
 import os
@@ -18,12 +19,17 @@ from pathlib import Path
 import secrets
 import time
 
+try:
+    from .gpu_device import PHYSICAL_GPU_INDEX, bind_physical_gpu
+except ImportError:
+    from gpu_device import PHYSICAL_GPU_INDEX, bind_physical_gpu
+
 MODEL_ID = "wybxc/DocLayout-YOLO-DocStructBench-onnx"
 REVISION = "ee7c3d744e5c47c58e267044ac825f95abe69653"
 WEIGHT = "doclayout_yolo_docstructbench_imgsz1024.onnx"
 SHA256 = "fece9af02f618b603ff7921ccec6861d13e7e1f9830e091dfb7e8ad9311e5b21"
 VERSION = "doclayout-yolo-ee7c3d7-v1"
-MEMORY_BYTES = 6 * 1024**3  # with retrieval (18 GiB): 24 GiB (25.8 GB) on GPU 0, within the 28 GB ceiling
+MEMORY_BYTES = 3 * 1024**3
 
 
 def install_model(root: Path):
@@ -59,7 +65,8 @@ class LayoutModel:
         with (root / WEIGHT).open("rb") as source:
             if hashlib.file_digest(source, "sha256").hexdigest() != SHA256:
                 raise ValueError("structure_model_checksum_mismatch")
-        if not torch.cuda.is_available() or "CUDAExecutionProvider" not in ort.get_available_providers():
+        if (not torch.cuda.is_available() or torch.cuda.device_count() != 1
+                or "CUDAExecutionProvider" not in ort.get_available_providers()):
             raise ValueError("structure_cuda_unavailable")
         torch.set_num_threads(2)
         metadata = {item.key: item.value for item in onnx.load(
@@ -74,6 +81,7 @@ class LayoutModel:
                 "arena_extend_strategy": "kSameAsRequested", "cudnn_conv_algo_search": "HEURISTIC"})])
         if self.session.get_providers()[0] != "CUDAExecutionProvider":
             raise ValueError("structure_cuda_provider_failed")
+        self.onnxruntime_version = ort.__version__
 
     def predict(self, encoded):
         import cv2
@@ -118,7 +126,8 @@ def _worker(connection, root):
         while True:
             images = connection.recv()
             try:
-                connection.send({"pages": [model.predict(image) for image in images]})
+                connection.send({"pages": [model.predict(image) for image in images],
+                                 "onnxruntime_version": model.onnxruntime_version})
             except Exception as error:
                 connection.send({"error": str(error) if isinstance(error, ValueError)
                                  else "structure_inference_failed"})
@@ -179,11 +188,12 @@ class StructureProcess:
             self.connection = None
 
 
-def create_app(runtime, token):
+def create_app(runtime, token, *, gpu_uuid=None):
     from fastapi import Depends, FastAPI, Header, HTTPException
     from pydantic import BaseModel, Field
     if not token:
         raise ValueError("structure_token_required")
+    onnxruntime_version = package_version("onnxruntime-gpu")
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="library-structure")
 
     async def submit(function, *args):
@@ -218,7 +228,9 @@ def create_app(runtime, token):
     @app.get("/health")
     async def health():
         return {"status": "ready", "device": "cuda:0", "version": VERSION,
+                "onnxruntime_version": onnxruntime_version,
                 "loaded": runtime.process is not None and runtime.process.is_alive(),
+                "physical_gpu_index": PHYSICAL_GPU_INDEX if gpu_uuid else None, "gpu_uuid": gpu_uuid,
                 "model_id": MODEL_ID, "revision": REVISION, "memory_budget_bytes": MEMORY_BYTES,
                 "installed": (runtime.root / ".verified.json").is_file()}
 
@@ -247,6 +259,8 @@ if __name__ == "__main__":
         install_model(args.models_root)
     else:
         import uvicorn
+        gpu_uuid = bind_physical_gpu()
         uvicorn.run(create_app(StructureProcess(args.models_root, args.idle_seconds),
-                    os.environ.get("LIBRARY_STRUCTURE_TOKEN") or os.environ.get("LIBRARY_SEMANTIC_TOKEN", "")),
+                    os.environ.get("LIBRARY_STRUCTURE_TOKEN") or os.environ.get("LIBRARY_SEMANTIC_TOKEN", ""),
+                    gpu_uuid=gpu_uuid),
                     host=args.host, port=args.port, access_log=False)

@@ -30,7 +30,7 @@ import {
   selectCompactableRange,
 } from './region.ts'
 import { summarizeWithLlm } from './summarizer.ts'
-import type { SummarizationInput, SummaryResult, SummaryRoute } from './summarizer.ts'
+import type { SummarizationInput, SummaryReplay, SummaryResult, SummaryRoute } from './summarizer.ts'
 import type {
   BasicCompactionConfig,
   ModelCompactPolicyConfig,
@@ -311,12 +311,13 @@ export class BasicCompactionEngine extends CompactionEngine {
     input: SummarizationInput,
     agent: Agent,
     signal?: AbortSignal,
+    onReplay?: SummaryReplay,
   ): Promise<SummaryResult> {
     const target = conversationTarget(this.ctx, agent, (await this.answeredRoute).stateOf(agent.session))
     const config = target === undefined
       ? this.config
       : resolveTargetPolicy(this.config, target)
-    return summarizeWithLlm(this.ctx, config, input, agent, target, signal)
+    return summarizeWithLlm(this.ctx, config, input, agent, target, signal, onReplay)
   }
 
   /**
@@ -570,10 +571,11 @@ export class BasicCompactionEngine extends CompactionEngine {
   private regionDependencies(): Parameters<typeof compactSurfaceRegion>[0] {
     return {
       meter: this.ctx.tokenMeter,
-      summarize: (input, owner, abort) => this.summarize(input, owner, abort),
-      recover: (error, agent, sourceEventSeqs, signal) => this.ctx.waterfall('compaction/summary-error', {
+      summarize: (input, owner, abort, onReplay) => this.summarize(input, owner, abort, onReplay),
+      recover: (error, agent, sourceEventSeqs, signal, messages) => this.ctx.waterfall('compaction/summary-error', {
         session: agent.session,
         sourceEventSeqs,
+        ...messages === undefined ? {} : { messages },
         error,
         ...signal === undefined ? {} : { signal },
       }, () => false),

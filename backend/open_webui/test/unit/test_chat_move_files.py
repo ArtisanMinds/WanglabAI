@@ -21,7 +21,7 @@ from open_webui.models import chats as chat_models
 from open_webui.models.agents import AgentRun, AgentSession
 from open_webui.models.chats import Chat, Chats
 from open_webui.models.folders import Folder
-from open_webui.models.library_writing import WritingProject
+from open_webui.models.library_writing import WritingBlob, WritingProject, WritingRevision
 from open_webui.routers import agent_files, dsh_web
 from open_webui.utils import conversation_file_move as file_move
 from open_webui.utils.agent_workspace import conversation_workspace_path, unique_entry_name
@@ -108,7 +108,7 @@ def moving(monkeypatch):
     from open_webui.routers import chats as chat_routes
 
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    for table in (Chat, AgentSession, AgentRun, File, Folder, WritingProject):
+    for table in (Chat, AgentSession, AgentRun, File, Folder, WritingProject, WritingBlob, WritingRevision):
         table.__table__.create(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
 

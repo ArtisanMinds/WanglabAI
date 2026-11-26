@@ -35,6 +35,20 @@ def assert_empty(writing):
 
 
 @pytest.mark.asyncio
+async def test_main_file_over_editor_limit_remains_compilable(writing, compile_broker, monkeypatch):
+    monkeypatch.setattr(library_writing, "MAX_WORKSPACE_EDIT_BYTES", len(TEX) - 1)
+    async with client(writing) as http:
+        response = await upload(http, "main.tex", TEX)
+        assert response.status_code == 200, response.text
+        project = response.json()
+        assert project["entry"] == "main.tex"
+        assert project["figures"][0]["download_only"]
+        result = await http.post(f"{PROJECTS}/{project['id']}/tools/compile", json={"entry": "main.tex", "revisions": {}})
+        assert result.status_code == 200, result.text
+        assert compile_broker.staged[-1] == ("main.tex", {"main.tex": TEX})
+
+
+@pytest.mark.asyncio
 async def test_import_single_tex_preserves_filename_and_selects_it_as_entry(writing):
     async with client(writing) as http:
         filename = "研究稿.TeX"
@@ -190,7 +204,6 @@ async def test_import_rejects_bad_archives_and_files_without_creating_project(wr
         [("chapter.tex", b"\xff")],
         [("chapter.tex", b"\0")],
         [("images/figure.png", b"not a figure")],
-        [("required.svg", b"<svg/>")],
         [(symlink, b"figure.pdf")],
     ]
     invalid_members += [[(path, TEX)] for path in invalid_paths]
@@ -209,6 +222,93 @@ async def test_import_rejects_bad_archives_and_files_without_creating_project(wr
             duplicates = archive([("main.tex", TEX), ("main.tex", TEX)])
         assert (await upload(http, "duplicates.zip", duplicates)).status_code == 422
         assert_empty(writing)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("upload_folder", [False, True], ids=["zip", "folder"])
+async def test_journal_template_import_preserves_package_sources_and_assets(writing, compile_broker, upload_folder):
+    text = {
+        "elsarticle-template.tex": TEX,
+        "elsarticle.dtx": b"% Class source\r\n",
+        "elsarticle.ins": b"\\input docstrip\n",
+        "doc/makefile": b"manual:\n\tlatex elsdoc.tex\n",
+        "doc/README": b"Package documentation\n",
+    }
+    attachments = {"doc/figure.eps": b"%!PS-Adobe-3.0\n\x00\xff",
+                   "doc/figure.svg": b"<svg/>", "fonts/sample.otf": b"OTTO\0\xff"}
+    entries = text | attachments
+    wrapped = [(f"elsarticle/{path}", content) for path, content in entries.items()]
+    async with client(writing) as http:
+        if upload_folder:
+            imported = await http.post(PROJECTS + "/import", files=[("folder_files", item) for item in wrapped])
+        else:
+            imported = await upload(http, "elsarticle.zip", archive(wrapped))
+        assert imported.is_success, imported.text
+        project = imported.json()
+        url = f"{PROJECTS}/{project['id']}"
+        assert project["entry"] == "elsarticle-template.tex"
+        assert {file["path"]: file["content"].encode() for file in project["files"]} == text
+        assert {file["path"]: file for file in project["figures"]} == {
+            path: {"path": path, "revision": 1, "size_bytes": len(content), "download_only": True}
+            for path, content in attachments.items()
+        }
+        downloaded = await http.get(url + "/figures", params={"path": "doc/figure.svg", "revision": 1})
+        assert downloaded.content == attachments["doc/figure.svg"]
+        assert downloaded.headers["content-type"] == "application/octet-stream"
+        assert downloaded.headers["content-disposition"] == "attachment; filename*=UTF-8''figure.svg"
+        assert (await http.get(url + "/files", params={"path": "fonts/sample.otf"})).status_code == 404
+
+        compiled = await http.post(url + "/tools/compile", json={"entry": project["entry"], "revisions": dict.fromkeys(entries, 1)})
+        assert compiled.is_success, compiled.text
+        assert compile_broker.staged == [(project["entry"], entries)]
+        exported = await http.get(url + "/source.zip")
+        with ZipFile(BytesIO(exported.content)) as bundle:
+            assert {path: bundle.read(path) for path in bundle.namelist()} == entries
+
+
+@pytest.mark.asyncio
+async def test_multipart_project_file_upload_reuses_revision_path_and_quota_rules(writing, monkeypatch):
+    async with client(writing) as http:
+        project = (await upload(http, "main.tex", TEX, group_id="lab")).json()
+        url = f"{PROJECTS}/{project['id']}"
+
+        async def add(path, content, revision=0):
+            return await http.put(url + "/files/upload", data={"path": path, "revision": str(revision)},
+                                  files={"file": (path.rpartition("/")[2], content)})
+
+        makefile = "manual:\r\n\tlatex elsdoc.tex\r\n"
+        path = "doc/makefile"
+        saved = await add(path, makefile.encode())
+        assert saved.is_success, saved.text
+        assert saved.json()["file"] == {"path": path, "revision": 1, "size_bytes": len(makefile), "content": makefile}
+        assert (await add(path, b"stale request")).status_code == 409
+        assert (await add("../makefile", b"invalid path")).status_code == 422
+        assert (await add("main.tex/elsarticle.dtx", b"path conflict")).status_code == 409
+        assert (await add("elsarticle.dtx", b"\xff")).json()["detail"] == {
+            "code": "writing_file_error", "kind": "source_encoding", "path": "elsarticle.dtx",
+        }
+        updated = await http.put(url + "/files", json={"path": path, "revision": 1, "content": makefile + "# update\n"})
+        assert updated.is_success, updated.text
+        assert (await http.get(url + "/files", params={"path": path})).json()["revision"] == 2
+
+        attachment = await add("fonts/sample.woff2", b"")
+        assert attachment.is_success, attachment.text
+        assert attachment.json()["file"] == {"path": "fonts/sample.woff2", "revision": 1, "size_bytes": 0, "download_only": True}
+        downloaded = await http.get(url + "/figures", params={"path": "fonts/sample.woff2", "revision": 1})
+        assert (downloaded.status_code, downloaded.content) == (200, b"")
+
+        with monkeypatch.context() as limits:
+            limits.setattr(library_writing, "MAX_WORKSPACE_EDIT_BYTES", len(TEX))
+            original = b"Text data\r\n" * len(TEX)
+            saved = await add("tables/large.csv", original)
+            assert saved.is_success, saved.text
+            assert saved.json()["file"]["download_only"] is True
+            downloaded = await http.get(url + "/figures", params={"path": "tables/large.csv", "revision": 1})
+            assert downloaded.content == original
+        monkeypatch.setattr(groups, "SHARE_QUOTA_BYTES", saved.json()["size_bytes"])
+        assert (await add("extra-font.otf", b"new blob")).status_code == 413
+        act(writing, "bob")
+        assert (await add("elsarticle.dtx", b"class source")).status_code == 403
 
 
 @pytest.mark.asyncio

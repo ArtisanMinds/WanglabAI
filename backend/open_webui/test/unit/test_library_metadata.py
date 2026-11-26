@@ -11,6 +11,19 @@ from open_webui.utils.library import metadata
 DOI = "10.1038/s42256-026-01252-6"
 
 
+def test_publisher_author_evidence_follows_unique_names_and_keeps_roles_and_reader_edits():
+    entry = {"page_index": 0, "region_id": "p1-note", "text": "A. Smith contributed equally.", "role": "co_first"}
+    names = ["A. Smith", "Bo Li", "Bo Li", "Shengming Luo"]
+    saved = {"authors": [{"name": n, "corresponding": True} for n in names], "provenance": {"authors": "crossref"}}
+    new = {"authors": [{"name": n, "evidence": [entry]} for n in ["Bo Li", "Shengbing Luo", "A. Smith"]]}
+    merged = metadata.merge(saved, new, source="ai")
+    assert [a["name"] for a in merged["authors"]] == names
+    assert merged["authors"][0] == {**saved["authors"][0], "evidence": [entry]}
+    assert merged["authors"][1:] == saved["authors"][1:]
+    assert metadata.with_author_evidence(merged, new) == merged
+    assert metadata.merge({**saved, "edited": ["authors"]}, new, source="ai")["authors"] == saved["authors"]
+
+
 def test_guide_keyword_types_follow_bilingual_pairs_and_reader_edits():
     from open_webui.utils.library import groups, guide
 
@@ -126,6 +139,8 @@ async def test_metadata_task_fills_record_and_respects_reader_edits(lib, monkeyp
         return dict(RECORD), "crossref"
 
     monkeypatch.setattr(metadata, "lookup", lookup)
+    monkeypatch.setattr(metadata.bibliography, "openalex_lookup",
+                        lambda *args, **kwargs: pytest.fail("unexpected author lookup"))
     async with client(lib) as http:
         paper, blocks = await parsed(lib, http)
         job = {"user_id": "alice", "paper_id": paper["id"]}
@@ -136,6 +151,7 @@ async def test_metadata_task_fills_record_and_respects_reader_edits(lib, monkeyp
         bib = saved["metadata"]["bib"]
         # A filename title gives way to the published title; journal metrics come from the local table.
         assert saved["title"] == RECORD["title"] and bib["source"] == "crossref"
+        assert all(not author.get("orcid") for author in bib["authors"])
         assert bib["metrics"]["impact_factor"] and bib["metrics"]["jcr_quartile"] == "Q1"
 
         bib["venue_short"] = "NMI"

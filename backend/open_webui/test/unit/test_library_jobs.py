@@ -899,7 +899,7 @@ def test_only_one_ai_guide_runs_per_paper_and_the_next_waits_in_the_queue(store,
     assert store.service.claim_job("guide-2", "owner") is None
 
 
-def test_two_distinct_guides_share_owner_slots_but_yield_to_other_owners_and_local_work(store, monkeypatch):
+def test_distinct_guides_fill_available_slots_while_yielding_to_other_owners(store, monkeypatch):
     from open_webui.utils.library import dispatcher
 
     monkeypatch.setattr(dispatcher, "get_db", store.db)
@@ -915,10 +915,9 @@ def test_two_distinct_guides_share_owner_slots_but_yield_to_other_owners_and_loc
     first = store.service.claim_job("first", "owner")
     assert first["result"]["timing"]["started_at"]
     assert store.service.claim_job("duplicate", "owner") is None
-    assert [job["id"] for job in dispatcher.pending_jobs()] == ["fourth", "second"]
+    assert [job["id"] for job in dispatcher.pending_jobs(available={"other": 2})] == ["fourth", "second"]
     second = store.service.claim_job("second", "owner")
-    assert second and store.service.claim_job("third", "owner") is None
-    assert [job["id"] for job in dispatcher.pending_jobs()] == ["fourth"]
+    assert second and store.service.claim_job("third", "owner")
     with store.db() as db:
         db.add(store.models.LibraryJob(id="embedding", user_id="owner", paper_id="second",
             kind="embed", status="queued", created_at=5, updated_at=5))
@@ -928,11 +927,8 @@ def test_two_distinct_guides_share_owner_slots_but_yield_to_other_owners_and_loc
     assert store.service.finish_job("second", "owner", second["lease_token"], "completed", {"complete": True})
     with store.db() as db:
         assert set(db.get(store.models.LibraryJob, "second").result["timing"]) == {"started_at", "paper", "completed"}
-    assert store.service.claim_job("third", "owner") is None
-    assert store.service.claim_job("embedding", "owner") is None
-    assert store.service.finish_job("first", "owner", first["lease_token"], "completed", {})
-    assert dispatcher.pending_jobs()[0]["id"] == "fourth"
-    assert dispatcher.pending_jobs()[1]["id"] == "embedding"
+    assert store.service.claim_job("embedding", "owner")
+    assert [job["id"] for job in dispatcher.pending_jobs()] == ["fourth"]
 
 
 def test_guides_for_one_pi_rotate_waiting_groups(store, monkeypatch):
@@ -940,8 +936,12 @@ def test_guides_for_one_pi_rotate_waiting_groups(store, monkeypatch):
 
     monkeypatch.setattr(dispatcher, "get_db", store.db)
     with store.db() as db:
+        paper_ids = [f"group-paper-{index}" for index in range(4)]
+        for paper_id in paper_ids:
+            db.add(store.models.LibraryPaper(id=paper_id, user_id="owner", document_id=paper_id,
+                                             title=paper_id, created_at=1, updated_at=1))
         for index, (scope, state) in enumerate((("a", "completed"), ("a", "queued"), ("b", "queued"), ("b", "queued"))):
-            db.add(store.models.LibraryJob(id=f"group-guide-{index}", user_id="owner", paper_id="paper",
+            db.add(store.models.LibraryJob(id=f"group-guide-{index}", user_id="owner", paper_id=paper_ids[index],
                 kind="guide", status=state, model_id="vision", options={"_guide_group_id": scope},
                 created_at=index + 1, updated_at=index + 1, lease_until=0))
         db.commit()
@@ -951,6 +951,107 @@ def test_guides_for_one_pi_rotate_waiting_groups(store, monkeypatch):
         finished.status, finished.updated_at = "completed", 99
         db.commit()
     assert dispatcher.pending_jobs()[0]["id"] == "group-guide-1"
+
+
+@pytest.mark.asyncio
+async def test_dispatcher_runs_other_papers_while_embeddings_and_parser_are_busy(store, monkeypatch):
+    from open_webui.utils.library import dispatcher, semantic
+
+    monkeypatch.setattr(dispatcher, "get_db", store.db)
+    monkeypatch.setattr(dispatcher.Users, "get_user_by_id", lambda owner: SimpleNamespace(id=owner, role="user"))
+    queued = (
+        ("embed-a1", "embed", "group-a", "pdf-a1"),
+        ("embed-a2", "embed", "group-a", "pdf-a2"),
+        ("embed-b", "embed", "group-b", "pdf-b"),
+        ("translate-a1", "translate", "group-a", "pdf-a1"),
+        ("translate-a2", "translate", "group-a", "pdf-a2"),
+        ("translate-b", "translate", "group-b", "pdf-b"),
+        ("guide-personal", "guide", None, "paper"),
+        ("parse-a", "parse", "group-a", "unparsed-a"),
+        ("parse-b", "parse", "group-b", "unparsed-b"),
+    )
+    documents = {}
+    with store.db() as db:
+        for index, (identity, kind, group, paper_id) in enumerate(queued):
+            if paper_id not in documents:
+                if paper_id == "paper":
+                    documents[paper_id] = "doc"
+                else:
+                    document_id = documents[paper_id] = f"document-{paper_id}"
+                    db.add(store.models.LibraryDocument(id=document_id, user_id="owner", sha256=paper_id,
+                        storage_key="objects/" + "a" * 32 + ".pdf", filename="paper.pdf", size=20,
+                        page_count=1, parse_version="v1", status="ready", meta={}, created_at=1))
+                    db.add(store.models.LibraryPaper(id=paper_id, user_id="owner", document_id=document_id,
+                        title=paper_id, metadata_json={"group_upload": group}, created_at=1, updated_at=1))
+                    db.add(store.models.LibraryBlock(id=f"block-{paper_id}", user_id="owner", document_id=document_id,
+                        page_index=0, block_index=0, text="A paragraph.", kind="paragraph", parse_version="v1"))
+            db.add(store.models.LibraryJob(id=identity, user_id="owner", paper_id=paper_id,
+                kind=kind, status="queued", model_id="text", options={
+                    "_source_revision": "hash" if paper_id == "paper" else paper_id, "_parse_version": "v1",
+                }, created_at=index + 1, updated_at=1))
+        db.commit()
+
+    running = {identity: asyncio.Event() for identity, *_ in queued}
+    hold = asyncio.Event()
+
+    async def block(identity):
+        running[identity].set()
+        await hold.wait()
+
+    async def index(*args, job_id, **kwargs):
+        await block(job_id)
+
+    def gateway(*args, job_id, **kwargs):
+        async def complete(*args, **kwargs):
+            await block(job_id)
+        return complete
+
+    async def guide(request, payer, job, *args, **kwargs):
+        await block(job["id"])
+
+    async def parse(*args, document_id, **kwargs):
+        await block("parse-a" if document_id == documents["unparsed-a"] else "parse-b")
+
+    monkeypatch.setattr(semantic, "index_document", index)
+    monkeypatch.setattr(jobs, "openwebui_complete", gateway)
+    monkeypatch.setattr(jobs, "_guide", guide)
+    monkeypatch.setattr(jobs, "parse_pdf_isolated", parse)
+    worker = dispatcher.LibraryDispatcher(SimpleNamespace(state=SimpleNamespace()), poll_seconds=0.05)
+    worker.capacity["embedding"] = 2
+    await worker.start()
+    try:
+        started = {"embed-a1", "embed-b", "translate-a1", "translate-b", "guide-personal", "parse-a"}
+        await asyncio.wait_for(asyncio.gather(*(running[identity].wait() for identity in started)), timeout=3)
+        assert {identity for identity, event in running.items() if event.is_set()} == started
+        with store.db() as db:
+            assert {job.id for job in db.query(store.models.LibraryJob).filter_by(status="queued")} == {
+                "embed-a2", "translate-a2", "parse-b"}
+    finally:
+        await worker.stop()
+
+
+def test_parse_completion_queues_guide_before_its_embeddings_can_claim(store, monkeypatch):
+    from open_webui.utils.library import dispatcher
+
+    monkeypatch.setattr(dispatcher, "get_db", store.db)
+    with store.db() as db:
+        paper = db.get(store.models.LibraryPaper, "paper")
+        paper.metadata_json = {"auto_guide": {"model_id": "vision", "glossary": {}, "share_group_id": "group"}}
+        parse = store.service.enqueue_job(db, "owner", paper.id, "parse", guide_group_id="group")
+        db.commit()
+    claim = store.service.claim_job(parse.id, "owner")
+
+    def apply(db, _job):
+        store.service.enqueue_job(db, "owner", "paper", "embed", idempotency_key="parse-embed", guide_group_id="group")
+
+    assert store.service.finish_job(parse.id, "owner", claim["lease_token"], "completed", apply=apply)
+    with store.db() as db:
+        embed = db.query(store.models.LibraryJob).filter_by(kind="embed").one()
+        guide = db.query(store.models.LibraryJob).filter_by(kind="guide").one()
+        assert guide.options["_guide_group_id"] == embed.options["_guide_group_id"] == "group"
+    assert dispatcher.pending_jobs(available={"embedding": 1, "other": 1}) == [
+        {"id": guide.id, "user_id": "owner", "resource": "other"}]
+    assert store.service.claim_job(embed.id, "owner") is None
 
 
 def test_a_run_stopped_by_an_empty_balance_reports_insufficient_credit(store, monkeypatch):
@@ -1594,7 +1695,7 @@ def test_guide_shutdown_resumes_original_with_saved_work_and_usage(store, monkey
         monkeypatch.setattr(graph_client, "configured", lambda: False)
         monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
         worker = dispatcher.LibraryDispatcher(None)
-        worker.active[identity] = asyncio.create_task(jobs.run_job(None, user, identity))
+        worker.active[identity] = ("other", asyncio.create_task(jobs.run_job(None, user, identity)))
         await asyncio.wait_for(started.wait(), timeout=5)
         await worker.stop()
         with store.db() as db:
@@ -2463,6 +2564,76 @@ def test_partial_embedding_batches_are_reused_and_wrong_dimensions_are_recompute
         assert semantic.readiness(db, 'owner', paper_ids=['paper'])['source_version'] == 'hash:v1'
     missing = asyncio.run(semantic.index_document('owner', 'paper', block_ids=['not-a-current-block']))
     assert missing['status'] == 'partial' and missing['error'] == 'source_block_not_found'
+
+
+@pytest.mark.parametrize(('metadata', 'task_group', 'revoked_at', 'scope'), [
+    ({}, 'explicit', None, 'group:explicit'),
+    ({'supplement_of': {'share_id': 'share'}}, None, None, 'group:published'),
+    ({'supplement_of': {'share_id': 'share'}, 'supplement_copy': {'paper_id': 'source'}},
+        'published', None, 'user:owner'),
+    ({'supplement_of': {'share_id': 'share'}}, 'published', 1, 'user:owner'),
+])
+def test_embedding_job_reads_its_source_once_and_publishes_coverage(store, monkeypatch, metadata, task_group,
+                                                                    revoked_at, scope):
+    from sqlalchemy import event
+    from open_webui.utils.library import semantic
+
+    monkeypatch.setattr(semantic, 'get_db', store.db)
+    monkeypatch.setattr(semantic, 'configured', lambda: True)
+    requests = []
+
+    def vectors(route, body, *, scope, **kwargs):
+        requests.append((route, body['texts'], scope))
+        return {'model_id': semantic.EMBED_MODEL, 'revision': semantic.EMBED_REVISION,
+                'dimension': semantic.DIMENSION, 'vectors': [[1.] + [0.] * (semantic.DIMENSION - 1) for _ in body['texts']]}
+
+    monkeypatch.setattr(semantic, '_request', vectors)
+    with store.db() as db:
+        paper = db.get(store.models.LibraryPaper, 'paper')
+        paper.metadata_json = metadata
+        db.add(store.models.LibraryGroupShare(id='share', group_id='published', user_id='owner', paper_id=paper.id,
+            document_id=paper.document_id, sha256='hash', title='Paper', created_at=1, updated_at=1, revoked_at=revoked_at))
+        task_id = store.service.enqueue_job(db, 'owner', paper.id, 'embed', guide_group_id=task_group).id
+        db.commit()
+        engine = db.get_bind()
+
+    reads = []
+
+    def record(_connection, _cursor, sql, *_args):
+        if 'library_block.text AS library_block_text' in sql:
+            reads.append(sql)
+
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        asyncio.run(jobs.run_job(None, SimpleNamespace(id='owner'), task_id))
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    assert len(reads) == 1
+    assert requests == [('embed', ['Paragraph 0', 'Paragraph 1'], scope)]
+    with store.db() as db:
+        assert db.get(store.models.LibraryJob, task_id).status == 'completed'
+        assert db.get(store.models.LibraryDocument, 'doc').meta['embedding_coverage']
+
+
+@pytest.mark.parametrize(('field', 'code'), [('sha256', 'document_revision_changed'), ('parse_version', 'document_parser_changed')])
+def test_embedding_job_rejects_a_different_revision_before_gpu_request(store, monkeypatch, field, code):
+    from open_webui.utils.library import semantic
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError('An embedding request must use the queued source revision')
+
+    monkeypatch.setattr(semantic, 'get_db', store.db)
+    monkeypatch.setattr(semantic, 'configured', lambda: True)
+    monkeypatch.setattr(semantic, '_request', forbidden)
+    with store.db() as db:
+        task_id = store.service.enqueue_job(db, 'owner', 'paper', 'embed').id
+        setattr(db.get(store.models.LibraryDocument, 'doc'), field, 'new-version')
+        db.commit()
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id='owner'), task_id))
+    with store.db() as db:
+        job = db.get(store.models.LibraryJob, task_id)
+        assert (job.status, job.error) == ('failed', code)
+        assert db.query(store.models.LibraryEmbedding).count() == 0
 
 
 def test_guide_without_paper_graph_never_claims_a_complete_pipeline(store, monkeypatch):

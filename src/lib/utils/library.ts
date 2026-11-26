@@ -28,7 +28,7 @@ export function libraryTaskError(code: string | null | undefined): string {
 		invalid_translation: 'The model returned an unusable translation. Try again or choose another model.',
 		invalid_model_result: 'The model response could not be read. Try again or choose another model.',
 		translation_settings_mismatch: 'Translate a page using the current settings before exporting.',
-		group_payer_unavailable: 'The group PI who pays for this AI guide is no longer available.',
+		group_payer_unavailable: 'No PI is available to fund this group request. Contact the site administrator.',
 		guide_summary_timeout: 'The paper summary timed out. Completed pages are saved.',
 		guide_page_timeout: 'Page reading timed out. Completed pages are saved.',
 		guide_page_disconnected: 'The model connection was interrupted. Completed pages are saved.',

@@ -27,7 +27,6 @@
 	import X from '$lib/components/icons/XMark.svelte';
 	import LibraryGraph from './LibraryGraph.svelte';
 	import LibraryTagFilter from './LibraryTagFilter.svelte';
-	import { overBudget } from './LibraryBudgetDialog.svelte';
 	import { beijingTime } from './LibraryGroupLog.svelte';
 	import { outputRoleLabels } from './LibraryOutputTag.svelte';
 	import { models, user } from '$lib/stores';
@@ -36,7 +35,7 @@
 		deleteGroupAnalysis, getGroupAnalysis, listGroupAnalyses, openGroupShare, previewGroupAnalysis, startGroupAnalysis,
 		type LibraryAnalysis, type LibraryAnalysisCarried, type LibraryAnalysisEvidence,
 		type LibraryAnalysisFacets, type LibraryAnalysisFinding, type LibraryAnalysisPreview, type LibraryAnalysisRangeKind,
-		type LibraryAnalysisSection, type LibraryAnalysisSummary, type LibraryGraphScope, type LibraryGroupShareType
+		type LibraryAnalysisSection, type LibraryAnalysisSummary, type LibraryAnalysisWork, type LibraryGraphScope, type LibraryGroupShareType
 	} from '$lib/apis/library';
 
 	export let groupId: string;
@@ -46,8 +45,9 @@
 	const POLL_MS = 5000;
 	const ranges: LibraryAnalysisRangeKind[] = ['all', '3m', '6m', '12m', 'year', 'custom'];
 	const typeLabels: Record<LibraryGroupShareType, string> = { journalArticle: 'Journal', conferencePaper: 'Conference', preprint: 'Preprint', other: 'Other' };
-	const sectionTitles: Record<string, string> = { trajectory: 'Research trajectory', led_vs_participated: 'Led and participated',
-		collaboration: 'Collaboration network', reading_vs_publishing: 'Reading and publishing', member_topics: 'Members' };
+	const sectionTitles: Record<string, string> = { trajectory: 'Research trajectory', progress: 'Progress by year', citations: 'References over time',
+		led_vs_participated: 'Led and participated', collaboration: 'Collaboration network', reading_vs_publishing: 'Reading and publishing', member_topics: 'Members' };
+	const horizonLabels = { near: 'Within 3 months', mid: 'Within a year' };
 	const statusLabels: Record<string, string> = { emerging: 'Emerging', continuing: 'Continuing', split: 'Split', merged: 'Merged', fading: 'Fading' };
 	const statusClass: Record<string, string> = {
 		emerging: 'text-emerald-700 dark:text-emerald-400', continuing: 'text-gray-500', split: 'text-amber-700 dark:text-amber-400',
@@ -66,7 +66,7 @@
 	let previewTimer: ReturnType<typeof setTimeout> | undefined;
 	let previewAbort: AbortController | undefined;
 	let starting = false;
-	let budget: { low: number; high: number; balance: number } | null = null;
+	let budget: { low: number; high: number; balance: number | null } | null = null;
 	let showBudget = false;
 	let report: LibraryAnalysis | null = null;
 	let showReport = false;
@@ -162,8 +162,8 @@
 	}
 
 	async function start(confirm = false) {
-		if (!confirm && preview?.estimate.available && overBudget(preview.estimate.high, preview.balance)) {
-			budget = { low: preview.estimate.low ?? 0, high: preview.estimate.high ?? 0, balance: preview.balance ?? 0 };
+		if (!confirm && preview?.over_budget) {
+			budget = { low: preview.estimate.low ?? 0, high: preview.estimate.high ?? 0, balance: preview.balance };
 			showBudget = true;
 			return;
 		}
@@ -175,9 +175,9 @@
 			now = Date.now();
 			void load();
 		} catch (reason) {
-			const error = reason as { code?: string; detail?: { estimate?: { low: number; high: number }; balance?: number } };
+			const error = reason as { code?: string; detail?: { estimate?: { low: number; high: number }; balance: number | null } };
 			if (error.code === 'over_budget' && error.detail?.estimate) {
-				budget = { low: error.detail.estimate.low, high: error.detail.estimate.high, balance: error.detail.balance ?? 0 };
+				budget = { low: error.detail.estimate.low, high: error.detail.estimate.high, balance: error.detail.balance };
 				showBudget = true;
 			} else toast.error($i18n.t(reason instanceof Error ? reason.message : String(reason)));
 		} finally {
@@ -214,6 +214,8 @@
 	$: themes = Object.fromEntries((report?.signals?.trajectory.periods ?? []).flatMap((period) => period.themes.map((theme) => [theme.community, theme])));
 	$: fading = new Set((report?.signals?.trajectory.transitions ?? []).filter((item) => item.kind === 'fading').flatMap((item) => item.from));
 	$: narratives = Object.fromEntries((report?.report?.sections.find((part) => part.key === 'trajectory')?.periods ?? []).map((item) => [item.period, item]));
+	$: position = [{ label: 'Strengths', findings: report?.report?.position?.strengths ?? [] },
+		{ label: 'Gaps', findings: report?.report?.position?.gaps ?? [] }];
 	$: graphScope = graphScopeOf(report?.conditions);
 	function graphScopeOf(conditions?: LibraryAnalysisConditions): LibraryGraphScope {
 		if (!conditions) return { group_id: groupId };
@@ -230,12 +232,14 @@
 		showGraph = true;
 	}
 	const title = (shareId: string) => report?.signals?.papers[shareId]?.title ?? shareId;
+	const percent = (value: number | null | undefined) => (value === null || value === undefined ? '–' : `${Math.round(value * 100)}%`);
+	const workUrl = (work: LibraryAnalysisWork) => (work.work.startsWith('doi:') ? `https://doi.org/${work.work.slice(4)}` : '');
 </script>
 
 {#snippet evidenceChips(evidence: LibraryAnalysisEvidence[])}
 	<span class="mt-1 flex flex-wrap gap-1">
 		{#each evidence as item (item.type + item.id)}
-			{#if item.type === 'institution' || item.type === 'member'}
+			{#if item.type === 'institution' || item.type === 'member' || item.type === 'work'}
 				<span class="max-w-56 truncate rounded-md px-1.5 py-0.5 text-xs text-gray-500 ring-1 ring-gray-200 dark:ring-gray-800" title={item.label}>{item.label}</span>
 			{:else}
 				<Tooltip content={item.label} className="flex min-w-0"><button type="button" class={chipClass} on:click={() => showEvidence(item)}>{item.label}</button></Tooltip>
@@ -247,7 +251,7 @@
 {#snippet findingList(findings: LibraryAnalysisFinding[])}
 	<ul class="space-y-2.5">
 		{#each findings as finding, index (index)}
-			<li class="text-sm leading-relaxed text-gray-800 dark:text-gray-200">{finding.text}{@render evidenceChips(finding.evidence)}</li>
+			<li class="text-sm leading-relaxed text-gray-800 dark:text-gray-200">{#if finding.horizon}<span class="mr-1.5 rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-600 dark:bg-gray-850 dark:text-gray-300">{$i18n.t(horizonLabels[finding.horizon])}</span>{/if}{finding.text}{@render evidenceChips(finding.evidence)}</li>
 		{/each}
 	</ul>
 {/snippet}
@@ -275,6 +279,22 @@
 	{/if}
 {/snippet}
 
+{#snippet workRows(works: LibraryAnalysisWork[])}
+	<ol class="space-y-1.5">
+		{#each works as work (work.work)}
+			<li class="rounded-lg bg-gray-50 px-2.5 py-2 text-xs dark:bg-gray-850/50">
+				{#if workUrl(work)}<a class="line-clamp-2 hover:underline" href={workUrl(work)} target="_blank" rel="noopener noreferrer">{work.title}</a>{:else}<span class="line-clamp-2">{work.title}</span>{/if}
+				<span class="mt-0.5 flex flex-wrap gap-x-2 text-gray-500 tabular-nums">
+					{#if work.year}<span>{work.year}</span>{/if}
+					{#if work.papers}<span>{$i18n.t('Cited by {{count}} group papers', { count: work.papers })} · {work.first_cited}{#if work.last_cited !== work.first_cited} – {work.last_cited}{/if}</span>{/if}
+					{#if work.group_paper}<button type="button" class="text-blue-600 hover:underline dark:text-blue-400" on:click={() => work.group_paper && openShare(work.group_paper)}>{$i18n.t('Group paper')}</button>
+					{:else if work.shared_copy}<button type="button" class="text-blue-600 hover:underline dark:text-blue-400" on:click={() => work.shared_copy && openShare(work.shared_copy)}>{$i18n.t('In shared library')}</button>{/if}
+				</span>
+			</li>
+		{/each}
+	</ol>
+{/snippet}
+
 <section class="rounded-xl border border-gray-100 p-3 dark:border-gray-850" aria-labelledby="group-analysis-title">
 	<div class="flex items-center justify-between gap-2">
 		<h4 id="group-analysis-title" class="text-xs font-medium text-gray-500">{$i18n.t('Group analysis')}</h4>
@@ -291,7 +311,7 @@
 			</div>
 		{:else if latest?.status === 'failed'}
 			<div class="flex h-full flex-col justify-center gap-1.5">
-				<p class="text-sm text-red-600 dark:text-red-400">{errorText(latest.error, latest.created_by)}</p>
+				<p class="text-sm text-red-600 dark:text-red-400">{errorText(latest.error, latest.paid_by ?? latest.created_by)}</p>
 				<div class="flex items-center gap-3 text-xs">
 					<span class="truncate text-gray-500">{beijingTime(latest.created_at)} · {chips(latest.conditions).join(' · ')}</span>
 					<button type="button" class="shrink-0 font-medium text-blue-600 hover:underline dark:text-blue-400" on:click={() => openConditions(latest.conditions)}>{$i18n.t('Retry')}</button>
@@ -305,7 +325,7 @@
 				<span class="truncate text-xs text-gray-500 tabular-nums">{beijingTime(latest.finished_at ?? latest.created_at)} · {chips(latest.conditions).join(' · ')} · {modelName(latest.model_id)} · {formatCredit(latest.cost, 2)}</span>
 			</button>
 		{:else}
-			<p class="flex h-full items-center justify-center px-6 text-center text-xs text-gray-500">{$i18n.t('Choose papers by time, collection, members or topics; the model reads the graph signals and writes a report you can compare over time.')}</p>
+			<p class="flex h-full items-center justify-center px-6 text-center text-xs text-gray-500">{$i18n.t('Choose papers by time, collection, members or topics. The report traces research themes, progress by year, references and collaboration, and suggests next steps; later reports compare with it.')}</p>
 		{/if}
 	</div>
 	{#if items.length > 1 || (items.length === 1 && latest?.status !== 'running')}
@@ -403,6 +423,7 @@
 				{#if preview}
 					<div class="truncate text-gray-800 dark:text-gray-200" class:opacity-60={previewing}>{$i18n.t('{{count}} papers selected', { count: preview.counts.total })}<span class="text-gray-500"> · {$i18n.t('{{shared}} shared, {{outputs}} group papers', { shared: preview.counts.shared, outputs: preview.counts.outputs })}</span></div>
 					<div class="truncate">{preview.estimate.available ? $i18n.t('Estimated {{low}}–{{high}} credits', { low: formatCredit(preview.estimate.low, 2), high: formatCredit(preview.estimate.high, 2) }) : $i18n.t('Cost estimate unavailable')}{#if preview.model_id} · {modelName(preview.model_id)}{/if}</div>
+					{#if preview.paid_by_name}<div class="truncate">{$i18n.t('Paid by PI {{name}} for the group', { name: preview.paid_by_name })}</div>{/if}
 				{:else}
 					<div class="flex h-8 items-center">{#if previewing}<Spinner className="size-3.5" />{/if}</div>
 				{/if}
@@ -433,8 +454,21 @@
 				</div>
 			</div>
 			<div class="min-h-0 flex-1 space-y-6 overflow-y-auto px-5 py-4">
-				{#if report.status === 'failed'}<p class="text-sm text-red-600 dark:text-red-400">{errorText(report.error, report.created_by)}</p>{/if}
+				{#if report.status === 'failed'}<p class="text-sm text-red-600 dark:text-red-400">{errorText(report.error, report.paid_by ?? report.created_by)}</p>{/if}
 				{#if report.report?.summary}<p class="text-sm leading-relaxed">{report.report.summary}</p>{/if}
+				{#if position.some((item) => item.findings.length)}
+					<section>
+						<h3 class="mb-2 text-sm font-medium">{$i18n.t('Current position')}</h3>
+						<div class="grid gap-4 sm:grid-cols-2">
+							{#each position as item (item.label)}
+								<div>
+									<h4 class="mb-1.5 text-xs font-medium text-gray-500">{$i18n.t(item.label)}</h4>
+									{#if item.findings.length}{@render findingList(item.findings)}{:else}<p class="text-xs text-gray-500">{$i18n.t('Insufficient data')}</p>{/if}
+								</div>
+							{/each}
+						</div>
+					</section>
+				{/if}
 				{#if report.report?.changes_since_previous?.findings?.length}
 					<section class="rounded-xl bg-blue-50/70 p-3 dark:bg-blue-500/10">
 						<h3 class="mb-2 text-xs font-medium text-blue-700 dark:text-blue-300">{$i18n.t('Changes since previous')}</h3>
@@ -447,7 +481,7 @@
 						{#if part.skipped}
 							<p class="text-xs text-gray-500">{$i18n.t('Not applicable to these conditions.')}</p>
 						{:else if part.error}
-							<p class="text-xs text-red-600 dark:text-red-400">{errorText(part.error, report.created_by)}</p>
+							<p class="text-xs text-red-600 dark:text-red-400">{errorText(part.error, report.paid_by ?? report.created_by)}</p>
 						{:else}
 							{#if part.key === 'trajectory' && report.signals?.trajectory.periods?.length}
 								<div class="mb-3 flex gap-2 overflow-x-auto pb-1">
@@ -467,8 +501,50 @@
 									{/each}
 								</div>
 							{/if}
+							{#if part.key === 'progress' && report.signals?.progress?.years.length}
+								<div class="mb-3 overflow-x-auto">
+									<table class="w-full text-xs tabular-nums">
+										<thead class="text-left text-gray-500">
+											<tr>{#each ['Year', 'Papers', 'Led', 'JCR Q1', 'Median IF', 'New partners'] as heading (heading)}<th class="py-1 pr-3 font-normal">{$i18n.t(heading)}</th>{/each}</tr>
+										</thead>
+										<tbody class="divide-y divide-gray-100 dark:divide-gray-850">
+											{#each report.signals.progress.years as row (row.year)}
+												<tr class:text-gray-400={!row.papers}>
+													<td class="py-1 pr-3 font-medium">{row.year}</td><td class="py-1 pr-3">{row.papers}</td><td class="py-1 pr-3">{row.led}</td>
+													<td class="py-1 pr-3">{row.with_metrics ? `${row.jcr_q1}/${row.with_metrics}` : '–'}</td>
+													<td class="py-1 pr-3">{row.median_impact_factor ?? '–'}</td><td class="py-1 pr-3">{row.new_institutions}</td>
+												</tr>
+											{/each}
+										</tbody>
+									</table>
+									{#if report.signals.progress.metrics_edition}<p class="mt-1 text-xs text-gray-500">{$i18n.t('Journal metrics: JCR {{year}} edition, CAS {{cas}} partition', { year: report.signals.progress.metrics_edition.impact_factor, cas: report.signals.progress.metrics_edition.cas })}</p>{/if}
+								</div>
+							{:else if part.key === 'citations' && report.signals?.citations?.periods?.length}
+								<div class="mb-3 overflow-x-auto">
+									<table class="w-full text-xs tabular-nums">
+										<thead class="text-left text-gray-500">
+											<tr>{#each ['Period', 'Papers with references', 'Median age (years)', 'Within 3 years', 'Own papers cited'] as heading (heading)}<th class="py-1 pr-3 font-normal">{$i18n.t(heading)}</th>{/each}</tr>
+										</thead>
+										<tbody class="divide-y divide-gray-100 dark:divide-gray-850">
+											{#each report.signals.citations.periods as row (row.period)}
+												<tr>
+													<td class="py-1 pr-3 font-medium">{row.period}</td><td class="py-1 pr-3">{row.with_references}/{row.papers}</td>
+													<td class="py-1 pr-3">{row.median_age ?? '–'}</td><td class="py-1 pr-3">{percent(row.recent_share)}</td><td class="py-1 pr-3">{row.own_citations}</td>
+												</tr>
+											{/each}
+										</tbody>
+									</table>
+								</div>
+							{/if}
 							{#if part.findings.length}{@render findingList(part.findings)}{:else}<p class="text-xs text-gray-500">{$i18n.t('Insufficient data')}</p>{/if}
-							{#if part.key === 'led_vs_participated'}
+							{#if part.key === 'citations'}
+								{#if report.signals?.citations?.foundations?.length}
+									<h4 class="mb-1.5 mt-3 text-xs font-medium text-gray-500">{$i18n.t('Works cited repeatedly')}</h4>
+									{@render workRows(report.signals.citations.foundations)}
+								{/if}
+								<h4 class="mb-1.5 mt-3 text-xs font-medium text-gray-500">{$i18n.t('Builds on group papers')}</h4>
+								{@render carriedRows(report.signals?.citations?.lineage, $i18n.t('No group paper cites an earlier group paper.'))}
+							{:else if part.key === 'led_vs_participated'}
 								<h4 class="mb-1.5 mt-3 text-xs font-medium text-gray-500">{$i18n.t('Collaboration → own direction')}</h4>
 								{@render carriedRows(report.signals?.participated_to_led, $i18n.t('No topic moved from a participated paper to a led paper.'))}
 							{:else if part.key === 'member_topics'}
@@ -515,7 +591,10 @@
 </Modal>
 
 <ConfirmDialog bind:show={showBudget} title={$i18n.t('Estimated cost exceeds balance')}
-	message={budget ? $i18n.t('Estimated {{low}}–{{high}} credits; your balance is {{balance}}. Start the analysis anyway?', { low: formatCredit(budget.low, 2), high: formatCredit(budget.high, 2), balance: formatCredit(budget.balance, 2) }) : ''}
+	message={budget ? $i18n.t(budget.balance === null
+		? 'Estimated {{low}}–{{high}} credits. Start the analysis anyway?'
+		: 'Estimated {{low}}–{{high}} credits; your balance is {{balance}}. Start the analysis anyway?',
+		{ low: formatCredit(budget.low, 2), high: formatCredit(budget.high, 2), balance: formatCredit(budget.balance, 2) }) : ''}
 	confirmLabel={$i18n.t('Continue anyway')} cancelLabel={$i18n.t('Cancel')} onConfirm={() => start(true)} />
 <ConfirmDialog bind:show={confirmRemove} title={$i18n.t('Delete analysis')} message={$i18n.t('Delete this analysis report?')}
 	confirmLabel={$i18n.t('Delete')} onConfirm={remove} />

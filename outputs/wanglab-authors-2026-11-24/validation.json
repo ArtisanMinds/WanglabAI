@@ -1,0 +1,258 @@
+{
+  "group": "Wanglab",
+  "image": "0.10.1-rc4.6",
+  "observed_at": "2026-11-24T10:16:39+08:00",
+  "transaction": "PostgreSQL repeatable read, read only",
+  "collections": {
+    "output": {
+      "papers": 26,
+      "bylines": 187,
+      "author_ids": 95,
+      "selected_group_bylines": 37
+    },
+    "shared": {
+      "papers": 46,
+      "bylines": 356,
+      "author_ids": 314,
+      "selected_group_bylines": 0
+    }
+  },
+  "totals": {
+    "papers": 72,
+    "author_ids": 400,
+    "bylines": 543,
+    "selected_group_bylines": 37,
+    "same_name_candidate_groups": 8,
+    "same_name_candidate_author_ids": 16
+  },
+  "author_mapping_matches_actual_graph": true,
+  "graph_authorship_pairs": 543,
+  "bylines_per_paper_key": {
+    "P001": 14,
+    "P002": 8,
+    "P003": 9,
+    "P004": 13,
+    "P005": 14,
+    "P006": 4,
+    "P007": 12,
+    "P008": 13,
+    "P009": 5,
+    "P010": 2,
+    "P011": 11,
+    "P012": 3,
+    "P013": 7,
+    "P014": 4,
+    "P015": 6,
+    "P016": 2,
+    "P017": 6,
+    "P018": 10,
+    "P019": 5,
+    "P020": 6,
+    "P021": 2,
+    "P022": 7,
+    "P023": 6,
+    "P024": 7,
+    "P025": 7,
+    "P026": 4,
+    "P027": 7,
+    "P028": 12,
+    "P029": 12,
+    "P030": 5,
+    "P031": 7,
+    "P032": 7,
+    "P033": 5,
+    "P034": 16,
+    "P035": 5,
+    "P036": 7,
+    "P037": 9,
+    "P038": 5,
+    "P039": 8,
+    "P040": 1,
+    "P041": 3,
+    "P042": 8,
+    "P043": 9,
+    "P044": 10,
+    "P045": 2,
+    "P046": 4,
+    "P047": 4,
+    "P048": 13,
+    "P049": 15,
+    "P050": 9,
+    "P051": 12,
+    "P052": 2,
+    "P053": 11,
+    "P054": 10,
+    "P055": 10,
+    "P056": 31,
+    "P057": 7,
+    "P058": 9,
+    "P059": 5,
+    "P060": 4,
+    "P061": 13,
+    "P062": 7,
+    "P063": 5,
+    "P064": 3,
+    "P065": 4,
+    "P066": 2,
+    "P067": 6,
+    "P068": 3,
+    "P069": 6,
+    "P070": 3,
+    "P071": 16,
+    "P072": 4
+  },
+  "issues": {
+    "unmatched_member_selections": [],
+    "duplicate_member_selections": [],
+    "member_marker_differences": [],
+    "unresolved_byline_positions": [],
+    "missing_printed_name_positions": [],
+    "missing_affiliation_positions": [
+      {
+        "paper_key": "P004",
+        "position": 12
+      },
+      {
+        "paper_key": "P035",
+        "position": 1
+      },
+      {
+        "paper_key": "P035",
+        "position": 2
+      },
+      {
+        "paper_key": "P035",
+        "position": 3
+      },
+      {
+        "paper_key": "P035",
+        "position": 4
+      },
+      {
+        "paper_key": "P035",
+        "position": 5
+      },
+      {
+        "paper_key": "P037",
+        "position": 9
+      }
+    ],
+    "ambiguous_institution_positions": [],
+    "papers_without_doi": [
+      "P038",
+      "P045",
+      "P054"
+    ],
+    "duplicate_doi": {}
+  },
+  "same_name_candidates": [
+    {
+      "ambiguity_group_id": "N001",
+      "author_ids": [
+        "A029",
+        "A030"
+      ],
+      "display_names": [
+        "Chao Xu",
+        "Chao Xu"
+      ]
+    },
+    {
+      "ambiguity_group_id": "N002",
+      "author_ids": [
+        "A032",
+        "A033"
+      ],
+      "display_names": [
+        "Chengfeng Pan",
+        "Chengfeng Pan"
+      ]
+    },
+    {
+      "ambiguity_group_id": "N003",
+      "author_ids": [
+        "A061",
+        "A062"
+      ],
+      "display_names": [
+        "Dongdong Jin",
+        "Dongdong Jin"
+      ]
+    },
+    {
+      "ambiguity_group_id": "N004",
+      "author_ids": [
+        "A082",
+        "A083"
+      ],
+      "display_names": [
+        "Gao-jun Teng",
+        "Gaojun Teng"
+      ]
+    },
+    {
+      "ambiguity_group_id": "N005",
+      "author_ids": [
+        "A130",
+        "A131"
+      ],
+      "display_names": [
+        "Jiangfan Yu",
+        "Jiangfan Yu"
+      ]
+    },
+    {
+      "ambiguity_group_id": "N006",
+      "author_ids": [
+        "A181",
+        "A182"
+      ],
+      "display_names": [
+        "Lidong Yang",
+        "Lidong Yang"
+      ]
+    },
+    {
+      "ambiguity_group_id": "N007",
+      "author_ids": [
+        "A317",
+        "A318"
+      ],
+      "display_names": [
+        "Xingzhou Du",
+        "Xingzhou Du"
+      ]
+    },
+    {
+      "ambiguity_group_id": "N008",
+      "author_ids": [
+        "A320",
+        "A321"
+      ],
+      "display_names": [
+        "Xin Song",
+        "Xin Song"
+      ]
+    }
+  ],
+  "fields": {
+    "author_id": "Export-local ID assigned to each rc4.6 all-scope identity. Join between the CSVs on this column.",
+    "paper_key": "Export-local key for an active group publication. DOI can be absent.",
+    "collection": {
+      "output": "Group research output",
+      "shared": "Group share"
+    },
+    "author_position": "One-based position in the frozen publication byline.",
+    "affiliations_as_published_json": "Inline and linked printed affiliation strings for that byline, deduplicated.",
+    "resolved_institutions_json": "Institution display names resolved by rc4.6. JSON array.",
+    "published_name_variants_json": "Observed spellings from the frozen bylines. JSON array.",
+    "is_first_author": "1 for the first item in the frozen byline.",
+    "is_co_first_author": "1 when co-first is marked in the frozen bibliography.",
+    "is_corresponding_author": "1 when correspondence is marked in the frozen bibliography.",
+    "selected_group_author": "1 when the saved group-author selection matches both the byline index and name.",
+    "selected_group_first, selected_group_co_first, selected_group_corresponding": "Group selection markers from the frozen output record. Blank when no selection is recorded.",
+    "group_paper_role": "Stored paper-level role: led, participated, or blank.",
+    "ambiguity_group_ids_json": "IDs for a normalized observed name appearing under multiple rc4.6 author identities. These are candidates for review. Normalization removes case, accents, whitespace and punctuation.",
+    "CSV encoding": "UTF-8 with BOM. Arrays are JSON strings. Formula-leading text is escaped for spreadsheets."
+  }
+}

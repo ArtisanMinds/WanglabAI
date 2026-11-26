@@ -1,7 +1,6 @@
 """Tools of the writing conversation: read and edit the files of the bound LaTeX project."""
 
 from contextlib import nullcontext
-from pathlib import Path
 from typing import Optional
 
 from fastapi import HTTPException
@@ -160,7 +159,8 @@ def _list_files(user_id, project_id):
                  WritingFile.path.not_in(writing.DICTIONARY_PATHS)).order_by(WritingFile.path).all()
         return {"title": project.title, "editable": writing._can_edit(db, project, user_id),
                 "files": [{"path": row.path, "revision": row.revision, "size_bytes": row.size_bytes,
-                           "text": Path(row.path).suffix.lower() in writing.SOURCE_EXTENSIONS} for row in rows]}
+                           "text": writing.is_text_source(row.path) and row.size_bytes <= writing.MAX_WORKSPACE_EDIT_BYTES}
+                          for row in rows]}
 
 
 def _live_room(project_id, path):
@@ -174,7 +174,7 @@ async def _source(user, project_id, path):
     from open_webui.routers import library_writing as writing
     from open_webui.routers.library_tex_collaboration import _validate_peers
 
-    if Path(path).suffix.lower() not in writing.SOURCE_EXTENSIONS:
+    if not writing.is_text_source(path):
         raise HTTPException(422, "Only text files can be read")
     if room := _live_room(project_id, path):
         async with room.lock:
@@ -246,7 +246,7 @@ async def _edit(request, user, session, arguments):
     form = WritingEditArguments(**arguments)
     project_id = _project_id(session)
     await run_in_threadpool(_access, str(user.id), project_id, True)
-    if Path(form.path).suffix.lower() not in writing.SOURCE_EXTENSIONS:
+    if not writing.is_text_source(form.path):
         raise HTTPException(422, "Only text files can be edited")
     room = rooms.get((project_id, form.path))
     async with room.lock if room is not None else nullcontext():

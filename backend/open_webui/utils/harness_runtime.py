@@ -1500,7 +1500,7 @@ def _user_reading_image_pixel_budget(user) -> Optional[int]:
 
 
 def _dsh_profile_overrides(
-    model: dict, connection: Optional[dict] = None, *, user=None
+    model: dict, connection: Optional[dict] = None, *, user=None, protocol: Optional[str] = None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Project DSH controls and the synchronous image policy into the native route.
 
@@ -1537,6 +1537,13 @@ def _dsh_profile_overrides(
         apply(source, model_level=False)
     for source in _dsh_profile_sources(model):
         apply(source, model_level=True)
+
+    if (protocol or protocol_for_model(model)) == "anthropic-messages":
+        # The relay accepts standard Messages. Catalog entries may also enable
+        # beta system-role turns for effort, prompt updates and tool changes.
+        compat = route.setdefault("compat", {})
+        for field in ("supportsMidConvoSystemMessages", "supportsMidConvoToolChanges", "supportsMidConvoEffort"):
+            compat.setdefault(field, False)
 
     declared_input = _declared_input_modalities(model)
     if declared_input is not None:
@@ -2719,7 +2726,7 @@ class HarnessRunExecutor:
         # Capture one persisted preference snapshot for this run and its children.
         reading_user = await asyncio.to_thread(Users.get_user_by_id, self.user.id) or self.user
         dsh_route_overrides, dsh_model_overrides = _dsh_profile_overrides(
-            self.model, getattr(self, "connection", None), user=reading_user
+            self.model, getattr(self, "connection", None), user=reading_user, protocol=protocol
         )
         # Model-level controls stay on the model entry so DSH can apply them
         # only to this run's selected model.  Route-level controls are merged

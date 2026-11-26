@@ -17,7 +17,7 @@ export type WritingChangeDetail = WritingChange & {
 	selected: (WritingChangeFile & { before: string | null; after: string | null; diff: string[]; too_large: boolean; restore_path: string | null; revision: number | null }) | null;
 };
 export type WritingTemplate = {id: string; name: string; updated_at?: string; keywords?: string[]; group?: string};
-export type Figure = { path: string; revision: number; size_bytes: number };
+export type Figure = { path: string; revision: number; size_bytes: number; download_only?: boolean };
 export type SavedFile = {path: string; revision: number; size_bytes: number; updated_at: number};
 export type WritingProject = ProjectRow & { members: string[]; files: Source[]; figures: Figure[]; folders?: string[]; entry?: string | null; editable: boolean; annotation_counts?: Record<string, number> };
 export type WritingShareUser = { user_id: string; name: string; email: string };
@@ -145,10 +145,11 @@ export const previewFigure = async (token: string, id: string, figure: Figure, s
 	(await libraryResponse(token, endpoint(id) + '/figures?' + new URLSearchParams({
 		path: figure.path, revision: String(figure.revision)
 	}), { signal })).blob();
-export function uploadFigure(token: string, id: string, path: string, revision: number, file: File) {
+export function uploadProjectFile(token: string, id: string, path: string, revision: number, file: File) {
 	const body = new FormData();
 	body.append('path', path); body.append('revision', String(revision)); body.append('file', file);
-	return request<SavedFile>(token, endpoint(id) + '/figures', {method: 'PUT', body});
+	return request<{file: Source | Figure; size_bytes: number; updated_at: number}>(
+		token, endpoint(id) + '/files/upload', {method: 'PUT', body});
 }
 export const createFolder = (token: string, id: string, path: string) =>
 	request<WritingProject>(token, endpoint(id) + '/folders', json('POST', {path}));

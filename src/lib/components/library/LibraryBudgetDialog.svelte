@@ -18,7 +18,10 @@
 	export let balance: number | null = null;
 	export let onContinue: (() => void) | null = null;
 	const i18n = getContext<Writable<I18n>>('i18n');
-	$: message = $i18n.t('Estimated {{estimate}} credits; your balance is {{balance}}. Start the AI guide anyway?', { estimate: formatCreditEstimate(low ?? high ?? 0, high ?? undefined), balance: formatCredit(balance) });
+	$: message = $i18n.t(balance === null
+		? 'Estimated {{estimate}} credits. Start the AI guide anyway?'
+		: 'Estimated {{estimate}} credits; your balance is {{balance}}. Start the AI guide anyway?',
+		{ estimate: formatCreditEstimate(low ?? high ?? 0, high ?? undefined), balance: formatCredit(balance) });
 </script>
 
 <ConfirmDialog bind:show title={$i18n.t('Estimated cost exceeds balance')} {message}
