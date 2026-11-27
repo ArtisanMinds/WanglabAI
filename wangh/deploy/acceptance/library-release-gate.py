@@ -121,12 +121,17 @@ for kind in ("build", "backend"):
         "different": list(map(str, different)),
     }))
     matches &= not (missing or unexpected or different)
-expected = sys.argv[1]
+release_hash, static_build_hash, version = sys.argv[1:]
 local_manifest = json.loads(Path("/gate/build/webui-build.json").read_bytes())
 image_manifest = json.loads(Path("/app/build/webui-build.json").read_bytes())
-matches &= local_manifest == image_manifest and image_manifest["build_hash"] == expected
-matches &= image_manifest["version"] == sys.argv[2]
-print(json.dumps({"candidate_manifest": image_manifest, "matched": matches}))
+service_build_hash = os.environ.get("WEBUI_BUILD_HASH")
+matches &= local_manifest == image_manifest and image_manifest["build_hash"] == static_build_hash
+matches &= image_manifest["version"] == version and service_build_hash == release_hash
+print(json.dumps({
+    "candidate_manifest": image_manifest, "service_build_hash": service_build_hash,
+    "expected_release_hash": release_hash, "expected_static_build_hash": static_build_hash,
+    "matched": matches,
+}))
 raise SystemExit(0 if matches else 1)
 """
 
@@ -198,7 +203,7 @@ def check_backend(python: str, env: dict[str, str], log: Path) -> dict:
     return {**result, "seconds": round(time.monotonic() - started, 2)}
 
 
-def check_candidate(image: str, build_hash: str, build_dir: Path, version: str,
+def check_candidate(image: str, build_hash: str, static_build_hash: str, build_dir: Path, version: str,
                     env: dict[str, str], log: Path) -> dict:
     started = time.monotonic()
     try:
@@ -225,7 +230,7 @@ def check_candidate(image: str, build_hash: str, build_dir: Path, version: str,
         "--read-only", "--network", "none", "--entrypoint", "python",
         "--mount", f"type=bind,src={build_dir.resolve()},dst=/gate/build,readonly",
         "--mount", f"type=bind,src={ROOT / 'backend'},dst=/gate/backend,readonly",
-        image_id, "-", build_hash, version,
+        image_id, "-", build_hash, static_build_hash, version,
     ], env, log, input_text=IMAGE_COMPARISON)
     return {**result, "image": image, "image_id": image_id}
 
@@ -235,8 +240,14 @@ def main() -> int:
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build")
     parser.add_argument("--output", type=Path, default=Path("/tmp/wanglab-library-release-gate.json"))
     parser.add_argument("--expected-build-hash", help="Expected source commit or versioned release tag")
+    parser.add_argument("--expected-static-build-hash",
+                        help="Build identity of retained static files for a tagged release (defaults to the release identity)")
     parser.add_argument("--candidate-image", help="Local tagged WebUI image for a versioned release")
     args = parser.parse_args()
+    if args.expected_static_build_hash is not None and (
+        not RELEASE_TAG.fullmatch(args.expected_build_hash or "") or not args.candidate_image
+    ):
+        parser.error("--expected-static-build-hash requires a versioned --expected-build-hash and --candidate-image")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.unlink(missing_ok=True)
     run_dir = args.output.parent / (args.output.stem + "-logs")
@@ -248,22 +259,30 @@ def main() -> int:
     build_manifest = args.build_dir / "webui-build.json"
     try:
         artifact = json.loads(build_manifest.read_text())
-        build_hash = artifact["build_hash"]
+        static_build_hash = artifact["build_hash"]
+        split_identity = args.expected_static_build_hash is not None
+        build_hash = args.expected_build_hash if split_identity else static_build_hash
+        expected_static_build_hash = args.expected_static_build_hash if split_identity else args.expected_build_hash
         version = artifact.get("version")
-        commit_build = isinstance(build_hash, str) and bool(COMMIT_ID.fullmatch(build_hash))
+        commit_static = isinstance(static_build_hash, str) and bool(COMMIT_ID.fullmatch(static_build_hash))
+        tagged_static = isinstance(static_build_hash, str) and bool(RELEASE_TAG.fullmatch(static_build_hash))
+        commit_build = not split_identity and commit_static
         tagged_build = (isinstance(build_hash, str) and bool(RELEASE_TAG.fullmatch(build_hash))
                         and args.expected_build_hash == build_hash and bool(args.candidate_image)
                         and isinstance(version, str) and bool(version))
-        manifest_ok = (commit_build or tagged_build) and args.expected_build_hash in (None, build_hash)
+        manifest_ok = (commit_build or (tagged_build and (commit_static or tagged_static))) and (
+            expected_static_build_hash in (None, static_build_hash)
+        )
     except (OSError, TypeError, ValueError, KeyError):
         build_hash = None
+        static_build_hash = None
         manifest_ok = False
     results = [
         run("git-diff-check", ["git", "diff", "HEAD", "--check"], env, run_dir / "git-diff-check.log"),
         {"name": "build-manifest", "exit_code": 0 if manifest_ok else 1, "seconds": 0, "log": str(build_manifest)},
     ]
     if manifest_ok:
-        source = (check_candidate(args.candidate_image, build_hash, args.build_dir, artifact["version"],
+        source = (check_candidate(args.candidate_image, build_hash, static_build_hash, args.build_dir, version,
                                   env, run_dir / "build-source.log") if tagged_build else
                   run("build-source", ["git", "diff", "--exit-code", build_hash, "--", *BUILD_PATHS],
                       env, run_dir / "build-source.log"))
@@ -274,7 +293,7 @@ def main() -> int:
             run("chromium-surface", ["node", "wangh/deploy/acceptance/surface-lifecycle.mjs"], env, run_dir / "browser.log"),
         ])
     passed = set(CHECKS) == {item["name"] for item in results} and all(item["exit_code"] == 0 for item in results)
-    record = {"head": head, "build_hash": build_hash,
+    record = {"head": head, "build_hash": build_hash, "static_build_hash": static_build_hash,
               "created_at": int(time.time()), "read_only": True, "results": results, "passed": passed}
     temporary = args.output.with_suffix(args.output.suffix + ".tmp")
     temporary.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
