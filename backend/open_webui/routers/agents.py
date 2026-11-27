@@ -345,6 +345,46 @@ class _AnthropicUsageCapture:
         self._flush_event()
 
 
+class _AnthropicSearchCapture(_AnthropicUsageCapture):
+    """Distinguish empty upstream tool input from argument loss after the relay."""
+
+    def __init__(self, request_id: str | None):
+        super().__init__()
+        self.request_id = request_id if request_id and re.fullmatch(r"[\w.-]{1,128}", request_id) else None
+        self.search_blocks: dict[int, str] = {}
+
+    def capture_payload(self, payload: Any) -> None:
+        super().capture_payload(payload)
+        if not isinstance(payload, dict) or type(index := payload.get("index")) is not int:
+            return
+        kind = payload.get("type")
+        if kind == "content_block_start":
+            block = payload.get("content_block")
+            if (isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "web_search"
+                    and block.get("input") == {}):
+                self.search_blocks[index] = ""
+        elif index in self.search_blocks:
+            if kind == "content_block_delta":
+                delta = payload.get("delta")
+                if not isinstance(delta, dict) or delta.get("type") != "input_json_delta":
+                    return
+                fragment = delta.get("partial_json")
+                if isinstance(fragment, str):
+                    fragment = fragment.strip(" \t\r\n")
+                    if fragment in ("", "{", "}") or re.fullmatch(r"\{[ \t\r\n]*\}", fragment):
+                        shape = self.search_blocks[index] + ("{}" if len(fragment) >= 2 else fragment)
+                        if shape in ("", "{", "{}"):
+                            self.search_blocks[index] = shape
+                            return
+                # A nonempty argument stream no longer needs tracking.
+                del self.search_blocks[index]
+            elif kind == "content_block_stop":
+                shape = self.search_blocks.pop(index)
+                if shape in ("", "{}"):
+                    log.warning("Anthropic web_search received empty upstream input request_id=%s deltas=%s",
+                                self.request_id, "empty_object" if shape else "no_arguments")
+
+
 class _ResponsesUsageCapture(_AnthropicUsageCapture):
     def capture_payload(self, payload: Any) -> None:
         if not isinstance(payload, dict):
@@ -2816,7 +2856,7 @@ async def harness_anthropic_messages_relay(
         )
         if upstream.status < 400 and is_sse:
             streaming = True
-            capture = _AnthropicUsageCapture()
+            capture = _AnthropicSearchCapture(provider_request_id)
 
             return StreamingResponse(
                 _native_relay_stream(

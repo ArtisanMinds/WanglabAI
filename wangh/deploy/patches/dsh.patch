@@ -105986,7 +105986,7 @@ index b0a087bb1e..0377e3b1f5 100644
    "devDependencies": {
      "@deepseek-ai/cordis": "workspace:~",
 diff --git a/packages/llm/llm-pi-ai/src/adapter.ts b/packages/llm/llm-pi-ai/src/adapter.ts
-index 1302589633..0a134e7c3b 100644
+index 1302589633..869cbcc6b0 100644
 --- a/packages/llm/llm-pi-ai/src/adapter.ts
 +++ b/packages/llm/llm-pi-ai/src/adapter.ts
 @@ -51,6 +51,7 @@ import type {
@@ -106041,7 +106041,48 @@ index 1302589633..0a134e7c3b 100644
      return Object.fromEntries(headers)
    } catch (error) {
      throw new LlmError(
-@@ -272,6 +292,7 @@ function requestHeaders(
+@@ -265,6 +285,40 @@ function requestHeaders(
+   }
+ }
+ 
++function supportsStrictAnthropicSearch(model: Model<Api>): boolean {
++  if (model.api !== 'anthropic-messages' || !['claude-opus-5-5', 'claude-sonnet-5-5'].includes(model.id)) return false
++  const compat = model.compat
++  if (compat && 'supportsStrictTools' in compat && compat.supportsStrictTools !== undefined) return compat.supportsStrictTools
++  const url = URL.parse(model.baseUrl)
++  return url?.hostname === 'api.anthropic.com' || url?.pathname.replace(/\/$/u, '') === '/api/v1/wanglab/agents/relay'
++}
++
++/** Constrain the client search declaration while preserving Anthropic's optional count field. */
++function strictAnthropicSearch(payload: unknown): unknown {
++  if (payload === null || typeof payload !== 'object' || !('tools' in payload) || !Array.isArray(payload.tools)) return payload
++  return {
++    ...payload,
++    tools: payload.tools.map(tool => {
++      if (tool.name !== 'web_search' || (tool.type !== undefined && tool.type !== 'custom')) return tool
++      const schema = tool.input_schema
++      const queries = schema?.properties?.queries
++      const count = schema?.properties?.count
++      if (schema?.type !== 'object' || schema.required?.length !== 1 || schema.required[0] !== 'queries'
++        || Object.keys(schema.properties ?? {}).length !== 2 || queries?.type !== 'array'
++        || queries.items?.type !== 'string' || count?.type !== 'integer') return tool
++      return {
++        ...tool,
++        strict: true,
++        input_schema: {
++          ...schema,
++          properties: { ...schema.properties, queries: { ...queries, minItems: 1 } },
++          additionalProperties: false,
++        },
++      }
++    }),
++  }
++}
++
+ /**
+  * pi-ai-backed multi-provider adapter. Each operation reads the current
+  * profiles, so a configuration change reaches the next request without a
+@@ -272,6 +326,7 @@ function requestHeaders(
   */
  export class PiAiAdapter extends LlmAdapter {
    private snapshot: PiAiSnapshot | undefined
@@ -106049,7 +106090,7 @@ index 1302589633..0a134e7c3b 100644
  
    constructor(private readonly config: PiAiAdapterOptions) {
      super()
-@@ -323,6 +344,12 @@ export class PiAiAdapter extends LlmAdapter {
+@@ -323,6 +378,12 @@ export class PiAiAdapter extends LlmAdapter {
      return resolved
    }
  
@@ -106062,7 +106103,7 @@ index 1302589633..0a134e7c3b 100644
    override providerInfo(provider: string): LlmProviderInfo {
      // The configured name, not the route key: `displayName` exists so a
      // deployment can label a route, and a label only the configuration surface
-@@ -330,6 +357,10 @@ export class PiAiAdapter extends LlmAdapter {
+@@ -330,6 +391,10 @@ export class PiAiAdapter extends LlmAdapter {
      return { id: provider, name: this.current().profiles.get(provider)?.displayName ?? provider }
    }
  
@@ -106073,7 +106114,7 @@ index 1302589633..0a134e7c3b 100644
    override providerRetryPolicy(provider: string): ResolvedRetryPolicy | undefined {
      return this.current().profiles.get(provider)?.retryPolicy
    }
-@@ -367,16 +398,24 @@ export class PiAiAdapter extends LlmAdapter {
+@@ -367,16 +432,24 @@ export class PiAiAdapter extends LlmAdapter {
    private modelInfo(snapshot: PiAiSnapshot, provider: string, model: string): LlmResolvedModelInfo {
      const profile = this.profileOf(snapshot, provider)
      const resolvedModel = this.modelOf(snapshot, provider, model)
@@ -106100,7 +106141,7 @@ index 1302589633..0a134e7c3b 100644
        ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
        ...reasoningInfo(resolvedModel, defaultLevel),
        ...conversationUpdates(resolvedModel),
-@@ -409,6 +448,29 @@ export class PiAiAdapter extends LlmAdapter {
+@@ -409,6 +482,29 @@ export class PiAiAdapter extends LlmAdapter {
      // the one it started with and the next call picks up the new one.
      const profile = this.profileOf(snapshot, options.provider)
      const model = this.modelOf(snapshot, options.provider, options.model)
@@ -106130,7 +106171,7 @@ index 1302589633..0a134e7c3b 100644
      const updates = conversationUpdates(model)
      // pi-ai collapses Anthropic tool updates without an initially active declaration.
      const tools = options.tools ?? []
-@@ -419,12 +481,15 @@ export class PiAiAdapter extends LlmAdapter {
+@@ -419,12 +515,15 @@ export class PiAiAdapter extends LlmAdapter {
      const request = needsPlaceholder
        ? { ...options, tools: [ANTHROPIC_TOOL_UPDATE_PLACEHOLDER, ...tools] }
        : options
@@ -106151,7 +106192,7 @@ index 1302589633..0a134e7c3b 100644
      const consumer = new AbortController()
      const upstream = options.signal === undefined
        ? consumer.signal
-@@ -433,6 +498,11 @@ export class PiAiAdapter extends LlmAdapter {
+@@ -433,6 +532,11 @@ export class PiAiAdapter extends LlmAdapter {
      using watchdog = idleWatchdog(upstream, streamIdleTimeoutMs, 'LLM_STREAM_IDLE_TIMEOUT')
  
      try {
@@ -106163,7 +106204,7 @@ index 1302589633..0a134e7c3b 100644
        const containsImage = options.messages.some(message => contentHasImage(message.content))
        if (containsImage && !model.input.includes('image')) {
          throw new LlmError(`pi-ai model "${model.id}" does not support image input`, 'UNSUPPORTED_CONTENT')
-@@ -444,28 +514,53 @@ export class PiAiAdapter extends LlmAdapter {
+@@ -444,28 +548,55 @@ export class PiAiAdapter extends LlmAdapter {
        const onReplayDegrade = (reason: string): void => {
          this.config.onReplayDegrade?.({ provider: options.provider, model: options.model, reason })
        }
@@ -106212,7 +106253,9 @@ index 1302589633..0a134e7c3b 100644
          headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders),
 -      })
 -      const iterator = toStreamChunks(events, model.contextWindow, options.signal, model.id)[Symbol.asyncIterator]()
-+        onPayload: replay.apply,
++        onPayload: supportsStrictAnthropicSearch(requestModel)
++          ? (payload: unknown) => strictAnthropicSearch(replay.apply(payload))
++          : replay.apply,
 +      }
 +      let chunks: AsyncGenerator<StreamChunk>
 +      if (options.nativeCompaction === true) {
@@ -106229,7 +106272,7 @@ index 1302589633..0a134e7c3b 100644
        let exhausted = false
        try {
          while (true) {
-@@ -476,6 +571,11 @@ export class PiAiAdapter extends LlmAdapter {
+@@ -476,6 +607,11 @@ export class PiAiAdapter extends LlmAdapter {
            }
            yield result.value
          }
@@ -123519,10 +123562,10 @@ index 1a22e55aea..6cc5ba898e 100644
 +}
 diff --git a/packages/web/web-search-deepseek/tests/hosted-composition.spec.ts b/packages/web/web-search-deepseek/tests/hosted-composition.spec.ts
 new file mode 100644
-index 0000000000..c0a8520e9c
+index 0000000000..3a06a2450a
 --- /dev/null
 +++ b/packages/web/web-search-deepseek/tests/hosted-composition.spec.ts
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,305 @@
 +/** Route-bound search through the real Loader, agent loop, and web tool. */
 +import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
@@ -123554,12 +123597,13 @@ index 0000000000..c0a8520e9c
 +/** Load the same pinned search provider used by WangH, without external calls. */
 +async function boot(grantCredential: boolean, usesRunModel = true, child: {
 +  enabled?: boolean; claim?: boolean; tools?: ('search' | 'fetch')[]; fetch?: boolean; apiOnly?: boolean; claudeURL?: string
++  claudeModel?: string
 +} = {}) {
 +  const root = await mkdtemp(join(tmpdir(), 'dsh-hosted-search-'))
 +  const configPath = join(root, 'cordis.yml')
 +  const routeId = `search-run${child.enabled ? '-flash' : ''}`
 +  const provider = `wanglab-run-${routeId}`
-+  const model = child.claudeURL === undefined ? 'deepseek-flash' : 'claude-sonnet-5-5'
++  const model = child.claudeURL === undefined ? 'deepseek-flash' : child.claudeModel ?? 'claude-sonnet-5-5'
 +  await writeFile(configPath, [
 +    '- name: test-agent-services',
 +    '- name: test-agent-loop',
@@ -123652,20 +123696,30 @@ index 0000000000..c0a8520e9c
 +}
 +
 +describe('WangH hosted search registration in cordis.yml', () => {
-+  it('gives Claude a query example after an empty tool input, then returns search results', async () => {
++  it.each([
++    { model: 'claude-opus-5-5', relay: true, strict: true },
++    { model: 'claude-sonnet-5-5', relay: true, strict: true },
++    { model: 'claude-sonnet-4-6', relay: true, strict: false },
++    { model: 'claude-sonnet-5-5', relay: false, strict: false },
++  ])('sends $model search over Messages (relay $relay, strict $strict)', async ({ model, relay, strict }) => {
 +    const query = 'Claude release notes'
 +    const emptyCallId = 'toolu_empty_search'
 +    const callId = 'toolu_claude_search'
-+    const searchCall = (id: string, input: Record<string, unknown>) => ({ events: [
++    const searchCall = (id: string, partialJson: string[]) => ({ events: [
 +      anthropicMessageStart,
 +      anthropicFrame({ type: 'content_block_start', index: 0,
-+        content_block: { type: 'tool_use', id, name: 'web_search', input } }),
++        content_block: { type: 'tool_use', id, name: 'web_search', input: {} } }),
++      ...partialJson.map(partial_json => anthropicFrame({
++        type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json },
++      })),
 +      anthropicFrame({ type: 'content_block_stop', index: 0 }),
 +      anthropicFrame({ type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 1 } }),
 +      anthropicFrame({ type: 'message_stop' }),
 +    ] })
 +    const upstream = await mockServer([
-+      searchCall(emptyCallId, {}), searchCall(callId, { queries: [query] }), { events: anthropicTextEvents },
++      ...strict ? [] : [searchCall(emptyCallId, ['{}'])],
++      searchCall(callId, ['{"queries":[', JSON.stringify(query), ']}']),
++      { events: anthropicTextEvents },
 +    ])
 +    const realFetch = globalThis.fetch
 +    const search = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
@@ -123674,13 +123728,17 @@ index 0000000000..c0a8520e9c
 +    vi.stubGlobal('fetch', (...args: Parameters<typeof fetch>) => String(args[0]).startsWith(upstream.url)
 +      ? realFetch(...args) : search(...args))
 +
-+    const { agent } = await boot(true, true, { claudeURL: upstream.url, tools: ['search'] })
++    const basePath = relay ? '/api/v1/wanglab/agents/relay' : ''
++    const { agent } = await boot(true, true, {
++      claudeURL: upstream.url + basePath, claudeModel: model, tools: ['search', 'fetch'], fetch: true,
++    })
 +    const events = await run(agent)
 +
-+    expect(upstream.paths).toEqual(Array(3).fill('/v1/messages?beta=true'))
-+    expect(upstream.requests[0]).toMatchObject({ model: 'claude-sonnet-5-5', tools: expect.arrayContaining([
++    expect(upstream.paths).toEqual(Array(strict ? 2 : 3).fill(`${basePath}/v1/messages?beta=true`))
++    expect(upstream.requests[0]).toMatchObject({ model, tools: expect.arrayContaining([
 +      expect.objectContaining({ name: 'web_search', input_schema: expect.objectContaining({
 +        type: 'object', required: ['queries'], properties: expect.objectContaining({
++          count: expect.objectContaining({ type: 'integer' }),
 +          queries: expect.objectContaining({
 +            type: 'array', items: { type: 'string' },
 +            description: expect.stringContaining('{"queries":["your search terms"]}'),
@@ -123688,19 +123746,35 @@ index 0000000000..c0a8520e9c
 +        }),
 +      }) }),
 +    ]) })
++    const firstRequest = upstream.requests[0] as { tools: { name: string; strict?: boolean; input_schema: unknown }[] }
++    const searchTool = firstRequest.tools.find(tool => tool.name === 'web_search')
++    const fetchTool = firstRequest.tools.find(tool => tool.name === 'web_fetch')
++    expect(fetchTool).toBeDefined()
++    expect(fetchTool).not.toHaveProperty('strict')
++    if (strict) {
++      expect(searchTool).toMatchObject({ strict: true, input_schema: {
++        additionalProperties: false, properties: { queries: { minItems: 1 } },
++      } })
++    } else {
++      expect(searchTool).not.toHaveProperty('strict')
++      expect(searchTool).not.toHaveProperty('input_schema.properties.queries.minItems')
++    }
 +    expect(upstream.requests[0]).not.toHaveProperty('tool_choice')
-+    expect(upstream.requests[1]).toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({
-+      role: 'user', content: expect.arrayContaining([expect.objectContaining({
-+        type: 'tool_result', tool_use_id: emptyCallId, is_error: true,
-+        content: expect.stringContaining('Call web_search again with a non-empty array of query strings, for example {"queries":["your search terms"]}.'),
-+      })]),
-+    })]) })
++    if (!strict) {
++      expect(upstream.requests[1]).toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({
++        role: 'user', content: expect.arrayContaining([expect.objectContaining({
++          type: 'tool_result', tool_use_id: emptyCallId, is_error: true,
++          content: expect.stringContaining('Call web_search again with a non-empty array of query strings, for example {"queries":["your search terms"]}.'),
++        })]),
++      })]) })
++    }
 +    expect(search).toHaveBeenCalledExactlyOnceWith('https://wangh.test/api/v1/wanglab/agents/relay/runs/search-run/v1/tools/search', expect.any(Object))
 +    expect(JSON.parse(String(search.mock.calls[0]?.[1]?.body))).toMatchObject({ query })
-+    expect(upstream.requests[2]).toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({
++    const lastRequest = upstream.requests.at(-1)
++    expect(lastRequest).toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({
 +      role: 'user', content: expect.arrayContaining([expect.objectContaining({ type: 'tool_result', tool_use_id: callId })]),
 +    })]) })
-+    expect(JSON.stringify(upstream.requests[2])).toContain('https://release.test/notes')
++    expect(JSON.stringify(lastRequest)).toContain('https://release.test/notes')
 +    expect(events.some(event => event.type === 'web/hosted-search-request')).toBe(false)
 +  })
 +

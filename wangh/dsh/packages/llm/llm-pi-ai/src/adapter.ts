@@ -285,6 +285,40 @@ function requestHeaders(
   }
 }
 
+function supportsStrictAnthropicSearch(model: Model<Api>): boolean {
+  if (model.api !== 'anthropic-messages' || !['claude-opus-5-5', 'claude-sonnet-5-5'].includes(model.id)) return false
+  const compat = model.compat
+  if (compat && 'supportsStrictTools' in compat && compat.supportsStrictTools !== undefined) return compat.supportsStrictTools
+  const url = URL.parse(model.baseUrl)
+  return url?.hostname === 'api.anthropic.com' || url?.pathname.replace(/\/$/u, '') === '/api/v1/wanglab/agents/relay'
+}
+
+/** Constrain the client search declaration while preserving Anthropic's optional count field. */
+function strictAnthropicSearch(payload: unknown): unknown {
+  if (payload === null || typeof payload !== 'object' || !('tools' in payload) || !Array.isArray(payload.tools)) return payload
+  return {
+    ...payload,
+    tools: payload.tools.map(tool => {
+      if (tool.name !== 'web_search' || (tool.type !== undefined && tool.type !== 'custom')) return tool
+      const schema = tool.input_schema
+      const queries = schema?.properties?.queries
+      const count = schema?.properties?.count
+      if (schema?.type !== 'object' || schema.required?.length !== 1 || schema.required[0] !== 'queries'
+        || Object.keys(schema.properties ?? {}).length !== 2 || queries?.type !== 'array'
+        || queries.items?.type !== 'string' || count?.type !== 'integer') return tool
+      return {
+        ...tool,
+        strict: true,
+        input_schema: {
+          ...schema,
+          properties: { ...schema.properties, queries: { ...queries, minItems: 1 } },
+          additionalProperties: false,
+        },
+      }
+    }),
+  }
+}
+
 /**
  * pi-ai-backed multi-provider adapter. Each operation reads the current
  * profiles, so a configuration change reaches the next request without a
@@ -547,7 +581,9 @@ export class PiAiAdapter extends LlmAdapter {
         // Profile headers are deployment-owned; attribution names are
         // Harness-owned and therefore win collisions.
         headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders),
-        onPayload: replay.apply,
+        onPayload: supportsStrictAnthropicSearch(requestModel)
+          ? (payload: unknown) => strictAnthropicSearch(replay.apply(payload))
+          : replay.apply,
       }
       let chunks: AsyncGenerator<StreamChunk>
       if (options.nativeCompaction === true) {

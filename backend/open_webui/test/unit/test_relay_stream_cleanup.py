@@ -12,6 +12,28 @@ from open_webui.models.agents import AgentRunNotFound
 from open_webui.routers import agents as relay
 
 
+def test_raw_anthropic_search_empty_arguments_are_diagnosed_without_logging_content(caplog):
+    capture = relay._AnthropicSearchCapture("request-17")
+    def event(kind, index, **fields):
+        packet = 'data: ' + json.dumps(dict(type=kind, index=index, **fields)) + '\n\n'
+        capture.feed(packet[:15])
+        capture.feed(packet[15:])
+
+    for index, (name, opening) in enumerate([
+        ("web_search", {}), ("web_search", {"queries": ["private-text"]}),
+        ("web_fetch", {}), ("web_search", {}), ("web_search", {}),
+    ]):
+        event("content_block_start", index, content_block={"type": "tool_use", "name": name, "input": opening})
+    for index, fragments in enumerate([[" { ", " }"], ["{}"], ["{}"], ['{"queries":', '["private-text"]}'], []]):
+        for fragment in fragments:
+            event("content_block_delta", index, delta={"type": "input_json_delta", "partial_json": fragment})
+        event("content_block_stop", index)
+    assert [record.getMessage() for record in caplog.records if record.name == relay.__name__] == [
+        "Anthropic web_search received empty upstream input request_id=request-17 deltas=empty_object",
+        "Anthropic web_search received empty upstream input request_id=request-17 deltas=no_arguments",
+    ]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ending", ["asyncio", "anyio", "payload"])
 async def test_deleted_run_cleanup_preserves_cancellation_or_transport_failure(monkeypatch, ending):

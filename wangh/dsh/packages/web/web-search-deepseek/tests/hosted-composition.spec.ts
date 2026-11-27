@@ -29,12 +29,13 @@ afterEach(async () => {
 /** Load the same pinned search provider used by WangH, without external calls. */
 async function boot(grantCredential: boolean, usesRunModel = true, child: {
   enabled?: boolean; claim?: boolean; tools?: ('search' | 'fetch')[]; fetch?: boolean; apiOnly?: boolean; claudeURL?: string
+  claudeModel?: string
 } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'dsh-hosted-search-'))
   const configPath = join(root, 'cordis.yml')
   const routeId = `search-run${child.enabled ? '-flash' : ''}`
   const provider = `wanglab-run-${routeId}`
-  const model = child.claudeURL === undefined ? 'deepseek-flash' : 'claude-sonnet-5-5'
+  const model = child.claudeURL === undefined ? 'deepseek-flash' : child.claudeModel ?? 'claude-sonnet-5-5'
   await writeFile(configPath, [
     '- name: test-agent-services',
     '- name: test-agent-loop',
@@ -127,20 +128,30 @@ async function run(agent: Awaited<ReturnType<typeof boot>>['agent']) {
 }
 
 describe('WangH hosted search registration in cordis.yml', () => {
-  it('gives Claude a query example after an empty tool input, then returns search results', async () => {
+  it.each([
+    { model: 'claude-opus-5-5', relay: true, strict: true },
+    { model: 'claude-sonnet-5-5', relay: true, strict: true },
+    { model: 'claude-sonnet-4-6', relay: true, strict: false },
+    { model: 'claude-sonnet-5-5', relay: false, strict: false },
+  ])('sends $model search over Messages (relay $relay, strict $strict)', async ({ model, relay, strict }) => {
     const query = 'Claude release notes'
     const emptyCallId = 'toolu_empty_search'
     const callId = 'toolu_claude_search'
-    const searchCall = (id: string, input: Record<string, unknown>) => ({ events: [
+    const searchCall = (id: string, partialJson: string[]) => ({ events: [
       anthropicMessageStart,
       anthropicFrame({ type: 'content_block_start', index: 0,
-        content_block: { type: 'tool_use', id, name: 'web_search', input } }),
+        content_block: { type: 'tool_use', id, name: 'web_search', input: {} } }),
+      ...partialJson.map(partial_json => anthropicFrame({
+        type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json },
+      })),
       anthropicFrame({ type: 'content_block_stop', index: 0 }),
       anthropicFrame({ type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 1 } }),
       anthropicFrame({ type: 'message_stop' }),
     ] })
     const upstream = await mockServer([
-      searchCall(emptyCallId, {}), searchCall(callId, { queries: [query] }), { events: anthropicTextEvents },
+      ...strict ? [] : [searchCall(emptyCallId, ['{}'])],
+      searchCall(callId, ['{"queries":[', JSON.stringify(query), ']}']),
+      { events: anthropicTextEvents },
     ])
     const realFetch = globalThis.fetch
     const search = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
@@ -149,13 +160,17 @@ describe('WangH hosted search registration in cordis.yml', () => {
     vi.stubGlobal('fetch', (...args: Parameters<typeof fetch>) => String(args[0]).startsWith(upstream.url)
       ? realFetch(...args) : search(...args))
 
-    const { agent } = await boot(true, true, { claudeURL: upstream.url, tools: ['search'] })
+    const basePath = relay ? '/api/v1/wanglab/agents/relay' : ''
+    const { agent } = await boot(true, true, {
+      claudeURL: upstream.url + basePath, claudeModel: model, tools: ['search', 'fetch'], fetch: true,
+    })
     const events = await run(agent)
 
-    expect(upstream.paths).toEqual(Array(3).fill('/v1/messages?beta=true'))
-    expect(upstream.requests[0]).toMatchObject({ model: 'claude-sonnet-5-5', tools: expect.arrayContaining([
+    expect(upstream.paths).toEqual(Array(strict ? 2 : 3).fill(`${basePath}/v1/messages?beta=true`))
+    expect(upstream.requests[0]).toMatchObject({ model, tools: expect.arrayContaining([
       expect.objectContaining({ name: 'web_search', input_schema: expect.objectContaining({
         type: 'object', required: ['queries'], properties: expect.objectContaining({
+          count: expect.objectContaining({ type: 'integer' }),
           queries: expect.objectContaining({
             type: 'array', items: { type: 'string' },
             description: expect.stringContaining('{"queries":["your search terms"]}'),
@@ -163,19 +178,35 @@ describe('WangH hosted search registration in cordis.yml', () => {
         }),
       }) }),
     ]) })
+    const firstRequest = upstream.requests[0] as { tools: { name: string; strict?: boolean; input_schema: unknown }[] }
+    const searchTool = firstRequest.tools.find(tool => tool.name === 'web_search')
+    const fetchTool = firstRequest.tools.find(tool => tool.name === 'web_fetch')
+    expect(fetchTool).toBeDefined()
+    expect(fetchTool).not.toHaveProperty('strict')
+    if (strict) {
+      expect(searchTool).toMatchObject({ strict: true, input_schema: {
+        additionalProperties: false, properties: { queries: { minItems: 1 } },
+      } })
+    } else {
+      expect(searchTool).not.toHaveProperty('strict')
+      expect(searchTool).not.toHaveProperty('input_schema.properties.queries.minItems')
+    }
     expect(upstream.requests[0]).not.toHaveProperty('tool_choice')
-    expect(upstream.requests[1]).toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({
-      role: 'user', content: expect.arrayContaining([expect.objectContaining({
-        type: 'tool_result', tool_use_id: emptyCallId, is_error: true,
-        content: expect.stringContaining('Call web_search again with a non-empty array of query strings, for example {"queries":["your search terms"]}.'),
-      })]),
-    })]) })
+    if (!strict) {
+      expect(upstream.requests[1]).toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({
+        role: 'user', content: expect.arrayContaining([expect.objectContaining({
+          type: 'tool_result', tool_use_id: emptyCallId, is_error: true,
+          content: expect.stringContaining('Call web_search again with a non-empty array of query strings, for example {"queries":["your search terms"]}.'),
+        })]),
+      })]) })
+    }
     expect(search).toHaveBeenCalledExactlyOnceWith('https://wangh.test/api/v1/wanglab/agents/relay/runs/search-run/v1/tools/search', expect.any(Object))
     expect(JSON.parse(String(search.mock.calls[0]?.[1]?.body))).toMatchObject({ query })
-    expect(upstream.requests[2]).toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({
+    const lastRequest = upstream.requests.at(-1)
+    expect(lastRequest).toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({
       role: 'user', content: expect.arrayContaining([expect.objectContaining({ type: 'tool_result', tool_use_id: callId })]),
     })]) })
-    expect(JSON.stringify(upstream.requests[2])).toContain('https://release.test/notes')
+    expect(JSON.stringify(lastRequest)).toContain('https://release.test/notes')
     expect(events.some(event => event.type === 'web/hosted-search-request')).toBe(false)
   })
 
