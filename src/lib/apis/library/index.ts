@@ -45,7 +45,8 @@ export type LibraryReadingStatus = 'to_read' | 'reading' | 'read';
 export type LibraryWorkItem = {
 	kind: string; status: string; stage?: string | null; completed?: number | null; total?: number | null;
 	requested_total?: number; retry_done?: number; reused_pages?: number;
-	error?: string | null; failed_pages?: number[]; retry_job?: Pick<LibraryJob, 'id' | 'status' | 'error' | 'result'>;
+	graph_batches_done?: number; graph_batches_total?: number;
+	error?: string | null; failed_pages?: number[]; retry_job?: Pick<LibraryJob, 'id' | 'status' | 'error' | 'result' | 'retry_graph'>;
 };
 export type LibraryTranslationProgress = {
 	completed: number; total: number; target_language: string; active_job: LibraryWorkItem | null;
@@ -79,6 +80,7 @@ export type LibrarySettings = {
 export type LibraryJob = {
 	id: string; paper_id: string; kind: string; status: string; model_id: string | null;
 	result: Record<string, unknown> | null; error: string | null; created_at: number; updated_at?: number;
+	retry_graph?: boolean;
 	paper_title?: string;
 };
 export type LibraryGroupRole = 'manager' | 'member';
@@ -746,7 +748,7 @@ export type LibraryGuideRecord = {
 	sections: LibraryGuideSection[]; model_id: string; source_version?: string; target_language: string; mode?: string; cost: number;
 	pages: number[]; failed_pages: number[]; created_at: number;
 };
-type LibraryJobSnapshot = Pick<LibraryJob, 'id' | 'status' | 'result' | 'error' | 'model_id' | 'created_at' | 'updated_at'>;
+type LibraryJobSnapshot = Pick<LibraryJob, 'id' | 'status' | 'result' | 'error' | 'model_id' | 'created_at' | 'updated_at' | 'retry_graph'>;
 export type LibraryGuideStatus = {
 	guide: LibraryGuideRecord | null; job: LibraryJobSnapshot | null; graph: LibraryJobSnapshot | null;
 	summary: string | null; estimate: LibraryGuideEstimate; model_id: string | null; target_language: string;

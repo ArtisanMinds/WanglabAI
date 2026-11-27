@@ -1,12 +1,46 @@
-import type { LibraryJob } from '$lib/apis/library';
+import type { LibraryJob, LibraryPaper } from '$lib/apis/library';
 import { libraryTaskError } from './library';
 
 const paperOutputPolicy = 'segmented-30000-v1';
 const retryablePageErrors = ['guide_page_timeout', 'guide_page_disconnected', 'guide_page_unavailable', 'recognition_failed', 'invalid_model_result'];
 const missingTranslation = 'guide_translation_missing';
 
-export function libraryGuideRetry(job: Pick<LibraryJob, 'status' | 'error' | 'result'> | null, pageCount?: number | null) {
+export function libraryGuideStageLabel(stage: unknown): string {
+	switch (stage) {
+		case 'references': return 'Collecting reference abstracts';
+		case 'saving_pages': return 'Saving...';
+		case 'paper': return 'Writing the record, summary and guide';
+		case 'graph': return 'Building the knowledge graph for research';
+		default: return 'Reading and translating pages';
+	}
+}
+
+export function libraryGuideGraphBatches(result: { stage?: unknown; graph_batches_done?: unknown; graph_batches_total?: unknown } | null | undefined) {
+	if (result?.stage !== 'graph') return null;
+	const { graph_batches_done: done, graph_batches_total: total } = result;
+	return typeof done === 'number' && typeof total === 'number' && Number.isSafeInteger(done)
+		&& Number.isSafeInteger(total) && total > 0 && done >= 0 && done <= total ? { done, total } : null;
+}
+
+export function activeLibraryGuideEmbedding(jobs: LibraryJob[], sourceVersion?: string): LibraryJob | null {
+	const guide = jobs.find(job => job.kind === 'guide');
+	if (guide?.status !== 'completed' || guide.result?.source_version !== sourceVersion) return null;
+	return jobs.find(job => job.id === guide.result?.embedding_job_id && job.kind === 'embed'
+		&& (job.status === 'queued' || job.status === 'running')) ?? null;
+}
+
+export function libraryReaderSourceKey(paper: Pick<LibraryPaper, 'id' | 'source_version' | 'parse_version'> | null,
+	jobs: LibraryJob[]): string {
+	// A guide can publish translations for the same parse version before its synthesis finishes.
+	const saved = jobs.filter(job => (job.kind === 'guide' && job.result?.source_version)
+		|| (['guide', 'parse', 'recognize'].includes(job.kind) && job.status === 'completed'));
+	return JSON.stringify([paper?.id, paper?.source_version ?? paper?.parse_version,
+		saved.map(job => [job.id, job.result?.source_version])]);
+}
+
+export function libraryGuideRetry(job: Pick<LibraryJob, 'status' | 'error' | 'result' | 'retry_graph'> | null, pageCount?: number | null) {
 	if (job?.status !== 'failed') return null;
+	if (job.retry_graph) return { label: 'Retry graph', message: 'The knowledge graph could not finish. Saved translations are available.' };
 	if (job.error === 'interrupted') return { label: 'Retry', message: libraryTaskError(job.error) };
 	const { stage, done, total, paper_output_policy, failed, failed_pages, errors, timeout_retry_stages,
 		automatic_retry_attempt, automatic_retry_limit } = job.result ?? {};

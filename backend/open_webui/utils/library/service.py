@@ -834,6 +834,33 @@ def _guide_retry_attempt(db, job):
     return 0
 
 
+_GRAPH_PROGRESS_FIELDS = ("_graph_batch_plan", "graph_batches_done", "graph_batches_total")
+_LOCAL_GRAPH_RETRY_ERRORS = {"local_graph_queue_timeout", "local_graph_run_timeout", "graph_queue_expired",
+                             "graph_inference_timeout", "graph_process_unavailable"}
+
+
+def guide_graph_retry_available(job, document):
+    from open_webui.utils.library import graph_client
+
+    if (job.kind != "guide" or job.status != "failed" or not job.model_id
+            or job.error not in _LOCAL_GRAPH_RETRY_ERRORS or not graph_client.configured()):
+        return False
+    options, result = job.options or {}, job.result or {}
+    count = document.page_count
+    version = f"{document.sha256}:{document.parse_version}"
+    translations = (result.get("pipeline") or {}).get("translations") or {}
+    if (result.get("stage") != "graph" or options.get("_source_revision") != document.sha256
+            or result.get("source_version") != version or translations.get("source_version") != version
+            or translations.get("status") != "ready" or type(count) is not int or count < 1
+            or result.get("total", result.get("total_pages", count)) != count
+            or result.get("failed") or result.get("failed_pages")):
+        return False
+    pages = set(range(count))
+    if "done" not in result and isinstance(result.get("missing_pages"), list):
+        return not pages.intersection(index for index in result["missing_pages"] if type(index) is int)
+    return pages.issubset(index for index in result.get("done", []) if type(index) is int)
+
+
 def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
     from open_webui.models.storage import _begin_sqlite_write
     from open_webui.utils.library import guide
@@ -908,7 +935,8 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
 
     split_retry = (original.error in guide.PAPER_SPLIT_RETRY_ERRORS
                    and result.get("paper_output_policy") != guide.PAPER_OUTPUT_POLICY)
-    summary = (original.status == "failed" and result.get("stage") == "paper"
+    graph_retry = not automatic and guide_graph_retry_available(original, document)
+    summary = graph_retry or (original.status == "failed" and result.get("stage") == "paper"
                and (split_retry or original.error in GUIDE_TRANSIENT_SUMMARY_ERRORS | {"library_task_failed", "task_failed"})
                and done == pages and not result.get("failed") and not result.get("failed_pages"))
     errors = result.get("errors") or {}
@@ -956,6 +984,8 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
                       reasoning_effort=options.get("_reasoning_effort"), payer_id=options.get("_payer_id"),
                       guide_cache_effort=options.get("_guide_cache_effort"), guide_group_id=options.get("_guide_group_id"),
                       guide_cache_only=summary)
+    if graph_retry:
+        job.options = {**job.options, "_guide_graph_only": True}
     segmented = (split_retry or (timeout_stage == "paper" and not automatic) or options.get("_guide_segmented")
                  or result.get("paper_output_policy") == guide.PAPER_OUTPUT_POLICY)
     if segmented:
@@ -972,6 +1002,11 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
         if timeout_stage and timeout_stage not in timeout_retries:
             timeout_retries = [*timeout_retries, timeout_stage]
         job.options = {**job.options, "_guide_timeout_retries": timeout_retries}
+    if summary:
+        graph_progress = {key: result[key] for key in _GRAPH_PROGRESS_FIELDS if key in result}
+        if graph_retry or graph_progress:
+            job.result = {"stage": "graph" if graph_retry else "paper", "total": count, "done": sorted(done),
+                          **(job.result or {}), **graph_progress}
     if not summary:
         # A partial guide changes the reader's parse version when it saves finished pages.
         # The retry still belongs to the original page recognition checkpoints.
@@ -1224,7 +1259,8 @@ def _write_job(job_id, user_id, lease_token, *, status=None, result=None,
             else:
                 db.refresh(paper, with_for_update=True)
                 funding = funding or shared_guide_assignment(db, job.id, paper.id)
-        timing = (job.result or {}).get("timing") if job.kind == "guide" else None
+        previous = job.result or {}
+        timing = previous.get("timing") if job.kind == "guide" else None
         if apply is not None:
             apply(db, job)
         job.updated_at = now
@@ -1236,6 +1272,8 @@ def _write_job(job_id, user_id, lease_token, *, status=None, result=None,
             if result is not None or status == "completed":
                 job.result = result
             job.error = error
+        if previous.get("_graph_batch_plan") and "_graph_batch_plan" not in (job.result or {}):
+            job.result = {**{key: previous[key] for key in _GRAPH_PROGRESS_FIELDS}, **(job.result or {})}
         if timing:
             stage = status or (job.result or {}).get("stage")
             timing = dict(timing)
@@ -1371,8 +1409,8 @@ def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=N
     words = list(dict.fromkeys(tokenize(query)))[:24]
     # Stems keep the SQL prefilter aligned with BM25: "estimated" also finds "estimates".
     tokens = list(dict.fromkeys(search_term(stem(word)) for word in words))
-    semantic_index = semantic.readiness(db, user_id, paper_ids=paper_ids)
     if not tokens:
+        semantic_index = semantic.readiness(db, user_id, paper_ids=paper_ids)
         return {"status": "no_results", "items": [], "results": [], "semantic_index": semantic_index}
 
     def contains(column, value):
@@ -1433,7 +1471,7 @@ def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=N
         if text not in variants and len(variants) < 3:
             variants.append(text[:50_000])
 
-    vector_rank = semantic.recall(db, user_id, query, paper_ids=paper_ids)
+    vector_rank, semantic_index = semantic.recall_with_readiness(db, user_id, query, paper_ids=paper_ids)
     semantic_index["retrieval"] = ("used" if vector_rank else "unavailable"
                                     if semantic_index["indexed_blocks"] else "not_used")
     if vector_rank:

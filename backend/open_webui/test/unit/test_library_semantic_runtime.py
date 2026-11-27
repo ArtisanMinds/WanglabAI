@@ -65,6 +65,8 @@ def test_worker_health_does_not_load_and_auth_precedes_inference():
         headers = {"Authorization": "Bearer test-library-token"}
         response = client.post("/embed", json={"texts": ["text"]}, headers=headers)
         assert response.status_code == 200 and response.json()["vectors"] == [[1.0]]
+        assert response.headers["Server-Timing"].startswith("queue;dur=")
+        assert response.headers["Server-Timing"].endswith('desc="cold"')
         assert client.post("/embed", json={"texts": [" "]}, headers=headers).status_code == 422
         assert client.post("/embed", json={"texts": ["x"] * 65}, headers=headers).status_code == 422
         assert calls == [["text"]]
@@ -167,7 +169,8 @@ async def test_waiting_for_the_reranker_does_not_block_embeddings(monkeypatch):
         upstream_requests.append(request)
         upstream_entered.set()
         await upstream_release.wait()
-        return httpx.Response(200, json={"scores": [0.9]})
+        return httpx.Response(200, json={"scores": [0.9]},
+                              headers={"Server-Timing": 'queue;dur=30, inference;dur=10;desc="warm"'})
 
     def proxy_client(**kwargs):
         return client_class(transport=httpx.MockTransport(rerank), **kwargs)
@@ -188,3 +191,4 @@ async def test_waiting_for_the_reranker_does_not_block_embeddings(monkeypatch):
                 upstream_release.set()
                 reranked = await pending
             assert reranked.status_code == 200 and reranked.json()["scores"] == [0.9]
+            assert reranked.headers["Server-Timing"] == 'queue;dur=30, inference;dur=10;desc="warm"'

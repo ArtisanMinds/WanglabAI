@@ -86,7 +86,7 @@ web_fetch({ url: 'https://example.com' })
 
 ### 失败与恢复
 
-schema 校验会在执行前拒绝缺失或非数组的 `queries` 字段以及非字符串数组元素。手工校验的空或超限查询数组、空白查询与空白 URL 以带 `INVALID_ARGS` 的 `ToolArgsError` 失败，错误消息精确，例如 `Error: invalid arguments: queries must contain at least one query` 与 `Error: invalid arguments: url must be a non-empty string`。提供方侧失败以结构化错误工具结果呈现；模型可以读取并决定下一步，例如抓取被引用的 URL 或精化查询。
+schema 校验会在执行前拒绝缺失或非数组的 `queries` 字段以及非字符串数组元素。如果调用缺少 `queries`，`INVALID_ARGS` 结果会给模型提供可用于重试的示例。手工校验的空或超限查询数组、空白查询与空白 URL 以带 `INVALID_ARGS` 的 `ToolArgsError` 失败，错误消息精确，例如 `Error: invalid arguments: queries must contain at least one query` 与 `Error: invalid arguments: url must be a non-empty string`。提供方侧失败以结构化错误工具结果呈现；模型可以读取并决定下一步，例如抓取被引用的 URL 或精化查询。
 
 -----
 

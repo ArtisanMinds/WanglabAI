@@ -24,6 +24,8 @@
 	const i18n = getContext<Writable<I18n>>('i18n');
 	export let paperIds: string[] = [];
 	export let scope: LibraryGraphScope = {};
+	export let revision = '';
+	export let indexRevision = '';
 	export let originGroup = '';
 	export let onAsk: ((text: string, page: number) => void) | undefined = undefined;
 	export let allow3d = false;
@@ -73,6 +75,7 @@
 	let resize: ResizeObserver;
 	let themeObserver: MutationObserver;
 	let controller: AbortController;
+	let indexController: AbortController;
 	let selected: LibraryGraphNode | LibraryGraphEdge | null = null;
 	let hidden = new Set<string>();
 	let search = '';
@@ -99,7 +102,8 @@
 	$: accountId = $user?.id;
 	$: sessionToken = $user?.token;
 	$: scopeKey = JSON.stringify([accountId, paperIds, scope]);
-	$: if (mounted) void load(sessionToken, scopeKey);
+	$: if (mounted) void load(sessionToken, JSON.stringify([scopeKey, revision]));
+	$: if (mounted && data && sessionToken) void loadIndex(data, sessionToken, indexRevision);
 	$: colors = dark ? palettes.dark : palettes.light;
 	$: nodeById = new Map(data?.nodes.map(node => [node.id, node]) ?? []);
 	$: edgeById = new Map(data?.edges.map(edge => [edge.id, edge]) ?? []);
@@ -189,29 +193,33 @@
 		return { nodes, edges };
 	}
 	async function load(token: string | undefined, key: string) {
+		indexController?.abort();
 		controller?.abort(); const request = new AbortController(); controller = request;
 		leave3d(); viewStates.clear(); restoringView = false; pendingNode = null;
 		loading = Boolean(token); error = ''; selected = null; author = ''; search = ''; data = null; indexStatus = undefined; hidden = new Set(); activeTheme = null; hoveredTheme = null;
 		if (!token) return;
 		try {
 			const cached = getCachedGraph<LibraryGraphData>(key);
-			if (cached) {
-				data = cached; indexStatus = cached.summary.semantic_index;
-				return;
-			}
-			const result = await getLibraryGraph(token, paperIds, scope, request.signal);
+			const result = cached ?? await getLibraryGraph(token, paperIds, scope, request.signal);
 			if (request.signal.aborted) return;
-			setCachedGraph(key, result);
+			if (!cached) setCachedGraph(key, result);
 			data = result;
-			indexStatus = result.summary.semantic_index;
-			if (result.summary.shown_papers && !indexStatus) {
-				void getLibraryGraphIndexStatus(token, paperIds, scope, request.signal).then(status => {
-					if (!request.signal.aborted) indexStatus = status;
-				}).catch(() => {});
-			}
 		}
 		catch (reason) { if (!request.signal.aborted) error = reason instanceof Error ? reason.message : String(reason); }
 		finally { if (!request.signal.aborted) loading = false; }
+	}
+	async function loadIndex(graph: LibraryGraphData, token: string, _indexRevision: string) {
+		indexController?.abort();
+		indexStatus = graph.summary.semantic_index;
+		if (!graph.summary.shown_papers || indexStatus?.status === 'ready') return;
+		const request = new AbortController();
+		indexController = request;
+		try {
+			const status = await getLibraryGraphIndexStatus(token, paperIds, scope, request.signal);
+			if (request.signal.aborted) return;
+			graph.summary.semantic_index = status;
+			indexStatus = status;
+		} catch { /* Coverage can be retried independently when the graph reopens. */ }
 	}
 	/** Radius in pixels, square-root of degree so hubs stand out without swallowing the map. */
 	function sizeOf(node: LibraryGraphNode, max: number) {
@@ -544,7 +552,7 @@
 		resize.observe(chartElement);
 		loadEngine().then(async loaded => { await tick(); if (mounted) engine = loaded; }).catch(reason => error = String(reason));
 	});
-	onDestroy(() => { mounted = false; controller?.abort(); resize?.disconnect(); themeObserver?.disconnect(); leave3d(); renderer?.kill(); });
+	onDestroy(() => { mounted = false; controller?.abort(); indexController?.abort(); resize?.disconnect(); themeObserver?.disconnect(); leave3d(); renderer?.kill(); });
 </script>
 
 

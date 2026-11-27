@@ -1,10 +1,14 @@
 import asyncio
+import errno
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from starlette.websockets import WebSocket, WebSocketState
 from websockets.asyncio.server import serve
+from websockets.exceptions import InvalidStatus
+from websockets.http11 import Response
+from websockets.datastructures import Headers
 
 from wangh.runtime import gateway
 
@@ -36,6 +40,65 @@ class Frontend:
     async def send_bytes(self, message):
         self.received.append(message)
         self.disconnect.set()
+
+
+@pytest.fixture
+def dsh_frontend(monkeypatch):
+    monkeypatch.setattr(gateway, 'HAS_HARNESS', True)
+    monkeypatch.setenv('AGENT_HARNESS_DSH_KEY', 'fixture-worker-key')
+    monkeypatch.setattr(gateway, '_harness_auth_headers', lambda: {'cookie': 'fixture-native-cookie'})
+    frontend = Frontend()
+    frontend.headers = {'authorization': 'Bearer fixture-worker-key'}
+    frontend.url.query = 'token=fixture-query-secret'
+    return frontend
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', ['refused', 'timeout', 'rejected'])
+async def test_dsh_handshake_failure_logs_only_safe_connection_details(monkeypatch, caplog, dsh_frontend, failure):
+    if failure == 'refused':
+        error = ConnectionRefusedError(errno.ECONNREFUSED, 'fixture-error-text')
+        error_number, status = errno.ECONNREFUSED, None
+    elif failure == 'timeout':
+        error = TimeoutError('fixture-error-text')
+        error_number, status = None, None
+    else:
+        error = InvalidStatus(Response(503, 'fixture-error-text', Headers()))
+        error_number, status = None, 503
+    connect = MagicMock()
+    connect.return_value.__aenter__.side_effect = error
+    monkeypatch.setattr(gateway, 'websocket_connect', connect)
+
+    await gateway.proxy_websocket(dsh_frontend, 'agent/api/remote.mux')
+
+    connect.assert_called_once()
+    assert connect.call_args.args == ('ws://127.0.0.1:8765/api/remote.mux?token=fixture-query-secret',)
+    assert connect.call_args.kwargs['additional_headers'] == {'cookie': 'fixture-native-cookie'}
+    dsh_frontend.accept.assert_not_awaited()
+    if failure == 'rejected':
+        dsh_frontend.close.assert_awaited_once_with(code=1013, reason='Conversation runtime is starting')
+    else:
+        dsh_frontend.close.assert_awaited_once_with()
+    record, = caplog.records
+    assert record.message == (
+        'DSH WebSocket upstream unavailable phase=gateway-to-dsh-handshake '
+        f'upstream_port=8765 errno={error_number} error_type={type(error).__name__} status={status}'
+    )
+    assert record.exc_info is None
+
+
+@pytest.mark.asyncio
+async def test_dsh_handshake_without_gateway_key_never_dials(monkeypatch, caplog, dsh_frontend):
+    connect = MagicMock()
+    monkeypatch.setattr(gateway, 'websocket_connect', connect)
+    dsh_frontend.headers.clear()
+
+    await gateway.proxy_websocket(dsh_frontend, 'agent/api/remote.mux')
+
+    connect.assert_not_called()
+    dsh_frontend.accept.assert_not_awaited()
+    dsh_frontend.close.assert_awaited_once_with(code=4401, reason='Invalid or missing API key')
+    assert 'phase=gateway-to-dsh-handshake' not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -181,7 +244,7 @@ async def test_upstream_closing_before_handshake_returns_retryable_close(monkeyp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('error_type', [OSError, RuntimeError])
-async def test_simultaneous_pump_failures_are_both_consumed(monkeypatch, error_type):
+async def test_simultaneous_pump_failures_are_both_consumed(monkeypatch, caplog, dsh_frontend, error_type):
     pumps = []
 
     async def fail(*args):
@@ -193,16 +256,17 @@ async def test_simultaneous_pump_failures_are_both_consumed(monkeypatch, error_t
 
     async with serve(upstream, '127.0.0.1', 0, compression=None) as server:
         port = server.sockets[0].getsockname()[1]
-        monkeypatch.setattr(gateway, '_upstream', lambda _: (f'http://127.0.0.1:{port}', 'api/remote.mux', False))
+        monkeypatch.setattr(gateway, 'HARNESS_ORIGIN', f'http://127.0.0.1:{port}')
         monkeypatch.setattr(gateway, '_client_to_upstream', fail)
         monkeypatch.setattr(gateway, '_upstream_to_client', fail)
         if error_type is RuntimeError:
             with pytest.raises(RuntimeError, match='simultaneous transport close'):
-                await asyncio.wait_for(gateway.proxy_websocket(Frontend(), 'api/remote.mux'), 5)
+                await asyncio.wait_for(gateway.proxy_websocket(dsh_frontend, 'agent/api/remote.mux'), 5)
         else:
-            await asyncio.wait_for(gateway.proxy_websocket(Frontend(), 'api/remote.mux'), 5)
+            await asyncio.wait_for(gateway.proxy_websocket(dsh_frontend, 'agent/api/remote.mux'), 5)
         assert len(pumps) == 2
         assert all(task.done() and not task._log_traceback for task in pumps)
+        assert 'phase=gateway-to-dsh-handshake' not in caplog.text
 
 
 @pytest.mark.asyncio

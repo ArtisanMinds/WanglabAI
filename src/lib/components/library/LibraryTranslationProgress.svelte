@@ -5,7 +5,7 @@
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import type { LibraryTranslationProgress, LibraryWorkItem } from '$lib/apis/library';
 	import { libraryTaskError } from '$lib/utils/library';
-	import { libraryGuideRetry } from '$lib/utils/libraryGuide';
+	import { libraryGuideGraphBatches, libraryGuideRetry, libraryGuideStageLabel } from '$lib/utils/libraryGuide';
 	const i18n = getContext<Writable<I18n>>('i18n');
 	export let progress: LibraryTranslationProgress | null | undefined = undefined;
 	export let work: LibraryWorkItem | null | undefined = undefined;
@@ -14,8 +14,8 @@
 	export let onRetry: ((jobId: string) => void) | undefined = undefined;
 	export let activeOnly = false;
 	const labels: Record<string, string> = { guide: 'AI guide', translate: 'Translating', parse: 'Processing PDF', recognize: 'Recognizing text', embed: 'Preparing search', index: 'Knowledge index', render: 'Exporting PDF', layout: 'Layout analysis', metadata:'Paper details lookup', enrich:'AI completion' };
-	const stages: Record<string,string> = { pages:'Reading and translating pages', references:'Collecting reference abstracts', saving_pages:'Saving...', paper:'Writing the record, summary and guide', graph:'Building the knowledge graph for research' };
 	$: job = work ?? progress?.active_job;
+	$: graphBatches = job?.status === 'running' ? libraryGuideGraphBatches(job) : null;
 	$: retry = job?.retry_job ? libraryGuideRetry(job.retry_job, pageCount) : null;
 	$: pageTotal = job?.total ?? (job?.kind === 'guide' ? pageCount : null);
 	$: percent = progress?.total ? Math.round(progress.completed / progress.total * 100) : 0;
@@ -35,8 +35,9 @@
 {:else if job}
 	<span class="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-gray-500" role="status">
 		{#if job.status === 'queued'}{$i18n.t('Queued')} · {$i18n.t(labels[job.kind] ?? 'Processing PDF')}
-		{:else}<Spinner className="size-3" />{$i18n.t(stages[job.stage ?? ''] ?? labels[job.kind] ?? 'Processing PDF')}
+		{:else}<Spinner className="size-3" />{$i18n.t(job.kind === 'guide' || job.stage === 'graph' ? libraryGuideStageLabel(job.stage) : labels[job.kind] ?? 'Processing PDF')}
 		{/if}
+		{#if graphBatches}<span class="tabular-nums">{$i18n.t('Extracted {{done}} of {{total}} batches', graphBatches)}</span>{/if}
 		{#if pageTotal && (!job.stage || job.stage === 'pages')}
 			<span class="tabular-nums" title={job.reused_pages ? $i18n.t('{{count}} reused free', { count: job.reused_pages }) : undefined}>
 				{#if job.requested_total && job.retry_done != null}

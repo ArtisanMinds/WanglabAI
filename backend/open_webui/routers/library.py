@@ -12,7 +12,7 @@ from typing import Annotated, Literal
 from functools import partial
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator
 from sqlalchemy import func
 
@@ -1286,12 +1286,15 @@ async def create_job(request: Request, paper_id: str, form: JobCreate, backgroun
 @router.get("/papers/{paper_id}/jobs")
 def list_jobs(paper_id: str, user=Depends(get_verified_user)):
     with get_db() as db:
-        service.require_paper(db, str(user.id), paper_id)
+        paper = service.require_paper(db, str(user.id), paper_id)
+        document = service.require_document(db, paper)
         service.recover_interrupted_jobs(db, str(user.id), paper_id=paper_id)
         db.commit()
         rows = db.query(LibraryJob).filter_by(user_id=str(user.id), paper_id=paper_id).order_by(
             LibraryJob.created_at.desc(), LibraryJob.id).limit(50)
-        return {"items": [service.record_dict(row) for row in rows]}
+        return {"items": [{**service.record_dict(row),
+                           **({"retry_graph": True} if service.guide_graph_retry_available(row, document) else {})}
+                          for row in rows]}
 
 
 @router.get("/jobs")
@@ -1492,7 +1495,7 @@ class GraphScope(PaperFilters):
     include_semantic_index: bool = True
 
 
-@router.post("/graph")
+@router.post("/graph", response_class=JSONResponse)
 async def analyze_graph(form: GraphScope, user=Depends(get_verified_user)):
     from open_webui.utils.library.graph_analysis import analyze
     from starlette.concurrency import run_in_threadpool
@@ -1502,7 +1505,8 @@ async def analyze_graph(form: GraphScope, user=Depends(get_verified_user)):
             if form.group_id:
                 # Shares whose sharer finished processing are filled while reading.
                 db.commit()
-            return result
+        # The graph already contains JSON values. Encode it once in the worker thread.
+        return JSONResponse(result)
     return await run_in_threadpool(_run)
 
 

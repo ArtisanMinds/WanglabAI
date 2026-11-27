@@ -312,6 +312,8 @@ def guide_status(paper_id: str, model_id: str | None = None, user=Depends(get_ve
                 LibraryJob.id.desc()).first()
             latest[kind] = {key: getattr(row, key) for key in ("id", "status", "result", "error", "model_id",
                                                                 "created_at", "updated_at")} if row else None
+            if row and service.guide_graph_retry_available(row, document):
+                latest[kind]["retry_graph"] = True
         from open_webui.utils.library.group_analysis import balance
 
         metadata = paper.metadata_json or {}

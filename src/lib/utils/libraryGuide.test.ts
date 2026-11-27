@@ -1,5 +1,54 @@
 import { describe, expect, it } from 'vitest';
-import { libraryGuideRetry, libraryGuideText } from './libraryGuide';
+import type { LibraryJob } from '$lib/apis/library';
+import { activeLibraryGuideEmbedding, libraryGuideGraphBatches, libraryGuideRetry, libraryGuideStageLabel, libraryGuideText, libraryReaderSourceKey } from './libraryGuide';
+
+describe('Library reading guide progress', () => {
+	const paper = { id: 'paper', source_version: 'pdf:parse', parse_version: 'parse' };
+	const guide: LibraryJob = { id: 'guide', paper_id: paper.id, kind: 'guide', status: 'running',
+		model_id: null, created_at: 1, error: null, result: { stage: 'pages', done: [0], total: 1 } };
+	const embed: LibraryJob = { ...guide, id: 'embed', kind: 'embed', status: 'queued', result: null };
+
+	it.each([
+		['pages', 'Reading and translating pages'],
+		['references', 'Collecting reference abstracts'],
+		['saving_pages', 'Saving...'],
+		['paper', 'Writing the record, summary and guide'],
+		['graph', 'Building the knowledge graph for research']
+	])('shows the %s checkpoint', (stage, label) => {
+		expect(libraryGuideStageLabel(stage)).toBe(label);
+	});
+
+	it('shows real graph extraction counts without replacing the current phase', () => {
+		const graph = { stage: 'graph', graph_batches_done: 0, graph_batches_total: 5 };
+		expect(libraryGuideGraphBatches(graph)).toEqual({ done: 0, total: 5 });
+		expect(libraryGuideGraphBatches({ ...graph, graph_batches_done: 5 })).toEqual({ done: 5, total: 5 });
+		expect(libraryGuideGraphBatches({ stage: 'graph' })).toBeNull();
+		expect(libraryGuideGraphBatches({ ...graph, stage: 'paper' })).toBeNull();
+		expect(libraryGuideGraphBatches({ ...graph, graph_batches_done: 6 })).toBeNull();
+	});
+
+	it('refreshes reader data when guide pages are saved, even at the same source version', () => {
+		const before = libraryReaderSourceKey(paper, [guide]);
+		const result = { ...guide.result, stage: 'saving_pages', source_version: paper.source_version };
+		const saved = libraryReaderSourceKey(paper, [{ ...guide, result }]);
+		expect(saved).not.toBe(before);
+		for (const stage of ['paper', 'graph']) {
+			expect(libraryReaderSourceKey(paper, [{ ...guide, result: { ...result, stage } }])).toBe(saved);
+		}
+		expect(libraryReaderSourceKey(paper, [{ ...guide, status: 'completed', result }])).toBe(saved);
+	});
+
+	it('shows only the active search preparation linked to the current completed guide', () => {
+		const current = { ...guide, status: 'completed', result: { source_version: paper.source_version, embedding_job_id: embed.id } };
+		expect(activeLibraryGuideEmbedding([current, embed], paper.source_version)).toBe(embed);
+		const running = { ...embed, status: 'running' };
+		expect(activeLibraryGuideEmbedding([current, running], paper.source_version)).toBe(running);
+		expect(activeLibraryGuideEmbedding([current, { ...embed, status: 'failed' }], paper.source_version)).toBeNull();
+		expect(activeLibraryGuideEmbedding([current, { ...embed, id: 'unrelated' }], paper.source_version)).toBeNull();
+		expect(activeLibraryGuideEmbedding([current, embed], 'replacement')).toBeNull();
+		expect(activeLibraryGuideEmbedding([guide, embed], paper.source_version)).toBeNull();
+	});
+});
 
 describe('Library reading guide display', () => {
 	it('formats saved circled list numbers and keeps parenthesized equations as text', () => {
@@ -18,6 +67,14 @@ describe('Library reading guide display', () => {
 });
 
 describe('Library reading guide retry', () => {
+	it('uses the server eligibility for retrying just the graph', () => {
+		const failed = { status: 'failed', error: 'local_graph_queue_timeout', result: { stage: 'graph', done: [0], total: 1 } };
+		expect(libraryGuideRetry(failed)).toBeNull();
+		expect(libraryGuideRetry({ ...failed, retry_graph: true })).toEqual({
+			label: 'Retry graph', message: 'The knowledge graph could not finish. Saved translations are available.'
+		});
+		expect(libraryGuideRetry({ ...failed, status: 'running', retry_graph: true })).toBeNull();
+	});
 	it('offers recovery for an interrupted guide before or after a page is saved', () => {
 		for (const result of [null, { stage: 'paper', done: [0], total: 1 }]) {
 			expect(libraryGuideRetry({ status: 'failed', error: 'interrupted', result })).toEqual({

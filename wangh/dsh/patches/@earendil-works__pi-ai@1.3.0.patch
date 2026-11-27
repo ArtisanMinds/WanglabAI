@@ -10,14 +10,17 @@ index befb18b..3d228de 100644
                              stream.push({
                                  type: "toolcall_delta",
                                  contentIndex: index,
-@@ -628,7 +627,10 @@ export const stream = (model, context, options) => {
+@@ -628,7 +627,13 @@ export const stream = (model, context, options) => {
                              });
                          }
                          else if (block.type === "toolCall") {
 -                            Object.assign(block, parseToolCallArguments(block.partialJson));
 +                            if (block.partialJson.length > 0) {
-+                                // A complete tool input may arrive in content_block_start.
-+                                Object.assign(block, parseToolCallArguments(block.partialJson));
++                                const parsed = parseToolCallArguments(block.partialJson);
++                                // A complete input may precede an empty delta document.
++                                if (parsed.argumentsError !== undefined || Object.keys(parsed.arguments).length > 0) {
++                                    Object.assign(block, parsed);
++                                }
 +                            }
                              // Finalize in-place and strip the scratch buffer so replay only
                              // carries parsed arguments.

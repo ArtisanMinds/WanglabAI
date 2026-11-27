@@ -90,8 +90,11 @@ async function collect(api: Api, events: WireEvent[]) {
 describe('completed tool-call arguments through the public runtime', () => {
   it.each([
     ['keeps initial arguments without deltas', { queries: ['fixture'], count: 1 }, [], { queries: ['fixture'], count: 1 }],
+    ['keeps initial arguments when the final delta is an empty object', { queries: ['fixture'] }, [' ', '{', '}', '\n'], { queries: ['fixture'] }],
     ['keeps an empty input without deltas', {}, [], {}],
+    ['keeps a genuinely empty input when the delta is empty', {}, ['{}'], {}],
     ['assembles split arguments', {}, ['{"queries":', '["fixture"],', '"count":1}'], { queries: ['fixture'], count: 1 }],
+    ['prefers complete non-empty deltas to initial arguments', { queries: ['old'] }, ['{"queries":["new"]}'], { queries: ['new'] }],
   ] as const)('Anthropic %s', async (_name, input, fragments, expected) => {
     const { assembler } = await collect('anthropic-messages', anthropicEvents([...fragments], 'tool_use', input))
     expect(assembler.finish).toEqual({ kind: 'tool-calls' })

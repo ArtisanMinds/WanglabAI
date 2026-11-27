@@ -265,7 +265,8 @@ def _save_artifact(job, document, key, kind, data, *, progress, reviewed_from=No
                 updated["bib"] = metadata.apply_native_doi(updated.get("bib") or {}, verified_doi)
             if updated != exists.data:
                 exists.data = updated
-        current.result = progress
+        if progress is not None:
+            current.result = progress
     return apply
 
 
@@ -595,6 +596,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
     from open_webui.utils.library.service import GUIDE_AUTO_RETRY_PAGE_ERRORS, require_paper
 
     options, model_id = job["options"], job["model_id"]
+    graph_only = options.get("_guide_graph_only", False)
     language = str(options.get("target_language") or "zh-CN")[:80]
     glossary = options.get("glossary") or {}
     instructions = str(options.get("instructions") or "").strip()[:8000]
@@ -1081,7 +1083,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
         result.update(source_version=version, parse_version=source.parse_version,
                       embedding_job_id=embed_job_id, pipeline=pipeline)
         current.options = {**current.options, "_guide_saved_parse_version": source.parse_version}
-        current.result = dict(result)
+        current.result = {**result, **progress()}
 
     await checkpoint(staged("saving_pages"))
     await checkpoint(save_pages)
@@ -1111,7 +1113,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             segmented = await asyncio.to_thread(retries_paper_output)
         paper_policy = guide.PAPER_OUTPUT_POLICY if segmented else guide.SINGLE_PAPER_OUTPUT_POLICY
         result["paper_output_policy"] = paper_policy
-        await checkpoint(staged("paper"))
+        await checkpoint(staged("graph" if graph_only else "paper"))
 
         def read_vocabulary():
             with get_db() as db:
@@ -1124,6 +1126,8 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
 
         from open_webui.utils.library import graph_client
         local_graph = graph_client.configured()
+        if graph_only and not local_graph:
+            raise ValueError("graph_process_unavailable")
         vocabulary = await asyncio.to_thread(read_vocabulary)
         key = guide.paper_key(document["sha256"], model_id, language,
                               [done[i]["recognition_key"] for i in sorted(done)], reasoning_effort=cache_effort,
@@ -1142,6 +1146,8 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             provider = completion(timeout_seconds=600)
 
             async def synthesize(section, text):
+                if graph_only:
+                    raise ValueError("guide_summary_cache_incomplete")
                 await ensure_active()
                 try:
                     section_prompt = "paper_without_graph" if local_graph and section == "paper" else section
@@ -1153,23 +1159,24 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                     raise
                 return guide.require_paper_output(section, json_response(receipt["text"]))
 
-            if not segmented:
-                try:
-                    body_key = cache_key(key, "body-record")
-                    combined = await asyncio.to_thread(guide.find_shared, body_key) if local_graph else None
-                    if combined is None:
-                        combined = await synthesize("paper", text)
-                        if local_graph:
-                            await checkpoint(_save_artifact(job, source, body_key, "guide_paper_section", combined,
-                                progress={**result, **progress()}))
-                except ValueError as error:
-                    if str(error) not in guide.PAPER_SPLIT_RETRY_ERRORS:
-                        raise
-                    segmented = True
-                    paper_policy = guide.PAPER_OUTPUT_POLICY
-                    result.update(paper_output_policy=paper_policy, paper_output_fallback=str(error))
-                    await checkpoint(staged("paper", paper_output_fallback=result["paper_output_fallback"]))
-            if segmented:
+            async def synthesize_paper():
+                nonlocal paper_policy
+                if not segmented:
+                    try:
+                        body_key = cache_key(key, "body-record")
+                        combined = await asyncio.to_thread(guide.find_shared, body_key) if local_graph else None
+                        if combined is None:
+                            combined = await synthesize("paper", text)
+                            if local_graph:
+                                await checkpoint(_save_artifact(job, source, body_key, "guide_paper_section", combined,
+                                    progress={**result, **progress()}))
+                        return combined
+                    except ValueError as error:
+                        if str(error) not in guide.PAPER_SPLIT_RETRY_ERRORS:
+                            raise
+                        paper_policy = guide.PAPER_OUTPUT_POLICY
+                        result.update(paper_output_policy=paper_policy, paper_output_fallback=str(error))
+                        await checkpoint(staged("paper", paper_output_fallback=result["paper_output_fallback"]))
                 combined = {}
                 for section, fields in guide.PAPER_SECTIONS.items():
                     if section == "paper_graph" and local_graph:
@@ -1177,21 +1184,45 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                     section_key = cache_key(key, guide.PAPER_OUTPUT_POLICY, section)
                     value = await asyncio.to_thread(guide.find_shared, section_key)
                     if value is None:
+                        if section == "paper_graph":
+                            await checkpoint(staged("graph"))
                         response = await synthesize(section, guide.paper_text(done, bounded=True,
                                                                              bibliography=section == "paper_bibliography"))
                         value = {field: response[field] for field in fields if field in response}
                         await checkpoint(_save_artifact(job, source, section_key, "guide_paper_section", value,
                             progress={**result, **progress()}))
                     combined.update(value)
-            if local_graph:
-                combined["graph"] = await _local_graph(job, source, done, checkpoint, result, language)
+                return combined
+
+            async def build_graph():
+                # The source pages are already saved and do not depend on the summary.
+                started = time.monotonic()
+                graph = await _local_graph(job, source, done, checkpoint, None, language)
+                return graph, round(time.monotonic() - started, 3)
+
+            extraction = asyncio.create_task(build_graph()) if local_graph and not graph_only else None
+            try:
+                combined = await synthesize_paper()
+                if graph_only:
+                    extraction = asyncio.create_task(build_graph())
+                if extraction is not None:
+                    if not graph_only and (not extraction.done() or extraction.cancelled() or extraction.exception() is not None):
+                        await checkpoint(staged("graph"))
+                    started = time.monotonic()
+                    combined["graph"], result["graph_extraction_seconds"] = await extraction
+                    result["graph_wait_seconds"] = round(time.monotonic() - started, 3)
+            finally:
+                if extraction is not None:
+                    extraction.cancel()
+                    await asyncio.gather(extraction, return_exceptions=True)
             record = guide.paper_record(combined, pages=done)
             if local_graph:
                 record["graph_model"] = graph_client.MODEL
         elif local_graph and record.get("graph_model") == graph_client.MODEL:
             graph = record.get("graph")
             if isinstance(graph, dict) and graph.get("relations") == [] and len(graph.get("entities") or []) >= 2:
-                reviewed = await _local_graph(job, source, done, checkpoint, result, language, cached_graph=graph)
+                reviewed = await _local_graph(job, source, done, checkpoint, {**result, **progress()}, language,
+                                              cached_graph=graph, start=staged)
                 if reviewed.get("relations"):
                     reviewed_from = graph
                     record = {**record, "graph": reviewed}
@@ -1208,7 +1239,9 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             # Use the normalized input so its next run has the same identity.
             repair_key = cache_key("guide-paper-repair-v1", key, sections)
             cached = await asyncio.to_thread(_cached, job, repair_key)
-            if cached is None:
+            repair = cached["data"] if cached else None
+            if repair is None and not graph_only:
+                await checkpoint(staged("paper"))
                 # Keep the paid draft and reserve the only repair before sending another request.
                 await checkpoint(_save_artifact(job, source, repair_key, "guide_paper_repair", {"status": "attempted"},
                                                 progress={**result, **progress()}))
@@ -1235,11 +1268,10 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                 repair = {"status": "failed", "error": error_code} if error_code else {"status": "ready", "guide": proposed}
                 await checkpoint(_save_artifact(job, source, repair_key, "guide_paper_repair", repair,
                                                 progress={**result, **progress()}))
-            else:
-                repair = cached["data"]
-            result["guide_repair"] = {field: repair[field] for field in ("status", "error") if field in repair}
-            if repair["status"] == "ready":
-                sections = repair["guide"]
+            if repair is not None:
+                result["guide_repair"] = {field: repair[field] for field in ("status", "error") if field in repair}
+                if repair["status"] == "ready":
+                    sections = repair["guide"]
         result["paper_key"] = key
     result.update(costs())
 
@@ -1330,7 +1362,7 @@ def _fail_guide_pipeline(job, error):
     return apply
 
 
-async def _local_graph(job, source, pages, checkpoint, progress, language, *, cached_graph=None):
+async def _local_graph(job, source, pages, checkpoint, progress, language, *, cached_graph=None, start=None):
     from open_webui.utils.library import graph_client
 
     group = job["options"].get("_guide_group_id")
@@ -1340,13 +1372,29 @@ async def _local_graph(job, source, pages, checkpoint, progress, language, *, ca
         saved = await asyncio.to_thread(_cached, job, key)
         return saved["data"] if saved else None
 
+    def save_batch(key, data):
+        return _save_artifact({**job, "model_id": graph_client.MODEL}, source, key,
+                              "guide_local_graph_batch", data, progress=None)
+
     async def write_batch(key, data):
-        await checkpoint(_save_artifact({**job, "model_id": graph_client.MODEL}, source, key,
-            "guide_local_graph_batch", data, progress={**progress, "stage": "graph"}))
+        await checkpoint(save_batch(key, data))
+
+    async def report_progress(plan, done, total, *, artifact):
+        def apply(db, current):
+            if artifact is not None:
+                save_batch(*artifact)(db, current)
+            saved = current.result or {}
+            previous = saved.get("graph_batches_done", 0) if saved.get("_graph_batch_plan") == plan else 0
+            current.result = {**saved, "_graph_batch_plan": plan, "graph_batches_done": max(previous, done),
+                              "graph_batches_total": total}
+            if progress is not None:
+                current.result = {**current.result, **progress, "stage": "graph"}
+
+        await checkpoint(apply)
 
     options = dict(scope=scope, language=language, read_cache=read_batch, write_cache=write_batch, request_id=job["id"])
     if cached_graph is None:
-        return await graph_client.from_pages(pages, **options)
+        return await graph_client.from_pages(pages, report_progress=report_progress, **options)
 
     def has_manual_graph():
         from open_webui.internal.db import get_db
@@ -1359,6 +1407,8 @@ async def _local_graph(job, source, pages, checkpoint, progress, language, *, ca
 
     if await asyncio.to_thread(has_manual_graph):
         return cached_graph
+    if start:
+        await checkpoint(start("graph"))
     return await graph_client.review_relations(pages, cached_graph, **options)
 
 

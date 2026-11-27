@@ -494,7 +494,7 @@ class WebFetchOutput(TypedDict):
     truncated: bool
 
 class WebSearchArgs(TypedDict):
-    # 1–4 search queries; their results are merged.
+    # 1–4 search queries; their results are merged. For a single query, use {"queries":["your search terms"]}.
     queries: list[str]
     # Additional keys beyond those declared are allowed.
 

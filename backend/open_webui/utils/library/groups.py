@@ -684,7 +684,8 @@ def active_work(db, *, user_id=None, group_id=None, paper_ids=None):
     rows = db.query(key, LibraryJob.kind, LibraryJob.status, result["done"], result["completed"],
                     result["total"], result["stage"], result["requested_total"],
                     result["retry_done"], result["reused_pages"], result["automatic_retry_attempt"],
-                    result["automatic_retry_limit"], result["automatic_retry_at"]).select_from(LibraryJob).join(
+                    result["automatic_retry_limit"], result["automatic_retry_at"],
+                    result["graph_batches_done"], result["graph_batches_total"]).select_from(LibraryJob).join(
         LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).filter(
         LibraryPaper.deleted_at.is_(None), LibraryJob.user_id == LibraryPaper.user_id)
     if group_id:
@@ -704,7 +705,7 @@ def active_work(db, *, user_id=None, group_id=None, paper_ids=None):
     active = rows.filter(LibraryJob.status.in_(("running", "queued")))
     if group_id:
         active = active.order_by(case((LibraryJob.kind.in_(("parse", "guide")), 0), else_=1))
-    for identity, kind, status, done, completed, total, stage, requested, retry_done, reused, attempt, limit, retry_at in active.order_by(
+    for identity, kind, status, done, completed, total, stage, requested, retry_done, reused, attempt, limit, retry_at, graph_done, graph_total in active.order_by(
             LibraryJob.status.desc(), LibraryJob.created_at, LibraryJob.id):
         items.setdefault(identity, {"kind": kind, "status": status, "stage": stage,
             "completed": len(done) if isinstance(done, list) else completed, "total": total,
@@ -712,13 +713,15 @@ def active_work(db, *, user_id=None, group_id=None, paper_ids=None):
                if retry_done is not None else {}),
             **({"automatic_retry_attempt": attempt, "automatic_retry_limit": limit}
                if attempt is not None else {}),
-            **({"automatic_retry_at": retry_at} if retry_at is not None else {})})
+            **({"automatic_retry_at": retry_at} if retry_at is not None else {}),
+            **({"graph_batches_done": graph_done, "graph_batches_total": graph_total}
+               if graph_done is not None and graph_total is not None else {})})
     if not group_id:
         return items
 
     # Keep failures visible across refreshes and suppress them when a newer attempt settles.
     terminal = rows.with_entities(
-        key.label("share_id"), LibraryGroupShare.user_id.label("uploader"),
+        key.label("share_id"), LibraryGroupShare.user_id.label("uploader"), LibraryGroupShare.document_id,
         LibraryJob.id.label("job_id"), LibraryJob.user_id.label("owner"), LibraryJob.kind,
         LibraryJob.status,
         func.row_number().over(partition_by=(key, LibraryJob.kind),
@@ -728,7 +731,7 @@ def active_work(db, *, user_id=None, group_id=None, paper_ids=None):
     ).filter(LibraryJob.kind.in_(("guide", "parse")),
              LibraryJob.status.in_(("completed", "failed", "cancelled")),
              LibraryJob.options["_source_revision"].as_string() == LibraryGroupShare.sha256).subquery()
-    latest = db.query(terminal, LibraryJob.error, LibraryJob.result).join(
+    latest = db.query(terminal, LibraryJob).join(
         LibraryJob, LibraryJob.id == terminal.c.job_id).filter(
         terminal.c.position == 1, terminal.c.status == "failed").order_by(terminal.c.kind)
     failed_shares = set()
@@ -737,21 +740,25 @@ def active_work(db, *, user_id=None, group_id=None, paper_ids=None):
             continue
         if items.get(row.share_id, {}).get("kind") in {"guide", "parse"}:
             continue
-        state = row.result or {}
+        job = row.LibraryJob
+        state = job.result or {}
         done = state.get("done")
         page_errors = (state.get("errors") or {}).values()
         error = next((code for code in ("guide_page_disconnected", "guide_page_unavailable", "guide_page_timeout")
-                      if code in page_errors), row.error)
+                      if code in page_errors), job.error)
         work = {"kind": row.kind, "status": row.status, "stage": state.get("stage"),
                 "completed": len(done) if isinstance(done, list) else state.get("pages"),
                 "total": state.get("total", state.get("total_pages")), "error": error,
                 "failed_pages": state.get("failed_pages", state.get("failed", []))}
         if row.kind == "guide" and user_id in {row.owner, row.uploader}:
-            work["retry_job"] = {"id": row.job_id, "status": row.status, "error": row.error,
+            work["retry_job"] = {"id": row.job_id, "status": row.status, "error": job.error,
                                  "result": {field: state[field] for field in (
                                      "stage", "done", "total", "paper_output_policy", "failed", "failed_pages",
                                      "errors", "timeout_retry_stages", "automatic_retry_attempt",
                                      "automatic_retry_limit", "automatic_retry_id", "automatic_retry_at") if field in state}}
+            if state.get("stage") == "graph" and (document := db.get(LibraryDocument, row.document_id)) is not None:
+                if service.guide_graph_retry_available(job, document):
+                    work["retry_job"]["retry_graph"] = True
         items[row.share_id] = work
         failed_shares.add(row.share_id)
     return items
@@ -1177,6 +1184,7 @@ def _publication_artifacts(db, paper, document, *, include_translations, group_i
     translations). Keys in `published`, as `_published_artifacts` builds them, are left out."""
     kinds = ["materials", "references", "printed_references", "graph", "guide_paper", *(["translation"] if include_translations else [])]
     version = f"{document.sha256}:{document.parse_version}"
+    kinds = [kind for kind in kinds if (version, kind) not in published]
     rows = db.query(LibraryArtifact).filter_by(user_id=paper.user_id, paper_id=paper.id,
         document_id=document.id, source_version=version).filter(LibraryArtifact.kind.in_(kinds)).order_by(
             LibraryArtifact.created_at.desc(), LibraryArtifact.id.desc())
@@ -1203,7 +1211,7 @@ def _publication_artifacts(db, paper, document, *, include_translations, group_i
     return items
 
 
-def _published_artifacts(db, share, source):
+def _published_artifacts(db, share, source, *, paper=None):
     """Reuse the published cache; pending automatic processing may fill missing results once."""
     data = dict(share.data or {})
     items = list(published_of(share).get("published_artifacts") or [])
@@ -1213,7 +1221,8 @@ def _published_artifacts(db, share, source):
     known = {(item["source_version"], item["kind"], item["data"].get("block_id"),
               item["data"].get("target_language")) if item["kind"] == "translation"
              else (item["source_version"], item["kind"]) for item in items}
-    paper = db.get(LibraryPaper, share.paper_id)
+    if paper is None:
+        paper = db.get(LibraryPaper, share.paper_id)
     if paper is not None:
         for item in _publication_artifacts(db, paper, source, published=known,
                 include_translations=bool(data.get("include_translations")), group_id=share.group_id):
@@ -1274,10 +1283,13 @@ def settle_publications(db, group_id: str, share_ids) -> None:
     if not pending:
         return
     _lock_group(db, group_id)
-    for share in db.query(LibraryGroupShare).filter_by(group_id=group_id, revoked_at=None).filter(
-            LibraryGroupShare.id.in_(pending), LibraryGroupShare.data["published_complete"].as_boolean().isnot(True)):
-        if (source := _published_source(db, share)) is not None:
-            _published_artifacts(db, share, source)
+    shares = db.query(LibraryGroupShare, LibraryDocument, LibraryPaper).join(
+        LibraryDocument, LibraryDocument.id == LibraryGroupShare.document_id).outerjoin(
+        LibraryPaper, LibraryPaper.id == LibraryGroupShare.paper_id).filter(
+        LibraryGroupShare.group_id == group_id, LibraryGroupShare.revoked_at.is_(None),
+        LibraryGroupShare.id.in_(pending), LibraryGroupShare.data["published_complete"].as_boolean().isnot(True))
+    for share, source, paper in shares.yield_per(8):
+        _published_artifacts(db, share, source, paper=paper)
     db.flush()
 
 

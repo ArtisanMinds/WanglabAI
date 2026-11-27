@@ -228,6 +228,63 @@ def test_failed_matrix_load_leaves_document_retryable(db, monkeypatch):
     assert semantic._document_matrices(db, "owner", None)[0][1] == ["a1"]
 
 
+def test_search_loads_legacy_vectors_once_for_coverage_and_recall(db, monkeypatch):
+    monkeypatch.setattr(semantic, "configured", lambda: True)
+
+    def request(path, body, **_options):
+        if path == "embed":
+            return {"model_id": semantic.EMBED_MODEL, "revision": semantic.EMBED_REVISION,
+                    "dimension": semantic.DIMENSION, "vectors": [unit(0).tolist()]}
+        return {"model_id": semantic.RERANK_MODEL, "revision": semantic.RERANK_REVISION,
+                "scores": [0.9] * len(body["texts"])}
+
+    monkeypatch.setattr(semantic, "_request", request)
+    add_paper(db, "a", {"a1": "Diffraction experiment", "a2": "Unrelated instrument"},
+              vectors={"a1": unit(0), "a2": np.zeros(semantic.DIMENSION)})
+    add_paper(db, "b", {"b1": "Diffraction secret"}, user="other", vectors={"b1": unit(0)})
+    queries = []
+
+    def record(_connection, _cursor, statement, *_args):
+        if "library_embedding.vector" in statement:
+            queries.append(statement)
+
+    event.listen(db.bind, "before_cursor_execute", record)
+    try:
+        first = service.search(db, "owner", "diffraction")
+        assert first["semantic_index"]["indexed_blocks"] == 1
+        assert first["semantic_index"]["total_blocks"] == 2
+        assert first["semantic_index"]["retrieval"] == "used"
+        assert [item["block_id"] for item in first["items"]] == ["a1"]
+        assert len(queries) == 1
+        assert service.search(db, "owner", "diffraction") == first
+        assert len(queries) == 1
+    finally:
+        event.remove(db.bind, "before_cursor_execute", record)
+
+
+@pytest.mark.asyncio
+async def test_index_long_requests_yield_between_segments_and_pool_per_block(db, monkeypatch):
+    monkeypatch.setattr(semantic, "configured", lambda: True)
+    monkeypatch.setattr(semantic, "get_db", lambda: single_session(db))
+    long = "a" * 16_000 + "b" * 16_000
+    short = "c" * 20
+    add_paper(db, "a", {"a1": long, "a2": short})
+    requests = []
+
+    def request(_path, body, **_options):
+        requests.append(body["texts"])
+        return {"model_id": semantic.EMBED_MODEL, "revision": semantic.EMBED_REVISION,
+                "dimension": semantic.DIMENSION,
+                "vectors": [unit("abc".index(segment[0])).tolist() for segment in body["texts"]]}
+
+    monkeypatch.setattr(semantic, "_request", request)
+    result = await semantic.index_document("owner", "a")
+    assert result["status"] == "ready" and result["indexed_blocks"] == 2
+    assert requests == [[long[:16_000]], [long[16_000:], short]]
+    vectors = dict(db.query(models.LibraryEmbedding.block_id, models.LibraryEmbedding.vector))
+    assert vectors == {"a1": pytest.approx(unit(0, 1)), "a2": pytest.approx(unit(2))}
+
+
 def test_keyword_candidates_rank_rare_terms_before_the_truncation(db):
     # 1,300 blocks share a common word and sort before the one block that has the rare term.
     add_paper(db, "a", {f"a{index:04d}": f"The model number {index} is described." for index in range(1300)})

@@ -1,5 +1,6 @@
 import logging
 import asyncio
+import errno
 import time
 import json
 from types import SimpleNamespace
@@ -243,12 +244,25 @@ async def test_normal_owned_websocket_does_not_request_rest_recovery(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_handshake_disconnect_logs_worker_reason_and_elapsed_without_secrets(monkeypatch, caplog):
+@pytest.mark.parametrize("failure", ["disconnect", "refused", "rejected"])
+async def test_handshake_failure_logs_connection_details_without_secrets(monkeypatch, caplog, failure):
     secret = "never-log-credentials"
     context = SimpleNamespace(chat_id="private-chat", harness_session_id="private-native", workspace_root="/private-cwd")
-    target = dsh_web.DshProxyTarget(base_url=f"http://username:{secret}@worker-3:3000/agent?key={secret}",
+    target = dsh_web.DshProxyTarget(base_url=f"http://username:{secret}@worker-3:8000/agent",
         headers={"Authorization": f"Bearer {secret}"}, connection={}, policy_id="shared-dsh", context_id="test", direct=False)
-    client = SimpleNamespace(ws_connect=AsyncMock(side_effect=aiohttp.ServerDisconnectedError(secret)))
+    if failure == "refused":
+        error = aiohttp.ClientConnectorError(
+            SimpleNamespace(host="worker-3", port=8000, ssl=True),
+            ConnectionRefusedError(errno.ECONNREFUSED, secret),
+        )
+        reason, error_number, response_status = "connect-failed", errno.ECONNREFUSED, None
+    elif failure == "rejected":
+        error = aiohttp.WSServerHandshakeError(request_info=None, history=(), status=503, message=secret)
+        reason, error_number, response_status = "handshake-rejected", None, 503
+    else:
+        error = aiohttp.ServerDisconnectedError(secret)
+        reason, error_number, response_status = "server-disconnected", None, None
+    client = SimpleNamespace(ws_connect=AsyncMock(side_effect=error))
     monkeypatch.setattr(dsh_web, "_get_proxy_session", AsyncMock(return_value=client))
     socket = SimpleNamespace(receive=_connected_browser_receive, headers={}, query_params={}, url=SimpleNamespace(query=f"secret={secret}"),
         close=AsyncMock(), accept=AsyncMock())
@@ -258,8 +272,12 @@ async def test_handshake_disconnect_logs_worker_reason_and_elapsed_without_secre
     socket.accept.assert_not_awaited()
     socket.close.assert_awaited_once_with(code=1013, reason="Conversation runtime is starting")
     client.ws_connect.assert_awaited_once()
-    assert "worker=worker-3:" in caplog.text
-    assert "reason=server-disconnected" in caplog.text and "elapsed_ms=" in caplog.text
+    assert client.ws_connect.await_args.args == (f"ws://username:{secret}@worker-3:8000/agent/api/remote.mux?secret={secret}",)
+    record, = caplog.records
+    assert "worker=worker-3:" in record.message and "elapsed_ms=" in record.message
+    assert f"reason={reason} error_type={type(error).__name__} status={response_status}" in record.message
+    assert f"phase=webui-to-worker-handshake upstream_port=8000 errno={error_number}" in record.message
+    assert record.exc_info is None
     for value in [secret, "private-owner", "private-chat", "username", "private-cwd"]:
         assert value not in caplog.text
 
@@ -287,10 +305,12 @@ async def test_stalled_upstream_handshake_is_cancelled_at_the_deadline(monkeypat
     socket.close.assert_awaited_once_with(code=1013, reason="Conversation runtime is starting")
     client.ws_connect.assert_awaited_once()
     assert "reason=timeout" in caplog.text
+    assert "phase=webui-to-worker-handshake upstream_port=80 errno=None" in caplog.text
 
 
 @pytest.mark.asyncio
-async def test_handshake_deadline_does_not_end_an_established_stream(monkeypatch):
+async def test_handshake_deadline_does_not_end_an_established_stream(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=dsh_web.__name__)
     streaming = asyncio.Event()
     release = asyncio.Event()
     async def uplink(*_args, **_kwargs):
@@ -320,7 +340,9 @@ async def test_handshake_deadline_does_not_end_an_established_stream(monkeypatch
         release.set()
         await asyncio.wait_for(carrier, 1)
     socket.accept.assert_awaited_once()
+    socket.close.assert_awaited_once_with(code=1013, reason="Conversation connection lost")
     upstream.close.assert_awaited_once()
+    assert "phase=webui-to-worker-handshake" not in caplog.text
 
 
 @pytest.mark.asyncio

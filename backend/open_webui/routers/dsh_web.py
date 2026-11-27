@@ -11273,13 +11273,21 @@ async def _proxy_websocket(
                 policy_id=target.policy_id,
                 context_id=target.context_id,
             )
+        upstream_port = None
+        with suppress(ValueError):
+            upstream_url = urlsplit(url)
+            upstream_port = upstream_url.port
+            if upstream_port is None:
+                upstream_port = 443 if upstream_url.scheme == "wss" else 80
         log.info(
             "DSH WebSocket upstream unavailable user=%s scope=%s worker=%s "
-            "reason=%s error_type=%s status=%s elapsed_ms=%d",
+            "reason=%s error_type=%s status=%s elapsed_ms=%d "
+            "phase=webui-to-worker-handshake upstream_port=%s errno=%s",
             _dsh_log_identity(user.id), _dsh_log_identity(context.chat_id),
             _dsh_worker_log_identity(target), _dsh_connection_failure_reason(error),
             type(error).__name__, getattr(error, "status", None),
             round((time.monotonic() - handshake_started) * 1000),
+            upstream_port, error.errno if isinstance(error, OSError) else None,
         )
         await websocket.close(code=1013, reason="Conversation runtime is starting")
         return

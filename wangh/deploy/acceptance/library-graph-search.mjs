@@ -41,7 +41,7 @@ const bundle = await build({
 			else localStorage.removeItem('token');
 			user.set(account ? {id:account, token:account} : undefined);
 		};
-		window.mountGraph = () => new Graph({
+		window.mountGraph = () => window.graphComponent = new Graph({
 			target:document.querySelector('main'),
 			context:new Map([['i18n', writable({t:(key='',args={})=>key.replace(/{{(\\w+)}}/g,(_,name)=>args[name] ?? '')})]]),
 			props:{scope:{folder_id:'same-folder'},focus:{paperIds:['paper-one']}}
@@ -79,7 +79,7 @@ const graph = account => {
 			edge('citation', 'paper:one', 'paper:two', 'citation')
 		],
 		papers:[],
-		summary:{graph_papers:2, shown_papers:2, semantic_index:{indexed_blocks:2, total_blocks:2}}
+		summary:{graph_papers:2, shown_papers:2}
 	};
 };
 
@@ -89,14 +89,20 @@ try {
 	page.setDefaultTimeout(6000);
 	const errors = [];
 	const requests = [];
+	const indexRequests = [];
 	const slow = Promise.withResolvers();
 	const slowFinished = Promise.withResolvers();
 	page.on('pageerror', error => errors.push(error.message));
 	await page.route('https://library.invalid/**', async route => {
 		const endpoint = new URL(route.request().url()).pathname;
 		if (endpoint === '/') return route.fulfill({contentType:'text/html',body:'<!doctype html><style>main{width:760px}[role=application]{height:400px}.hidden{display:none}svg{width:16px}</style><main></main>'});
-		if (endpoint !== '/api/v1/library/graph') return route.fulfill({status:404});
+		if (!['/api/v1/library/graph', '/api/v1/library/graph/index-status'].includes(endpoint)) return route.fulfill({status:404});
 		const account = route.request().headers().authorization.slice('Bearer '.length);
+		if (endpoint === '/api/v1/library/graph/index-status') {
+			indexRequests.push(account);
+			const indexed = account === 'One' ? indexRequests.filter(item => item === 'One').length : 3;
+			return route.fulfill({json:{status:indexed < 3 ? 'partial' : 'ready', indexed_blocks:indexed, total_blocks:3}});
+		}
 		requests.push(account);
 		if (account === 'Two' && requests.filter(item => item === 'Two').length === 1) {
 			await slow.promise;
@@ -128,6 +134,8 @@ try {
 	}, id, {timeout:6000});
 
 	await heading('Phase map One').waitFor();
+	const coverage = page.locator('dt').filter({hasText:'Semantic index'}).locator('..');
+	await coverage.getByText('1/3', {exact:true}).waitFor();
 	assert.equal(await mode('Knowledge').getAttribute('aria-pressed'), 'true');
 	await category(/Methods & tasks/).click();
 	await search.fill('rsi-one');
@@ -190,7 +198,12 @@ try {
 	assert.equal(await search.isDisabled(), true);
 	await page.evaluate(() => window.switchAccount('One'));
 	await heading('Phase map One').waitFor();
+	await coverage.getByText('2/3', {exact:true}).waitFor();
+	await page.evaluate(() => window.graphComponent.$set({indexRevision:'completed-embed'}));
+	await coverage.getByText('3/3', {exact:true}).waitFor();
+	await heading('Phase map One').waitFor();
 	assert.deepEqual(requests, ['One', 'Two', 'Three']);
+	assert.deepEqual(indexRequests, ['One', 'Three', 'One', 'One']);
 	assert.deepEqual(errors, []);
 	console.log('PASS: Same-scope account switches, stale response fencing, logout, and obsolete layout focus');
 } finally {

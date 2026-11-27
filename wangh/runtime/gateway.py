@@ -20,7 +20,7 @@ from functools import lru_cache, wraps
 from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import AsyncIterator, BinaryIO, Iterator, NoReturn
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 if os.name == "posix":
     import fcntl
@@ -48,7 +48,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException
 from websockets.asyncio.client import connect as websocket_connect
-from websockets.exceptions import ConnectionClosed, InvalidHandshake
+from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
 
 TERMINAL_ORIGIN = "http://127.0.0.1:8001"
@@ -3596,6 +3596,7 @@ async def proxy_websocket(websocket: WebSocket, path: str) -> None:
 
     offered = websocket.headers.get("sec-websocket-protocol", "")
     subprotocols = [item.strip() for item in offered.split(",") if item.strip()]
+    upstream_connected = False
     try:
         async with websocket_connect(
             url,
@@ -3606,6 +3607,7 @@ async def proxy_websocket(websocket: WebSocket, path: str) -> None:
             max_size=WEBSOCKET_MAX_MESSAGE_BYTES,
             open_timeout=10,
         ) as upstream:
+            upstream_connected = True
             await websocket.accept(subprotocol=upstream.subprotocol)
             tasks = {
                 asyncio.create_task(_client_to_upstream(websocket, upstream)),
@@ -3623,9 +3625,18 @@ async def proxy_websocket(websocket: WebSocket, path: str) -> None:
             for result in results:
                 if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
                     raise result
-    except InvalidHandshake:
+    except (InvalidHandshake, ConnectionClosed, OSError, WebSocketDisconnect) as error:
+        if harness and not upstream_connected and isinstance(error, (InvalidHandshake, OSError)):
+            logger.warning(
+                "DSH WebSocket upstream unavailable phase=gateway-to-dsh-handshake "
+                "upstream_port=%s errno=%s error_type=%s status=%s",
+                urlsplit(origin).port,
+                error.errno if isinstance(error, OSError) else None,
+                type(error).__name__,
+                error.response.status_code if isinstance(error, InvalidStatus) else None,
+            )
         with suppress(RuntimeError):
-            await websocket.close(code=1013, reason="Conversation runtime is starting")
-    except (ConnectionClosed, OSError, TimeoutError, WebSocketDisconnect):
-        with suppress(RuntimeError):
-            await websocket.close()
+            if isinstance(error, InvalidHandshake):
+                await websocket.close(code=1013, reason="Conversation runtime is starting")
+            else:
+                await websocket.close()

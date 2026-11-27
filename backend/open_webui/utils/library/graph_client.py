@@ -281,18 +281,48 @@ async def review_relations(pages, graph, *, scope, language, read_cache, write_c
     return {**graph, "relations": relations} if relations else graph
 
 
-async def from_pages(pages, *, scope, language, read_cache, write_cache, request_id=""):
+async def from_pages(pages, *, scope, language, read_cache, write_cache, report_progress=None, request_id=""):
     system = guide.skill()["local_graph"].replace("{target_language}", language)
     parts = []
     scope_fields = dict(user_id=scope, document_id="source-regions", parse_version=GRAPH_VERSION)
+    planned = list(batches(pages))
+
+    def batch_key(batch):
+        prompt = json.dumps([{key: item[key] for key in ("id", "kind", "text")} for item in batch],
+                            ensure_ascii=False)
+        return cache_key("graph-regions", scope, REVISION, GRAPH_VERSION, system, prompt)
+
+    keys = [batch_key(batch) for batch in planned]
+    total = len(planned)
+    plan_key = cache_key(keys)
+    completed = 0
+    reported = None
+
+    async def report(done, *, artifact=None):
+        nonlocal reported
+        if report_progress is not None and total and (done != reported or artifact is not None):
+            await report_progress(plan_key, done, total, artifact=artifact)
+            reported = done
+
     async with _client() as client:
-        async def extract(batch):
-            prompt = json.dumps([{key: item[key] for key in ("id", "kind", "text")} for item in batch],
-                                ensure_ascii=False)
-            key = cache_key("graph-regions", scope, REVISION, GRAPH_VERSION, system, prompt)
+        async def extract_split(batch, *, final):
+            middle = len(batch) // 2
+            left, right = batch[:middle], batch[middle:]
+            return [*await extract(left, batch_key(left), final=False),
+                    *await extract(right, batch_key(right), final=final)]
+
+        async def extract(batch, key, *, final):
             saved = await read_cache(key)
             if saved is not None:
+                if saved.get("split") is True:
+                    return await extract_split(batch, final=final)
                 return [saved]
+            # Flush the preceding cached batches once before the next model call.
+            await report(completed)
+            # Keep canonical region IDs in the cache, but avoid repeating them in model output.
+            passages = [{"id": f"r{index}", "kind": item["kind"], "text": item["text"]}
+                        for index, item in enumerate(batch, start=1)]
+            prompt = json.dumps(passages, ensure_ascii=False)
             try:
                 response = await generate(client, scope, system, prompt, request_id=request_id)
                 if not all(isinstance(response.get(field), list) for field in ("entities", "relations")):
@@ -300,16 +330,22 @@ async def from_pages(pages, *, scope, language, read_cache, write_cache, request
             except ValueError as error:
                 if str(error) not in {"invalid_model_result", "graph_output_truncated", "graph_context_too_long"} or len(batch) < 2:
                     raise
-                middle = len(batch) // 2
-                return [*await extract(batch[:middle]), *await extract(batch[middle:])]
-            blocks = [{**item, **scope_fields, "meta": {"region_id": item["id"]}} for item in batch]
+                await write_cache(key, {"split": True})
+                return await extract_split(batch, final=final)
+            blocks = [{**item, **scope_fields, "meta": {"region_id": passage["id"]}}
+                      for item, passage in zip(batch, passages, strict=True)]
             checked = graph_from_guide(response, blocks, **scope_fields)
             source_ids = {item["id"]: item["source_id"] for item in batch}
             if any(segment != source for segment, source in source_ids.items()):
                 checked.update(rebind_graph(checked, source_ids, **scope_fields))
-            await write_cache(key, checked)
+            if final and report_progress is not None:
+                await report(completed + 1, artifact=(key, checked))
+            else:
+                await write_cache(key, checked)
             return [checked]
-        for batch in batches(pages):
-            parts.extend(await extract(batch))
+        for batch, key in zip(planned, keys, strict=True):
+            parts.extend(await extract(batch, key, final=True))
+            completed += 1
+        await report(completed)
     return await review_relations(pages, combine(parts), scope=scope, language=language,
                                   read_cache=read_cache, write_cache=write_cache, request_id=request_id)

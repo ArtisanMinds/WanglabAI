@@ -445,7 +445,7 @@ class RetrievalQueue:
 
 
 def create_app(runtime: RetrievalRuntime, token: str, *, rerank_url=None, queue_seconds=120, gpu_uuid=None):
-    from fastapi import Depends, FastAPI, Header, HTTPException
+    from fastapi import Depends, FastAPI, Header, HTTPException, Response
     import httpx
     from pydantic import BaseModel, Field
 
@@ -500,7 +500,7 @@ def create_app(runtime: RetrievalRuntime, token: str, *, rerank_url=None, queue_
     class QueryTexts(Texts):
         query: str = Field(min_length=1, max_length=2000)
 
-    async def execute(kind, payload, scope):
+    async def execute(kind, payload, scope, outgoing):
         if any(not text.strip() or len(text) > 16000 for text in payload.texts):
             raise HTTPException(422, "invalid_retrieval_text")
         if kind == "rerank" and rerank_url:
@@ -510,15 +510,28 @@ def create_app(runtime: RetrievalRuntime, token: str, *, rerank_url=None, queue_
                     headers={"Authorization": f"Bearer {token}", "X-Library-Scope": scope},
                     json={"query": payload.query, "texts": payload.texts})
                 response.raise_for_status()
+                if timing := response.headers.get("Server-Timing"):
+                    outgoing.headers["Server-Timing"] = timing
                 return response.json()
             except httpx.HTTPError:
                 raise HTTPException(503, "retrieval_rerank_upstream_unavailable") from None
 
+        queued_at = time.monotonic()
+
         async def infer():
+            started_at = time.monotonic()
+            temperature = "warm" if kind in runtime.models else "cold"
             if kind == "embed":
                 args = (payload.texts, payload.instruction) if payload.instruction else (payload.texts,)
-                return await submit(runtime.embed, *args)
-            return await submit(runtime.rerank, payload.query, payload.texts)
+                result = await submit(runtime.embed, *args)
+            else:
+                result = await submit(runtime.rerank, payload.query, payload.texts)
+            queue_ms = (started_at - queued_at) * 1000
+            inference_ms = (time.monotonic() - started_at) * 1000
+            outgoing.headers["Server-Timing"] = (
+                f'queue;dur={queue_ms:.1f}, inference;dur={inference_ms:.1f};desc="{temperature}"'
+            )
+            return result
 
         try:
             return await queue.enqueue(scope, infer, queue_seconds)
@@ -539,12 +552,14 @@ def create_app(runtime: RetrievalRuntime, token: str, *, rerank_url=None, queue_
                 "installed": {kind: model_installed(runtime.models_root, kind, profile) for kind in MODELS}}
 
     @app.post("/embed", dependencies=[Depends(authorize)])
-    async def embed(payload: EmbeddingTexts, x_library_scope: str = Header(default="default", max_length=160)):
-        return await execute("embed", payload, x_library_scope)
+    async def embed(payload: EmbeddingTexts, response: Response,
+                    x_library_scope: str = Header(default="default", max_length=160)):
+        return await execute("embed", payload, x_library_scope, response)
 
     @app.post("/rerank", dependencies=[Depends(authorize)])
-    async def rerank(payload: QueryTexts, x_library_scope: str = Header(default="default", max_length=160)):
-        return await execute("rerank", payload, x_library_scope)
+    async def rerank(payload: QueryTexts, response: Response,
+                      x_library_scope: str = Header(default="default", max_length=160)):
+        return await execute("rerank", payload, x_library_scope, response)
 
     return app
 

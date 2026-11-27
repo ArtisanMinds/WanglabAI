@@ -1995,7 +1995,7 @@ describe('attachment chrome and control seats', () => {
     const addFiles = vi.fn(() => null)
     const { view } = bench({ addFiles })
     const input = view.container.querySelector<HTMLInputElement>('input[type="file"]:not([webkitdirectory])')!
-    expect(input.accept).toBe('*/*')
+    expect(input.hasAttribute('accept')).toBe(false)
     expect(input.hasAttribute('capture')).toBe(false)
     const pick = vi.spyOn(input, 'click')
     fireEvent.click(view.getByLabelText('添加附件'))

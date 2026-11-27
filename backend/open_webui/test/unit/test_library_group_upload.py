@@ -239,7 +239,10 @@ async def test_direct_upload_stays_in_the_group_and_starts_the_guide_once(guided
 
 
 @pytest.mark.asyncio
-async def test_member_processing_feed_separates_group_and_personal_queues(guided):
+async def test_member_processing_feed_separates_group_and_personal_queues(guided, monkeypatch):
+    from open_webui.utils.library import graph_client
+
+    monkeypatch.setattr(graph_client, "configured", lambda: True)
     lab = guided
     async with client(lab) as http:
         await fund(lab, http)
@@ -259,6 +262,33 @@ async def test_member_processing_feed_separates_group_and_personal_queues(guided
             assert jobs[first] == {"kind":"guide", "status":"running", "stage":"pages", "completed":2, "total":5}
             assert jobs[second]["status"] == "queued"
             assert (await http.get("/library/processing")).json()["items"] == {}
+        with lab.db() as db:
+            source = db.get(models.LibraryGroupShare, first)
+            job = db.query(models.LibraryJob).filter_by(paper_id=source.paper_id, kind="guide").one()
+            job.result = {**job.result, "stage": "graph", "graph_batches_done": 0, "graph_batches_total": 3}
+            db.commit()
+        jobs = (await http.get(feed)).json()["items"]
+        assert jobs[first] == {"kind": "guide", "status": "running", "stage": "graph", "completed": 2, "total": 5,
+                               "graph_batches_done": 0, "graph_batches_total": 3}
+        assert "graph_batches_total" not in jobs[second]
+        with lab.db() as db:
+            source = db.get(models.LibraryGroupShare, first)
+            document = db.get(models.LibraryDocument, source.document_id)
+            document.page_count, document.parse_version = 1, "recognized-v1"
+            version = f"{document.sha256}:{document.parse_version}"
+            job = db.query(models.LibraryJob).filter_by(paper_id=source.paper_id, kind="guide").one()
+            job.user_id, job.model_id = "root", "vision-model"
+            job.status, job.error = "failed", "local_graph_queue_timeout"
+            job.result = {**job.result, "done": [0], "total": 1, "source_version": version,
+                          "pipeline": {"translations": {"status": "ready", "source_version": version}}}
+            db.commit()
+        act(lab, "bob")
+        failure = (await http.get(feed)).json()["items"][first]
+        assert failure["status"] == "failed" and "retry_job" not in failure
+        for member in ("alice", "root"):
+            act(lab, member)
+            failure = (await http.get(feed)).json()["items"][first]
+            assert failure["retry_job"]["retry_graph"] is True
         personal = await http.post("/library/papers", files={"file":("personal.pdf", pdf_bytes("Private"), "application/pdf")})
         paper_id = personal.json()["id"]
         assert paper_id in (await http.get("/library/processing")).json()["items"]

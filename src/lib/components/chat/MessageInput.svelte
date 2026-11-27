@@ -558,6 +558,7 @@
 						bind:this={filesInputElement}
 						bind:files={inputFiles}
 						type="file"
+						accept={isImageModel ? 'image/*' : undefined}
 						hidden
 						multiple
 						on:change={async () => {
@@ -912,7 +913,6 @@
 										{screenCaptureHandler}
 										{inputFilesHandler}
 										uploadFilesHandler={() => {
-											filesInputElement.accept = isImageModel ? 'image/*' : '*/*';
 											filesInputElement.click();
 										}}
 										onClose={async () => {

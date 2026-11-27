@@ -28,6 +28,8 @@ export const WEB_SEARCH_SUMMARY_MAX_CHARS = 800
 /** Default cap on the complete rendered search output, including notices and citations. */
 export const WEB_SEARCH_MAX_OUTPUT_CHARS = 20_000
 
+const SEARCH_ARGUMENTS_EXAMPLE = '{"queries":["your search terms"]}'
+
 /** Model-facing `web_search` arguments. */
 interface WebSearchArgs {
   queries: string[]
@@ -400,7 +402,7 @@ export function applyWebSearchTool(
         type: 'array',
         required: true,
         items: { type: 'string' },
-        description: `1–${maxQueries} search queries; their results are merged.`,
+        description: `1–${maxQueries} search queries; their results are merged. For a single query, use ${SEARCH_ARGUMENTS_EXAMPLE}.`,
       },
       count: {
         type: 'integer',
@@ -440,6 +442,14 @@ export function applyWebSearchTool(
       }),
     },
     timeoutMs,
+    finalizeContent({ arguments: args }, result) {
+      if (!result.isError || result.error.info?.code !== 'INVALID_ARGS'
+        || typeof args !== 'object' || args === null || Array.isArray(args) || Object.hasOwn(args, 'queries')) return undefined
+      return [...result.content, {
+        type: 'text',
+        text: `Call web_search again with a non-empty array of query strings, for example ${SEARCH_ARGUMENTS_EXAMPLE}.`,
+      }]
+    },
     // Provider reads do not mutate parent-agent state.
     isConcurrencySafe: () => true,
     async execute(args, exec) {

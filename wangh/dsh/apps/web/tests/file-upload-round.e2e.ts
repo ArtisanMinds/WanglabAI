@@ -11,8 +11,8 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import type { Browser, Page } from 'playwright'
-import { chromium } from 'playwright'
-import { afterAll, beforeAll, describe, expect, it, onTestFailed, vi } from 'vitest'
+import { chromium, devices } from 'playwright'
+import { afterAll, beforeAll, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import {
   acknowledgeReloadConnectionLoss, assertFixtureInventory, captureStableAria, compareOrRefreshGolden, fixtureUserPrompts,
@@ -36,6 +36,31 @@ const FILE_NAME = 'poem.txt'
 const FILE_TEXT = 'UPLOAD_ROUND_OK\n'
 const PROMPT = 'Read the attached file with the read tool, reply with exactly the single word it contains, and stop.'
 const IMAGE_NAMES = Array.from({ length: 10 }, (_unused, index) => `reference-${String(index + 1)}.png`)
+
+it.skipIf(MODE === 'record')('opens the mobile attachment chooser for both PDFs and photos', async () => {
+  const scaffold = await launchWebScaffold()
+  onTestFinished(() => scaffold.close())
+  const browser = await chromium.launch()
+  onTestFinished(() => browser.close())
+  const phone = await browser.newPage({ ...devices['iPhone 13'], locale: 'en-US' })
+  await phone.goto(scaffold.authenticatedUrl)
+  await connectFreshWorkspace(phone, scaffold.workspaceCwd)
+  await phone.getByRole('button', { name: 'Add attachments', exact: true }).tap()
+  const picking = phone.waitForEvent('filechooser')
+  await phone.getByRole('menuitem', { name: 'Upload files', exact: true }).tap()
+  const chooser = await picking
+  expect(await chooser.element().getAttribute('accept')).toBeNull()
+  expect(await chooser.element().getAttribute('capture')).toBeNull()
+  expect(chooser.isMultiple()).toBe(true)
+  await chooser.setFiles([
+    { name: 'paper.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7\n') },
+    { name: 'photo.png', mimeType: 'image/png', buffer: await readFile(IMAGE_FIXTURE) },
+  ])
+  const rail = phone.getByRole('group', { name: 'Pending attachments' })
+  await rail.getByTitle('paper.pdf', { exact: true }).waitFor()
+  await rail.getByRole('img', { name: 'photo.png', exact: true }).waitFor()
+  await expect.poll(() => phone.getByRole('button', { name: 'Send message', exact: true }).isEnabled(), { timeout: 10_000 }).toBe(true)
+})
 
 /** Browser-measured relations for the mixed composer attachment rail. */
 interface DraftRailGeometry {

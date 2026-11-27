@@ -607,7 +607,7 @@
         "properties": {
           "queries": {
             "type": "array",
-            "description": "1–4 search queries; their results are merged.",
+            "description": "1–4 search queries; their results are merged. For a single query, use {\"queries\":[\"your search terms\"]}.",
             "items": {
               "type": "string"
             }

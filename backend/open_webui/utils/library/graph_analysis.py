@@ -82,11 +82,11 @@ def graph_evidence(db, user_id, paper_ids, *, selected=None, include_sources=Fal
     if not paper_ids:
         return {**graphs, "status": "not_indexed", **({"sources": {}, "indexed_papers": []} if include_sources else {})}
     # Batch current versions and blocks so many papers do not cause N+1 queries.
-    papers = db.query(LibraryPaper, LibraryDocument).join(LibraryDocument,
+    papers = db.query(LibraryPaper.id, LibraryPaper.title, LibraryPaper.document_id).join(LibraryDocument,
         LibraryDocument.id == LibraryPaper.document_id).filter(
         LibraryPaper.id.in_(paper_ids), LibraryPaper.user_id == user_id,
         LibraryPaper.deleted_at.is_(None), LibraryDocument.user_id == user_id).all()
-    versions = {p.id: (p, d) for p, d in papers}
+    versions = {paper.id: paper for paper in papers}
     latest = db.query(LibraryArtifact.id.label("id"), func.row_number().over(
         partition_by=LibraryArtifact.paper_id,
         order_by=(LibraryArtifact.created_at.desc(), LibraryArtifact.id.desc())).label("position")).join(
@@ -105,13 +105,13 @@ def graph_evidence(db, user_id, paper_ids, *, selected=None, include_sources=Fal
             LibraryBlock.parse_version == LibraryDocument.parse_version) if ids else ():
         blocks[block.document_id].append(block)
     for artifact in artifacts:
-        paper, document = versions[artifact.paper_id]
+        paper = versions[artifact.paper_id]
         graph = artifact.data or {}
-        if artifact.document_id != document.id or not _saved_graph(graph):
+        if artifact.document_id != paper.document_id or not _saved_graph(graph):
             continue
         indexed_papers.append(paper.id)
-        sources = {block.id: _block_citation(block, paper.id, paper.title) for block in blocks[document.id]}
-        public = _public_graph(artifact.data or {}, paper.id, sources)
+        sources = {block.id: _block_citation(block, paper.id, paper.title) for block in blocks[paper.document_id]}
+        public = _public_graph(graph, paper.id, sources)
         graphs["entities"].extend(public["entities"])
         graphs["relations"].extend(public["relations"])
         sources_by_id.update((source["source_id"], source) for source in sources.values())
@@ -152,7 +152,8 @@ def _personal_papers(db, user_id, *, paper_ids, query, folder_id, tags, favorite
 def _personal_scope(db, user_id, *, paper_ids, query, folder_id, tags, favorite, include_semantic_index):
     selection, chosen = _personal_papers(db, user_id, paper_ids=paper_ids, query=query, folder_id=folder_id,
                                        tags=tags, favorite=favorite)
-    total, papers = selection.count(), chosen.all()
+    total = selection.count()
+    papers = chosen.with_entities(LibraryPaper.id, LibraryPaper.title, LibraryPaper.metadata_json).all()
     ids = [p.id for p in papers]
     works = [{"id": p.id, "title": p.title, "bib": (p.metadata_json or {}).get("bib") or {},
               "url": f"/library/papers/{quote(p.id, safe='')}"} for p in papers]
@@ -167,8 +168,8 @@ def _personal_scope(db, user_id, *, paper_ids, query, folder_id, tags, favorite,
         LibraryPaper.user_id == user_id, LibraryPaper.document_id == LibraryArtifact.document_id,
         LibraryArtifact.paper_id.in_(ids), LibraryArtifact.kind == "references",
         LibraryArtifact.source_version == LibraryDocument.sha256 + ":" + LibraryDocument.parse_version).subquery()
-    references = {artifact.paper_id: (artifact.data or {}).get("items", [])
-                  for artifact in db.query(LibraryArtifact).join(latest_references,
+    references = {paper_id: (data or {}).get("items", [])
+                  for paper_id, data in db.query(LibraryArtifact.paper_id, LibraryArtifact.data).join(latest_references,
                       latest_references.c.id == LibraryArtifact.id).filter(latest_references.c.position == 1)}
     indexed = semantic.readiness(db, user_id, paper_ids=ids) if include_semantic_index else None
     return total, works, saved, references, indexed

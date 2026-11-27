@@ -9,7 +9,7 @@
 		type LibraryGuideStatus, type LibraryJob, type LibrarySettings, type LibraryPaper
 	} from '$lib/apis/library';
 	import { libraryTaskError } from '$lib/utils/library';
-	import { libraryGuideRetry, libraryGuideText } from '$lib/utils/libraryGuide';
+	import { activeLibraryGuideEmbedding, libraryGuideGraphBatches, libraryGuideRetry, libraryGuideStageLabel, libraryGuideText } from '$lib/utils/libraryGuide';
 	import Modal from '$lib/components/common/Modal.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Sparkles from '$lib/components/icons/Sparkles.svelte';
@@ -39,6 +39,8 @@
 	$: failed = latest?.status === 'failed' ? latest : null;
 	$: retry = libraryGuideRetry(failed, paper?.page_count);
 	$: graphRunning = jobs.find((job) => job.kind === 'index' && ['queued', 'running'].includes(job.status)) ?? null;
+	$: embedding = activeLibraryGuideEmbedding(jobs, paper?.source_version);
+	$: graphBatches = running?.status === 'running' ? libraryGuideGraphBatches(running.result) : null;
 	$: progress = (running?.result ?? {}) as { stage?: string; done?: number[]; failed?: number[]; total?: number; cost?: number;
 		requested_total?: number; retry_done?: number; reused_pages?: number };
 	$: revision = jobs.filter((job) => ['guide', 'index'].includes(job.kind)).map((job) => `${job.id}:${job.status}`).join('|');
@@ -67,8 +69,9 @@
 <div class="space-y-4 p-4 text-sm">
 	{#if running}
 		<section class="space-y-3" aria-live="polite">
-			<div class="flex items-center gap-2"><Spinner className="size-3.5" /><span class="font-medium">{$i18n.t(running.status === 'queued' ? 'Queued' : progress.stage === 'paper' ? 'Writing the record, summary and guide' : progress.stage === 'references' ? 'Collecting reference abstracts' : 'Reading and translating pages')}</span>
+			<div class="flex items-center gap-2"><Spinner className="size-3.5" /><span class="font-medium">{$i18n.t(running.status === 'queued' ? 'Queued' : libraryGuideStageLabel(progress.stage))}</span>
 				<button class="ml-auto text-xs text-gray-500 hover:text-gray-900 dark:hover:text-gray-100" on:click={cancel}>{$i18n.t('Cancel')}</button></div>
+			{#if graphBatches}<div class="text-xs text-gray-500">{$i18n.t('Extracted {{done}} of {{total}} batches', graphBatches)}</div>{/if}
 			{#if progress.total}
 				<div class="grid grid-cols-[repeat(auto-fill,minmax(18px,1fr))] gap-1" role="img" aria-label={$i18n.t('{{done}} of {{total}} pages done', { done: progress.done?.length ?? 0, total: progress.total })}>
 					{#each Array.from({ length: progress.total }, (_, index) => index) as index}
@@ -83,7 +86,9 @@
 			{/if}
 		</section>
 	{:else if graphRunning}
-		<p class="flex items-center gap-2 text-xs text-gray-500" aria-live="polite"><Spinner className="size-3" />{$i18n.t('Building the knowledge graph for research')}</p>
+		<p class="flex items-center gap-2 text-xs text-gray-500" aria-live="polite"><Spinner className="size-3" />{$i18n.t(libraryGuideStageLabel('graph'))}</p>
+	{:else if embedding}
+		<p class="flex items-center gap-2 text-xs text-gray-500" aria-live="polite"><Spinner className="size-3" />{$i18n.t('Preparing search')}{#if embedding.status === 'queued'} · {$i18n.t('Queued')}{/if}</p>
 	{/if}
 
 	{#if failed && retry && !running}
@@ -121,7 +126,7 @@
 	{/if}
 	{#if failed && !running && !retry}
 		<div class="flex flex-wrap items-center gap-2 text-xs"><p class="text-red-500" role="alert">{$i18n.t(libraryTaskError(failed.error))}</p>
-			<button class="rounded-lg bg-gray-100 px-2.5 py-1 dark:bg-gray-850" disabled={preparing} on:click={() => openStart()}>{$i18n.t('Retry')}</button></div>
+			{#if failed.result?.stage !== 'graph'}<button class="rounded-lg bg-gray-100 px-2.5 py-1 dark:bg-gray-850" disabled={preparing} on:click={() => openStart()}>{$i18n.t('Retry')}</button>{/if}</div>
 	{/if}
 	{#if displayUsage}
 		<div class="flex justify-end border-t border-gray-100 pt-2 dark:border-gray-800"><LibraryUsage result={displayUsage} model={running?.model_id ?? status?.job?.model_id ?? ''} /></div>

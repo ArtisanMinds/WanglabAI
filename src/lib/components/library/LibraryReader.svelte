@@ -54,7 +54,7 @@
 	import UsersSolid from '$lib/components/icons/UsersSolid.svelte';
 	import { user } from '$lib/stores';
 	import { libraryTaskError } from '$lib/utils/library';
-	import { libraryGuideRetry } from '$lib/utils/libraryGuide';
+	import { activeLibraryGuideEmbedding, libraryGuideGraphBatches, libraryGuideRetry, libraryGuideStageLabel, libraryReaderSourceKey } from '$lib/utils/libraryGuide';
 	import { confirmedMaterialRegion, imageDataUrl, materialPassage, materialRegionId } from '$lib/utils/libraryMaterials';
 	import type { PdfHighlight, PdfReadingProgress, PdfViewState, PdfReadingPosition, PdfSourceRegion, PdfMaterialRegion } from '$lib/utils/pdfReader';
 	import { pdfDisplayRect, pdfSourceTextLines, pdfSourceTextRect, pdfTextColumns } from '$lib/utils/pdfReader';
@@ -292,10 +292,14 @@
 	// The status line follows only the AI guide skill: its pages, then the knowledge graph it starts.
 	$: guideJob = activeJobs.find((job) => job.kind === 'guide') ?? activeJobs.find((job) => job.kind === 'index') ?? null;
 	$: guideProgress = (guideJob?.result ?? {}) as { stage?: string; done?: number[]; total?: number; cost?: number; completed?: number };
+	$: graphBatches = guideJob?.status === 'running' ? libraryGuideGraphBatches(guideJob.result) : null;
 	$: lastGuide = jobs.find((job) => job.kind === 'guide') ?? null;
+	$: guideEmbedding = activeLibraryGuideEmbedding(jobs, paper?.source_version);
 	$: guideError = libraryGuideRetry(lastGuide, paper?.page_count)?.message ?? libraryTaskError(lastGuide?.error);
 	$: materialsRevision = JSON.stringify([paper?.source_version ?? paper?.parse_version,
 		jobs.filter((job) => job.kind === 'guide' && job.status === 'completed').map((job) => job.id)]);
+	$: graphRevision = JSON.stringify([materialsRevision, jobs.filter((job) => job.kind === 'index' && job.status === 'completed').map((job) => job.id)]);
+	$: indexRevision = jobs.filter((job) => job.kind === 'embed' && job.status === 'completed').map((job) => job.id).join('|');
 	$: if (mounted && materialsRevision !== referencesRevision) void loadReferences(materialsRevision);
 	$: if (mounted && materialsRevision !== loadedMaterialsRevision) void loadMaterialRegions(materialsRevision);
 	$: if (mounted && panel === 'notes' && !notesRequested) void loadNotes();
@@ -334,9 +338,7 @@
 		.flatMap(block => pdfSourceTextLines(block.meta?.source_lines, block.page_index + 1)));
 	$: jobRevision = JSON.stringify([paper?.source_version ?? paper?.parse_version,
 		jobs.map((job) => `${job.id}:${job.status}:${job.result?.completed ?? ''}`)]);
-	$: sourceDataKey = JSON.stringify([paperId, paper?.source_version ?? paper?.parse_version,
-		jobs.filter(job => ['guide', 'parse', 'recognize'].includes(job.kind)
-			&& (job.status === 'completed' || (job.kind === 'guide' && job.result?.stage === 'paper'))).map(job => job.id)]);
+	$: sourceDataKey = libraryReaderSourceKey(paper, jobs);
 	$: translatedDataKey = JSON.stringify([translationKey, jobs.filter(job => job.kind === 'translate'
 		&& (job.status === 'completed' || job.result?.completed)).map(job => [job.id, job.status, job.result?.completed])]);
 	$: if (mounted) void loadBlocks(currentPage, sourceDataKey, view === 'original' || !settings ? '' : translatedDataKey, readingMode);
@@ -700,10 +702,14 @@
 					<button bind:this={supplementsButton} class="reader-primary" aria-pressed={panel === 'supplements' && !manageSupplements} on:click={() => toggleSupplements(false)}><Photo className="w-[15px] h-[15px]" />{$i18n.t('Supplementary materials')}</button>
 			</div>
 		</div>
-		{#if error || (!supplementOf && (guideJob || lastGuide?.status === 'failed' || (orphanedCorrections.length && !correctionsHidden) || (needsRecognition && !paper.metadata?.guide)))}
+		{#if error || (!supplementOf && (guideJob || guideEmbedding || lastGuide?.status === 'failed' || (orphanedCorrections.length && !correctionsHidden) || (needsRecognition && !paper.metadata?.guide)))}
 		<div class="flex h-8 shrink-0 items-center gap-2 overflow-hidden px-3 text-xs text-gray-500" aria-live="polite">
 				{#if error}<span class="truncate text-red-500" title={error}>{error}</span>
-				{:else if guideJob}<Spinner className="size-3" /><button class="truncate" on:click={() => panel = 'guide'}>{$i18n.t('AI guide')} · {$i18n.t(guideJob.status === 'queued' ? 'Queued' : guideJob.kind === 'index' ? 'Building the knowledge graph for research' : guideProgress.stage === 'paper' ? 'Writing the record, summary and guide' : guideProgress.stage === 'references' ? 'Collecting reference abstracts' : 'Reading and translating pages')}</button>{#if guideJob.kind === 'guide' && guideProgress.total}<span class="tabular-nums">{guideProgress.done?.length ?? 0} / {guideProgress.total}</span>{/if}<button class="ml-auto" on:click={async () => { try { if (guideJob) await cancelLibraryJob(localStorage.token, guideJob.id); if (poll) clearTimeout(poll); await refresh(); } catch (reason) { error = message(reason); } }}>{$i18n.t('Cancel')}</button>
+				{:else if guideJob}<Spinner className="size-3" /><button class="truncate" on:click={() => panel = 'guide'}>{$i18n.t('AI guide')} · {$i18n.t(guideJob.status === 'queued' ? 'Queued' : libraryGuideStageLabel(guideJob.kind === 'index' ? 'graph' : guideProgress.stage))}</button>
+					{#if guideJob.kind === 'guide' && guideProgress.stage === 'pages' && guideProgress.total}<span class="shrink-0 tabular-nums">{guideProgress.done?.length ?? 0} / {guideProgress.total}</span>
+					{:else if graphBatches}<span class="shrink-0 tabular-nums">{$i18n.t('Extracted {{done}} of {{total}} batches', graphBatches)}</span>{/if}
+					<button class="ml-auto" on:click={async () => { try { if (guideJob) await cancelLibraryJob(localStorage.token, guideJob.id); if (poll) clearTimeout(poll); await refresh(); } catch (reason) { error = message(reason); } }}>{$i18n.t('Cancel')}</button>
+				{:else if guideEmbedding}<Spinner className="size-3" /><button class="truncate" on:click={() => panel = 'guide'}>{$i18n.t('Preparing search')}{#if guideEmbedding.status === 'queued'} · {$i18n.t('Queued')}{/if}</button>
 				{:else if lastGuide?.status === 'failed'}<span class="truncate" title={$i18n.t(guideError)}>{$i18n.t('AI guide')} · {$i18n.t(guideError)}</span>{#if panel !== 'guide'}<button class="ml-auto shrink-0" on:click={() => panel = 'guide'}>{$i18n.t('Open AI guide')}</button>{/if}
 				{:else if orphanedCorrections.length && !correctionsHidden}<span class="truncate">{$i18n.t('{{count}} of your edited translations are in paragraphs that changed', { count: orphanedCorrections.length })}</span><button class="ml-auto shrink-0" on:click={() => showCorrections = true}>{$i18n.t('View')}</button><button class="shrink-0 rounded p-0.5" aria-label={$i18n.t('Dismiss')} on:click={() => correctionsHidden = true}><X className="size-3.5" /></button>
 				{:else if needsRecognition && !paper.metadata?.guide}<span class="truncate">{$i18n.t('Some pages have no text layer. AI guide reads them from the page images.')}</span><button class="ml-auto flex shrink-0 items-center gap-1" on:click={() => panel = 'guide'}><Sparkles className="w-[14px] h-[14px]" />{$i18n.t('AI guide')}</button>
@@ -796,7 +802,7 @@
 					<PanelResizeHandle className="hidden lg:block" label={$i18n.t('Resize side panel')} value={Math.min(panelWidth, workspaceWidth * .65)} min={280} max={workspaceWidth * .65} defaultValue={400} direction={-1} deferResize onResize={width => panelWidth = width} onCommit={rememberWidths} />
 					<div class="flex h-10 shrink-0 items-center justify-between px-4"><span class="text-sm font-medium">{$i18n.t(panel === 'graph' ? 'Graph' : panel === 'discussion' ? 'Group discussion' : panel === 'notes' ? 'Notes' : panel === 'search' ? 'Evidence' : panel === 'exports' ? 'Export PDF' : panel === 'guide' ? 'AI guide' : 'Translation settings')}</span><button class="reader-action" aria-label={$i18n.t('Close')} on:click={() => panel = null}><X className="w-[16px] h-[16px]" /></button></div>
 					<div class="reader-panel-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain" class:pb-12={panel !== 'guide'}>
-						{#if panel === 'graph'}<LibraryGraph paperIds={[paperId]} {originGroup} onAsk={askText} />
+						{#if panel === 'graph'}<LibraryGraph paperIds={[paperId]} revision={graphRevision} {indexRevision} {originGroup} onAsk={askText} />
 						{:else if panel === 'discussion'}<LibraryDiscussion bind:items={discussions} bind:quote={discussionQuote} initialShareId={supplementShare} managerGroupIds={myGroups.filter(group => group.role === 'manager').map(group => group.id)} {currentPage} currentUserId={$user?.id ?? ''} onJump={jump} />
 						{:else if panel === 'guide'}{#if replacedHint}<p class="mx-4 mt-4 rounded-xl bg-gray-50 p-3 text-xs leading-relaxed text-gray-600 dark:bg-gray-850 dark:text-gray-300">{$i18n.t('This is a new version of the PDF. Saved AI guide pages belong to the exact PDF file, so every page of the new version is read and billed again. Check the estimate before you start.')}</p>{/if}<LibraryGuide {paperId} {paper} bind:settings {jobs} onStarted={guideStarted} onJump={jump} retrying={retryingGuide} onRetry={retryGuide} />
 						{:else if panel === 'settings'}

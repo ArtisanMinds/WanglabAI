@@ -2469,6 +2469,150 @@ def test_full_guide_then_local_embedding_publishes_one_current_source_pipeline(
     assert sorted(reads) == [0, 1] and model_calls == ['paper'] and len(embed_calls) == 3
 
 
+@pytest.mark.parametrize("failure,retry_case", [
+    (None, None), ("summary", None), ("graph", None), ("graph", "missing_body"),
+    ("graph", "missing_section"), ("graph", "unrepaired_guide"), ("graph", "disabled"),
+])
+def test_full_guide_overlaps_paid_summary_with_resumable_local_graph(store, monkeypatch, failure, retry_case):
+    from open_webui.utils.library import graph_client, guide
+
+    monkeypatch.setattr(graph_client, "configured", lambda: True)
+    monkeypatch.setattr(guide, "calibrate_page_regions", lambda path, page, regions: regions)
+    started = asyncio.Event()
+    release_graph = asyncio.Event()
+    cleaned = asyncio.Event()
+    calls, graph_calls, page_calls = [], [], []
+    identity = _guide_task(store, pages=1)
+    segmented = retry_case == "missing_section"
+    if segmented:
+        with store.db() as db:
+            original = db.get(store.models.LibraryJob, identity)
+            original.options = {**original.options, "_guide_segmented": True}
+            db.commit()
+    receipt = _paper_response()
+    draft = json.loads(receipt["text"])
+    graph = draft["graph"]
+    if retry_case == "unrepaired_guide":
+        draft["guide"].pop()
+        receipt["text"] = json.dumps(draft)
+
+    async def read_page(path, page, **kwargs):
+        page_calls.append(page["page_index"])
+        return _guide_page(page["page_index"])
+
+    async def complete(*args, **kwargs):
+        calls.append("summary")
+        await started.wait()
+        with store.db() as db:
+            job = db.get(store.models.LibraryJob, identity)
+            assert job.result["stage"] == "paper"
+            assert len(job.result["done"]) == job.result["total"] == 1
+            assert (job.result["graph_batches_done"], job.result["graph_batches_total"]) == (1, 2)
+            assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_local_graph_batch").count() == 1
+        if failure == "summary" and len(calls) == 1:
+            raise ValueError("summary_test_failure")
+        return receipt
+
+    async def extract(pages, *, read_cache, report_progress, **kwargs):
+        graph_calls.append("graph")
+        await report_progress("plan", 0, 2, artifact=None)
+        if failure == "graph" and len(graph_calls) == 2:
+            with store.db() as db:
+                job = db.query(store.models.LibraryJob).filter_by(kind="guide", status="running").one()
+                assert job.result["graph_batches_done"] == 1
+        cached = await read_cache("batch-test-key")
+        if cached is None:
+            await report_progress("plan", 1, 2, artifact=("batch-test-key", graph))
+        else:
+            assert cached == graph
+            await report_progress("plan", 1, 2, artifact=None)
+        started.set()
+        try:
+            if len(graph_calls) == 1:
+                if failure == "graph":
+                    raise ValueError("graph_process_unavailable")
+                await release_graph.wait()
+            await report_progress("plan", 2, 2, artifact=None)
+            return cached or graph
+        finally:
+            cleaned.set()
+
+    monkeypatch.setattr(guide, "read_page", read_page)
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    monkeypatch.setattr(graph_client, "from_pages", extract)
+    user = SimpleNamespace(id="owner")
+
+    async def exercise():
+        async with asyncio.timeout(10):
+            task = asyncio.create_task(jobs.run_job(None, user, identity))
+            if failure is None:
+                await started.wait()
+                while True:
+                    with store.db() as db:
+                        job = db.get(store.models.LibraryJob, identity)
+                        if job.result["stage"] == "graph":
+                            assert job.result["paper_cost"] == .02
+                            assert job.result["usage"]["total_tokens"] == 20
+                            assert (job.result["graph_batches_done"], job.result["graph_batches_total"]) == (1, 2)
+                            break
+                    await asyncio.sleep(.01)
+                release_graph.set()
+            await task
+            assert cleaned.is_set()
+
+            with store.db() as db:
+                job = db.get(store.models.LibraryJob, identity)
+                assert job.error == {"graph": "graph_process_unavailable", "summary": "summary_test_failure"}.get(failure)
+                assert job.status == ("failed" if failure else "completed")
+                assert job.result["paper_cost"] == (0 if failure == "summary" else .04 if segmented else .02)
+                assert (job.result["graph_batches_done"], job.result["graph_batches_total"]) == (1 if failure else 2, 2)
+                assert db.query(store.models.LibraryArtifact).filter_by(kind="graph").count() == (0 if failure else 1)
+            if failure is None:
+                finished = identity
+            else:
+                if failure == "graph":
+                    with store.db() as db:
+                        retry, created = store.service.retry_guide_job(db, "owner", identity)
+                        assert created and retry.options["_guide_cache_only"] and retry.options["_guide_graph_only"]
+                        assert retry.result["stage"] == "graph"
+                        assert (retry.result["graph_batches_done"], retry.result["graph_batches_total"]) == (1, 2)
+                        finished = retry.id
+                        if retry_case in {"missing_body", "missing_section"}:
+                            summary = db.query(store.models.LibraryArtifact).filter_by(kind="guide_paper_section").first()
+                            db.delete(summary)
+                        db.commit()
+                    if retry_case == "disabled":
+                        monkeypatch.setattr(graph_client, "configured", lambda: False)
+                else:
+                    finished = _guide_task(store, pages=1)
+                await jobs.run_job(None, user, finished)
+            with store.db() as db:
+                job = db.get(store.models.LibraryJob, finished)
+                expected_error = {"missing_body": "guide_summary_cache_incomplete",
+                                  "missing_section": "guide_summary_cache_incomplete",
+                                  "disabled": "graph_process_unavailable"}.get(retry_case)
+                if expected_error:
+                    assert job.status == "failed" and job.error == expected_error
+                    assert (job.result["graph_batches_done"], job.result["graph_batches_total"]) == (1, 2)
+                    assert job.result["paper_cost"] == 0
+                    assert len(calls) == (2 if segmented else 1) and len(graph_calls) == 1 and page_calls == [0]
+                    return
+                assert job.status == "completed", job.error
+                assert job.result["graph_extraction_seconds"] >= job.result["graph_wait_seconds"]
+                assert (job.result["graph_batches_done"], job.result["graph_batches_total"]) == (2, 2)
+                assert job.result["paper_cost"] == (0 if failure == "graph" else .02)
+                assert job.result["pipeline"]["graph"]["relations"] == 1
+                assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_local_graph_batch").count() == 1
+                if retry_case == "unrepaired_guide":
+                    assert job.result["pipeline"]["metadata"]["status"] == "partial"
+                    assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_paper_repair").count() == 0
+            assert len(calls) == (2 if failure == "summary" else 1)
+            assert len(graph_calls) == (2 if failure else 1)
+            assert page_calls == [0]
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("cached_graph_kind", ["local", "manual", "other_model"])
 def test_full_guide_cache_reviews_only_old_automatic_local_graphs(store, monkeypatch, cached_graph_kind):
     from open_webui.utils.library import graph_client, guide

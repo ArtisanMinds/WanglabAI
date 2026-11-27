@@ -13,7 +13,8 @@ from operator import itemgetter
 
 import httpx
 import numpy as np
-from sqlalchemy import func, tuple_
+from pydantic_core import from_json
+from sqlalchemy import Text, cast, func, tuple_
 
 from open_webui.internal.db import get_db
 from open_webui.models.library import LibraryBlock, LibraryDocument, LibraryEmbedding, LibraryGroupShare, LibraryJob, LibraryPaper
@@ -24,6 +25,9 @@ EMBED_MODEL, EMBED_REVISION, DIMENSION, QUERY_INSTRUCTION = EMBEDDING_PROFILES[
 RERANK_MODEL = "BAAI/bge-reranker-v2-m3"
 RERANK_REVISION = "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e"
 _SOURCE_WHITESPACE = " \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+_INDEX_BATCH_BLOCKS = 32
+_INDEX_TEXT_LIMIT = 16_000
+_INDEX_REQUEST_CHARACTERS = 24_000
 
 
 def has_source_text():
@@ -34,7 +38,7 @@ def configured() -> bool:
     return bool(os.environ.get("LIBRARY_SEMANTIC_URL") and os.environ.get("LIBRARY_SEMANTIC_TOKEN"))
 
 
-def readiness(db, user_id: str, *, paper_ids=None) -> dict:
+def readiness(db, user_id: str, *, paper_ids=None, indexed_blocks=None) -> dict:
     documents = db.query(LibraryDocument.id).join(LibraryPaper,
         LibraryPaper.document_id == LibraryDocument.id).filter(
         LibraryDocument.user_id == user_id, LibraryPaper.user_id == user_id,
@@ -47,7 +51,9 @@ def readiness(db, user_id: str, *, paper_ids=None) -> dict:
         LibraryBlock.parse_version == LibraryDocument.parse_version,
         has_source_text())
     total = blocks.count()
-    indexed = sum(_embedding_counts(_current_embeddings(db, user_id, paper_ids)).values()) if total else 0
+    indexed = indexed_blocks
+    if indexed is None:
+        indexed = sum(_embedding_counts(_current_embeddings(db, user_id, paper_ids)).values()) if total else 0
     pending = db.query(LibraryJob.id).join(LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).join(
         LibraryDocument, LibraryDocument.id == LibraryPaper.document_id).filter(
         LibraryJob.user_id == user_id, LibraryPaper.user_id == user_id,
@@ -119,6 +125,21 @@ def _normalize_vector(vector):
     return [value / norm for value in vector]
 
 
+def _index_requests(batch):
+    texts, owners, size = [], [], 0
+    for index, (_, text) in enumerate(batch):
+        for offset in range(0, len(text), _INDEX_TEXT_LIMIT):
+            segment = text[offset:offset + _INDEX_TEXT_LIMIT]
+            if len(texts) == _INDEX_BATCH_BLOCKS or size + len(segment) > _INDEX_REQUEST_CHARACTERS:
+                yield texts, owners
+                texts, owners, size = [], [], 0
+            texts.append(segment)
+            owners.append(index)
+            size += len(segment)
+    if texts:
+        yield texts, owners
+
+
 async def _index_document(user_id: str, paper_id: str, *, source, document_id, scope, blocks,
                           job_id=None, lease_token=None, block_ids=None) -> dict:
     """Checkpoint reusable vectors without a paid LLM call or a cross-user cache."""
@@ -136,24 +157,15 @@ async def _index_document(user_id: str, paper_id: str, *, source, document_id, s
     pending = [(identity, text) for identity, text in blocks if identity not in existing]
     completed = len(existing)
     try:
-        for start in range(0, len(pending), 32):
-            batch = pending[start:start + 32]
-            # The worker windows by tokenizer. Only unusually oversized blocks
-            # are split here to respect its HTTP text limit, then mean-pooled.
-            segments, owners = [], []
-            for index, (_, text) in enumerate(batch):
-                for offset in range(0, len(text), 16000):
-                    segments.append(text[offset:offset + 16000])
-                    owners.append(index)
-            vectors = []
-            for offset in range(0, len(segments), 32):
-                texts = segments[offset:offset + 32]
+        for start in range(0, len(pending), _INDEX_BATCH_BLOCKS):
+            batch = pending[start:start + _INDEX_BATCH_BLOCKS]
+            pooled = [[0.0] * DIMENSION for _ in batch]
+            # Yield the shared GPU queue between long requests while keeping the same checkpoints.
+            for texts, owners in _index_requests(batch):
                 value = await asyncio.to_thread(_request, "embed", {"texts": texts}, timeout=180,
                                                 scope=scope)
-                vectors.extend(_vectors(value, len(texts)))
-            pooled = [[0.0] * DIMENSION for _ in batch]
-            for owner, vector in zip(owners, vectors):
-                pooled[owner] = [left + right for left, right in zip(pooled[owner], vector)]
+                for owner, vector in zip(owners, _vectors(value, len(texts)), strict=True):
+                    pooled[owner] = [left + right for left, right in zip(pooled[owner], vector)]
             pooled = _vectors({"model_id": EMBED_MODEL, "revision": EMBED_REVISION,
                                "dimension": DIMENSION, "vectors": pooled}, len(batch))
 
@@ -350,6 +362,11 @@ def _cache_coverage(key, signature, count):
         _coverage_cache.popitem(last=False)
 
 
+def _decode_vector(encoded):
+    vector = from_json(encoded)
+    return vector, validate_vector(vector, DIMENSION)
+
+
 def _embedding_counts(query, *, check_legacy=True):
     signatures = _embedding_signatures(query, with_proof=True)
     counts, missing = {}, []
@@ -368,10 +385,14 @@ def _embedding_counts(query, *, check_legacy=True):
             else:
                 counts[scope] = signature[0]
     for offset in range(0, len(missing), 200):
-        for user, document, source, vector in query.filter(_SCOPE.in_(missing[offset:offset + 200])).with_entities(
-                *_SCOPE_COLUMNS, LibraryEmbedding.vector).yield_per(64):
-            if is_valid_vector(vector, DIMENSION):
-                counts[(user, document, source)] += 1
+        rows = query.filter(_SCOPE.in_(missing[offset:offset + 200])).with_entities(
+            *_SCOPE_COLUMNS, cast(LibraryEmbedding.vector, Text)).yield_per(64)
+        for user, document, source, encoded in rows:
+            try:
+                _decode_vector(encoded)
+            except ValueError:
+                continue
+            counts[(user, document, source)] += 1
     with _vector_cache_lock:
         for scope in missing:
             _cache_coverage(_cache_key(scope), signatures[scope][0], counts[scope])
@@ -379,14 +400,18 @@ def _embedding_counts(query, *, check_legacy=True):
 
 
 def _matrix(rows):
-    ids, vectors = [], []
-    for block_id, vector in rows:
+    ids, vectors, norms = [], [], []
+    for block_id, encoded in rows:
         try:
-            vectors.append(_normalize_vector(vector))
+            vector, norm = _decode_vector(encoded)
         except ValueError:
             continue
         ids.append(block_id)
-    return ids, np.asarray(vectors, dtype=np.float32).reshape(len(vectors), DIMENSION)
+        vectors.append(vector)
+        norms.append(norm)
+    matrix = np.asarray(vectors, dtype=np.float64).reshape(len(vectors), DIMENSION)
+    matrix /= np.asarray(norms, dtype=np.float64)[:, None]
+    return ids, matrix.astype(np.float32)
 
 
 def _document_matrices(db, user_id: str, paper_ids):
@@ -427,7 +452,7 @@ def _document_matrices(db, user_id: str, paper_ids):
         for offset in range(0, len(scopes), 200):
             batch = scopes[offset:offset + 200]
             rows = query.filter(_SCOPE.in_(batch)).with_entities(
-                *_SCOPE_COLUMNS, LibraryEmbedding.block_id, LibraryEmbedding.vector
+                *_SCOPE_COLUMNS, LibraryEmbedding.block_id, cast(LibraryEmbedding.vector, Text).label("vector")
             ).order_by(*_SCOPE_COLUMNS).yield_per(64)
             for scope, items in groupby(rows, key=itemgetter(0, 1, 2)):
                 publish(scope, [(row.block_id, row.vector) for row in items])
@@ -446,8 +471,22 @@ def _document_matrices(db, user_id: str, paper_ids):
 def recall(db, user_id: str, query: str, *, paper_ids=None, limit=40):
     if not configured():
         return []
+    matrices = _document_matrices(db, user_id, paper_ids)
+    return _recall(db, user_id, query, paper_ids, matrices, limit)
+
+
+def recall_with_readiness(db, user_id: str, query: str, *, paper_ids=None):
+    if not configured():
+        return [], readiness(db, user_id, paper_ids=paper_ids)
+    matrices = _document_matrices(db, user_id, paper_ids)
+    indexed = sum(len(ids) for _, ids, _ in matrices)
+    state = readiness(db, user_id, paper_ids=paper_ids, indexed_blocks=indexed)
+    return _recall(db, user_id, query, paper_ids, matrices, 40), state
+
+
+def _recall(db, user_id, query, paper_ids, matrices, limit):
     try:
-        matrices = [(ids, matrix) for _, ids, matrix in _document_matrices(db, user_id, paper_ids) if ids]
+        matrices = [(ids, matrix) for _, ids, matrix in matrices if ids]
         if not matrices:
             return []
         payload = {"texts": [query]}

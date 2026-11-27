@@ -618,6 +618,53 @@ async def test_guide_summary_retry_keeps_saved_request_and_is_idempotent(setup, 
 
 
 @pytest.mark.asyncio
+async def test_graph_retry_is_exposed_only_for_complete_saved_work_at_current_source(setup, monkeypatch):
+    from open_webui.routers import library_metadata
+    from open_webui.utils.library import graph_client, group_analysis
+
+    monkeypatch.setattr(graph_client, "configured", lambda: True)
+    monkeypatch.setattr(library_metadata, "get_db", setup.db)
+    monkeypatch.setattr(library_metadata, "_estimate", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(group_analysis, "balance", lambda _user: 10)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        paper = await upload(client)
+        with setup.db() as db:
+            job = _failed_guide(db, paper, stage="graph", error="local_graph_queue_timeout", cached=range(4))
+            document = db.get(models.LibraryDocument, paper["document_id"])
+            source_version = f"{document.sha256}:{document.parse_version}"
+            saved = {**job.result, "done": [0, 1, 2, 3], "source_version": source_version,
+                     "pipeline": {"translations": {"status": "ready", "source_version": source_version}},
+                     "graph_batches_done": 1, "graph_batches_total": 3}
+            job.result = saved
+            db.commit()
+        base = f"/library/papers/{paper['id']}"
+
+        async def availability():
+            guide_status = await client.get(base + "/guide")
+            jobs = await client.get(base + "/jobs")
+            assert guide_status.status_code == jobs.status_code == 200, (guide_status.text, jobs.text)
+            guide_job = guide_status.json()["job"]
+            listed = next(item for item in jobs.json()["items"] if item["id"] == job.id)
+            return guide_job.get("retry_graph"), listed.get("retry_graph")
+
+        assert await availability() == (True, True)
+        for changes in ({"source_version": "previous"}, {"done": [0]},
+                        {"pipeline": {"translations": {"status": "partial", "source_version": source_version}}}):
+            with setup.db() as db:
+                db.get(models.LibraryJob, job.id).result = {**saved, **changes}
+                db.commit()
+            assert await availability() == (None, None)
+        with setup.db() as db:
+            db.get(models.LibraryJob, job.id).result = saved
+            db.commit()
+        reply = await client.post(f"/library/jobs/{job.id}/retry")
+        assert reply.status_code == 200, reply.text
+        retry = reply.json()
+        assert retry["options"]["_guide_cache_only"] and retry["options"]["_guide_graph_only"]
+        assert retry["result"]["stage"] == "graph" and retry["result"]["graph_batches_done"] == 1
+
+
+@pytest.mark.asyncio
 async def test_interrupted_guide_retries_only_requested_original_job(setup):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
         paper = await upload(client)

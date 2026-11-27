@@ -86,7 +86,7 @@ Each model step admits `web_search` and `web_fetch`, and so declares, describes,
 
 ### Failures and recovery
 
-Schema validation rejects an absent or non-array `queries` field and non-string array elements before execution. Hand-checked empty or oversized query arrays, blank queries and blank URLs fail as `ToolArgsError` with `INVALID_ARGS`, with exact messages such as `Error: invalid arguments: queries must contain at least one query` and `Error: invalid arguments: url must be a non-empty string`. Provider-side failures surface as structured error tool results; the model can read them and decide the next step, for example fetching a cited URL or refining a query.
+Schema validation rejects an absent or non-array `queries` field and non-string array elements before execution. If the call omits `queries`, the `INVALID_ARGS` result gives the model an example to retry with. Hand-checked empty or oversized query arrays, blank queries and blank URLs fail as `ToolArgsError` with `INVALID_ARGS`, with exact messages such as `Error: invalid arguments: queries must contain at least one query` and `Error: invalid arguments: url must be a non-empty string`. Provider-side failures surface as structured error tool results; the model can read them and decide the next step, for example fetching a cited URL or refining a query.
 
 -----
 

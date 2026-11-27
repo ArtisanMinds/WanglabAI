@@ -104,7 +104,8 @@ def test_graph_segments_keep_each_quoted_clause_and_rebind_to_the_original_regio
     async def generate(client, scope, system, prompt, *, request_id):
         requests.append(request_id)
         passages = json.loads(prompt)
-        assert len(passages) == 2 and passages[0]["id"] != passages[1]["id"]
+        assert [item["id"] for item in passages] == ["r1", "r2"]
+        assert "".join(item["text"] for item in passages) == region["text"]
         entities, relations = [], []
         for passage, source, target, quote in zip(passages,
             ("Finite element analysis", "numerical mesh"), ("stress concentration", "displacement field"),
@@ -132,9 +133,70 @@ def test_graph_segments_keep_each_quoted_clause_and_rebind_to_the_original_regio
         assert [edge["evidence"] for edge in result["relations"]] == [
             [{"source_id": source_id, "quote": quote}] for quote in (first, last)
         ]
-        assert next(iter(cache.values()))["cost"] == 0
+        batch, = graph_client.batches(pages)
+        previous_prompt = json.dumps([{key: item[key] for key in ("id", "kind", "text")} for item in batch],
+                                     ensure_ascii=False)
+        previous_key = graph_client.cache_key("graph-regions", options["scope"], graph_client.REVISION,
+            graph_client.GRAPH_VERSION, guide.skill()["local_graph"].replace("{target_language}", "en"), previous_prompt)
+        saved = cache[previous_key]
+        assert saved["cost"] == 0
+        assert all(entity["block_ids"] == [source_id] for entity in saved["entities"])
         assert await graph_client.from_pages(pages, **options, request_id="repeat") == result
         assert requests == ["first"]
+
+    asyncio.run(exercise())
+
+
+def test_graph_progress_resumes_split_and_coalesces_cached_batches(monkeypatch):
+    regions = [{"kind": "paragraph", "bbox": None, "text": label * size}
+               for label, size in zip("abcde", [5500, 5500, 4000, 4000, 5500], strict=True)]
+    pages = {0: {"regions": regions}}
+    cache, requests, counts, plans = {}, [], [], set()
+    monkeypatch.setenv("LIBRARY_GRAPH_URL", "http://unused")
+    monkeypatch.setenv("LIBRARY_SEMANTIC_TOKEN", "test-token")
+
+    async def generate(client, scope, system, prompt, *, request_id):
+        batch = "".join(item["text"][0] for item in json.loads(prompt))
+        requests.append(batch)
+        if batch == "cd":
+            raise ValueError("graph_output_truncated")
+        if batch == "d" and request_id == "first":
+            raise ValueError("graph_process_unavailable")
+        return {"entities": [], "relations": []}
+
+    async def read(key):
+        return cache.get(key)
+
+    async def write(key, data):
+        cache[key] = data
+
+    async def report(plan, done, total, *, artifact):
+        plans.add(plan)
+        counts.append((done, total, artifact is not None))
+        if artifact is not None:
+            await write(*artifact)
+
+    monkeypatch.setattr(graph_client, "generate", generate)
+
+    async def exercise():
+        options = dict(scope="user:test", language="en", read_cache=read, write_cache=write, report_progress=report)
+        with pytest.raises(ValueError, match="graph_process_unavailable"):
+            await graph_client.from_pages(pages, **options, request_id="first")
+        assert requests == ["a", "b", "cd", "c", "d"]
+        assert counts == [(0, 4, False), (1, 4, True), (2, 4, True)]
+        assert len(cache) == 4
+
+        counts.clear()
+        await graph_client.from_pages(pages, **options, request_id="retry")
+        assert requests == ["a", "b", "cd", "c", "d", "d", "e"]
+        assert counts == [(2, 4, False), (3, 4, True), (4, 4, True)]
+        assert len(cache) == 6
+
+        counts.clear()
+        await graph_client.from_pages(pages, **options, request_id="repeat")
+        assert len(requests) == 7
+        assert counts == [(4, 4, False)]
+        assert len(plans) == 1
 
     asyncio.run(exercise())
 
