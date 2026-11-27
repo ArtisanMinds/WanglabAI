@@ -169,6 +169,82 @@ class NativeActivityTests(unittest.TestCase):
         self.assertEqual(output.getvalue(), '')
 
 
+
+class ProviderJobActivityTests(unittest.TestCase):
+    candidate = {'worker_url': 'http://dsh-worker-4:8000', 'session_id': 'session', 'job_id': 'bash-job'}
+    settled = {'owner': 'session', 'jobId': 'bash-job', 'status': 'killed'}
+
+    def native_probe(self, jobs, evidence):
+        setup = r'''
+const test = JSON.parse(process.argv[1]);
+globalThis.WebSocket = class extends EventTarget {
+    constructor() {
+        super();
+        queueMicrotask(() => this.dispatchEvent(new Event('open')));
+    }
+    send(body) {
+        const request = JSON.parse(body);
+        if (request.endpoint !== 'job/list' || request.payload.args.request.sessionId !== 'session') throw new Error();
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {data: JSON.stringify({
+            streamId: request.streamId, type: 'item', value: {type: 'rows', jobs: test.jobs},
+        })})));
+    }
+    close() {}
+};
+globalThis.fetch = async (url, options) => {
+    if (test.evidence === null || !url.endsWith('/api/session/events')) throw new Error();
+    const request = JSON.parse(options.body);
+    if (request.payload.args.request.address.sessionId !== 'session') throw new Error();
+    return {ok: true, json: async () => ({rpcId: request.rpcId, result: {ok: true, value: {
+        records: test.evidence.map(data => ({event: {type: 'job/settled', seq: 0, data}})),
+        cursor: 0, hasMore: false,
+    }}})};
+};
+'''
+        return subprocess.run(
+            ['node', '-e', setup + release.NATIVE_JOB_ACTIVITY, json.dumps({'jobs': jobs, 'evidence': evidence})],
+            input=json.dumps({'session': [{'index': 0, 'job_id': self.candidate['job_id']}]}),
+            text=True, capture_output=True, timeout=10,
+        )
+
+    def test_killed_job_missing_from_live_roster_is_finished_with_matching_evidence(self):
+        result = self.native_probe([], [self.settled])
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout), [0])
+
+    def test_running_and_stopping_jobs_still_block(self):
+        for status in ('running', 'stopping'):
+            with self.subTest(status=status):
+                result = self.native_probe([{'id': 'bash-job', 'status': status}], None)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(json.loads(result.stdout), [])
+
+    def test_missing_terminal_evidence_or_wrong_identity_still_blocks(self):
+        for records in ([], [{**self.settled, 'owner': 'other'}], [{**self.settled, 'jobId': 'other'}],
+                        [{**self.settled, 'status': 'running'}]):
+            with self.subTest(records=records):
+                result = self.native_probe([], records)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(json.loads(result.stdout), [])
+
+    def test_unavailable_history_fails_the_observation(self):
+        result = self.native_probe([], None)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+
+    def test_final_recheck_detects_new_unfinished_job(self):
+        initial = {'recent_users': 0, 'active_runs': 0, 'unfinished_jobs': 1, 'library_jobs': 0,
+                   'job_candidates': [self.candidate]}
+        later = {**initial, 'unfinished_jobs': 2}
+        replies = [initial, [0], *[{'running': 0} for _ in range(4)], later, [0]]
+        with patch.object(release, 'command_json', side_effect=replies) as command:
+            snapshot = release.observe()
+        self.assertEqual(snapshot['unfinished_jobs'], 1)
+        self.assertFalse(release.idle(snapshot))
+        self.assertNotIn('job_candidates', snapshot)
+        self.assertEqual(command.call_args_list[1].args[0][3], 'wanglabai-dsh-worker-4')
+
+
 class PluginVerificationTests(unittest.TestCase):
     plugins = {
         'languagetool': {'name': 'languagetool:candidate', 'id': 'sha256:' + '1' * 64},

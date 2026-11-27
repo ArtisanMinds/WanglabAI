@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[3]
 ACCEPTANCE = ROOT / 'wangh/deploy/acceptance'
@@ -35,11 +36,25 @@ with engine.connect() as connection:
     connection.execute(text('SET statement_timeout = 5000'))
     users = connection.execute(text('SELECT count(*) FROM "user" WHERE last_active_at >= :cutoff'), {'cutoff': now - 180}).scalar_one()
     runs = connection.execute(text("SELECT count(*) FROM agent_run WHERE status IN ('queued','leased','running','cancelling')")).scalar_one()
-    jobs = connection.execute(text('SELECT count(*) FROM agent_job WHERE finished_at IS NULL')).scalar_one()
+    jobs = connection.execute(text("""
+        SELECT count(*) AS unfinished,
+               coalesce(json_agg(json_build_object(
+                   'worker_url', coalesce(nullif(r.config->>'harness_worker_url', ''),
+                                          s.context_state->'harness'->>'worker_url'),
+                   'session_id', r.harness_session_id,
+                   'job_id', j.provider_job_id
+               )) FILTER (WHERE j.status = 'running' AND j.provider_job_id IS NOT NULL
+                            AND r.status IN ('completed', 'failed', 'cancelled')), '[]') AS candidates
+        FROM agent_job j
+        JOIN agent_run r ON r.id = j.run_id
+        JOIN agent_session s ON s.id = j.session_id
+        WHERE j.finished_at IS NULL
+    """)).mappings().one()
     library_jobs = 0
     if connection.execute(text("SELECT to_regclass('library_job')")).scalar_one() is not None:
         library_jobs = connection.execute(text("SELECT count(*) FROM library_job WHERE status IN ('queued','running')")).scalar_one()
-print(json.dumps({'recent_users': users, 'active_runs': runs, 'unfinished_jobs': jobs, 'library_jobs': library_jobs}))
+print(json.dumps({'recent_users': users, 'active_runs': runs, 'unfinished_jobs': jobs['unfinished'],
+                  'library_jobs': library_jobs, 'job_candidates': jobs['candidates']}))
 engine.dispose()
 '''
 
@@ -70,6 +85,96 @@ assert isinstance(items, list) and all(isinstance(item.get('running'), bool) for
 print(json.dumps({'running': sum(item['running'] for item in items)}))
 '''
 
+NATIVE_JOB_ACTIVITY = r'''
+const fs = require('node:fs');
+const origin = 'http://127.0.0.1:8765';
+const authFile = (process.env.DSH_HOME || '/home/user/.wangh') + '/gateway-auth.json';
+const headers = {Origin: origin, 'Content-Type': 'application/json'};
+const terminal = new Set(['completed', 'failed', 'killed']);
+
+async function jobRows(sessionId) {
+    const socket = new WebSocket('ws://127.0.0.1:8765/api/remote.mux', {headers});
+    const streamId = 'release-idle-jobs';
+    let timer;
+    try {
+        return await new Promise((resolve, reject) => {
+            timer = setTimeout(reject, 5000);
+            socket.addEventListener('error', reject);
+            socket.addEventListener('close', reject);
+            socket.addEventListener('open', () => socket.send(JSON.stringify({
+                type: 'open', streamId, endpoint: 'job/list',
+                payload: {args: {request: {sessionId}}},
+            })));
+            socket.addEventListener('message', ({data}) => {
+                try {
+                    const frame = JSON.parse(data);
+                    if (frame.streamId !== streamId || frame.type !== 'item' ||
+                        frame.value?.type !== 'rows' || !Array.isArray(frame.value.jobs)) {
+                        reject();
+                        return;
+                    }
+                    resolve(frame.value.jobs);
+                } catch {
+                    reject();
+                }
+            });
+        });
+    } finally {
+        clearTimeout(timer);
+        socket.close();
+    }
+}
+
+async function settledJobs(sessionId, candidates) {
+    const rows = await jobRows(sessionId);
+    const pending = new Map(candidates.filter(({job_id}) =>
+        !rows.some(row => row.id === job_id && !terminal.has(row.status))
+    ).map(({job_id, index}) => [job_id, index]));
+    const confirmed = [];
+    const request = {address: {kind: 'session', sessionId}, maxMessages: 25};
+    while (pending.size) {
+        const method = 'session/events';
+        const rpcId = 'release-idle-settlements';
+        const response = await fetch(origin + '/api/' + method, {
+            method: 'POST', headers, signal: AbortSignal.timeout(5000),
+            body: JSON.stringify({type: 'client-request', method, rpcId, payload: {args: {request}}}),
+        });
+        if (!response.ok) throw new Error('Session events unavailable');
+        const reply = await response.json();
+        if (reply.rpcId !== rpcId || reply.result?.ok !== true) throw new Error('Session events unavailable');
+        const {records, hasMore, cursor} = reply.result.value;
+        for (const {event} of records) {
+            const data = event.data;
+            if (event.type === 'job/settled' && data.owner === sessionId &&
+                terminal.has(data.status) && pending.has(data.jobId)) {
+                confirmed.push(pending.get(data.jobId));
+                pending.delete(data.jobId);
+            }
+        }
+        if (!hasMore) break;
+        const beforeSeq = records[0]?.event.seq;
+        if (!Number.isSafeInteger(beforeSeq) || beforeSeq >= (request.beforeSeq ?? cursor + 1)) {
+            throw new Error('Session events did not advance');
+        }
+        request.throughSeq = cursor;
+        request.beforeSeq = beforeSeq;
+    }
+    return confirmed;
+}
+
+async function main() {
+    if (fs.existsSync(authFile)) headers.Cookie = JSON.parse(fs.readFileSync(authFile, 'utf8')).cookie;
+    const sessions = JSON.parse(fs.readFileSync(0, 'utf8'));
+    const confirmed = [];
+    for (const [sessionId, candidates] of Object.entries(sessions)) {
+        confirmed.push(...await settledJobs(sessionId, candidates));
+    }
+    console.log(JSON.stringify(confirmed));
+}
+
+main().catch(() => { process.exitCode = 1; });
+'''
+
 
 def command_json(command, program=None):
     result = subprocess.run(command, input=program, text=True, capture_output=True, timeout=30, check=True)
@@ -88,18 +193,46 @@ def idle(snapshot, *, conversations_only=False):
     )
 
 
+def unfinished_jobs(snapshot, candidates):
+    workers = {}
+    for index, candidate in enumerate(candidates):
+        worker = urlsplit(candidate['worker_url'] or '').hostname
+        if worker not in APP_SERVICES[:4] or not candidate['session_id'] or not candidate['job_id']:
+            continue
+        sessions = workers.setdefault(worker, {})
+        sessions.setdefault(candidate['session_id'], []).append({'index': index, 'job_id': candidate['job_id']})
+
+    confirmed = set()
+    for worker, sessions in workers.items():
+        result = command_json(['docker', 'exec', '-i', f'wanglabai-{worker}', 'node', '-e', NATIVE_JOB_ACTIVITY],
+                              json.dumps(sessions))
+        eligible = {candidate['index'] for jobs in sessions.values() for candidate in jobs}
+        if not isinstance(result, list) or any(type(index) is not int or index not in eligible for index in result):
+            raise ValueError('Invalid worker job observation')
+        confirmed.update(result)
+    return snapshot['unfinished_jobs'] - len(confirmed)
+
+
 def observe(*, conversations_only=False):
     snapshot = command_json(['docker', 'exec', '-i', 'wanglabai-webui', 'python3', '-'], DATABASE_ACTIVITY)
+    candidates = snapshot.pop('job_candidates')
     snapshot['workers'] = []
     # Browsing users only block releases that explicitly require inactive users.
-    counters = ('active_runs', 'unfinished_jobs', 'library_jobs') + (() if conversations_only else ('recent_users',))
+    counters = ('active_runs', 'library_jobs') + (() if conversations_only else ('recent_users',))
     if any(snapshot[key] != 0 for key in counters):
+        return snapshot
+    snapshot['unfinished_jobs'] = unfinished_jobs(snapshot, candidates)
+    if snapshot['unfinished_jobs'] != 0:
         return snapshot
     for index in range(1, 5):
         result = command_json(['docker', 'exec', '-i', f'wanglabai-dsh-worker-{index}', 'python3', '-'], NATIVE_ACTIVITY)
         snapshot['workers'].append(result['running'])
     # A browser may have returned while the native workers were being checked.
-    snapshot.update(command_json(['docker', 'exec', '-i', 'wanglabai-webui', 'python3', '-'], DATABASE_ACTIVITY))
+    refreshed = command_json(['docker', 'exec', '-i', 'wanglabai-webui', 'python3', '-'], DATABASE_ACTIVITY)
+    candidates = refreshed.pop('job_candidates')
+    if all(refreshed[key] == 0 for key in counters):
+        refreshed['unfinished_jobs'] = unfinished_jobs(refreshed, candidates)
+    snapshot.update(refreshed)
     return snapshot
 
 
