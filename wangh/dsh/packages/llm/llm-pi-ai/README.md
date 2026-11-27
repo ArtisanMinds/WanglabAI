@@ -244,7 +244,9 @@ The selected catalog model receives system-message text, conversation history, t
 
 #### Token effect
 
-Provider tokenization governs exact input. Retained images add the stable attachment and coordinate descriptor; the offload placeholder replaces an omitted image's visual tokens. Replay metadata may let a native API reuse provider-side state. Native checkpoint budgeting reuses Codex's model-visible byte accounting: encrypted compaction payloads normalize threefold replay-cache and encoding growth, then use four bytes per estimated token. Retained text and tool content count separately, excluding known transport metadata and outer JSON escaping. Billed usage remains unchanged. This heuristic can underprice legacy checkpoints without replay caches; unknown and multimodal content retains a conservative JSON estimate. A checkpoint must still reduce the replaced context before it can commit.
+The provider tokenizes the input and enforces its context window. For conversation and text-summary requests, the adapter passes the requested output allowance capped at the model's output limit to the protocol implementation. The adapter reports provider context-overflow errors to Harness for recovery.
+
+Retained images add the stable attachment and coordinate descriptor; the offload placeholder replaces an omitted image's visual tokens. Replay metadata may let a native API reuse provider-side state. Native checkpoint budgeting reuses Codex's model-visible byte accounting: encrypted compaction payloads normalize threefold replay-cache and encoding growth, then use four bytes per estimated token. Retained text and tool content count separately, excluding known transport metadata and outer JSON escaping. Billed usage remains unchanged. This heuristic can underprice legacy checkpoints without replay caches; unknown and multimodal content retains a conservative JSON estimate. A checkpoint must still reduce the replaced context before it can commit.
 
 #### KV Cache effect
 

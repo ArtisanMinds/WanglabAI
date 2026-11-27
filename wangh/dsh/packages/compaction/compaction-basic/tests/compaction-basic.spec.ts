@@ -1517,6 +1517,17 @@ describe('default one-shot summarizer', () => {
     expect(instruction?.type === 'text' ? instruction.text : '').toContain('## Primary Request and Intent')
   })
 
+  it('sends a summary within the declared output cap when the local input estimate exceeds the catalog window', async () => {
+    const { ctx, adapter, compact } = await summarizerHarness([{ type: 'text', text: checkpoint }])
+    vi.spyOn(ctx.llm, 'resolveModelInfo').mockResolvedValue({
+      id: MODEL, name: MODEL, provider: MODEL, context: { contextWindow: 500_000 }, maxOutputTokens: 4_096,
+    })
+    vi.spyOn(ctx.tokenMeter, 'estimateMessage').mockReturnValue(510_000)
+
+    await compact.runSummarize(promptInput('transcript'), agent(conversation(1), MODEL), SIGNAL)
+    expect(adapter.lastOptions).toMatchObject({ purpose: 'compaction', maxTokens: 4_096 })
+  })
+
   it('quotes conversation instructions and attachment identities without exposing callable tools', async () => {
     const { adapter, compact } = await summarizerHarness([{ type: 'text', text: checkpoint }])
     const tools = [{ name: 'do_thing', description: 'd', parameters: { type: 'object' } }]

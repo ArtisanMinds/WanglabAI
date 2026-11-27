@@ -58,7 +58,7 @@ describe('pi-ai SDK retry boundary', () => {
     })
   })
 
-  it('dispatches a hand-declared route to the endpoint and model its configuration describes', async () => {
+  it('dispatches a hand-declared route with the SDK context clamp disabled', async () => {
     streamSimple.mockImplementation(() => { throw new Error('mock SDK boundary') })
 
     await drain(gatewayAdapter())
@@ -68,7 +68,7 @@ describe('pi-ai SDK retry boundary', () => {
       provider: 'local-gateway',
       api: 'openai-completions',
       baseUrl: 'http://127.0.0.1:9/v1',
-      contextWindow: 8192,
+      contextWindow: 0,
       maxTokens: 1024,
     })
   })

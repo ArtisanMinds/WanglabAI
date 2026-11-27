@@ -27,8 +27,8 @@
   en: c36f66438638ae08
   zh: 066a2fc4cb97c86f
 /deepseek-ai-dsh-llm-pi-ai/use-this-package/resolve-the-model-catalog:
-  en: 6f986f11f8851aba
-  zh: c9058af76c5023df
+  en: ad05e6d675218f38
+  zh: 4e51a2a9715c6214
 /deepseek-ai-dsh-llm-pi-ai/use-this-package/run-with-reasoning-and-wire-compatibility:
   en: 014f1e7ffb7e7df1
   zh: 555d51613c8cc80e
@@ -78,8 +78,8 @@
   en: 8c42543dde27fe55
   zh: 8834f58b0f28c1b4
 /deepseek-ai-dsh-llm-pi-ai/model-experience/provider-request-through-pi-ai/token-effect:
-  en: 8d04c8eec08a6f7f
-  zh: 5c9810ace0245b20
+  en: 6225c71f14b4a756
+  zh: f0a19664227fe590
 /deepseek-ai-dsh-llm-pi-ai/model-experience/provider-request-through-pi-ai/kv-cache-effect:
   en: cc7d4ec548afa30c
   zh: ff3b01a65512f4ac
@@ -87,8 +87,8 @@
   en: 802d7ff60a1d03ff
   zh: c41c56e28f3e8680
 /deepseek-ai-dsh-llm-pi-ai/model-experience/provider-response/what-the-model-sees:
-  en: 94ca496012c92fa9
-  zh: 9539b08924b5022d
+  en: 561087061cff302a
+  zh: 0c8a53549a933e71
 /deepseek-ai-dsh-llm-pi-ai/model-experience/provider-response/token-effect:
   en: f002b21d0f4c3df0
   zh: 388c8ed4676ed1af

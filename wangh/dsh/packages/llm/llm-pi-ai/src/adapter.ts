@@ -62,7 +62,6 @@ import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { normalizePiContext, requestImageTarget, toPiContext } from './context.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
-import { assertContextOutputBudget } from './context-budget.ts'
 import { toStreamChunks } from './stream.ts'
 import { compactResponses, nativeContextReplay, supportsNativeCompaction } from './native-compaction.ts'
 import type { PiAiRequestHeaderContext } from './types.ts'
@@ -564,7 +563,6 @@ export class PiAiAdapter extends LlmAdapter {
       const context = normalizePiContext(convertedContext, model.api)
       const nativeId = profile.requestModelIds.get(model.id)
       const requestModel = nativeId === undefined ? model : { ...model, id: nativeId }
-      assertContextOutputBudget(requestModel, context, options)
       const compactionRouteKey = this.compactionRouteKey(profile, options.provider, options.model)
       if (requestModel.id !== model.id) {
         context.messages = context.messages.map(message => message.role === 'assistant'
@@ -593,7 +591,9 @@ export class PiAiAdapter extends LlmAdapter {
         chunks = compactResponses(requestModel, context, { ...options, signal: watchdog.signal }, apiKey,
           streamOptions.headers, replay.apply, profile.replayIdentity, () => { watchdog.pulse() })
       } else {
-        chunks = toStreamChunks(snapshot.models.streamSimple(requestModel, context, streamOptions), model.contextWindow,
+        // A zero window disables pi-ai's estimated output clamp for dispatch.
+        const events = snapshot.models.streamSimple({ ...requestModel, contextWindow: 0 }, context, streamOptions)
+        chunks = toStreamChunks(events, model.contextWindow,
           options.signal, model.id, profile.replayIdentity)
       }
       const iterator = chunks[Symbol.asyncIterator]()

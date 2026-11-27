@@ -98360,7 +98360,7 @@ index 023d9ea436..f0b7fb8d46 100644
  #### KV Cache 影响
  
 diff --git a/packages/compaction/compaction-basic/package.json b/packages/compaction/compaction-basic/package.json
-index 01e99f621a..0a90a56ad5 100644
+index 01e99f621a..c3714b7f89 100644
 --- a/packages/compaction/compaction-basic/package.json
 +++ b/packages/compaction/compaction-basic/package.json
 @@ -36,6 +36,7 @@
@@ -98382,6 +98382,14 @@ index 01e99f621a..0a90a56ad5 100644
    },
    "devDependencies": {
      "@deepseek-ai/cordis": "workspace:~",
+@@ -58,6 +61,7 @@
+     "@deepseek-ai/dsh-compaction": "workspace:*",
+     "@deepseek-ai/dsh-compaction-tool-result-pruner": "workspace:*",
+     "@deepseek-ai/dsh-llm": "workspace:*",
++    "@deepseek-ai/dsh-llm-pi-ai": "workspace:*",
+     "@deepseek-ai/dsh-llm-retry": "workspace:*",
+     "@deepseek-ai/dsh-session": "workspace:*",
+     "@deepseek-ai/dsh-session-projection": "workspace:*",
 diff --git a/packages/compaction/compaction-basic/src/answered-route.ts b/packages/compaction/compaction-basic/src/answered-route.ts
 new file mode 100644
 index 0000000000..8de709c6ab
@@ -99077,7 +99085,7 @@ index 7b3d77d299..2a37ba31b0 100644
    })
    session.append('user/message', checkpointMessage, {
 diff --git a/packages/compaction/compaction-basic/src/summarizer.ts b/packages/compaction/compaction-basic/src/summarizer.ts
-index 2d258fa410..15ea5b1290 100644
+index 2d258fa410..4820ef77b9 100644
 --- a/packages/compaction/compaction-basic/src/summarizer.ts
 +++ b/packages/compaction/compaction-basic/src/summarizer.ts
 @@ -5,12 +5,13 @@
@@ -99086,7 +99094,7 @@ index 2d258fa410..15ea5b1290 100644
  import type { Context } from '@deepseek-ai/cordis'
 -import { contentHasImage, BlockAssembler, LlmError } from '@deepseek-ai/dsh-llm'
 -import { deepFreeze } from '@deepseek-ai/dsh-util-values'
-+import { contentHasImage, createUserMessage, BlockAssembler, LlmError, CONTEXT_WINDOW_EXCEEDED_CODE } from '@deepseek-ai/dsh-llm'
++import { contentHasImage, createUserMessage, BlockAssembler, LlmError } from '@deepseek-ai/dsh-llm'
  import type {
 -  ContentBlock, FinishReason, GenerateOptions, Message, RequestMessage, TokenUsage, ToolSchema,
 +  ContentBlock, FinishReason, GenerateOptions, Message, ReasoningEffortId, TokenUsage, ToolSchema,
@@ -99197,7 +99205,7 @@ index 2d258fa410..15ea5b1290 100644
   * @param signal - optional cancellation forwarded to the adapter.
   * @returns safe text-only summary blocks and the exact call envelope and output.
   */
-@@ -122,40 +130,86 @@ export async function summarizeWithLlm(
+@@ -122,40 +130,77 @@ export async function summarizeWithLlm(
    config: SummaryConfig,
    input: SummarizationInput,
    agent: Agent,
@@ -99278,16 +99286,7 @@ index 2d258fa410..15ea5b1290 100644
 +      source: { kind: 'user' },
      }),
    ]
-+  const inputTokens = messages.reduce((sum, message) => sum + ctx.tokenMeter.estimateMessage(message), 0)
-+    + ctx.tokenMeter.estimateMessage(createUserMessage({
-+      content: [{ type: 'text', text: SUMMARIZATION_SYSTEM_PROMPT }],
-+      source: { kind: 'user' },
-+    }))
-+  const availableOutput = info.context === undefined ? config.maxTokens : info.context.contextWindow - inputTokens
-+  if (availableOutput <= 0) {
-+    throw new LlmError('The summary input exceeds the current model context window; the original conversation is unchanged.', CONTEXT_WINDOW_EXCEEDED_CODE)
-+  }
-+  const maxTokens = Math.min(config.maxTokens, info.maxOutputTokens ?? info.defaultMaxTokens ?? config.maxTokens, availableOutput)
++  const maxTokens = Math.min(config.maxTokens, info.maxOutputTokens ?? info.defaultMaxTokens ?? config.maxTokens)
    const options: GenerateOptions = {
      provider: target.provider,
      model: target.model,
@@ -99301,7 +99300,7 @@ index 2d258fa410..15ea5b1290 100644
      sessionId: agent.session.id,
      purpose: 'compaction',
      ...signal === undefined ? {} : { signal },
-@@ -169,23 +223,59 @@ export async function summarizeWithLlm(
+@@ -169,23 +214,59 @@ export async function summarizeWithLlm(
    if (!summary.some(block => block.text.trim().length > 0)) {
      throw new Error('summarization produced no text summary content')
    }
@@ -99362,7 +99361,7 @@ index 2d258fa410..15ea5b1290 100644
    return [
      { type: 'text', text: `${CHECKPOINT_PREAMBLE}\n\n${SUMMARY_OPEN_TAG}` },
      ...summary,
-@@ -205,17 +295,22 @@ function finishError(finish: FinishReason): Error | undefined {
+@@ -205,17 +286,22 @@ function finishError(finish: FinishReason): Error | undefined {
        error.code = 'MAX_TOKENS'
        return error
      }
@@ -99415,6 +99414,120 @@ index 23e195aab7..2ce7caafc6 100644
    readonly auto: boolean
  }
  
+diff --git a/packages/compaction/compaction-basic/tests/anthropic-manual-compaction.spec.ts b/packages/compaction/compaction-basic/tests/anthropic-manual-compaction.spec.ts
+new file mode 100644
+index 0000000000..1e324162f0
+--- /dev/null
++++ b/packages/compaction/compaction-basic/tests/anthropic-manual-compaction.spec.ts
+@@ -0,0 +1,108 @@
++/** Manual compaction through the production Anthropic Messages adapter. */
++import { Context } from '@deepseek-ai/cordis'
++import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
++import BasicCompaction from '@deepseek-ai/dsh-compaction-basic'
++import { createUserMessage } from '@deepseek-ai/dsh-llm'
++import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
++import { SessionId } from '@deepseek-ai/dsh-session'
++import TokenMeter from '@deepseek-ai/dsh-token-meter'
++import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
++import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
++import { anthropicFrame, anthropicMessageStart, closeMockServers, mockServer } from '../../../llm/llm-pi-ai/tests/mock-server.ts'
++import { checkpoint } from './checkpoint-fixture.ts'
++
++afterEach(async () => {
++  await closeMockServers()
++  vi.unstubAllEnvs()
++})
++
++const toolCallId = 'toolu_context_lookup'
++const toolResult = 'The historical lookup found specimen 42.'
++
++function textResponse(text: string) {
++  return { events: [
++    anthropicMessageStart,
++    anthropicFrame({ type: 'content_block_start', index: 0, content_block: { type: 'text', text } }),
++    anthropicFrame({ type: 'content_block_stop', index: 0 }),
++    anthropicFrame({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } }),
++    anthropicFrame({ type: 'message_stop' }),
++  ] }
++}
++
++it.each([
++  { estimated: '251.4', limit: 250 },
++  { estimated: '501.4', limit: 500 },
++])('shortens a manual compaction rejected at the $limit K context warning', async ({ estimated, limit }) => {
++  const recent = 'Preserve this newer request verbatim.'
++  const older = 'Read the historical specimen record. ' + 'Historical source detail. '.repeat(100)
++  const upstream = await mockServer([
++    { events: [
++      anthropicMessageStart,
++      anthropicFrame({ type: 'content_block_start', index: 0,
++        content_block: { type: 'tool_use', id: toolCallId, name: 'lookup', input: {} } }),
++      anthropicFrame({ type: 'content_block_stop', index: 0 }),
++      anthropicFrame({ type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 1 } }),
++      anthropicFrame({ type: 'message_stop' }),
++    ] },
++    textResponse('Historical record read.'),
++    textResponse('Newer request recorded.'),
++    { status: 400, body: JSON.stringify({ type: 'error', error: {
++      type: 'invalid_request_error',
++      message: `上下文预警拦截，您的上下文大概为 ${estimated}K，超过预警值 ${limit}K，请注意压缩或修改预警值`,
++    } }) },
++    textResponse(checkpoint),
++    textResponse('Continued using the checkpoint and the newer request.'),
++  ])
++  const ctx = new Context()
++  onTestFinished(() => ctx.fiber.dispose())
++  vi.stubEnv('DSH_ANTHROPIC_COMPACTION_FIXTURE_KEY', 'fixture-key')
++  await mountAgentLoopTestDependencies(ctx)
++  const provider = 'fixture-claude'
++  const model = 'claude-sonnet-4-6'
++  await ctx.plugin(LlmPiAi, { providers: { [provider]: {
++    api: 'anthropic-messages', baseURL: upstream.url, apiKeyEnv: 'DSH_ANTHROPIC_COMPACTION_FIXTURE_KEY',
++    models: [{ id: model, contextWindow: 1_000_000, maxTokens: 1024 }],
++  } } })
++  await ctx.plugin(TokenMeter)
++  ctx.effect(() => ctx.tools.register(defineContentToolFixture({
++    name: 'lookup', description: 'Read the specimen record.', parameters: {},
++    async execute() { return [{ type: 'text', text: toolResult }] },
++  })))
++  await ctx.plugin(BasicCompaction, { auto: false })
++  const harness = await mountAgentLoopTestHarness(ctx)
++  const agent = await harness.create(SessionId('anthropic-manual-compaction'), { provider, model })
++  const followup = async (text: string) => {
++    agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
++    await agent.whenIdle()
++  }
++  await followup(older)
++  await followup(recent)
++  expect(upstream.requests).toHaveLength(3)
++
++  expect(await ctx.compaction.compactNow(agent, new AbortController().signal)).not.toBeNull()
++
++  expect(upstream.requests).toHaveLength(5)
++  const original = JSON.stringify(upstream.requests[3])
++  const shortened = JSON.stringify(upstream.requests[4])
++  for (const request of [original, shortened]) {
++    expect(request).toContain('acting as a compaction engine')
++    expect(request).toContain(`[Assistant tool call ${toolCallId}]`)
++    expect(request).toContain(`[tool result ${toolCallId}]`)
++    expect(request).toContain(toolResult)
++  }
++  expect(original).toContain(recent)
++  expect(shortened).not.toContain(recent)
++  expect(shortened.length).toBeLessThan(original.length)
++  expect(agent.session.snapshotEvents().filter(event => event.type.startsWith('compaction/')).map(event => event.type))
++    .toEqual(['compaction/start', 'compaction/summary', 'compaction/end'])
++
++  await followup('Please continue.')
++  expect(upstream.paths).toEqual(Array.from({ length: 6 }, () => '/v1/messages?beta=true'))
++  const continued = JSON.stringify(upstream.requests[5])
++  expect(continued).toContain('<compacted-summary>')
++  expect(continued).toContain('Continue the requested task.')
++  expect(continued).toContain(recent)
++  expect(continued).toContain('Please continue.')
++  expect(continued).not.toContain(older)
++  expect(agent.session.snapshotEvents().at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
++})
 diff --git a/packages/compaction/compaction-basic/tests/checkpoint-fixture.ts b/packages/compaction/compaction-basic/tests/checkpoint-fixture.ts
 new file mode 100644
 index 0000000000..b63686af8d
@@ -99433,7 +99546,7 @@ index 0000000000..b63686af8d
 +  '## Critical Context', '- (none)',
 +].join('\n')
 diff --git a/packages/compaction/compaction-basic/tests/compaction-basic.spec.ts b/packages/compaction/compaction-basic/tests/compaction-basic.spec.ts
-index cf6780933d..a65c7c740c 100644
+index cf6780933d..55a2f3a552 100644
 --- a/packages/compaction/compaction-basic/tests/compaction-basic.spec.ts
 +++ b/packages/compaction/compaction-basic/tests/compaction-basic.spec.ts
 @@ -1,9 +1,11 @@
@@ -99671,7 +99784,7 @@ index cf6780933d..a65c7c740c 100644
        ],
        llmStreamCall: true,
        provider: MODEL,
-@@ -1454,15 +1511,14 @@ describe('default one-shot summarizer', () => {
+@@ -1454,15 +1511,25 @@ describe('default one-shot summarizer', () => {
        maxTokens: 321,
        signal: SIGNAL,
        sessionId: session.id,
@@ -99684,12 +99797,23 @@ index cf6780933d..a65c7c740c 100644
  
 -  it('replays the conversation prefix and appends the instruction as the final message', async () => {
 -    const { adapter, compact } = await summarizerHarness([{ type: 'text', text: 'summary' }])
++  it('sends a summary within the declared output cap when the local input estimate exceeds the catalog window', async () => {
++    const { ctx, adapter, compact } = await summarizerHarness([{ type: 'text', text: checkpoint }])
++    vi.spyOn(ctx.llm, 'resolveModelInfo').mockResolvedValue({
++      id: MODEL, name: MODEL, provider: MODEL, context: { contextWindow: 500_000 }, maxOutputTokens: 4_096,
++    })
++    vi.spyOn(ctx.tokenMeter, 'estimateMessage').mockReturnValue(510_000)
++
++    await compact.runSummarize(promptInput('transcript'), agent(conversation(1), MODEL), SIGNAL)
++    expect(adapter.lastOptions).toMatchObject({ purpose: 'compaction', maxTokens: 4_096 })
++  })
++
 +  it('quotes conversation instructions and attachment identities without exposing callable tools', async () => {
 +    const { adapter, compact } = await summarizerHarness([{ type: 'text', text: checkpoint }])
      const tools = [{ name: 'do_thing', description: 'd', parameters: { type: 'object' } }]
      const prefix: Message = createUserMessage({
        content: [
-@@ -1486,20 +1542,53 @@ describe('default one-shot summarizer', () => {
+@@ -1486,20 +1553,53 @@ describe('default one-shot summarizer', () => {
        messages: [system, prefix],
      }, agent(conversation(1), MODEL))
  
@@ -99751,7 +99875,7 @@ index cf6780933d..a65c7c740c 100644
        undefined,
        MODEL,
        {
-@@ -1514,7 +1603,7 @@ describe('default one-shot summarizer', () => {
+@@ -1514,7 +1614,7 @@ describe('default one-shot summarizer', () => {
          }],
        },
      )
@@ -99760,7 +99884,7 @@ index cf6780933d..a65c7c740c 100644
      ctx.llm.registerAdapter(['policy-summary'], policyAdapter)
      const prefix: Message = createUserMessage({
        content: [{ type: 'text', text: 'warm prefix' }],
-@@ -1524,25 +1613,29 @@ describe('default one-shot summarizer', () => {
+@@ -1524,25 +1624,29 @@ describe('default one-shot summarizer', () => {
      const system = createSystemMessage('WARM SYSTEM')
      const output = await compact.runSummarize({
        messages: [system, prefix],
@@ -99800,7 +99924,7 @@ index cf6780933d..a65c7c740c 100644
      session.append('request/header', {
        header: { config: { provider: 'routed', model: 'routed' } },
        reason: 'initial',
-@@ -1554,9 +1647,126 @@ describe('default one-shot summarizer', () => {
+@@ -1554,9 +1658,126 @@ describe('default one-shot summarizer', () => {
      expect(adapter.lastOptions?.model).toBe('routed')
    })
  
@@ -99928,7 +100052,7 @@ index cf6780933d..a65c7c740c 100644
      ctx.llm.registerAdapter(['routed-summary-provider'], routedAdapter)
      ctx.on('llm/stream', (options, next) => {
        options.provider = 'routed-summary-provider'
-@@ -1568,7 +1778,7 @@ describe('default one-shot summarizer', () => {
+@@ -1568,7 +1789,7 @@ describe('default one-shot summarizer', () => {
      const nodes = session.surface.nodes
      await compact.compactRegion(nodes[0]!, nodes[3]!, agent(session, MODEL), SIGNAL)
      expect(session.snapshotEvents().findLast(event => event.type === 'compaction/summary')?.data).toMatchObject({
@@ -99937,7 +100061,7 @@ index cf6780933d..a65c7c740c 100644
        llmStreamCall: true,
        provider: 'routed-summary-provider',
        model: 'routed-summary-model',
-@@ -1588,7 +1798,7 @@ describe('default one-shot summarizer', () => {
+@@ -1588,7 +1809,7 @@ describe('default one-shot summarizer', () => {
    })
  
    it('uses a complete AgentOptions target when no durable route exists', async () => {
@@ -99946,7 +100070,7 @@ index cf6780933d..a65c7c740c 100644
      const session = Session.create(SessionId('headerless-summary'))
  
      await expect(compact.runSummarize(promptInput('history'), agent(session, MODEL))).resolves.toMatchObject({
-@@ -1604,10 +1814,8 @@ describe('default one-shot summarizer', () => {
+@@ -1604,10 +1825,8 @@ describe('default one-shot summarizer', () => {
      { provider: MODEL, model: '' },
    ])('rejects incomplete AgentOptions target %#', async (options) => {
      const { compact } = await summarizerHarness([{ type: 'text', text: 'unused' }])
@@ -99959,7 +100083,7 @@ index cf6780933d..a65c7c740c 100644
      await expect(compact.runSummarize(promptInput('history'), owner))
        .rejects.toThrow(/no provider\/model available for summarization/)
    })
-@@ -1633,6 +1841,15 @@ describe('default one-shot summarizer', () => {
+@@ -1633,6 +1852,15 @@ describe('default one-shot summarizer', () => {
      },
    )
  
@@ -99975,7 +100099,7 @@ index cf6780933d..a65c7c740c 100644
    it('rejects empty or reasoning-only successful output', async () => {
      const { compact } = await summarizerHarness([{ type: 'reasoning', text: 'private' }])
      await expect(compact.runSummarize(promptInput('history'), agent(conversation(1), MODEL)))
-@@ -1689,11 +1906,11 @@ describe('model-switch pressure', () => {
+@@ -1689,11 +1917,11 @@ describe('model-switch pressure', () => {
      new SessionProjectionRegistry(ctx)
      void new TokenMeter(ctx)
      onTestFinished(() => ctx.fiber.dispose())
@@ -99989,7 +100113,7 @@ index cf6780933d..a65c7c740c 100644
      })
      return { ctx, adapter, compact }
    }
-@@ -1745,7 +1962,7 @@ describe('model-switch pressure', () => {
+@@ -1745,7 +1973,7 @@ describe('model-switch pressure', () => {
  
    it('repeatedly summarizes on the previous route until destination pressure is below threshold', async () => {
      const { ctx, adapter } = harness()
@@ -99998,7 +100122,7 @@ index cf6780933d..a65c7c740c 100644
      const calls = vi.spyOn(adapter, 'stream').mockImplementationOnce(options => first.stream(options))
      const session = conversation(4, 'fixture '.repeat(80))
      const previous = session.requestHeader()
-@@ -1764,7 +1981,7 @@ describe('model-switch pressure', () => {
+@@ -1764,7 +1992,7 @@ describe('model-switch pressure', () => {
      'keeps the first checkpoint and permits retry after a second-attempt %s',
      async (failure) => {
        const { ctx, adapter } = harness()
@@ -100007,7 +100131,7 @@ index cf6780933d..a65c7c740c 100644
        const second = failure === 'non-shrinking summary' ? first : new ScriptedAdapter([], {
          kind: 'error', failure: { code: 'AUTH', message: 'summary credentials expired' },
        })
-@@ -1798,7 +2015,7 @@ describe('model-switch pressure', () => {
+@@ -1798,7 +2026,7 @@ describe('model-switch pressure', () => {
      const { ctx, adapter } = harness({ compactionRetries: 2 })
      const calls = vi.spyOn(adapter, 'stream')
      for (const length of [1_600, 1_500, 1_400]) {
@@ -100016,7 +100140,7 @@ index cf6780933d..a65c7c740c 100644
        calls.mockImplementationOnce(options => summary.stream(options))
      }
      const session = conversation(4, 'fixture '.repeat(80))
-@@ -1813,12 +2030,12 @@ describe('model-switch pressure', () => {
+@@ -1813,12 +2041,12 @@ describe('model-switch pressure', () => {
      expect(session.snapshotEvents().filter(event => event.type === 'compaction/end')).toHaveLength(3)
    })
  
@@ -100031,7 +100155,7 @@ index cf6780933d..a65c7c740c 100644
    })
  
    it('skips initial, incomplete, unchanged, below-threshold, disabled and already cancelled requests', async () => {
-@@ -1909,9 +2126,9 @@ describe('model-switch pressure', () => {
+@@ -1909,9 +2137,9 @@ describe('model-switch pressure', () => {
  })
  
  describe('automatic listener and loader composition', () => {
@@ -100043,7 +100167,7 @@ index cf6780933d..a65c7c740c 100644
        () => Promise.resolve({ kind: 'enter' as const, messages: [] }),
      )
    }
-@@ -1927,7 +2144,7 @@ describe('automatic listener and loader composition', () => {
+@@ -1927,7 +2155,7 @@ describe('automatic listener and loader composition', () => {
      const turn = owner.session.snapshotEvents().findLast(event => event.type === 'turn/start')?.data.turn ?? 1
      return agentEvents(ctx, owner).waterfall(
        'agent/request-error',
@@ -100052,7 +100176,7 @@ index cf6780933d..a65c7c740c 100644
        next,
      ).then(action => action?.kind === 'retry')
    }
-@@ -1945,7 +2162,11 @@ describe('automatic listener and loader composition', () => {
+@@ -1945,7 +2173,11 @@ describe('automatic listener and loader composition', () => {
        retainTokens: 180,
      })
      const pressured = conversation(4)
@@ -100065,7 +100189,7 @@ index cf6780933d..a65c7c740c 100644
      expect(pressured.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(true)
  
      const small = conversation(1)
-@@ -1954,6 +2175,124 @@ describe('automatic listener and loader composition', () => {
+@@ -1954,6 +2186,124 @@ describe('automatic listener and loader composition', () => {
      expect(compact.calls).toHaveLength(1)
    })
  
@@ -100190,7 +100314,7 @@ index cf6780933d..a65c7c740c 100644
    it('skips pre-step pressure when the step signal is already aborted', async () => {
      const ctx = createContext()
      const compact = new TestCompactionEngine(ctx, {
-@@ -1981,6 +2320,7 @@ describe('automatic listener and loader composition', () => {
+@@ -1981,6 +2331,7 @@ describe('automatic listener and loader composition', () => {
        maxTokens: 8192,
        thresholdRatio: 0.5,
        retainTokens: 180,
@@ -100198,7 +100322,7 @@ index cf6780933d..a65c7c740c 100644
      })
      compact.error = 'temporary failure'
      const session = conversation(4)
-@@ -2352,6 +2692,7 @@ describe('automatic listener and loader composition', () => {
+@@ -2352,6 +2703,7 @@ describe('automatic listener and loader composition', () => {
        maxOverflowRetries: 0,
        thresholdRatio: 0.5,
        retainTokens: 180,
@@ -106005,7 +106129,7 @@ index dff4681cf1..4c3cdd94d1 100644
  
    // Live jobs whose kill the model itself requested through `job_kill`: that
 diff --git a/packages/llm/llm-pi-ai/README.i18n.yaml b/packages/llm/llm-pi-ai/README.i18n.yaml
-index ac4a8c4bd6..ede72b9de7 100644
+index ac4a8c4bd6..2009c4d334 100644
 --- a/packages/llm/llm-pi-ai/README.i18n.yaml
 +++ b/packages/llm/llm-pi-ai/README.i18n.yaml
 @@ -27,11 +27,14 @@
@@ -106014,8 +106138,8 @@ index ac4a8c4bd6..ede72b9de7 100644
  /deepseek-ai-dsh-llm-pi-ai/use-this-package/resolve-the-model-catalog:
 -  en: 376f83206858b601
 -  zh: 38bb6993609c96a6
-+  en: 6f986f11f8851aba
-+  zh: c9058af76c5023df
++  en: ad05e6d675218f38
++  zh: 4e51a2a9715c6214
  /deepseek-ai-dsh-llm-pi-ai/use-this-package/run-with-reasoning-and-wire-compatibility:
 -  en: b58b917e7f250aee
 -  zh: aff599081bac08c3
@@ -106049,13 +106173,24 @@ index ac4a8c4bd6..ede72b9de7 100644
  /deepseek-ai-dsh-llm-pi-ai/model-experience/provider-request-through-pi-ai/token-effect:
 -  en: 820221e8ae37aa61
 -  zh: 7e6ff4db10067fc0
-+  en: 8d04c8eec08a6f7f
-+  zh: 5c9810ace0245b20
++  en: 6225c71f14b4a756
++  zh: f0a19664227fe590
  /deepseek-ai-dsh-llm-pi-ai/model-experience/provider-request-through-pi-ai/kv-cache-effect:
    en: cc7d4ec548afa30c
    zh: ff3b01a65512f4ac
+@@ -84,8 +87,8 @@
+   en: 802d7ff60a1d03ff
+   zh: c41c56e28f3e8680
+ /deepseek-ai-dsh-llm-pi-ai/model-experience/provider-response/what-the-model-sees:
+-  en: 94ca496012c92fa9
+-  zh: 9539b08924b5022d
++  en: 561087061cff302a
++  zh: 0c8a53549a933e71
+ /deepseek-ai-dsh-llm-pi-ai/model-experience/provider-response/token-effect:
+   en: f002b21d0f4c3df0
+   zh: 388c8ed4676ed1af
 diff --git a/packages/llm/llm-pi-ai/README.md b/packages/llm/llm-pi-ai/README.md
-index 2b1b28395f..1a1d2094c0 100644
+index 2b1b28395f..2b90c7cce7 100644
 --- a/packages/llm/llm-pi-ai/README.md
 +++ b/packages/llm/llm-pi-ai/README.md
 @@ -100,16 +100,28 @@ A provider pi-ai ships a login for can be signed into through the harness author
@@ -106104,7 +106239,7 @@ index 2b1b28395f..1a1d2094c0 100644
  Config updates strictly validate changed providers. Initial loading retains stored catalog failures as editable provider diagnostics; unchanged failed providers do not block edits elsewhere. Serviceable models remain selectable, and unresolved models fail before network I/O. Repairing or deleting the offending configuration clears its diagnostic.
  
  Changing `displayName`, `apiKeyEnv`, or `baseURL` without resolving the provider's model errors still rejects the save. For example, renaming an OpenRouter route whose model `111` needs an `api` cannot be saved on its own: repair or remove that model in the same editor draft, then save the complete provider configuration. Intermediate repairs remain in the draft until the whole provider validates; other providers can be saved independently.
-@@ -220,11 +240,11 @@ Read these pages when the package-level contract is not enough. They move from t
+@@ -220,11 +240,13 @@ Read these pages when the package-level contract is not enough. They move from t
  
  #### What the model sees
  
@@ -106114,11 +106249,13 @@ index 2b1b28395f..1a1d2094c0 100644
  #### Token effect
  
 -Provider tokenization governs exact input. Retained images add the stable attachment and coordinate descriptor; the offload placeholder replaces an omitted image's visual tokens. Replay metadata may let a native API reuse provider-side state.
-+Provider tokenization governs exact input. Retained images add the stable attachment and coordinate descriptor; the offload placeholder replaces an omitted image's visual tokens. Replay metadata may let a native API reuse provider-side state. Native checkpoint budgeting reuses Codex's model-visible byte accounting: encrypted compaction payloads normalize threefold replay-cache and encoding growth, then use four bytes per estimated token. Retained text and tool content count separately, excluding known transport metadata and outer JSON escaping. Billed usage remains unchanged. This heuristic can underprice legacy checkpoints without replay caches; unknown and multimodal content retains a conservative JSON estimate. A checkpoint must still reduce the replaced context before it can commit.
++The provider tokenizes the input and enforces its context window. For conversation and text-summary requests, the adapter passes the requested output allowance capped at the model's output limit to the protocol implementation. The adapter reports provider context-overflow errors to Harness for recovery.
++
++Retained images add the stable attachment and coordinate descriptor; the offload placeholder replaces an omitted image's visual tokens. Replay metadata may let a native API reuse provider-side state. Native checkpoint budgeting reuses Codex's model-visible byte accounting: encrypted compaction payloads normalize threefold replay-cache and encoding growth, then use four bytes per estimated token. Retained text and tool content count separately, excluding known transport metadata and outer JSON escaping. Billed usage remains unchanged. This heuristic can underprice legacy checkpoints without replay caches; unknown and multimodal content retains a conservative JSON estimate. A checkpoint must still reduce the replaced context before it can commit.
  
  #### KV Cache effect
  
-@@ -234,7 +254,7 @@ Later system messages supplied to the adapter stay out of the initial prompt, pr
+@@ -234,7 +256,7 @@ Later system messages supplied to the adapter stay out of the initial prompt, pr
  
  #### What the model sees
  
@@ -106128,7 +106265,7 @@ index 2b1b28395f..1a1d2094c0 100644
  #### Token effect
  
 diff --git a/packages/llm/llm-pi-ai/README.zh.md b/packages/llm/llm-pi-ai/README.zh.md
-index 0a717288d7..207a427107 100644
+index 0a717288d7..cee60bc2c2 100644
 --- a/packages/llm/llm-pi-ai/README.zh.md
 +++ b/packages/llm/llm-pi-ai/README.zh.md
 @@ -100,16 +100,28 @@ pi-ai 提供登录的提供方可以通过 harness 授权 seam 登录：流程
@@ -106177,7 +106314,7 @@ index 0a717288d7..207a427107 100644
  Config 更新严格验证发生变化的 provider。初始加载将已存储的目录故障保留为可编辑的 provider 诊断；未更改的故障 provider 不阻止其他编辑。可用模型仍可选择，无法解析的模型在网络 I/O 前失败。修复或删除问题配置会清除其诊断。
  
  只修改 `displayName`、`apiKeyEnv` 或 `baseURL` 而未解决提供方的模型配置错误时，保存仍会被拒绝。例如，OpenRouter 路由的模型 `111` 缺少 `api` 时，不能单独保存路由名称的修改：需要在同一份编辑草稿中修复或删除该模型，再保存完整的提供方配置。中间修复状态保留在草稿中，直到整条提供方配置通过校验；其他提供方可以独立保存。
-@@ -220,11 +240,11 @@ git add packages/llm/llm-pi-ai/src/provider-data.generated.ts
+@@ -220,11 +240,13 @@ git add packages/llm/llm-pi-ai/src/provider-data.generated.ts
  
  #### 模型看到什么
  
@@ -106187,11 +106324,13 @@ index 0a717288d7..207a427107 100644
  #### Token 影响
  
 -提供方分词决定精确输入。保留图片会添加稳定的附件与坐标描述符；卸载占位符会替代省略图片的视觉 token。回放元数据可能让原生 API 复用提供方侧状态。
-+提供方分词决定精确输入。保留图片会添加稳定的附件与坐标描述符；卸载占位符会替代省略图片的视觉 token。回放元数据可能让原生 API 复用提供方侧状态。 原生检查点的上下文预算复用 Codex 的模型可见字节估算：加密压缩载荷先归一化回放缓存与编码造成的约三倍膨胀，再按每个估算 token 四字节计算。保留的正文与工具内容分别计量，排除已知传输元数据和外层 JSON 转义。计费用量保持原样。该启发式可能低估不含回放缓存的旧检查点；未知项与多模态内容保留保守的 JSON 估算。检查点仍须小于被替换的上下文才能提交。
++提供方负责对输入分词并执行上下文窗口限制。对话和文本摘要请求的输出预算以模型输出上限为限，由适配器交给协议实现。适配器将提供方的上下文超限错误交给 Harness 处理。
++
++保留图片会添加稳定的附件与坐标描述符；卸载占位符会替代省略图片的视觉 token。回放元数据可能让原生 API 复用提供方侧状态。 原生检查点的上下文预算复用 Codex 的模型可见字节估算：加密压缩载荷先归一化回放缓存与编码造成的约三倍膨胀，再按每个估算 token 四字节计算。保留的正文与工具内容分别计量，排除已知传输元数据和外层 JSON 转义。计费用量保持原样。该启发式可能低估不含回放缓存的旧检查点；未知项与多模态内容保留保守的 JSON 估算。检查点仍须小于被替换的上下文才能提交。
  
  #### KV Cache 影响
  
-@@ -234,7 +254,7 @@ git add packages/llm/llm-pi-ai/src/provider-data.generated.ts
+@@ -234,7 +256,7 @@ git add packages/llm/llm-pi-ai/src/provider-data.generated.ts
  
  #### 模型看到什么
  
@@ -106215,7 +106354,7 @@ index b0a087bb1e..0377e3b1f5 100644
    "devDependencies": {
      "@deepseek-ai/cordis": "workspace:~",
 diff --git a/packages/llm/llm-pi-ai/src/adapter.ts b/packages/llm/llm-pi-ai/src/adapter.ts
-index 1302589633..869cbcc6b0 100644
+index 1302589633..06ad4a5ef5 100644
 --- a/packages/llm/llm-pi-ai/src/adapter.ts
 +++ b/packages/llm/llm-pi-ai/src/adapter.ts
 @@ -51,6 +51,7 @@ import type {
@@ -106226,20 +106365,19 @@ index 1302589633..869cbcc6b0 100644
    ReasoningEffortId as ReasoningEffortIdType,
    ResolvedRetryPolicy,
    StreamChunk,
-@@ -59,9 +60,11 @@ import type {
+@@ -59,9 +60,10 @@ import type {
  import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
  import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
  import type { ResolvedPiAiProviderProfile } from './config.ts'
 -import { requestImageTarget, toPiContext } from './context.ts'
 +import { normalizePiContext, requestImageTarget, toPiContext } from './context.ts'
  import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
-+import { assertContextOutputBudget } from './context-budget.ts'
  import { toStreamChunks } from './stream.ts'
 +import { compactResponses, nativeContextReplay, supportsNativeCompaction } from './native-compaction.ts'
  import type { PiAiRequestHeaderContext } from './types.ts'
  
  /**
-@@ -179,6 +182,21 @@ function describableReasoningLevel(
+@@ -179,6 +181,21 @@ function describableReasoningLevel(
      : undefined
  }
  
@@ -106261,7 +106399,7 @@ index 1302589633..869cbcc6b0 100644
  /** Validate an explicit Harness/profile effort without invoking pi-ai's clamp. */
  function resolveReasoningLevel(
    model: Model<Api>,
-@@ -256,6 +274,8 @@ function requestHeaders(
+@@ -256,6 +273,8 @@ function requestHeaders(
      })
      const headers = prepare === undefined ? initial : prepare(request, initial)
      for (const [name, value] of Object.entries(attributionHeaders())) headers.set(name, value)
@@ -106270,7 +106408,7 @@ index 1302589633..869cbcc6b0 100644
      return Object.fromEntries(headers)
    } catch (error) {
      throw new LlmError(
-@@ -265,6 +285,40 @@ function requestHeaders(
+@@ -265,6 +284,40 @@ function requestHeaders(
    }
  }
  
@@ -106311,7 +106449,7 @@ index 1302589633..869cbcc6b0 100644
  /**
   * pi-ai-backed multi-provider adapter. Each operation reads the current
   * profiles, so a configuration change reaches the next request without a
-@@ -272,6 +326,7 @@ function requestHeaders(
+@@ -272,6 +325,7 @@ function requestHeaders(
   */
  export class PiAiAdapter extends LlmAdapter {
    private snapshot: PiAiSnapshot | undefined
@@ -106319,7 +106457,7 @@ index 1302589633..869cbcc6b0 100644
  
    constructor(private readonly config: PiAiAdapterOptions) {
      super()
-@@ -323,6 +378,12 @@ export class PiAiAdapter extends LlmAdapter {
+@@ -323,6 +377,12 @@ export class PiAiAdapter extends LlmAdapter {
      return resolved
    }
  
@@ -106332,7 +106470,7 @@ index 1302589633..869cbcc6b0 100644
    override providerInfo(provider: string): LlmProviderInfo {
      // The configured name, not the route key: `displayName` exists so a
      // deployment can label a route, and a label only the configuration surface
-@@ -330,6 +391,10 @@ export class PiAiAdapter extends LlmAdapter {
+@@ -330,6 +390,10 @@ export class PiAiAdapter extends LlmAdapter {
      return { id: provider, name: this.current().profiles.get(provider)?.displayName ?? provider }
    }
  
@@ -106343,7 +106481,7 @@ index 1302589633..869cbcc6b0 100644
    override providerRetryPolicy(provider: string): ResolvedRetryPolicy | undefined {
      return this.current().profiles.get(provider)?.retryPolicy
    }
-@@ -367,16 +432,24 @@ export class PiAiAdapter extends LlmAdapter {
+@@ -367,16 +431,24 @@ export class PiAiAdapter extends LlmAdapter {
    private modelInfo(snapshot: PiAiSnapshot, provider: string, model: string): LlmResolvedModelInfo {
      const profile = this.profileOf(snapshot, provider)
      const resolvedModel = this.modelOf(snapshot, provider, model)
@@ -106370,7 +106508,7 @@ index 1302589633..869cbcc6b0 100644
        ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
        ...reasoningInfo(resolvedModel, defaultLevel),
        ...conversationUpdates(resolvedModel),
-@@ -409,6 +482,29 @@ export class PiAiAdapter extends LlmAdapter {
+@@ -409,6 +481,29 @@ export class PiAiAdapter extends LlmAdapter {
      // the one it started with and the next call picks up the new one.
      const profile = this.profileOf(snapshot, options.provider)
      const model = this.modelOf(snapshot, options.provider, options.model)
@@ -106400,7 +106538,7 @@ index 1302589633..869cbcc6b0 100644
      const updates = conversationUpdates(model)
      // pi-ai collapses Anthropic tool updates without an initially active declaration.
      const tools = options.tools ?? []
-@@ -419,12 +515,15 @@ export class PiAiAdapter extends LlmAdapter {
+@@ -419,12 +514,15 @@ export class PiAiAdapter extends LlmAdapter {
      const request = needsPlaceholder
        ? { ...options, tools: [ANTHROPIC_TOOL_UPDATE_PLACEHOLDER, ...tools] }
        : options
@@ -106421,7 +106559,7 @@ index 1302589633..869cbcc6b0 100644
      const consumer = new AbortController()
      const upstream = options.signal === undefined
        ? consumer.signal
-@@ -433,6 +532,11 @@ export class PiAiAdapter extends LlmAdapter {
+@@ -433,6 +531,11 @@ export class PiAiAdapter extends LlmAdapter {
      using watchdog = idleWatchdog(upstream, streamIdleTimeoutMs, 'LLM_STREAM_IDLE_TIMEOUT')
  
      try {
@@ -106433,7 +106571,7 @@ index 1302589633..869cbcc6b0 100644
        const containsImage = options.messages.some(message => contentHasImage(message.content))
        if (containsImage && !model.input.includes('image')) {
          throw new LlmError(`pi-ai model "${model.id}" does not support image input`, 'UNSUPPORTED_CONTENT')
-@@ -444,28 +548,55 @@ export class PiAiAdapter extends LlmAdapter {
+@@ -444,28 +547,56 @@ export class PiAiAdapter extends LlmAdapter {
        const onReplayDegrade = (reason: string): void => {
          this.config.onReplayDegrade?.({ provider: options.provider, model: options.model, reason })
        }
@@ -106462,7 +106600,6 @@ index 1302589633..869cbcc6b0 100644
 +      const context = normalizePiContext(convertedContext, model.api)
 +      const nativeId = profile.requestModelIds.get(model.id)
 +      const requestModel = nativeId === undefined ? model : { ...model, id: nativeId }
-+      assertContextOutputBudget(requestModel, context, options)
 +      const compactionRouteKey = this.compactionRouteKey(profile, options.provider, options.model)
 +      if (requestModel.id !== model.id) {
 +        context.messages = context.messages.map(message => message.role === 'assistant'
@@ -106494,7 +106631,9 @@ index 1302589633..869cbcc6b0 100644
 +        chunks = compactResponses(requestModel, context, { ...options, signal: watchdog.signal }, apiKey,
 +          streamOptions.headers, replay.apply, profile.replayIdentity, () => { watchdog.pulse() })
 +      } else {
-+        chunks = toStreamChunks(snapshot.models.streamSimple(requestModel, context, streamOptions), model.contextWindow,
++        // A zero window disables pi-ai's estimated output clamp for dispatch.
++        const events = snapshot.models.streamSimple({ ...requestModel, contextWindow: 0 }, context, streamOptions)
++        chunks = toStreamChunks(events, model.contextWindow,
 +          options.signal, model.id, profile.replayIdentity)
 +      }
 +      const iterator = chunks[Symbol.asyncIterator]()
@@ -106856,58 +106995,6 @@ index 9de6c4416e..0db503613e 100644
      })
    }
    return resolved
-diff --git a/packages/llm/llm-pi-ai/src/context-budget.ts b/packages/llm/llm-pi-ai/src/context-budget.ts
-new file mode 100644
-index 0000000000..5adfeee8dd
---- /dev/null
-+++ b/packages/llm/llm-pi-ai/src/context-budget.ts
-@@ -0,0 +1,46 @@
-+/** Recover exhausted SDK output budgets before dispatching a one-token request. */
-+
-+import type { Api, Context, Model } from '@earendil-works/pi-ai'
-+import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options'
-+import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
-+import { CONTEXT_WINDOW_EXCEEDED_CODE, IMAGE_OFFLOAD_REQUIRED_CODE, LlmError, offloadedImageText } from '@deepseek-ai/dsh-llm'
-+import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
-+
-+/**
-+ * Check the same output clamp the installed SDK applies to the converted request.
-+ * Summary calls reserve their declared budget; ordinary calls reject only an
-+ * exhausted budget. Image-heavy summaries use the existing durable offload retry.
-+ * @param model - exact SDK model and capacity used for dispatch.
-+ * @param context - fully converted SDK request, including image occurrences.
-+ * @param options - source request and its explicit output budget.
-+ * @throws when the context needs compaction or image offload before dispatch.
-+ */
-+export function assertContextOutputBudget(model: Model<Api>, context: Context, options: GenerateOptions): void {
-+  const requested = Math.min(options.maxTokens ?? model.maxTokens, model.maxTokens)
-+  if (requested <= 1 || options.nativeCompaction === true) return
-+  const minimum = options.purpose === 'compaction' ? requested : 2
-+  const transcript = normalizeContext(context)
-+  if (clampMaxTokensToContext(model, transcript, requested) >= minimum) return
-+
-+  if (options.purpose === 'compaction') {
-+    const images = options.messages.flatMap(message => message.content.flatMap(block =>
-+      block.type === 'image' && block.offloaded !== true ? [block.attachment] : []))
-+    for (let count = 1; count <= images.length; count += 1) {
-+      let occurrence = 0
-+      const messages = transcript.messages.map((message) => {
-+        if (message.role !== 'user' && message.role !== 'toolResult' || typeof message.content === 'string') return message
-+        return { ...message, content: message.content.map((block) => {
-+          if (block.type !== 'image') return block
-+          const ref = images[occurrence++]
-+          return occurrence <= count && ref !== undefined
-+            ? { type: 'text' as const, text: offloadedImageText(ref) } : block
-+        }) }
-+      })
-+      if (clampMaxTokensToContext(model, { ...transcript, messages }, requested) < minimum) continue
-+      throw new LlmError('Summary images leave insufficient SDK output budget; offload older occurrences and retry.',
-+        IMAGE_OFFLOAD_REQUIRED_CODE, { offloadImages: count })
-+    }
-+  }
-+  throw new LlmError('The SDK context estimate leaves insufficient output budget; compact the conversation before retrying.',
-+    CONTEXT_WINDOW_EXCEEDED_CODE)
-+}
 diff --git a/packages/llm/llm-pi-ai/src/context.ts b/packages/llm/llm-pi-ai/src/context.ts
 index 7f15ad3825..a07906d199 100644
 --- a/packages/llm/llm-pi-ai/src/context.ts
@@ -108235,20 +108322,20 @@ index 16b143a4e0..3f236c8252 100644
      const { assembler } = await collect(api, [...events])
 diff --git a/packages/llm/llm-pi-ai/tests/context-budget.spec.ts b/packages/llm/llm-pi-ai/tests/context-budget.spec.ts
 new file mode 100644
-index 0000000000..9bc4fb76fd
+index 0000000000..2560c75baf
 --- /dev/null
 +++ b/packages/llm/llm-pi-ai/tests/context-budget.spec.ts
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,125 @@
 +import { afterEach, describe, expect, it } from 'vitest'
 +import { Context } from '@deepseek-ai/cordis'
 +import { AttachmentId, AttachmentStore, ImageVariantId } from '@deepseek-ai/dsh-attachment'
 +import type { ImageAttachmentRef, RequestImageAttachment, SaveImageAttachment, StoredImageAttachment } from '@deepseek-ai/dsh-attachment'
-+import LlmRuntime, { createUserMessage, projectOffloadedImages, offloadedImageText } from '@deepseek-ai/dsh-llm'
++import LlmRuntime, { CONTEXT_WINDOW_EXCEEDED_CODE, IMAGE_OFFLOAD_REQUIRED_CODE, createUserMessage } from '@deepseek-ai/dsh-llm'
 +import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 +import { PiAiAdapter } from '../src/adapter.ts'
 +import { resolveProfiles } from '../src/config.ts'
 +import { memoryAuth } from './auth-double.ts'
-+import { closeMockServers, mockServer, textEvents } from './mock-server.ts'
++import { anthropicTextEvents, closeMockServers, mockServer, textEvents } from './mock-server.ts'
 +
 +afterEach(closeMockServers)
 +
@@ -108284,62 +108371,83 @@ index 0000000000..9bc4fb76fd
 +  return chunks
 +}
 +
-+describe('SDK context output budget', () => {
-+  it('requests image offload before a summary is silently reduced to one output token', async () => {
++describe('Provider context and output budget', () => {
++  it('sends a long multimodal summary with the requested output budget', async () => {
 +    const server = await mockServer([{ events: textEvents }])
 +    const adapter = new PiAiAdapter({
 +      profiles: () => resolveProfiles({ gateway: { api: 'openai-completions', baseURL: server.url,
-+        models: [{ id: 'model', input: ['text', 'image'], contextWindow: 256000, maxTokens: 16384 }] } }),
++        models: [{ id: 'model', input: ['text', 'image'], contextWindow: 8192, maxTokens: 1024 }] } }),
 +      resolveApiKey: () => Promise.resolve('test-key'), auth: memoryAuth(),
 +      resolveAttachments: () => new TestAttachments(new Context()),
 +    })
-+    const content = [{ type: 'text' as const, text: 'history '.repeat(80000) },
-+      ...Array.from({ length: 101 }, () => ({ type: 'image' as const, attachment: ref }))]
-+    const options: GenerateOptions = { provider: 'gateway', model: 'model', purpose: 'compaction',
-+      maxTokens: 16384, messages: [createUserMessage({ content, source: { kind: 'user' } })] }
-+    const chunks = await collect(adapter, options)
-+    expect(server.requests).toHaveLength(0)
-+    const finish = chunks.at(-1)
-+    expect(finish).toMatchObject({ type: 'finish', reason: { kind: 'error',
-+      failure: { code: 'IMAGE_OFFLOAD_REQUIRED' } } })
-+    if (finish?.type !== 'finish' || finish.reason.kind !== 'error') throw new Error('expected budget failure')
-+    const count = finish.reason.failure.offloadImages!
-+    expect(count).toBeGreaterThan(0)
-+    expect(count).toBeLessThan(101)
-+    let index = 0
-+    const marked = options.messages.map(message => ({ ...message, content: message.content.map(block =>
-+      block.type === 'image' && index++ < count ? { ...block, offloaded: true as const } : block) }))
-+    await collect(adapter, { ...options, messages: [...projectOffloadedImages(marked, image => offloadedImageText(image))] })
++    const history = 'history '.repeat(4000)
++    const chunks = await collect(adapter, { provider: 'gateway', model: 'model', purpose: 'compaction',
++      maxTokens: 512, messages: [createUserMessage({ source: { kind: 'user' }, content: [
++        { type: 'text', text: history }, { type: 'image', attachment: ref },
++      ] })] })
++    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
 +    expect(server.requests).toHaveLength(1)
-+    expect(server.requests[0]).toMatchObject({ max_completion_tokens: 16384 })
++    expect(server.requests[0]).toMatchObject({
++      max_completion_tokens: 512,
++      messages: [{ role: 'user', content: expect.arrayContaining([
++        { type: 'text', text: history },
++        { type: 'image_url', image_url: { url: 'data:image/png;base64,AQ==' } },
++      ]) }],
++    })
 +  })
 +
-+  it('reports text context exhaustion without sending a one-token conversation request', async () => {
-+    const server = await mockServer([{ events: textEvents }])
++  it.each(['openai-completions', 'anthropic-messages'] as const)('sends a long %s conversation with the model output cap', async (api) => {
++    const server = await mockServer([{ events: api === 'anthropic-messages' ? anthropicTextEvents : textEvents }])
++    const adapter = new PiAiAdapter({
++      profiles: () => resolveProfiles({ gateway: { api, baseURL: server.url,
++        models: [{ id: 'model', contextWindow: 8192, maxTokens: 1024 }] } }),
++      resolveApiKey: () => Promise.resolve('test-key'), auth: memoryAuth(),
++    })
++    const chunks = await collect(adapter, { provider: 'gateway', model: 'model', maxTokens: 2048,
++      system: 'system instructions '.repeat(1800), messages: [createUserMessage({
++        content: [{ type: 'text', text: 'Continue' }], source: { kind: 'user' },
++      })] })
++    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
++    expect(server.requests).toHaveLength(1)
++    expect(server.requests[0]).toMatchObject(api === 'anthropic-messages'
++      ? { max_tokens: 1024 } : { max_completion_tokens: 1024 })
++    await expect(adapter.resolveModel('gateway', 'model')).resolves.toMatchObject({
++      context: { contextWindow: 8192 }, maxOutputTokens: 1024,
++    })
++  })
++
++  it('reports the provider response when it rejects the context window', async () => {
++    const server = await mockServer([{ status: 400, body: JSON.stringify({ error: {
++      code: 'context_length_exceeded', message: 'This model maximum context length was exceeded.',
++    } }) }])
 +    const adapter = new PiAiAdapter({
 +      profiles: () => resolveProfiles({ gateway: { api: 'openai-completions', baseURL: server.url,
 +        models: [{ id: 'model', contextWindow: 8192, maxTokens: 1024 }] } }),
 +      resolveApiKey: () => Promise.resolve('test-key'), auth: memoryAuth(),
 +    })
-+    const chunks = await collect(adapter, { provider: 'gateway', model: 'model', messages: [createUserMessage({
-+      content: [{ type: 'text', text: 'x'.repeat(32000) }], source: { kind: 'user' },
-+    })] })
++    const chunks = await collect(adapter, { provider: 'gateway', model: 'model', purpose: 'compaction',
++      messages: [createUserMessage({
++        content: [{ type: 'text', text: 'x'.repeat(32000) }], source: { kind: 'user' },
++      })] })
++    expect(server.requests).toHaveLength(1)
 +    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error',
-+      failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } } })
-+    expect(server.requests).toHaveLength(0)
++      failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE, message: expect.stringContaining('maximum context length was exceeded') } } })
 +  })
 +
-+  it('counts the system prompt in the same normalized transcript as SDK dispatch', async () => {
-+    const server = await mockServer([{ events: textEvents }])
++  it('reports an actual image count overflow before sending a summary', async () => {
++    const server = await mockServer([])
 +    const adapter = new PiAiAdapter({
 +      profiles: () => resolveProfiles({ gateway: { api: 'openai-completions', baseURL: server.url,
-+        models: [{ id: 'model', contextWindow: 8192, maxTokens: 1024 }] } }),
++        maxRequestImages: 1, imageOffloadCountQuantum: 1, models: [{ id: 'model', input: ['text', 'image'] }] } }),
 +      resolveApiKey: () => Promise.resolve('test-key'), auth: memoryAuth(),
++      resolveAttachments: () => new TestAttachments(new Context()),
 +    })
-+    const chunks = await collect(adapter, { provider: 'gateway', model: 'model',
-+      system: 'system instructions '.repeat(1800), messages: [] })
++    const chunks = await collect(adapter, { provider: 'gateway', model: 'model', purpose: 'compaction',
++      messages: [createUserMessage({ source: { kind: 'user' }, content: [
++        { type: 'image', attachment: ref }, { type: 'image', attachment: ref },
++      ] })] })
 +    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error',
-+      failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } } })
++      failure: { code: IMAGE_OFFLOAD_REQUIRED_CODE, offloadImages: 1 } } })
 +    expect(server.requests).toHaveLength(0)
 +  })
 +})
@@ -108439,7 +108547,7 @@ index 467d691603..25473f6086 100644
      const item = { type: 'message', id: 'message_effort', role: 'assistant', content: [{ type: 'output_text', text: 'reply', annotations: [] }] }
      const events = [
 diff --git a/packages/llm/llm-pi-ai/tests/convert.spec.ts b/packages/llm/llm-pi-ai/tests/convert.spec.ts
-index a4b3e85955..53d802cc07 100644
+index a4b3e85955..cbf7cf5c58 100644
 --- a/packages/llm/llm-pi-ai/tests/convert.spec.ts
 +++ b/packages/llm/llm-pi-ai/tests/convert.spec.ts
 @@ -521,7 +521,7 @@ describe('toPiContext', () => {
@@ -108460,7 +108568,21 @@ index a4b3e85955..53d802cc07 100644
    })
  
    it('degrades the flat pre-envelope replay state a legacy session log carries', () => {
-@@ -951,9 +951,82 @@ describe('mapStopReason / mapUsage', () => {
+@@ -922,6 +922,13 @@ describe('mapStopReason / mapUsage', () => {
+       stopReason: 'error',
+       errorMessage: 'HTTP 400: request too large for model context',
+     }))).toMatchObject({ kind: 'error', failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE } })
++    expect(mapStopReason(assistant({
++      stopReason: 'error',
++      errorMessage: '400 {"error":{"type":"<nil>","message":"上下文预警拦截，您的上下文大概为 251.4K，超过预警值 250K，请注意压缩或修改预警值"}}',
++    }))).toMatchObject({ kind: 'error', failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE } })
++    expect(mapStopReason(assistant({
++      stopReason: 'error', errorMessage: 'HTTP 400: 余额超过预警值',
++    }))).toMatchObject({ kind: 'error', failure: { code: 'INVALID_REQUEST' } })
+     expect(mapStopReason(assistant({
+       stopReason: 'error',
+       errorMessage: 'HTTP 400: invalid input: temperature exceeds maximum allowed value',
+@@ -951,9 +958,82 @@ describe('mapStopReason / mapUsage', () => {
      'OpenAI Responses stream ended before a terminal response event',
      'openrouter stream ended without a terminal event',
      'Stream ended without finish_reason',
@@ -108544,7 +108666,7 @@ index a4b3e85955..53d802cc07 100644
    })
  
    it('uses pi-ai provider-specific overflow classification without losing rate-limit exclusions', () => {
-@@ -967,25 +1040,25 @@ describe('mapStopReason / mapUsage', () => {
+@@ -967,25 +1047,25 @@ describe('mapStopReason / mapUsage', () => {
      }))).toMatchObject({ kind: 'error', failure: { code: 'RATE_LIMIT' } })
    })
  
@@ -109353,6 +109475,28 @@ index 0000000000..f11c940c53
 +    expect(server.requests).toHaveLength(1)
 +  })
 +})
+diff --git a/packages/llm/llm-pi-ai/tests/sdk-options.spec.ts b/packages/llm/llm-pi-ai/tests/sdk-options.spec.ts
+index 2f409c6d9d..728f451784 100644
+--- a/packages/llm/llm-pi-ai/tests/sdk-options.spec.ts
++++ b/packages/llm/llm-pi-ai/tests/sdk-options.spec.ts
+@@ -58,7 +58,7 @@ describe('pi-ai SDK retry boundary', () => {
+     })
+   })
+ 
+-  it('dispatches a hand-declared route to the endpoint and model its configuration describes', async () => {
++  it('dispatches a hand-declared route with the SDK context clamp disabled', async () => {
+     streamSimple.mockImplementation(() => { throw new Error('mock SDK boundary') })
+ 
+     await drain(gatewayAdapter())
+@@ -68,7 +68,7 @@ describe('pi-ai SDK retry boundary', () => {
+       provider: 'local-gateway',
+       api: 'openai-completions',
+       baseUrl: 'http://127.0.0.1:9/v1',
+-      contextWindow: 8192,
++      contextWindow: 0,
+       maxTokens: 1024,
+     })
+   })
 diff --git a/packages/llm/llm-pi-ai/tests/tool-argument-streaming.spec.ts b/packages/llm/llm-pi-ai/tests/tool-argument-streaming.spec.ts
 index 64841cc4cb..c3d16b9ce6 100644
 --- a/packages/llm/llm-pi-ai/tests/tool-argument-streaming.spec.ts
@@ -109790,6 +109934,18 @@ index cecbfba938..8490e9d529 100644
  /** Execution-world path that model tools can use to read one normalized attachment. */
  export interface ImageAttachmentAccess {
    /** Absolute path to immutable normalized bytes; callers must treat it as read-only. */
+diff --git a/packages/llm/llm/src/error.ts b/packages/llm/llm/src/error.ts
+index 9be7cf9c00..e11b34b0b0 100644
+--- a/packages/llm/llm/src/error.ts
++++ b/packages/llm/llm/src/error.ts
+@@ -82,6 +82,7 @@ const EXCEEDS_MODEL_CONTEXT = new RegExp(
+  */
+ export function isContextWindowExceededError(detail: string): boolean {
+   return STRUCTURED_CONTEXT_OVERFLOW.test(detail)
++    || (detail.includes('上下文预警拦截') && detail.includes('超过预警值'))
+     || /\b(?:maximum|max)(?:\s+(?:allowed|supported))?\s+context\s+(?:length|window)\b/i.test(detail)
+     || TOO_LARGE_FOR_CONTEXT.test(detail)
+     || /\b(?:input|prompt|request)\s+(?:is\s+)?too\s+(?:long|large)\s+for\s+(?:this|the)\s+model\b/i.test(detail)
 diff --git a/packages/llm/llm/src/index.ts b/packages/llm/llm/src/index.ts
 index 14be9c87f8..67a6665d81 100644
 --- a/packages/llm/llm/src/index.ts
@@ -125396,7 +125552,7 @@ index 111e09dcee..efc87c3992 100644
  index 7da1c45..296d131 100644
  --- a/dist/api/pi-messages.js
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index d6ef3e506e..a16cea6dd1 100644
+index d6ef3e506e..5f3e6c6bb8 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
 @@ -11,7 +11,7 @@ overrides:
@@ -125718,7 +125874,17 @@ index d6ef3e506e..a16cea6dd1 100644
      devDependencies:
        '@deepseek-ai/cordis':
          specifier: workspace:~
-@@ -11003,7 +11112,7 @@ importers:
+@@ -7236,6 +7345,9 @@ importers:
+       '@deepseek-ai/dsh-llm':
+         specifier: workspace:*
+         version: link:../../llm/llm
++      '@deepseek-ai/dsh-llm-pi-ai':
++        specifier: workspace:*
++        version: link:../../llm/llm-pi-ai
+       '@deepseek-ai/dsh-llm-retry':
+         specifier: workspace:*
+         version: link:../../llm/llm-retry
+@@ -11003,7 +11115,7 @@ importers:
          version: link:../../../vendor/schemastery
        '@earendil-works/pi-ai':
          specifier: ^1.3.0
@@ -125727,7 +125893,7 @@ index d6ef3e506e..a16cea6dd1 100644
        '@earendil-works/pi-coding-agent':
          specifier: ^1.3.0
          version: 1.3.0(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(ws@8.21.3)(zod@4.4.3)
-@@ -12828,6 +12937,12 @@ importers:
+@@ -12828,6 +12940,12 @@ importers:
        '@deepseek-ai/dsh-commands':
          specifier: workspace:*
          version: link:../commands
@@ -125740,7 +125906,7 @@ index d6ef3e506e..a16cea6dd1 100644
        '@deepseek-ai/dsh-sandbox':
          specifier: workspace:*
          version: link:../../sandbox/sandbox
-@@ -12846,6 +12961,9 @@ importers:
+@@ -12846,6 +12964,9 @@ importers:
        '@deepseek-ai/dsh-shell':
          specifier: workspace:*
          version: link:../../shell/shell
@@ -125750,7 +125916,7 @@ index d6ef3e506e..a16cea6dd1 100644
        '@deepseek-ai/dsh-typert-protocol':
          specifier: workspace:*
          version: link:../../typert/protocol
-@@ -13277,7 +13395,10 @@ importers:
+@@ -13277,7 +13398,10 @@ importers:
          version: link:../../../vendor/schemastery
        '@earendil-works/pi-ai':
          specifier: ^1.3.0
@@ -125762,7 +125928,7 @@ index d6ef3e506e..a16cea6dd1 100644
      devDependencies:
        '@deepseek-ai/cordis':
          specifier: workspace:~
-@@ -15042,6 +15163,9 @@ importers:
+@@ -15042,6 +15166,9 @@ importers:
  
    packages/session/session-turn-outline:
      dependencies:
@@ -125772,7 +125938,7 @@ index d6ef3e506e..a16cea6dd1 100644
        zod:
          specifier: 4.4.3
          version: 4.4.3
-@@ -16680,6 +16804,9 @@ importers:
+@@ -16680,6 +16807,9 @@ importers:
        '@deepseek-ai/cordis':
          specifier: workspace:~
          version: link:../../../vendor/cordis
@@ -125782,7 +125948,7 @@ index d6ef3e506e..a16cea6dd1 100644
        '@deepseek-ai/cordis-plugin-loader':
          specifier: workspace:~
          version: link:../../../vendor/loader
-@@ -17683,6 +17810,9 @@ importers:
+@@ -17683,6 +17813,9 @@ importers:
        '@deepseek-ai/schemastery':
          specifier: link:../../../vendor/schemastery
          version: link:../../../vendor/schemastery
@@ -125792,7 +125958,7 @@ index d6ef3e506e..a16cea6dd1 100644
        undici:
          specifier: 8.11.2
          version: 8.11.2
-@@ -18583,10 +18713,10 @@ importers:
+@@ -18583,10 +18716,10 @@ importers:
          version: 5.4.21(@types/node@22.20.1)(lightningcss@1.33.0)
        vitepress:
          specifier: ^1.6.4
@@ -125805,7 +125971,7 @@ index d6ef3e506e..a16cea6dd1 100644
        vue:
          specifier: 3.5.42
          version: 3.5.42(typescript@6.0.3)
-@@ -20307,10 +20437,12 @@ packages:
+@@ -20307,10 +20440,12 @@ packages:
  
    '@modelcontextprotocol/server-everything@2026.8.31':
      resolution: {integrity: sha512-5U3OZh8Xq0Li4nA26l6uNvV9/1suMDuWSn+NjLZIhzinhMY6N3A4DCrxVecBGPf2PsNFKTEv5krxGPRwzxc7jQ==}
@@ -125818,7 +125984,7 @@ index d6ef3e506e..a16cea6dd1 100644
      hasBin: true
  
    '@modelcontextprotocol/server@2.2.0':
-@@ -21281,6 +21413,9 @@ packages:
+@@ -21281,6 +21416,9 @@ packages:
    '@smithy/core@3.35.0':
      resolution: {integrity: sha512-zRMhfkByhT2snNdr1si24vJitU6Cr9ix2MikUfWmkAgp4jrNP0GcKSP5YvwQ+TlI8AZXER5QOGJn3JsVtSD9/A==}
      engines: {node: '>=18.0.0'}
@@ -125828,7 +125994,7 @@ index d6ef3e506e..a16cea6dd1 100644
  
    '@smithy/credential-provider-imds@4.5.2':
      resolution: {integrity: sha512-A9uSdn72ozbRUSit0eib0TW7nXuNPlaeM0zcGkJ+nE6tFcSDbnmtwoxbTCFBukVQcszDAyvsd7+rTduPTXpygg==}
-@@ -21540,6 +21675,9 @@ packages:
+@@ -21540,6 +21678,9 @@ packages:
    '@types/geojson@7946.0.16':
      resolution: {integrity: sha512-6C8nqWur3j98U6+lXDfTUWIfgvZU+EumvpHKcYjujKH7woYyLj2sUmff0tRhrqM7BohUw7Pz3ZB1jj2gW9Fvmg==}
  
@@ -125838,7 +126004,7 @@ index d6ef3e506e..a16cea6dd1 100644
    '@types/hast@3.0.5':
      resolution: {integrity: sha512-rp/ezSWaD1m44dPKICGhiskI13nVr7qTloFwDa/IYkhhf5nzwP+zIQcIJh3WIFSBOy/H1PzB40jPjMDksN4F+g==}
  
-@@ -21576,6 +21714,9 @@ packages:
+@@ -21576,6 +21717,9 @@ packages:
    '@types/markdown-it@14.1.2':
      resolution: {integrity: sha512-promo4eFwuiW+TfGxhi+0x3czqTYJkG8qB17ZUJiVF10Xm7NLVRSLUsfRTU/6h1e24VvRnXCx+hG7li58lkzog==}
  
@@ -125848,7 +126014,7 @@ index d6ef3e506e..a16cea6dd1 100644
    '@types/mdast@4.0.4':
      resolution: {integrity: sha512-kGaNbPh1k7AFzgpud/gMdvIm5xuECykRR+JnWKQno9TAXVa6WIVCGTPvYGekIDL4uwCZQSYbUxNBSb1aUo79oA==}
  
-@@ -21615,6 +21756,9 @@ packages:
+@@ -21615,6 +21759,9 @@ packages:
    '@types/papaparse@5.5.2':
      resolution: {integrity: sha512-gFnFp/JMzLHCwRf7tQHrNnfhN4eYBVYYI897CGX4MY1tzY9l2aLkVyx2IlKZ/SAqDbB3I1AOZW5gTMGGsqWliA==}
  
@@ -125858,7 +126024,7 @@ index d6ef3e506e..a16cea6dd1 100644
    '@types/picomatch@3.0.2':
      resolution: {integrity: sha512-n0i8TD3UDB7paoMMxA3Y65vUncFJXjcUf7lQY7YyKGl6031FNjfsLs6pdLFCy2GNFxItPJG8GvvpbZc2skH7WA==}
  
-@@ -21659,6 +21803,9 @@ packages:
+@@ -21659,6 +21806,9 @@ packages:
    '@types/serve-static@2.2.0':
      resolution: {integrity: sha512-8mam4H1NHLtu7nmtalF7eyBH14QyOASmcxHhSfEoRyr0nP/YdoesEtU+uSRvMe96TW/HPTtkoKqQLl53N7UXMQ==}
  
@@ -125868,7 +126034,7 @@ index d6ef3e506e..a16cea6dd1 100644
    '@types/spdx-expression-parse@4.0.0':
      resolution: {integrity: sha512-odQzy87phelGS4inXOzjmusx4hoCVD0IbxUANxHzVkmTzMRTNnUPoq1urIl7S1qf09KcDWKLFIftPmLtgbsAHA==}
  
-@@ -21671,6 +21818,9 @@ packages:
+@@ -21671,6 +21821,9 @@ packages:
    '@types/turndown@5.0.6':
      resolution: {integrity: sha512-ru00MoyeeouE5BX4gRL+6m/BsDfbRayOskWqUvh7CLGW+UXxHQItqALa38kKnOiZPqJrtzJUgAC2+F0rL1S4Pg==}
  
@@ -125878,7 +126044,7 @@ index d6ef3e506e..a16cea6dd1 100644
    '@types/unist@3.0.3':
      resolution: {integrity: sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q==}
  
-@@ -21746,6 +21896,96 @@ packages:
+@@ -21746,6 +21899,96 @@ packages:
    '@ungap/structured-clone@1.3.3':
      resolution: {integrity: sha512-60YRaenCQcVjYEKOcG824+DRGGIQ3VKErcBoAEDJZz5bKIs2ZG+X/H9Nk+Q6EVkwJk5QNApxbrc5QtBSwtrXAg==}
  
@@ -125975,7 +126141,7 @@ index d6ef3e506e..a16cea6dd1 100644
    '@upsetjs/venn.js@2.0.0':
      resolution: {integrity: sha512-WbBhLrooyePuQ1VZxrJjtLvTc4NVfpOyKx0sKqioq9bX1C1m7Jgykkn8gLrtwumBioXIqam8DLxp88Adbue6Hw==}
  
-@@ -21962,6 +22202,9 @@ packages:
+@@ -21962,6 +22205,9 @@ packages:
    '@xterm/addon-serialize@0.14.0':
      resolution: {integrity: sha512-uteyTU1EkrQa2Ux6P/uFl2fzmXI46jy5uoQMKEOM0fKTyiW7cSn0WrFenHm5vO5uEXX/GpwW/FgILvv3r0WbkA==}
  
@@ -125985,7 +126151,7 @@ index d6ef3e506e..a16cea6dd1 100644
    '@xterm/headless@6.0.0':
      resolution: {integrity: sha512-5Yj1QINYCyzrZtf8OFIHi47iQtI+0qYFPHmouEfG8dHNxbZ9Tb9YGSuLcsEwj9Z+OL75GJqPyJbyoFer80a2Hw==}
  
-@@ -22151,6 +22394,9 @@ packages:
+@@ -22151,6 +22397,9 @@ packages:
        react-native-b4a:
          optional: true
  
@@ -125995,7 +126161,7 @@ index d6ef3e506e..a16cea6dd1 100644
    balanced-match@1.0.2:
      resolution: {integrity: sha512-3oSeUO0TMV67hN1AmbXsK4yaqU7tjiHlbxRDZOpH0KW9+CeX4bRAaX0Anxt0tx2MrpRpWwQaPwIlISEJhYU5Pw==}
  
-@@ -22464,6 +22710,13 @@ packages:
+@@ -22464,6 +22713,13 @@ packages:
    color-name@1.1.4:
      resolution: {integrity: sha512-dOy+3AuW3a2wNbZHIuMZpTcgjGuLU/uBL/ubcZF9OXbDo8ff4O8yVp5Bf0efS8uEoYo5q4Fx7dY9OgQGXgAsQA==}
  
@@ -126009,7 +126175,7 @@ index d6ef3e506e..a16cea6dd1 100644
    combined-stream@1.0.8:
      resolution: {integrity: sha512-FQN4MRfuJeHf7cBbBMJFXhKSDq+2kAArBlmRBvcvFE5BB1HZKXtSFASDhdlz9zOYwxh8lDdnvmMOe/+5cdoEdg==}
      engines: {node: '>= 0.8'}
-@@ -22590,6 +22843,11 @@ packages:
+@@ -22590,6 +22846,11 @@ packages:
      resolution: {integrity: sha512-X7sjQzceUhu1u7Y/ylrRZFU2FS6LRiFVp6rKLPg23y3x3c3DOKAwuXGDp+PAGjh6CSnCjYeAul8pcT8bAl+lSA==}
      engines: {node: ^10 || ^12.20.0 || ^14.13.0 || >=15.0.0}
  
@@ -126021,7 +126187,7 @@ index d6ef3e506e..a16cea6dd1 100644
    csstype@3.2.3:
      resolution: {integrity: sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ==}
  
-@@ -23494,12 +23752,64 @@ packages:
+@@ -23494,12 +23755,64 @@ packages:
      resolution: {integrity: sha512-T2UbfbBEF32wiepXIsMlTW9+dDYC6wMh/t/vYA4tuOMKqWz/n3vr1NFSxQiyP+zk2mXsoMA/i/7qV6LKut1t1A==}
      engines: {node: '>= 0.4'}
  
@@ -126086,7 +126252,7 @@ index d6ef3e506e..a16cea6dd1 100644
    he@1.2.0:
      resolution: {integrity: sha512-F/1DnUGPopORZi0ni+CvrCgHQ5FyEAHRLSApuYWMmrbSwoN2Mn/7k+Gl38gJnR7yyDZk6WLXwiGod1JOWNDKGw==}
      hasBin: true
-@@ -23536,6 +23846,9 @@ packages:
+@@ -23536,6 +23849,9 @@ packages:
    html-escaper@2.0.2:
      resolution: {integrity: sha512-H2iMtd0I4Mt5eYiapRdIDjp+XzelXQ0tFE4JS7YFwFevXXMmOp9myNrUvCg0D6ws8iqkRPBfKHgbwig1SmlLfg==}
  
@@ -126096,7 +126262,7 @@ index d6ef3e506e..a16cea6dd1 100644
    html-void-elements@3.0.0:
      resolution: {integrity: sha512-bEqo66MRXsUGxWHV5IP0PUiAWwoEjba4VCzg0LjFJBpchPaTfyfCKTG6bc5F8ucKec3q5y6qOdGyYTSBEvhCrg==}
  
-@@ -23670,6 +23983,13 @@ packages:
+@@ -23670,6 +23986,13 @@ packages:
      resolution: {integrity: sha512-aq+t5NAc+cS6rZQQVWC2x98CPqGtKKTMDd4Gaodv0wShnItdKg/51djkGJ1hqH+Oy0ivDftCbSLCQob8zso01w==}
      engines: {node: '>= 10'}
  
@@ -126110,7 +126276,7 @@ index d6ef3e506e..a16cea6dd1 100644
    is-core-module@2.16.2:
      resolution: {integrity: sha512-evOr8xfXKxE6qSR0hSXL2r3sd7ALj8+7jQEUvPYcm5sgZFdJ+AYzT6yNmJenvIYQBgIGwfwz08sL8zoL7yq2BA==}
      engines: {node: '>= 0.4'}
-@@ -24184,6 +24504,11 @@ packages:
+@@ -24184,6 +24507,11 @@ packages:
      resolution: {integrity: sha512-Jo6dJ04CmSjuznwJSS3pUeWmd/H0ffTlkXXgwZi+eq1UCmqQwCh+eLsYOYCwY991i2Fah4h1BEMCx4qThGbsiA==}
      engines: {node: '>=10'}
  
@@ -126122,7 +126288,7 @@ index d6ef3e506e..a16cea6dd1 100644
    lz-string@1.5.0:
      resolution: {integrity: sha512-h5bgJWpxJNswbU7qCrV0tIKQCaS3blPDrqKWx+QxzuzL1zGUzij9XCWLrSLsJPu5t+eWA/ycetzYAO5IOMcWAQ==}
      hasBin: true
-@@ -24249,15 +24574,24 @@ packages:
+@@ -24249,15 +24577,24 @@ packages:
    mdast-util-math@3.0.0:
      resolution: {integrity: sha512-Tl9GBNeG/AhJnQM221bJR2HPvLOSnLE/T9cJI9tlc6zwQk2nPk/4f0cHkOdEixQPC/j8UtKDdITswvLAy1OZ1w==}
  
@@ -126147,7 +126313,7 @@ index d6ef3e506e..a16cea6dd1 100644
    mdast-util-to-string@4.0.0:
      resolution: {integrity: sha512-0H44vDimn51F0YwvxSJSm0eCDOJTRlmN0R1yBh4HLj9wiV1Dn0QoXGbvFAWj2hSItVTlCmBF1hqKlIyUBVFLPg==}
  
-@@ -24317,6 +24651,9 @@ packages:
+@@ -24317,6 +24654,9 @@ packages:
    micromark-factory-whitespace@2.0.1:
      resolution: {integrity: sha512-Ob0nuZ3PKt/n0hORHyvoD9uZhr+Za8sFoP+OnMcnWK5lngSzALgQYKMr9RJVOWLqQYuyn6ulqGWSXdwf6F80lQ==}
  
@@ -126157,7 +126323,7 @@ index d6ef3e506e..a16cea6dd1 100644
    micromark-util-character@2.1.1:
      resolution: {integrity: sha512-wv8tdUTJ3thSFFFJKtpYKOYiGP2+v96Hvk4Tu8KpCAsTMs6yi+nVmGh1syvSCsaxz45J6Jbw+9DD6g97+NV67Q==}
  
-@@ -24329,9 +24666,15 @@ packages:
+@@ -24329,9 +24669,15 @@ packages:
    micromark-util-combine-extensions@2.0.1:
      resolution: {integrity: sha512-OnAnH8Ujmy59JcyZw8JSbK9cGpdVY44NKgSM7E9Eh7DiLS2E9RNQf0dONaGDzEG9yjEl5hcqeIsj4hfRkLH/Bg==}
  
@@ -126173,7 +126339,7 @@ index d6ef3e506e..a16cea6dd1 100644
    micromark-util-decode-string@2.0.1:
      resolution: {integrity: sha512-nDV/77Fj6eH1ynwscYTOsbK7rR//Uj0bZXBwJZRfaLEJ1iGBR6kIfNmlNqaqJf649EP0F3NWNdeJi03elllNUQ==}
  
-@@ -24353,9 +24696,15 @@ packages:
+@@ -24353,9 +24699,15 @@ packages:
    micromark-util-subtokenize@2.1.0:
      resolution: {integrity: sha512-XQLu552iSctvnEcgXw6+Sx75GflAPNED1qx7eBJ+wydBb2KCbRZe+NwvIEEMM83uml1+2WSXpBAcp9IUCgCYWA==}
  
@@ -126189,7 +126355,7 @@ index d6ef3e506e..a16cea6dd1 100644
    micromark-util-types@2.0.2:
      resolution: {integrity: sha512-Yw0ECSpJoViF1qTU4DC6NwtC4aWGt1EkzaQB8KPPyCRR8z9TWeV0HbEFGTO+ZY1wB22zmxnJqhPyTpOVCpeHTA==}
  
-@@ -24769,6 +25118,9 @@ packages:
+@@ -24769,6 +25121,9 @@ packages:
      resolution: {integrity: sha512-TXfryirbmq34y8QBwgqCVLi+8oA3oWx2eAnSn62ITyEhEYaWRlVZ2DvMM9eZbMs/RfxPu/PK/aBLyGj4IrqMHw==}
      engines: {node: '>=18'}
  
@@ -126199,7 +126365,7 @@ index d6ef3e506e..a16cea6dd1 100644
    parse5@8.0.1:
      resolution: {integrity: sha512-z1e/HMG90obSGeidlli3hj7cbocou0/wa5HacvI3ASx34PecNjNQeaHNo5WIZpWofN9kgkqV1q5YvXe3F0FoPw==}
  
-@@ -24929,6 +25281,16 @@ packages:
+@@ -24929,6 +25284,16 @@ packages:
      resolution: {integrity: sha512-vkcDPrRZo1QZLbn5RLGPpg/WmIQ65qoWWhcGKf/b5eplkkarX0m9z8ppCat4mlOqUsWpyNuYgO3VRyrYHSzX5g==}
      engines: {node: '>= 0.8.0'}
  
@@ -126216,7 +126382,7 @@ index d6ef3e506e..a16cea6dd1 100644
    pretty-format@27.5.1:
      resolution: {integrity: sha512-Qb1gy5OrP5+zDf2Bvnzdl3jsTf1qXVMazbvCoKhtKqVs4/YK4ozX4gKQJJVyNe+cajNPn0KoC0MC3FUmaHWEmQ==}
      engines: {node: ^10.13.0 || ^12.13.0 || ^14.15.0 || >=15.0.0}
-@@ -24959,6 +25321,9 @@ packages:
+@@ -24959,6 +25324,9 @@ packages:
    proper-lockfile@4.1.2:
      resolution: {integrity: sha512-TjNPblN4BwAWMXU8s9AEz4JmQxnD1NNL7bNOY/AKUzyamc379FWASUhc/K1pL2noVb+XmZKLL68cjzLsiOAMaA==}
  
@@ -126226,7 +126392,7 @@ index d6ef3e506e..a16cea6dd1 100644
    property-information@7.2.0:
      resolution: {integrity: sha512-IAtzIB6sUiWaJYrX9smp3V46pBGbBeLFRGdh25kg1334VcBlD8HzhPeNIWQH9zhGmo2itIe25EHt9dQP7G5hmg==}
  
-@@ -25095,6 +25460,21 @@ packages:
+@@ -25095,6 +25463,21 @@ packages:
      resolution: {integrity: sha512-sZuz1dYW/ZsfG17WSAG7eS85r5a0dDsvg+7BiiYR5o6lKCAtUrEwdmRmaGF6rwVj3LcmAeYkOWKEPlbPzN3Y3A==}
      engines: {node: ^12.0.0 || ^14.0.0 || >=16.0.0}
  
@@ -126248,7 +126414,7 @@ index d6ef3e506e..a16cea6dd1 100644
    require-directory@2.1.1:
      resolution: {integrity: sha512-fGxEI7+wsG9xrvdjsrlmL22OMTTiHRwAMroiEeMgq8gzoLC/PQr7RsRDSTLUg/bZAZtF+TVIkHc6/4RIKrui+Q==}
      engines: {node: '>=0.10.0'}
-@@ -25390,6 +25770,9 @@ packages:
+@@ -25390,6 +25773,9 @@ packages:
      resolution: {integrity: sha512-dDEqvQrmxL7ZnqQtGHGjCNW6CfiwzAif+83Hol9JXAnAB6wh2zsZD7Sc1kWT0O/RRAKt7xfG8W6UZhYBPD+GAA==}
      engines: {node: '>=0.12.18'}
  
@@ -126258,7 +126424,7 @@ index d6ef3e506e..a16cea6dd1 100644
    simple-update-notifier@2.0.0:
      resolution: {integrity: sha512-a2B9Y0KlNXl9u/vsW6sTIu9vGEpfKu2wRV6l1H3XEas/0gUIzGzBoP/IouTcUQbm9JWZLH3COxyn03TYlFax6w==}
      engines: {node: '>=10'}
-@@ -25398,6 +25781,9 @@ packages:
+@@ -25398,6 +25784,9 @@ packages:
      resolution: {integrity: sha512-hpd+HLON7HdZXqYchMM/+LaTTbdK0AU3NngIJ4KVyWbY9bfQqdL9cD+4yf6dUoU2Ap4VsU0JkQi6FxAI1B2mXQ==}
      engines: {node: '>= 18'}
  
@@ -126268,7 +126434,7 @@ index d6ef3e506e..a16cea6dd1 100644
    source-map-js@1.2.2:
      resolution: {integrity: sha512-KGj/8Y43x35aZVDtt+J4mK1hoLGHULMYfSkODJNQjNDC3oW1PqPoxMwo0pLUsWM/UEGzON/NxeHywEfNXNP3Vw==}
      engines: {node: '>=0.10.0'}
-@@ -25640,9 +26026,18 @@ packages:
+@@ -25640,9 +26029,18 @@ packages:
      resolution: {integrity: sha512-L0Orpi8qGpRG//Nd+H90vFB+3iHnue1zSSGmNOOCh1GLJ7rUKVwV2HvijphGQS2UmhUZewS9VgvxYIdgr+fG1A==}
      hasBin: true
  
@@ -126287,7 +126453,7 @@ index d6ef3e506e..a16cea6dd1 100644
    truncate-utf8-bytes@1.0.2:
      resolution: {integrity: sha512-95Pu1QXQvruGEhv62XCMO3Mm90GscOCClvrIUwCM0PYOXK3kaF3l3sIHxx71ThJfcbM2O5Au6SO3AWCSEfW4mQ==}
  
-@@ -25798,25 +26193,49 @@ packages:
+@@ -25798,25 +26196,49 @@ packages:
      resolution: {integrity: sha512-+QBBXBCvifc56fsbuxZQ6Sic3wqqc3WWaqxs58gvJrcOuN83HGTCwz3oS5phzU9LthRNE9VrJCFCLUgHeeFnfA==}
      engines: {node: '>=18'}
  
@@ -126337,7 +126503,7 @@ index d6ef3e506e..a16cea6dd1 100644
    unist-util-visit@5.1.0:
      resolution: {integrity: sha512-m+vIdyeCOpdr/QeQCu2EzxX/ohgS8KbnPDgFni4dQsfSCtpz8UqDyY5GjRru8PDKuYn7Fq19j1CQ+nJSsGKOzg==}
  
-@@ -25890,9 +26309,18 @@ packages:
+@@ -25890,9 +26312,18 @@ packages:
      resolution: {integrity: sha512-ZZKSmDAEFOijERBLkmYfJ+vmk3w+7hOLYDNkRCuRuMJGEmqYNCNLyBBFwWKVMhfwaEF3WOd0Zlw86U/WC/+nYw==}
      engines: {'0': node >=0.6.0}
  
@@ -126356,7 +126522,7 @@ index d6ef3e506e..a16cea6dd1 100644
    vfile@6.0.3:
      resolution: {integrity: sha512-KzIbH/9tXat2u30jf+smMwFCsno4wHVdNmzFyL+T/L3UGqqk6JKfVqOFOZEpZSHADH1k40ab6NUIXZq422ov3Q==}
  
-@@ -26100,6 +26528,9 @@ packages:
+@@ -26100,6 +26531,9 @@ packages:
      resolution: {integrity: sha512-o8qghlI8NZHU1lLPrpi2+Uq7abh4GGPpYANlalzWxyWteJOCsr/P+oPBA49TOLu5FTZO4d3F9MnWJfiMo4BkmA==}
      engines: {node: '>=18'}
  
@@ -126366,7 +126532,7 @@ index d6ef3e506e..a16cea6dd1 100644
    web-streams-polyfill@3.3.3:
      resolution: {integrity: sha512-d2JWLCivmZYTSIoge9MsgFCZrt571BikcWGYkjC1khllbTeDlGqZ2D8vD8E/lJa8WGWbb7Plm8/XJYV7IJHZZw==}
      engines: {node: '>= 8'}
-@@ -26847,7 +27278,7 @@ snapshots:
+@@ -26847,7 +27281,7 @@ snapshots:
    '@botiverse/oar@0.67.0(patch_hash=65de2ca1966421e30893d8d4fed6a3d88e4247e131e7575fe791246e594538d6)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(ws@8.21.3)(zod@4.4.3)':
      dependencies:
        '@agentclientprotocol/sdk': 1.4.0(zod@4.4.3)
@@ -126375,7 +126541,7 @@ index d6ef3e506e..a16cea6dd1 100644
        '@earendil-works/pi-coding-agent': 1.3.0(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(ws@8.21.3)(zod@4.4.3)
        cross-spawn: 7.0.6
        undici: 8.10.2
-@@ -26978,7 +27409,7 @@ snapshots:
+@@ -26978,7 +27412,7 @@ snapshots:
  
    '@earendil-works/pi-agent-core@1.3.0(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)':
      dependencies:
@@ -126384,7 +126550,7 @@ index d6ef3e506e..a16cea6dd1 100644
        typebox: 1.3.27
      transitivePeerDependencies:
        - '@aws-sdk/credential-provider-node'
-@@ -26993,7 +27424,7 @@ snapshots:
+@@ -26993,7 +27427,7 @@ snapshots:
        - ws
        - zod
  
@@ -126393,7 +126559,7 @@ index d6ef3e506e..a16cea6dd1 100644
      dependencies:
        '@anthropic-ai/sdk': 0.129.0(zod@4.4.3)
        '@aws-sdk/client-bedrock-runtime': 3.1127.0
-@@ -27018,7 +27449,7 @@ snapshots:
+@@ -27018,7 +27452,7 @@ snapshots:
        - ws
        - zod
  
@@ -126402,7 +126568,7 @@ index d6ef3e506e..a16cea6dd1 100644
      dependencies:
        '@anthropic-ai/sdk': 0.129.0(zod@4.4.3)
        '@aws-sdk/client-bedrock-runtime': 3.1127.0
-@@ -27050,7 +27481,7 @@ snapshots:
+@@ -27050,7 +27484,7 @@ snapshots:
    '@earendil-works/pi-coding-agent@1.3.0(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(ws@8.21.3)(zod@4.4.3)':
      dependencies:
        '@earendil-works/pi-agent-core': 1.3.0(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)
@@ -126411,7 +126577,7 @@ index d6ef3e506e..a16cea6dd1 100644
        '@earendil-works/pi-codemode': 1.3.0
        '@earendil-works/pi-mcp': 1.3.0
        '@earendil-works/pi-tui': 1.3.0
-@@ -29007,6 +29438,10 @@ snapshots:
+@@ -29007,6 +29441,10 @@ snapshots:
  
    '@types/geojson@7946.0.16': {}
  
@@ -126422,7 +126588,7 @@ index d6ef3e506e..a16cea6dd1 100644
    '@types/hast@3.0.5':
      dependencies:
        '@types/unist': 3.0.3
-@@ -29043,6 +29478,10 @@ snapshots:
+@@ -29043,6 +29481,10 @@ snapshots:
        '@types/linkify-it': 5.0.0
        '@types/mdurl': 2.0.0
  
@@ -126433,7 +126599,7 @@ index d6ef3e506e..a16cea6dd1 100644
    '@types/mdast@4.0.4':
      dependencies:
        '@types/unist': 3.0.3
-@@ -29086,6 +29525,8 @@ snapshots:
+@@ -29086,6 +29528,8 @@ snapshots:
      dependencies:
        '@types/node': 22.20.1
  
@@ -126442,7 +126608,7 @@ index d6ef3e506e..a16cea6dd1 100644
    '@types/picomatch@3.0.2': {}
  
    '@types/picomatch@4.0.3': {}
-@@ -29128,6 +29569,8 @@ snapshots:
+@@ -29128,6 +29572,8 @@ snapshots:
        '@types/http-errors': 2.0.5
        '@types/node': 22.20.1
  
@@ -126451,7 +126617,7 @@ index d6ef3e506e..a16cea6dd1 100644
    '@types/spdx-expression-parse@4.0.0': {}
  
    '@types/tough-cookie@4.0.5': {}
-@@ -29136,6 +29579,8 @@ snapshots:
+@@ -29136,6 +29582,8 @@ snapshots:
  
    '@types/turndown@5.0.6': {}
  
@@ -126460,7 +126626,7 @@ index d6ef3e506e..a16cea6dd1 100644
    '@types/unist@3.0.3': {}
  
    '@types/use-sync-external-store@1.7.0': {}
-@@ -29194,6 +29639,254 @@ snapshots:
+@@ -29194,6 +29642,254 @@ snapshots:
  
    '@ungap/structured-clone@1.3.3': {}
  
@@ -126715,7 +126881,7 @@ index d6ef3e506e..a16cea6dd1 100644
    '@upsetjs/venn.js@2.0.0':
      optionalDependencies:
        d3-selection: 3.0.0
-@@ -29413,13 +30106,14 @@ snapshots:
+@@ -29413,13 +30109,14 @@ snapshots:
      transitivePeerDependencies:
        - typescript
  
@@ -126731,7 +126897,7 @@ index d6ef3e506e..a16cea6dd1 100644
      transitivePeerDependencies:
        - typescript
  
-@@ -29437,6 +30131,8 @@ snapshots:
+@@ -29437,6 +30134,8 @@ snapshots:
  
    '@xterm/addon-serialize@0.14.0': {}
  
@@ -126740,7 +126906,7 @@ index d6ef3e506e..a16cea6dd1 100644
    '@xterm/headless@6.0.0': {}
  
    '@xterm/xterm@6.0.0': {}
-@@ -29708,6 +30404,8 @@ snapshots:
+@@ -29708,6 +30407,8 @@ snapshots:
  
    b4a@1.8.1: {}
  
@@ -126749,7 +126915,7 @@ index d6ef3e506e..a16cea6dd1 100644
    balanced-match@1.0.2: {}
  
    balanced-match@4.0.4: {}
-@@ -30007,6 +30705,16 @@ snapshots:
+@@ -30007,6 +30708,16 @@ snapshots:
  
    color-name@1.1.4: {}
  
@@ -126766,7 +126932,7 @@ index d6ef3e506e..a16cea6dd1 100644
    combined-stream@1.0.8:
      dependencies:
        delayed-stream: 1.0.0
-@@ -30138,6 +30846,8 @@ snapshots:
+@@ -30138,6 +30849,8 @@ snapshots:
        mdn-data: 2.27.1
        source-map-js: 1.2.2
  
@@ -126775,7 +126941,7 @@ index d6ef3e506e..a16cea6dd1 100644
    csstype@3.2.3: {}
  
    cytoscape-cose-bilkent@4.1.0(cytoscape@3.34.0):
-@@ -31326,6 +32036,81 @@ snapshots:
+@@ -31326,6 +32039,81 @@ snapshots:
      dependencies:
        function-bind: 1.1.2
  
@@ -126857,7 +127023,7 @@ index d6ef3e506e..a16cea6dd1 100644
    hast-util-to-html@9.0.5:
      dependencies:
        '@types/hast': 3.0.5
-@@ -31340,10 +32125,56 @@ snapshots:
+@@ -31340,10 +32128,56 @@ snapshots:
        stringify-entities: 4.0.4
        zwitch: 2.0.4
  
@@ -126914,7 +127080,7 @@ index d6ef3e506e..a16cea6dd1 100644
    he@1.2.0: {}
  
    highlight.js@10.7.3: {}
-@@ -31374,6 +32205,8 @@ snapshots:
+@@ -31374,6 +32208,8 @@ snapshots:
  
    html-escaper@2.0.2: {}
  
@@ -126923,7 +127089,7 @@ index d6ef3e506e..a16cea6dd1 100644
    html-void-elements@3.0.0: {}
  
    http-cache-semantics@4.2.0: {}
-@@ -31523,6 +32356,10 @@ snapshots:
+@@ -31523,6 +32359,10 @@ snapshots:
  
    ipaddr.js@2.5.0: {}
  
@@ -126934,7 +127100,7 @@ index d6ef3e506e..a16cea6dd1 100644
    is-core-module@2.16.2:
      dependencies:
        hasown: 2.0.4
-@@ -31954,6 +32791,10 @@ snapshots:
+@@ -31954,6 +32794,10 @@ snapshots:
      dependencies:
        yallist: 4.0.0
  
@@ -126945,7 +127111,7 @@ index d6ef3e506e..a16cea6dd1 100644
    lz-string@1.5.0: {}
  
    magic-string@0.30.21:
-@@ -32078,6 +32919,11 @@ snapshots:
+@@ -32078,6 +32922,11 @@ snapshots:
      transitivePeerDependencies:
        - supports-color
  
@@ -126957,7 +127123,7 @@ index d6ef3e506e..a16cea6dd1 100644
    mdast-util-phrasing@4.1.0:
      dependencies:
        '@types/mdast': 4.0.4
-@@ -32095,6 +32941,17 @@ snapshots:
+@@ -32095,6 +32944,17 @@ snapshots:
        unist-util-visit: 5.1.0
        vfile: 6.0.3
  
@@ -126975,7 +127141,7 @@ index d6ef3e506e..a16cea6dd1 100644
    mdast-util-to-markdown@2.1.2:
      dependencies:
        '@types/mdast': 4.0.4
-@@ -32107,6 +32964,10 @@ snapshots:
+@@ -32107,6 +32967,10 @@ snapshots:
        unist-util-visit: 5.1.0
        zwitch: 2.0.4
  
@@ -126986,7 +127152,7 @@ index d6ef3e506e..a16cea6dd1 100644
    mdast-util-to-string@4.0.0:
      dependencies:
        '@types/mdast': 4.0.4
-@@ -32261,6 +33122,11 @@ snapshots:
+@@ -32261,6 +33125,11 @@ snapshots:
        micromark-util-symbol: 2.0.1
        micromark-util-types: 2.0.2
  
@@ -126998,7 +127164,7 @@ index d6ef3e506e..a16cea6dd1 100644
    micromark-util-character@2.1.1:
      dependencies:
        micromark-util-symbol: 2.0.1
-@@ -32281,10 +33147,21 @@ snapshots:
+@@ -32281,10 +33150,21 @@ snapshots:
        micromark-util-chunked: 2.0.1
        micromark-util-types: 2.0.2
  
@@ -127020,7 +127186,7 @@ index d6ef3e506e..a16cea6dd1 100644
    micromark-util-decode-string@2.0.1:
      dependencies:
        decode-named-character-reference: 1.3.0
-@@ -32317,8 +33194,12 @@ snapshots:
+@@ -32317,8 +33197,12 @@ snapshots:
        micromark-util-symbol: 2.0.1
        micromark-util-types: 2.0.2
  
@@ -127033,7 +127199,7 @@ index d6ef3e506e..a16cea6dd1 100644
    micromark-util-types@2.0.2: {}
  
    micromark@4.0.2(supports-color@9.4.0):
-@@ -32721,6 +33602,8 @@ snapshots:
+@@ -32721,6 +33605,8 @@ snapshots:
  
    parse-ms@4.0.0: {}
  
@@ -127042,7 +127208,7 @@ index d6ef3e506e..a16cea6dd1 100644
    parse5@8.0.1:
      dependencies:
        entities: 8.0.0
-@@ -32852,6 +33735,10 @@ snapshots:
+@@ -32852,6 +33738,10 @@ snapshots:
  
    prelude-ls@1.2.1: {}
  
@@ -127053,7 +127219,7 @@ index d6ef3e506e..a16cea6dd1 100644
    pretty-format@27.5.1:
      dependencies:
        ansi-regex: 5.0.1
-@@ -32881,6 +33768,8 @@ snapshots:
+@@ -32881,6 +33771,8 @@ snapshots:
        retry: 0.12.0
        signal-exit: 3.0.7
  
@@ -127062,7 +127228,7 @@ index d6ef3e506e..a16cea6dd1 100644
    property-information@7.2.0: {}
  
    protobufjs@7.6.5:
-@@ -33032,6 +33921,37 @@ snapshots:
+@@ -33032,6 +33924,37 @@ snapshots:
        '@eslint-community/regexpp': 4.12.2
        refa: 0.12.1
  
@@ -127100,7 +127266,7 @@ index d6ef3e506e..a16cea6dd1 100644
    require-directory@2.1.1: {}
  
    require-from-string@2.0.2: {}
-@@ -33422,12 +34342,18 @@ snapshots:
+@@ -33422,12 +34345,18 @@ snapshots:
  
    simple-icons@16.31.0: {}
  
@@ -127119,7 +127285,7 @@ index d6ef3e506e..a16cea6dd1 100644
    source-map-js@1.2.2: {}
  
    source-map-support@0.5.21:
-@@ -33715,8 +34641,14 @@ snapshots:
+@@ -33715,8 +34644,14 @@ snapshots:
  
    tree-kill@1.2.2: {}
  
@@ -127134,7 +127300,7 @@ index d6ef3e506e..a16cea6dd1 100644
    truncate-utf8-bytes@1.0.2:
      dependencies:
        utf8-byte-length: 1.0.5
-@@ -33839,14 +34771,49 @@ snapshots:
+@@ -33839,14 +34774,49 @@ snapshots:
  
    unicorn-magic@0.3.0: {}
  
@@ -127184,7 +127350,7 @@ index d6ef3e506e..a16cea6dd1 100644
    unist-util-position@5.0.0:
      dependencies:
        '@types/unist': 3.0.3
-@@ -33856,15 +34823,30 @@ snapshots:
+@@ -33856,15 +34826,30 @@ snapshots:
        '@types/unist': 3.0.3
        unist-util-visit: 5.1.0
  
@@ -127215,7 +127381,7 @@ index d6ef3e506e..a16cea6dd1 100644
    unist-util-visit@5.1.0:
      dependencies:
        '@types/unist': 3.0.3
-@@ -33939,11 +34921,28 @@ snapshots:
+@@ -33939,11 +34924,28 @@ snapshots:
        core-util-is: 1.0.2
        extsprintf: 1.3.0
  
@@ -127244,7 +127410,7 @@ index d6ef3e506e..a16cea6dd1 100644
    vfile@6.0.3:
      dependencies:
        '@types/unist': 3.0.3
-@@ -34000,14 +34999,14 @@ snapshots:
+@@ -34000,14 +35002,14 @@ snapshots:
        tsx: 4.23.13
        yaml: 2.9.0
  
@@ -127262,7 +127428,7 @@ index d6ef3e506e..a16cea6dd1 100644
      dependencies:
        '@docsearch/css': 3.8.2
        '@docsearch/js': 3.8.2(@algolia/client-search@5.55.2)(@types/react@18.3.31)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(search-insights@2.17.3)
-@@ -34020,7 +35019,7 @@ snapshots:
+@@ -34020,7 +35022,7 @@ snapshots:
        '@vue/devtools-api': 7.7.10
        '@vue/shared': 3.5.39
        '@vueuse/core': 12.8.2(typescript@6.0.3)
@@ -127271,7 +127437,7 @@ index d6ef3e506e..a16cea6dd1 100644
        focus-trap: 7.8.0
        mark.js: 8.11.1
        minisearch: 7.2.0
-@@ -34144,6 +35143,8 @@ snapshots:
+@@ -34144,6 +35146,8 @@ snapshots:
      dependencies:
        xml-name-validator: 5.0.0
  

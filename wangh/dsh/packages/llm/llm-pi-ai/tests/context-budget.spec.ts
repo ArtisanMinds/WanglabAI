@@ -2,12 +2,12 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { AttachmentId, AttachmentStore, ImageVariantId } from '@deepseek-ai/dsh-attachment'
 import type { ImageAttachmentRef, RequestImageAttachment, SaveImageAttachment, StoredImageAttachment } from '@deepseek-ai/dsh-attachment'
-import LlmRuntime, { createUserMessage, projectOffloadedImages, offloadedImageText } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { CONTEXT_WINDOW_EXCEEDED_CODE, IMAGE_OFFLOAD_REQUIRED_CODE, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { PiAiAdapter } from '../src/adapter.ts'
 import { resolveProfiles } from '../src/config.ts'
 import { memoryAuth } from './auth-double.ts'
-import { closeMockServers, mockServer, textEvents } from './mock-server.ts'
+import { anthropicTextEvents, closeMockServers, mockServer, textEvents } from './mock-server.ts'
 
 afterEach(closeMockServers)
 
@@ -43,62 +43,83 @@ async function collect(adapter: PiAiAdapter, options: GenerateOptions): Promise<
   return chunks
 }
 
-describe('SDK context output budget', () => {
-  it('requests image offload before a summary is silently reduced to one output token', async () => {
+describe('Provider context and output budget', () => {
+  it('sends a long multimodal summary with the requested output budget', async () => {
     const server = await mockServer([{ events: textEvents }])
     const adapter = new PiAiAdapter({
       profiles: () => resolveProfiles({ gateway: { api: 'openai-completions', baseURL: server.url,
-        models: [{ id: 'model', input: ['text', 'image'], contextWindow: 256000, maxTokens: 16384 }] } }),
+        models: [{ id: 'model', input: ['text', 'image'], contextWindow: 8192, maxTokens: 1024 }] } }),
       resolveApiKey: () => Promise.resolve('test-key'), auth: memoryAuth(),
       resolveAttachments: () => new TestAttachments(new Context()),
     })
-    const content = [{ type: 'text' as const, text: 'history '.repeat(80000) },
-      ...Array.from({ length: 101 }, () => ({ type: 'image' as const, attachment: ref }))]
-    const options: GenerateOptions = { provider: 'gateway', model: 'model', purpose: 'compaction',
-      maxTokens: 16384, messages: [createUserMessage({ content, source: { kind: 'user' } })] }
-    const chunks = await collect(adapter, options)
-    expect(server.requests).toHaveLength(0)
-    const finish = chunks.at(-1)
-    expect(finish).toMatchObject({ type: 'finish', reason: { kind: 'error',
-      failure: { code: 'IMAGE_OFFLOAD_REQUIRED' } } })
-    if (finish?.type !== 'finish' || finish.reason.kind !== 'error') throw new Error('expected budget failure')
-    const count = finish.reason.failure.offloadImages!
-    expect(count).toBeGreaterThan(0)
-    expect(count).toBeLessThan(101)
-    let index = 0
-    const marked = options.messages.map(message => ({ ...message, content: message.content.map(block =>
-      block.type === 'image' && index++ < count ? { ...block, offloaded: true as const } : block) }))
-    await collect(adapter, { ...options, messages: [...projectOffloadedImages(marked, image => offloadedImageText(image))] })
+    const history = 'history '.repeat(4000)
+    const chunks = await collect(adapter, { provider: 'gateway', model: 'model', purpose: 'compaction',
+      maxTokens: 512, messages: [createUserMessage({ source: { kind: 'user' }, content: [
+        { type: 'text', text: history }, { type: 'image', attachment: ref },
+      ] })] })
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
     expect(server.requests).toHaveLength(1)
-    expect(server.requests[0]).toMatchObject({ max_completion_tokens: 16384 })
+    expect(server.requests[0]).toMatchObject({
+      max_completion_tokens: 512,
+      messages: [{ role: 'user', content: expect.arrayContaining([
+        { type: 'text', text: history },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AQ==' } },
+      ]) }],
+    })
   })
 
-  it('reports text context exhaustion without sending a one-token conversation request', async () => {
-    const server = await mockServer([{ events: textEvents }])
+  it.each(['openai-completions', 'anthropic-messages'] as const)('sends a long %s conversation with the model output cap', async (api) => {
+    const server = await mockServer([{ events: api === 'anthropic-messages' ? anthropicTextEvents : textEvents }])
+    const adapter = new PiAiAdapter({
+      profiles: () => resolveProfiles({ gateway: { api, baseURL: server.url,
+        models: [{ id: 'model', contextWindow: 8192, maxTokens: 1024 }] } }),
+      resolveApiKey: () => Promise.resolve('test-key'), auth: memoryAuth(),
+    })
+    const chunks = await collect(adapter, { provider: 'gateway', model: 'model', maxTokens: 2048,
+      system: 'system instructions '.repeat(1800), messages: [createUserMessage({
+        content: [{ type: 'text', text: 'Continue' }], source: { kind: 'user' },
+      })] })
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+    expect(server.requests).toHaveLength(1)
+    expect(server.requests[0]).toMatchObject(api === 'anthropic-messages'
+      ? { max_tokens: 1024 } : { max_completion_tokens: 1024 })
+    await expect(adapter.resolveModel('gateway', 'model')).resolves.toMatchObject({
+      context: { contextWindow: 8192 }, maxOutputTokens: 1024,
+    })
+  })
+
+  it('reports the provider response when it rejects the context window', async () => {
+    const server = await mockServer([{ status: 400, body: JSON.stringify({ error: {
+      code: 'context_length_exceeded', message: 'This model maximum context length was exceeded.',
+    } }) }])
     const adapter = new PiAiAdapter({
       profiles: () => resolveProfiles({ gateway: { api: 'openai-completions', baseURL: server.url,
         models: [{ id: 'model', contextWindow: 8192, maxTokens: 1024 }] } }),
       resolveApiKey: () => Promise.resolve('test-key'), auth: memoryAuth(),
     })
-    const chunks = await collect(adapter, { provider: 'gateway', model: 'model', messages: [createUserMessage({
-      content: [{ type: 'text', text: 'x'.repeat(32000) }], source: { kind: 'user' },
-    })] })
+    const chunks = await collect(adapter, { provider: 'gateway', model: 'model', purpose: 'compaction',
+      messages: [createUserMessage({
+        content: [{ type: 'text', text: 'x'.repeat(32000) }], source: { kind: 'user' },
+      })] })
+    expect(server.requests).toHaveLength(1)
     expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error',
-      failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } } })
-    expect(server.requests).toHaveLength(0)
+      failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE, message: expect.stringContaining('maximum context length was exceeded') } } })
   })
 
-  it('counts the system prompt in the same normalized transcript as SDK dispatch', async () => {
-    const server = await mockServer([{ events: textEvents }])
+  it('reports an actual image count overflow before sending a summary', async () => {
+    const server = await mockServer([])
     const adapter = new PiAiAdapter({
       profiles: () => resolveProfiles({ gateway: { api: 'openai-completions', baseURL: server.url,
-        models: [{ id: 'model', contextWindow: 8192, maxTokens: 1024 }] } }),
+        maxRequestImages: 1, imageOffloadCountQuantum: 1, models: [{ id: 'model', input: ['text', 'image'] }] } }),
       resolveApiKey: () => Promise.resolve('test-key'), auth: memoryAuth(),
+      resolveAttachments: () => new TestAttachments(new Context()),
     })
-    const chunks = await collect(adapter, { provider: 'gateway', model: 'model',
-      system: 'system instructions '.repeat(1800), messages: [] })
+    const chunks = await collect(adapter, { provider: 'gateway', model: 'model', purpose: 'compaction',
+      messages: [createUserMessage({ source: { kind: 'user' }, content: [
+        { type: 'image', attachment: ref }, { type: 'image', attachment: ref },
+      ] })] })
     expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error',
-      failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } } })
+      failure: { code: IMAGE_OFFLOAD_REQUIRED_CODE, offloadImages: 1 } } })
     expect(server.requests).toHaveLength(0)
   })
 })

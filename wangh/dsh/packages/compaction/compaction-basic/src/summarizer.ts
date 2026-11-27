@@ -5,7 +5,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { contentHasImage, createUserMessage, BlockAssembler, LlmError, CONTEXT_WINDOW_EXCEEDED_CODE } from '@deepseek-ai/dsh-llm'
+import { contentHasImage, createUserMessage, BlockAssembler, LlmError } from '@deepseek-ai/dsh-llm'
 import type {
   ContentBlock, FinishReason, GenerateOptions, Message, ReasoningEffortId, TokenUsage, ToolSchema,
 } from '@deepseek-ai/dsh-llm'
@@ -193,16 +193,7 @@ export async function summarizeWithLlm(
       source: { kind: 'user' },
     }),
   ]
-  const inputTokens = messages.reduce((sum, message) => sum + ctx.tokenMeter.estimateMessage(message), 0)
-    + ctx.tokenMeter.estimateMessage(createUserMessage({
-      content: [{ type: 'text', text: SUMMARIZATION_SYSTEM_PROMPT }],
-      source: { kind: 'user' },
-    }))
-  const availableOutput = info.context === undefined ? config.maxTokens : info.context.contextWindow - inputTokens
-  if (availableOutput <= 0) {
-    throw new LlmError('The summary input exceeds the current model context window; the original conversation is unchanged.', CONTEXT_WINDOW_EXCEEDED_CODE)
-  }
-  const maxTokens = Math.min(config.maxTokens, info.maxOutputTokens ?? info.defaultMaxTokens ?? config.maxTokens, availableOutput)
+  const maxTokens = Math.min(config.maxTokens, info.maxOutputTokens ?? info.defaultMaxTokens ?? config.maxTokens)
   const options: GenerateOptions = {
     provider: target.provider,
     model: target.model,
