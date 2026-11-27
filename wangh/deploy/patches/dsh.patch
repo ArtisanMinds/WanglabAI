@@ -29109,6 +29109,22 @@ index 43ee6cd220..10c1071d3c 100644
    }, [open, setOpen])
  
    return { open, setOpen, rootRef, panelRef, pos }
+diff --git a/packages/client/ui-chat/src/client/chat/step-process.ts b/packages/client/ui-chat/src/client/chat/step-process.ts
+index ad2ac66f2f..79e8f45158 100644
+--- a/packages/client/ui-chat/src/client/chat/step-process.ts
++++ b/packages/client/ui-chat/src/client/chat/step-process.ts
+@@ -12,7 +12,10 @@ export function processTitle(
+   summary: ProcessActivitySummary,
+   t: ChatViewSlotProps['t'],
+ ): string {
+-  const labels = summary.counts.slice(0, 3).map(({ kind }) => t(`message.stepProcess.done.${kind}`))
++  const labels = summary.counts.slice(0, 3).map(({ kind }) =>
++    kind === 'subagents' && summary.subagentStart !== undefined
++      ? t(`message.stepProcess.subagents.${summary.subagentStart}`)
++      : t(`message.stepProcess.done.${kind}`))
+   const first = labels[0]
+   if (first === undefined) return t('message.stepProcess.done.thinking')
+   const continuation = (label: string): string => label.charAt(0).toLowerCase() + label.slice(1)
 diff --git a/packages/client/ui-chat/src/client/chat/token-format.ts b/packages/client/ui-chat/src/client/chat/token-format.ts
 index 20936ff2f1..0377563c03 100644
 --- a/packages/client/ui-chat/src/client/chat/token-format.ts
@@ -29587,6 +29603,19 @@ index ea65a14834..3fb48641cc 100644
 +  readonly durationMs: number
 +  readonly tools: readonly { name: string; calls: number }[]
 +}
+diff --git a/packages/client/ui-chat/src/client/contract/process-groups.ts b/packages/client/ui-chat/src/client/contract/process-groups.ts
+index 1c2cddb6fb..4aac264ffa 100644
+--- a/packages/client/ui-chat/src/client/contract/process-groups.ts
++++ b/packages/client/ui-chat/src/client/contract/process-groups.ts
+@@ -5,6 +5,8 @@ export type ProcessActivity = 'read' | 'readImage' | 'search' | 'write' | 'edit'
+ /** Distinct-call category ranking and the current live task detail. */
+ export interface ProcessActivitySummary {
+   readonly counts: readonly { readonly kind: ProcessActivity; readonly count: number }[]
++  /** Absent when every counted delegation returned successfully or there are no delegations. */
++  readonly subagentStart?: 'failed' | 'partialFailure' | 'unconfirmed'
+   readonly running: ProcessActivity | undefined
+   readonly runningDetail: string
+   /** Present only while the selected live activity has not reached tool/call. */
 diff --git a/packages/client/ui-chat/src/client/contract/slots.ts b/packages/client/ui-chat/src/client/contract/slots.ts
 index a879601747..d22f5c624e 100644
 --- a/packages/client/ui-chat/src/client/contract/slots.ts
@@ -30036,9 +30065,18 @@ index e61bb53109..822a30255f 100644
  
  /**
 diff --git a/packages/client/ui-chat/src/client/conversation-nodes/process-activity.ts b/packages/client/ui-chat/src/client/conversation-nodes/process-activity.ts
-index 785ea85f54..38a1c9bb84 100644
+index 785ea85f54..39e62c6aa3 100644
 --- a/packages/client/ui-chat/src/client/conversation-nodes/process-activity.ts
 +++ b/packages/client/ui-chat/src/client/conversation-nodes/process-activity.ts
+@@ -3,7 +3,7 @@ import { reasoningText } from '../reasoning-text.ts'
+ import type { ToolArgs } from '@deepseek-ai/dsh-client-ui-conversation/client'
+ import type { ProcessActivity, ProcessActivitySummary } from '../contract/process-groups.ts'
+ import type { ChatNode } from '../contract/chat-nodes.ts'
+-import { isRunningTool } from '../contract/chat-nodes.ts'
++import { isRunningTool, isSettledTool } from '../contract/chat-nodes.ts'
+ import type { ToolCallBlock } from '../contract/snapshot.ts'
+ 
+ function activity(name: string): ProcessActivity {
 @@ -15,7 +15,7 @@ function activity(name: string): ProcessActivity {
    if (['bash', 'pwsh', 'exec_command', 'write_stdin'].includes(name) || name.startsWith('terminal_')) return 'commands'
    if (name === 'run_code') return 'code'
@@ -30048,6 +30086,65 @@ index 785ea85f54..38a1c9bb84 100644
    if (name === 'subagent' || name.startsWith('subagent_')) return 'subagents'
    if (['todo_write', 'create_goal', 'update_goal', 'get_goal'].includes(name)) return 'plan'
    if (name === 'ask_user_question' || name === 'request_user_input') return 'questions'
+@@ -139,6 +139,8 @@ export function processActivity(nodes: readonly ChatNode[]): ProcessActivitySumm
+   let runningDetail = ''
+   let runningTime = -Infinity
+   let preparing: boolean | undefined
++  let startedSubagents = 0
++  let failedSubagents = 0
+   const visit = (tool: ToolCallBlock): void => {
+     if (seen.has(tool.callId)) return
+     seen.add(tool.callId)
+@@ -152,6 +154,10 @@ export function processActivity(nodes: readonly ChatNode[]): ProcessActivitySumm
+         runningTime = tool.time
+       }
+       counts.set(kind, (counts.get(kind) ?? 0) + 1)
++      if (kind === 'subagents' && isSettledTool(tool)) {
++        if (tool.isError) failedSubagents++
++        else startedSubagents++
++      }
+     }
+     for (const child of tool.subCalls) visit(child)
+   }
+@@ -159,10 +165,14 @@ export function processActivity(nodes: readonly ChatNode[]): ProcessActivitySumm
+     if (node.kind === 'tool-call') visit(node.data.root)
+   }
+   if (running === undefined) runningDetail = liveReasoningDetail(nodes)
++  const subagentCalls = counts.get('subagents') ?? 0
++  const subagentStart = failedSubagents > 0 ? (failedSubagents === subagentCalls ? 'failed' : 'partialFailure')
++    : startedSubagents < subagentCalls ? 'unconfirmed' : undefined
+   return {
+     counts: [...counts].map(([kind, count]) => ({ kind, count })).sort((a, b) => b.count - a.count),
+     running,
+     runningDetail,
++    ...subagentStart === undefined ? {} : { subagentStart },
+     ...preparing ? { preparing: true } : {},
+   }
+ }
+diff --git a/packages/client/ui-chat/src/client/conversation-nodes/process-groups.ts b/packages/client/ui-chat/src/client/conversation-nodes/process-groups.ts
+index 201569449f..fbff41800d 100644
+--- a/packages/client/ui-chat/src/client/conversation-nodes/process-groups.ts
++++ b/packages/client/ui-chat/src/client/conversation-nodes/process-groups.ts
+@@ -30,6 +30,7 @@ function reply(node: ChatNode): boolean {
+ function sameSummary(left: ProcessActivitySummary, right: ProcessActivitySummary): boolean {
+   return left.running === right.running && left.runningDetail === right.runningDetail
+     && left.preparing === right.preparing
++    && left.subagentStart === right.subagentStart
+     && left.counts.length === right.counts.length && left.counts.every((value, index) =>
+     value.kind === right.counts[index]?.kind && value.count === right.counts[index].count)
+ }
+@@ -68,7 +69,10 @@ class ProcessGroup {
+     const unchanged = nodes.length === this.nodes.length && nodes.every((node, index) => node === this.nodes[index])
+     const previous = this.snapshot.data
+     const activity = unchanged && previous.closed === closed ? previous.summary : processActivity(nodes)
+-    const summary = closed ? { counts: activity.counts, running: undefined, runningDetail: '' } : activity
++    const summary = closed ? {
++      counts: activity.counts, running: undefined, runningDetail: '',
++      ...activity.subagentStart === undefined ? {} : { subagentStart: activity.subagentStart },
++    } : activity
+     this.nodes = nodes
+     if (previous.closed !== closed || !sameSummary(previous.summary, summary)) {
+       this.snapshot = {
 diff --git a/packages/client/ui-chat/src/client/conversation-nodes/request-prompt.ts b/packages/client/ui-chat/src/client/conversation-nodes/request-prompt.ts
 index ddb05d9ce5..e8b3000164 100644
 --- a/packages/client/ui-chat/src/client/conversation-nodes/request-prompt.ts
@@ -30256,7 +30353,7 @@ index 0000000000..aa17ec8cea
 +  }))
 +}
 diff --git a/packages/client/ui-chat/src/client/locale.ts b/packages/client/ui-chat/src/client/locale.ts
-index 6f0e6eda52..6a3395dc3b 100644
+index 6f0e6eda52..856c88447f 100644
 --- a/packages/client/ui-chat/src/client/locale.ts
 +++ b/packages/client/ui-chat/src/client/locale.ts
 @@ -1,10 +1,36 @@
@@ -30296,7 +30393,19 @@ index 6f0e6eda52..6a3395dc3b 100644
    'message.stepProcess.thinking': '正在分析请求',
    'message.stepProcess.read': '正在读取文件',
    'message.stepProcess.readImage': '正在读取图片',
-@@ -77,21 +103,26 @@ export const zh = {
+@@ -42,7 +68,10 @@ export const zh = {
+   'message.stepProcess.done.code': '运行了代码',
+   'message.stepProcess.done.webSearch': '已搜索网页',
+   'message.stepProcess.done.webFetch': '已访问网页',
+-  'message.stepProcess.done.subagents': '已协调子智能体',
++  'message.stepProcess.done.subagents': '已启动子智能体',
++  'message.stepProcess.subagents.failed': '子智能体启动失败',
++  'message.stepProcess.subagents.partialFailure': '部分子智能体启动失败',
++  'message.stepProcess.subagents.unconfirmed': '子智能体启动未确认',
+   'message.stepProcess.done.plan': '更新了计划',
+   'message.stepProcess.done.questions': '向用户提出了问题',
+   'message.stepProcess.done.tools': '已调用工具',
+@@ -77,21 +106,26 @@ export const zh = {
    'stats.counts': '{turns} 轮 {steps} 步',
    'stats.cacheHit': '缓存命中 {percent}%',
    'stats.dialog.title': '会话统计',
@@ -30328,7 +30437,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'settings.performance.title': '性能与用量',
    'settings.performance.description': '选择性能与用量信息展示的详细程度',
    'settings.performance.compact': '简洁',
-@@ -142,11 +173,20 @@ export const zh = {
+@@ -142,11 +176,20 @@ export const zh = {
    'message.context.recall.counts': '保留 {retained} 条 · 省略 {omitted} 条',
    'message.context.recall.truncated': '已截断',
    'message.compaction': '上下文已压缩',
@@ -30352,7 +30461,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'message.think': '思考',
    'message.unknownSurface': '未知 surface 事件：{type}',
    'message.unknownBlock': '未知内容块',
-@@ -160,6 +200,7 @@ export const zh = {
+@@ -160,6 +203,7 @@ export const zh = {
    'message.turnProcess.separator': ' · ',
    'message.stopped': '已停止',
    'message.branch': '在新对话中分支',
@@ -30360,7 +30469,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'message.branchUnavailable': '仅可从已完成轮次的最后一条消息分支',
    'message.retry.active': '正在重试模型请求',
    'message.retry.cancelled': '模型请求重试已取消',
-@@ -168,26 +209,37 @@ export const zh = {
+@@ -168,26 +212,37 @@ export const zh = {
    'message.retry.status': '{label}（{retry}/{maximum}） · {seconds}s',
    'message.retry.delay': '重试延迟：',
    'message.retry.failure': '失败原因：',
@@ -30407,7 +30516,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'duration.secondUnit': '秒',
    'duration.minuteUnit': '分',
    'duration.hourUnit': '小时',
-@@ -200,6 +252,37 @@ export const zh = {
+@@ -200,6 +255,37 @@ export const zh = {
    'json.truncated': '… 已截断，共 {total} 字符',
    'clock.md': '{m}月{d}日',
    'clock.ymd': '{y}年{m}月{d}日',
@@ -30445,7 +30554,7 @@ index 6f0e6eda52..6a3395dc3b 100644
  } satisfies Record<string, string>
  
  /** Chat dictionary key union. */
-@@ -207,6 +290,30 @@ export type ChatKey = keyof typeof zh
+@@ -207,6 +293,30 @@ export type ChatKey = keyof typeof zh
  
  /** English dictionary, checked against the Chinese key set. */
  export const en = {
@@ -30476,7 +30585,19 @@ index 6f0e6eda52..6a3395dc3b 100644
    'message.stepProcess.thinking': 'Analyzing the request',
    'message.stepProcess.read': 'Reading files',
    'message.stepProcess.readImage': 'Reading images',
-@@ -280,20 +387,25 @@ export const en = {
+@@ -244,7 +354,10 @@ export const en = {
+   'message.stepProcess.done.code': 'Ran code',
+   'message.stepProcess.done.webSearch': 'Searched the web',
+   'message.stepProcess.done.webFetch': 'Visited web pages',
+-  'message.stepProcess.done.subagents': 'Coordinated subagents',
++  'message.stepProcess.done.subagents': 'Started subagents',
++  'message.stepProcess.subagents.failed': 'Subagents failed to start',
++  'message.stepProcess.subagents.partialFailure': 'Some subagents failed to start',
++  'message.stepProcess.subagents.unconfirmed': 'Subagent startup unconfirmed',
+   'message.stepProcess.done.plan': 'Updated the plan',
+   'message.stepProcess.done.questions': 'Asked questions',
+   'message.stepProcess.done.tools': 'Called tools',
+@@ -280,20 +393,25 @@ export const en = {
    'stats.cacheHit': 'Cache hit {percent}%',
    'stats.dialog.title': 'Session statistics',
    'stats.dialog.usageTitle': 'Token usage',
@@ -30506,7 +30627,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'settings.performance.title': 'Performance & usage',
    'settings.performance.description': 'Choose how much performance and usage information to show',
    'settings.performance.compact': 'Compact',
-@@ -344,11 +456,20 @@ export const en = {
+@@ -344,11 +462,20 @@ export const en = {
    'message.context.recall.counts': '{retained} kept · {omitted} omitted',
    'message.context.recall.truncated': 'truncated',
    'message.compaction': 'Context compacted',
@@ -30530,7 +30651,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'message.think': 'Think',
    'message.unknownSurface': 'Unknown surface event: {type}',
    'message.unknownBlock': 'Unknown content block',
-@@ -362,6 +483,7 @@ export const en = {
+@@ -362,6 +489,7 @@ export const en = {
    'message.turnProcess.separator': ' · ',
    'message.stopped': 'Stopped',
    'message.branch': 'Branch into a new conversation',
@@ -30538,7 +30659,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'message.branchUnavailable': 'Available only on the last message of a completed turn',
    'message.retry.active': 'Retrying model request',
    'message.retry.cancelled': 'Model request retry cancelled',
-@@ -370,26 +492,37 @@ export const en = {
+@@ -370,26 +498,37 @@ export const en = {
    'message.retry.status': '{label} ({retry}/{maximum}) · {seconds}s',
    'message.retry.delay': 'Retry delay: ',
    'message.retry.failure': 'Failure reason: ',
@@ -30584,7 +30705,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'duration.secondUnit': 's',
    'duration.minuteUnit': 'm ',
    'duration.hourUnit': 'h ',
-@@ -402,10 +535,68 @@ export const en = {
+@@ -402,10 +541,68 @@ export const en = {
    'json.truncated': '… truncated, {total} characters total',
    'clock.md': '{m}/{d}',
    'clock.ymd': '{y}-{m}-{d}',
@@ -30653,7 +30774,19 @@ index 6f0e6eda52..6a3395dc3b 100644
    'message.stepProcess.thinking': 'リクエストを分析中',
    'message.stepProcess.read': 'ファイルを読み取り中',
    'message.stepProcess.readImage': '画像を読み取り中',
-@@ -493,6 +684,8 @@ export const ja = {
+@@ -443,7 +640,10 @@ export const ja = {
+   'message.stepProcess.done.code': 'コードを実行しました',
+   'message.stepProcess.done.webSearch': 'ウェブを検索しました',
+   'message.stepProcess.done.webFetch': 'ウェブページを閲覧しました',
+-  'message.stepProcess.done.subagents': 'サブエージェントを調整しました',
++  'message.stepProcess.done.subagents': 'サブエージェントを起動しました',
++  'message.stepProcess.subagents.failed': 'サブエージェントの起動に失敗しました',
++  'message.stepProcess.subagents.partialFailure': '一部のサブエージェントの起動に失敗しました',
++  'message.stepProcess.subagents.unconfirmed': 'サブエージェントの起動は未確認です',
+   'message.stepProcess.done.plan': '計画を更新しました',
+   'message.stepProcess.done.questions': '質問しました',
+   'message.stepProcess.done.tools': 'ツールを呼び出しました',
+@@ -493,6 +693,8 @@ export const ja = {
    'chat.turnNavigation.jump': 'ターン {turn} へ移動',
    'chat.turnNavigation.jumpLoad': '読み込んでターン {turn} へ移動',
    'chat.turnNavigation.turn': 'ターン {turn}',
@@ -30662,7 +30795,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'settings.performance.title': 'パフォーマンスと使用状況',
    'settings.performance.description': 'パフォーマンスと使用状況の表示量を選択',
    'settings.performance.compact': 'コンパクト',
-@@ -585,7 +778,6 @@ export const ja = {
+@@ -585,7 +787,6 @@ export const ja = {
    'message.turnUsage.cacheHit': 'キャッシュヒット',
    'message.turnUsage.input': '未キャッシュの入力',
    'message.turnUsage.cacheRead': 'キャッシュ済み入力',
@@ -30670,7 +30803,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'message.turnUsage.output': '出力',
    'message.turnUsage.reasoning': ' (推論 {tokens})',
    'message.turnUsage.count': '{count} tok',
-@@ -605,6 +797,7 @@ export const ja = {
+@@ -605,6 +806,7 @@ export const ja = {
  
  /** Spanish dictionary, checked against the English keys. */
  export const es = {
@@ -30678,7 +30811,19 @@ index 6f0e6eda52..6a3395dc3b 100644
    'message.stepProcess.thinking': 'Analizando la solicitud',
    'message.stepProcess.read': 'Leyendo archivos',
    'message.stepProcess.readImage': 'Leyendo imágenes',
-@@ -692,6 +885,8 @@ export const es = {
+@@ -642,7 +844,10 @@ export const es = {
+   'message.stepProcess.done.code': 'código ejecutado',
+   'message.stepProcess.done.webSearch': 'Busqué en la web',
+   'message.stepProcess.done.webFetch': 'Paginas web visitadas',
+-  'message.stepProcess.done.subagents': 'Subagentes coordinados',
++  'message.stepProcess.done.subagents': 'Subagentes iniciados',
++  'message.stepProcess.subagents.failed': 'No se pudieron iniciar los subagentes',
++  'message.stepProcess.subagents.partialFailure': 'Algunos subagentes no se pudieron iniciar',
++  'message.stepProcess.subagents.unconfirmed': 'Inicio de subagentes sin confirmar',
+   'message.stepProcess.done.plan': 'Actualizado el plan',
+   'message.stepProcess.done.questions': 'preguntas hechas',
+   'message.stepProcess.done.tools': 'herramientas llamadas',
+@@ -692,6 +897,8 @@ export const es = {
    'chat.turnNavigation.jump': 'Ir al turno {turn}',
    'chat.turnNavigation.jumpLoad': 'Cargar e ir al turno {turn}',
    'chat.turnNavigation.turn': 'Turno {turn}',
@@ -30687,7 +30832,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'settings.performance.title': 'Rendimiento y uso',
    'settings.performance.description': 'Elija cuánta información de rendimiento y uso desea mostrar',
    'settings.performance.compact': 'Compacto',
-@@ -784,7 +979,6 @@ export const es = {
+@@ -784,7 +991,6 @@ export const es = {
    'message.turnUsage.cacheHit': 'Aciertos de caché',
    'message.turnUsage.input': 'Entrada sin caché',
    'message.turnUsage.cacheRead': 'Entrada en caché',
@@ -30695,7 +30840,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'message.turnUsage.output': 'Salida',
    'message.turnUsage.reasoning': ' (razonamiento {tokens})',
    'message.turnUsage.count': 'Tok {count}',
-@@ -804,6 +998,7 @@ export const es = {
+@@ -804,6 +1010,7 @@ export const es = {
  
  /** French dictionary, checked against the English keys. */
  export const fr = {
@@ -30703,7 +30848,19 @@ index 6f0e6eda52..6a3395dc3b 100644
    'message.stepProcess.thinking': 'Analyser la demande',
    'message.stepProcess.read': 'Lecture de fichiers',
    'message.stepProcess.readImage': 'Lire des images',
-@@ -891,6 +1086,8 @@ export const fr = {
+@@ -841,7 +1048,10 @@ export const fr = {
+   'message.stepProcess.done.code': 'Code exécuté',
+   'message.stepProcess.done.webSearch': "J'ai cherché sur le Web",
+   'message.stepProcess.done.webFetch': 'Pages Web visitées',
+-  'message.stepProcess.done.subagents': 'Sous-agents coordonnés',
++  'message.stepProcess.done.subagents': 'Sous-agents démarrés',
++  'message.stepProcess.subagents.failed': 'Échec du démarrage des sous-agents',
++  'message.stepProcess.subagents.partialFailure': 'Certains sous-agents n’ont pas démarré',
++  'message.stepProcess.subagents.unconfirmed': 'Démarrage des sous-agents non confirmé',
+   'message.stepProcess.done.plan': 'Plan mis à jour',
+   'message.stepProcess.done.questions': 'Questions posées',
+   'message.stepProcess.done.tools': 'Outils appelés',
+@@ -891,6 +1101,8 @@ export const fr = {
    'chat.turnNavigation.jump': 'Aller au tour {turn}',
    'chat.turnNavigation.jumpLoad': 'Charger et aller au tour {turn}',
    'chat.turnNavigation.turn': 'Tour {turn}',
@@ -30712,7 +30869,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'settings.performance.title': 'Performances et utilisation',
    'settings.performance.description': "Choisissez la quantité d'informations sur les performances et l'utilisation à afficher",
    'settings.performance.compact': 'Compacte',
-@@ -983,7 +1180,6 @@ export const fr = {
+@@ -983,7 +1195,6 @@ export const fr = {
    'message.turnUsage.cacheHit': 'Taux de réussite du cache',
    'message.turnUsage.input': 'Entrée non mise en cache',
    'message.turnUsage.cacheRead': 'Entrée en cache',
@@ -30720,7 +30877,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'message.turnUsage.output': 'Sortie',
    'message.turnUsage.reasoning': ' (raisonnement {tokens})',
    'message.turnUsage.count': 'Jeton {count}',
-@@ -1003,6 +1199,7 @@ export const fr = {
+@@ -1003,6 +1214,7 @@ export const fr = {
  
  /** German dictionary, checked against the English keys. */
  export const de = {
@@ -30728,7 +30885,19 @@ index 6f0e6eda52..6a3395dc3b 100644
    'message.stepProcess.thinking': 'Analyse der Anfrage',
    'message.stepProcess.read': 'Dateien lesen',
    'message.stepProcess.readImage': 'Bilder lesen',
-@@ -1090,6 +1287,8 @@ export const de = {
+@@ -1040,7 +1252,10 @@ export const de = {
+   'message.stepProcess.done.code': 'Code ausgeführt',
+   'message.stepProcess.done.webSearch': 'Habe das Internet durchsucht',
+   'message.stepProcess.done.webFetch': 'Besuchte Webseiten',
+-  'message.stepProcess.done.subagents': 'Koordinierte Unteragenten',
++  'message.stepProcess.done.subagents': 'Unteragenten gestartet',
++  'message.stepProcess.subagents.failed': 'Unteragenten konnten nicht gestartet werden',
++  'message.stepProcess.subagents.partialFailure': 'Einige Unteragenten konnten nicht gestartet werden',
++  'message.stepProcess.subagents.unconfirmed': 'Start der Unteragenten unbestätigt',
+   'message.stepProcess.done.plan': 'Plan aktualisiert',
+   'message.stepProcess.done.questions': 'Gestellte Fragen',
+   'message.stepProcess.done.tools': 'Werkzeuge genannt',
+@@ -1090,6 +1305,8 @@ export const de = {
    'chat.turnNavigation.jump': 'Zu Runde {turn} springen',
    'chat.turnNavigation.jumpLoad': 'Runde {turn} laden und öffnen',
    'chat.turnNavigation.turn': 'Runde {turn}',
@@ -30737,7 +30906,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'settings.performance.title': 'Leistung und Nutzung',
    'settings.performance.description': 'Wählen Sie aus, wie viele Leistungs- und Nutzungsinformationen angezeigt werden sollen',
    'settings.performance.compact': 'Kompakt',
-@@ -1182,7 +1381,6 @@ export const de = {
+@@ -1182,7 +1399,6 @@ export const de = {
    'message.turnUsage.cacheHit': 'Cache-Treffer',
    'message.turnUsage.input': 'Nicht zwischengespeicherte Eingabe',
    'message.turnUsage.cacheRead': 'Zwischengespeicherte Eingabe',
@@ -30745,7 +30914,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'message.turnUsage.output': 'Ausgabe',
    'message.turnUsage.reasoning': ' ({tokens}-Argumentation)',
    'message.turnUsage.count': '{count}-Token',
-@@ -1202,6 +1400,7 @@ export const de = {
+@@ -1202,6 +1418,7 @@ export const de = {
  
  /** Russian dictionary, checked against the English keys. */
  export const ru = {
@@ -30753,7 +30922,19 @@ index 6f0e6eda52..6a3395dc3b 100644
    'message.stepProcess.thinking': 'Анализ запроса',
    'message.stepProcess.read': 'Чтение файлов',
    'message.stepProcess.readImage': 'Чтение изображений',
-@@ -1289,6 +1488,8 @@ export const ru = {
+@@ -1239,7 +1456,10 @@ export const ru = {
+   'message.stepProcess.done.code': 'Выполненный код',
+   'message.stepProcess.done.webSearch': 'Искал в Интернете',
+   'message.stepProcess.done.webFetch': 'Посещенные веб-страницы',
+-  'message.stepProcess.done.subagents': 'Координированные субагенты',
++  'message.stepProcess.done.subagents': 'Субагенты запущены',
++  'message.stepProcess.subagents.failed': 'Не удалось запустить субагентов',
++  'message.stepProcess.subagents.partialFailure': 'Не удалось запустить часть субагентов',
++  'message.stepProcess.subagents.unconfirmed': 'Запуск субагентов не подтверждён',
+   'message.stepProcess.done.plan': 'Обновлен план',
+   'message.stepProcess.done.questions': 'Задаваемые вопросы',
+   'message.stepProcess.done.tools': 'Вызываемые инструменты',
+@@ -1289,6 +1509,8 @@ export const ru = {
    'chat.turnNavigation.jump': 'Перейти к ходу {turn}',
    'chat.turnNavigation.jumpLoad': 'Загрузить ход {turn} и перейти к нему',
    'chat.turnNavigation.turn': 'Ход {turn}',
@@ -30762,7 +30943,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'settings.performance.title': 'Производительность и использование',
    'settings.performance.description': 'Выберите, какой объем информации о производительности и использовании показывать',
    'settings.performance.compact': 'Компактный',
-@@ -1381,7 +1582,6 @@ export const ru = {
+@@ -1381,7 +1603,6 @@ export const ru = {
    'message.turnUsage.cacheHit': 'Попадание в кэш',
    'message.turnUsage.input': 'Некэшированный ввод',
    'message.turnUsage.cacheRead': 'Кэшированный ввод',
@@ -30770,7 +30951,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'message.turnUsage.output': 'Выход',
    'message.turnUsage.reasoning': ' (рассуждение {tokens})',
    'message.turnUsage.count': '{count} ток',
-@@ -1401,6 +1601,7 @@ export const ru = {
+@@ -1401,6 +1622,7 @@ export const ru = {
  
  /** Portuguese dictionary, checked against the English keys. */
  export const pt = {
@@ -30778,7 +30959,19 @@ index 6f0e6eda52..6a3395dc3b 100644
    'message.stepProcess.thinking': 'Analisando a solicitação',
    'message.stepProcess.read': 'Lendo arquivos',
    'message.stepProcess.readImage': 'Lendo imagens',
-@@ -1488,6 +1689,8 @@ export const pt = {
+@@ -1438,7 +1660,10 @@ export const pt = {
+   'message.stepProcess.done.code': 'Código executado',
+   'message.stepProcess.done.webSearch': 'Pesquisei na web',
+   'message.stepProcess.done.webFetch': 'Páginas da web visitadas',
+-  'message.stepProcess.done.subagents': 'Subagentes coordenados',
++  'message.stepProcess.done.subagents': 'Subagentes iniciados',
++  'message.stepProcess.subagents.failed': 'Falha ao iniciar os subagentes',
++  'message.stepProcess.subagents.partialFailure': 'Alguns subagentes não foram iniciados',
++  'message.stepProcess.subagents.unconfirmed': 'Inicialização dos subagentes não confirmada',
+   'message.stepProcess.done.plan': 'Atualizado o plano',
+   'message.stepProcess.done.questions': 'Perguntas feitas',
+   'message.stepProcess.done.tools': 'Ferramentas chamadas',
+@@ -1488,6 +1713,8 @@ export const pt = {
    'chat.turnNavigation.jump': 'Ir para o turno {turn}',
    'chat.turnNavigation.jumpLoad': 'Carregar e ir para o turno {turn}',
    'chat.turnNavigation.turn': 'Turno {turn}',
@@ -30787,7 +30980,7 @@ index 6f0e6eda52..6a3395dc3b 100644
    'settings.performance.title': 'Desempenho e uso',
    'settings.performance.description': 'Escolha quantas informações de desempenho e uso serão exibidas',
    'settings.performance.compact': 'Compacto',
-@@ -1580,7 +1783,6 @@ export const pt = {
+@@ -1580,7 +1807,6 @@ export const pt = {
    'message.turnUsage.cacheHit': 'Acertos no cache',
    'message.turnUsage.input': 'Entrada sem cache',
    'message.turnUsage.cacheRead': 'Entrada em cache',
@@ -32591,7 +32784,7 @@ index 8d63088052..76a685c61e 100644
  
    it('renders ZERO times during streaming chunk frames (RFC hard acceptance)', () => {
 diff --git a/packages/client/ui-chat/tests/chat-view.client.spec.tsx b/packages/client/ui-chat/tests/chat-view.client.spec.tsx
-index 2bc8286e93..3d7f7a6023 100644
+index 2bc8286e93..ac3c6309d6 100644
 --- a/packages/client/ui-chat/tests/chat-view.client.spec.tsx
 +++ b/packages/client/ui-chat/tests/chat-view.client.spec.tsx
 @@ -1,47 +1,49 @@
@@ -33242,7 +33435,43 @@ index 2bc8286e93..3d7f7a6023 100644
      const view = render(<h.ChatView {...h.props} />)
      const groupHeader = view.container.querySelector<HTMLButtonElement>('[data-chat-group-key] [data-process-activity]')!
      fireEvent.click(groupHeader)
-@@ -957,156 +851,6 @@ describe('ChatView', () => {
+@@ -904,6 +798,35 @@ describe('ChatView', () => {
+     expect(view.queryByRole('textbox', { name: outside.key })).toBeNull()
+   })
+ 
++  it.each([
++    { outcomes: ['started'], title: '已启动子智能体' },
++    { outcomes: ['failed'], title: '子智能体启动失败' },
++    { outcomes: ['started', 'failed'], title: '部分子智能体启动失败' },
++    { outcomes: [], title: '子智能体启动未确认' },
++  ])('shows the recorded subagent launch outcome as $title', ({ outcomes, title }) => {
++    const nodes = [
++      userInTurn(1, 'question', 2),
++      reasoningAssistant(2, 'delegate the task', 2, 1),
++      ...outcomes.map((outcome, index) => ({
++        ...toolResult(3 + index, `child-${index}`, 'subagent'),
++        isError: outcome === 'failed',
++        content: [{ type: 'text' as const, text: outcome === 'failed' ? 'route rejected' : 'started subagent child' }],
++      })),
++    ]
++    const groups = new ConversationGroupStore<ProcessGroupData>()
++    const chat = installGroupedSnapshot(new ChatSnapshotBuilder(), new ProcessState(), groups, chatSnapshotFixture({
++      nodes,
++      runningCalls: outcomes.length === 0 ? [runningCall('pending', 'subagent_fork')] : [],
++      turnEnds: new Map([[2, 10]]),
++      turnTimings: new Map([[2, { startTime: 0, endTime: 10_000 }]]),
++    }))
++    const h = makeHarness({ chat })
++    h.setGrouped(groups)
++    const view = render(<h.ChatView {...h.props} />)
++    fireEvent.click(view.getByRole('button', { name: '已完成，用时 10秒' }))
++    expect(view.getByRole('button', { name: new RegExp(`^${title}$`) })).toBeTruthy()
++  })
++
+   it('expands only the running Turn groups when switching work-details modes', () => {
+     const nodes = [
+       userInTurn(1, 'old question', 1), reasoningAssistant(2, 'old analysis', 1, 1),
+@@ -957,156 +880,6 @@ describe('ChatView', () => {
      expect([...view.container.querySelectorAll<HTMLElement>('[data-chat-group-key]')]).toEqual(roots)
    })
  
@@ -33399,7 +33628,7 @@ index 2bc8286e93..3d7f7a6023 100644
    it.each([
      { initialHeight: 200, closed: true },
      { initialHeight: 600, closed: true },
-@@ -1264,8 +1008,7 @@ describe('ChatView', () => {
+@@ -1264,8 +1037,7 @@ describe('ChatView', () => {
      }, key => snapshot.nodes.get(key))
      h.setGrouped(groupStore)
      const translate = vi.fn(h.props.t)
@@ -33409,7 +33638,7 @@ index 2bc8286e93..3d7f7a6023 100644
      const allHeaders = [...view.container.querySelectorAll('[data-process-activity]')]
      const headers = allHeaders.slice(0, 40)
      expect(headers).toHaveLength(40)
-@@ -1304,10 +1047,10 @@ describe('ChatView', () => {
+@@ -1304,10 +1076,10 @@ describe('ChatView', () => {
        groups: { kind: 'replace', snapshots: [{ key, data: { turn: 1, closed: false, summary: { counts: [], running: undefined, runningDetail: '' } }, members: [{ kind: 'node', key: nodeKey, groupPart: 'reasoning' }] }] },
      }, id => snapshot.nodes.get(id))
      h.setGrouped(groupStore)
@@ -33423,7 +33652,7 @@ index 2bc8286e93..3d7f7a6023 100644
      const view = render(<h.ChatView {...h.props} />)
      expect(view.getByText('reasoning').closest('[data-chat-group-key]')).not.toBeNull()
      expect(view.getByText('response').closest('[data-chat-group-key]')).toBeNull()
-@@ -1927,59 +1670,6 @@ describe('ChatView', () => {
+@@ -1927,59 +1699,6 @@ describe('ChatView', () => {
        ])
    })
  
@@ -33483,7 +33712,7 @@ index 2bc8286e93..3d7f7a6023 100644
    it('renders Host-pending steering at the flow tail and hands off to the durable node', withClock(2_000, () => {
      const writeText = vi.fn().mockResolvedValue(undefined)
      Object.defineProperty(navigator, 'clipboard', {
-@@ -2016,8 +1706,7 @@ describe('ChatView', () => {
+@@ -2016,8 +1735,7 @@ describe('ChatView', () => {
      expect(writeText).toHaveBeenCalledWith('interrupt now')
      expect(within(pendingBubble as HTMLElement).queryByRole('button', { name: '在新对话中分支' })).toBeNull()
      expect(turnProcessControl(view.container)).toBeNull()
@@ -33493,7 +33722,7 @@ index 2bc8286e93..3d7f7a6023 100644
      expect(view.getByRole('status').compareDocumentPosition(view.getByText('interrupt now'))
        & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
  
-@@ -2058,32 +1747,6 @@ describe('ChatView', () => {
+@@ -2058,32 +1776,6 @@ describe('ChatView', () => {
      expect(h.forkAt).toHaveBeenCalledWith(3)
    }))
  
@@ -33526,7 +33755,7 @@ index 2bc8286e93..3d7f7a6023 100644
    it('keeps a later pending occurrence visible when it reuses a durable MessageId', () => {
      const pending = {
        id: 'steer-occurrence-later' as never,
-@@ -2195,23 +1858,6 @@ describe('ChatView', () => {
+@@ -2195,23 +1887,6 @@ describe('ChatView', () => {
      expect(renderedFlowKinds(view.container)).toEqual(['user', 'turn-process'])
    })
  
@@ -33550,7 +33779,7 @@ index 2bc8286e93..3d7f7a6023 100644
    it.each(['ABC', 'ACB', 'BAC', 'BCA', 'CAB', 'CBA'])(
      'uses the first local opening echo until Host admission identifies the input (%s)', (hostOrder) => {
        const pending: SessionSnapshot['pendingSubmissions'] = ['A', 'B', 'C'].map(text => ({
-@@ -2245,69 +1891,6 @@ describe('ChatView', () => {
+@@ -2245,69 +1920,6 @@ describe('ChatView', () => {
      },
    )
  
@@ -33620,7 +33849,7 @@ index 2bc8286e93..3d7f7a6023 100644
    it('leaves an opening echo below an empty historical Turn title', () => {
      const h = makeHarness({ turnTimings: new Map([[1, { startTime: 1_000 }]]), turnEnds: new Map([[1, 2]]) }, {
        pendingSubmissions: [{ requestId: 'opening' as never, placement: 'transcript',
-@@ -2501,14 +2084,19 @@ describe('ChatView', () => {
+@@ -2501,14 +2113,19 @@ describe('ChatView', () => {
          }],
        },
      )
@@ -33648,7 +33877,7 @@ index 2bc8286e93..3d7f7a6023 100644
      const view = render(<h.ChatView {...h.props} />)
      const images = view.getAllByTestId('echo-image')
      expect(images).toHaveLength(2)
-@@ -2540,16 +2128,20 @@ describe('ChatView', () => {
+@@ -2540,16 +2157,20 @@ describe('ChatView', () => {
          }],
        },
      )
@@ -33674,7 +33903,7 @@ index 2bc8286e93..3d7f7a6023 100644
      const view = render(<h.ChatView {...h.props} />)
      const first = view.getByTestId('images-first.png')
      const file = view.getByTitle('notes.txt')
-@@ -2607,20 +2199,30 @@ describe('ChatView', () => {
+@@ -2607,20 +2228,30 @@ describe('ChatView', () => {
      expect(within(cancelledDisclosure).getByRole('status').textContent).toContain('重试已取消')
    })
  
@@ -33713,7 +33942,7 @@ index 2bc8286e93..3d7f7a6023 100644
      // The transient notice is the frame-wide host's job; the failure row keeps
      // neither a recharge affordance nor a toast of its own.
      expect(view.queryByRole('alert')).toBeNull()
-@@ -2633,7 +2235,7 @@ describe('ChatView', () => {
+@@ -2633,7 +2264,7 @@ describe('ChatView', () => {
      const view = render(<h.ChatView {...h.props} />)
      const statuses = view.getAllByRole('status')
      expect(statuses.map(status => status.textContent)).toEqual([
@@ -33722,7 +33951,7 @@ index 2bc8286e93..3d7f7a6023 100644
      ])
      expect(view.queryByText('本轮运行失败')).toBeNull()
    })
-@@ -2675,87 +2277,7 @@ describe('ChatView', () => {
+@@ -2675,87 +2306,7 @@ describe('ChatView', () => {
      expect(branchButtons.map(button => button.getAttribute('aria-disabled'))).toEqual([null, null])
    })
  
@@ -33811,7 +34040,7 @@ index 2bc8286e93..3d7f7a6023 100644
      const first = {
        ...assistant(2, 'earlier reply', 1, 1),
        blocks: [
-@@ -2775,42 +2297,42 @@ describe('ChatView', () => {
+@@ -2775,42 +2326,42 @@ describe('ChatView', () => {
        turnTimings: new Map([[1, { startTime: 1_000, endTime: 5_000 }]]),
        turnEnds: new Map([[1, 6]]),
      })
@@ -33869,7 +34098,7 @@ index 2bc8286e93..3d7f7a6023 100644
    })
  
    it('omits injected Context while folding and revealing the visible Turn process', () => {
-@@ -2850,7 +2372,7 @@ describe('ChatView', () => {
+@@ -2850,7 +2401,7 @@ describe('ChatView', () => {
      const view = render(<h.ChatView {...h.props} />)
      expect(renderedFlowKinds(view.container)).toEqual(['user', 'turn-process'])
      expect(turnProcessControl(view.container)).toBeNull()
@@ -33878,7 +34107,7 @@ index 2bc8286e93..3d7f7a6023 100644
      expect(view.container.querySelector('[data-chat-flow-kind="system-prompt"]')).toBeNull()
  
      act(() => {
-@@ -2926,6 +2448,23 @@ describe('ChatView', () => {
+@@ -2926,6 +2477,23 @@ describe('ChatView', () => {
      expect(view.getByText('final answer').closest('[hidden]')).toBeNull()
    })
  
@@ -33902,7 +34131,7 @@ index 2bc8286e93..3d7f7a6023 100644
    it.each(['compact', 'standard', 'detailed'] as const)(
      'preserves steering-separated process groups in %s mode after Turn completion', (mode) => {
        const nodes = [
-@@ -2987,17 +2526,95 @@ describe('ChatView', () => {
+@@ -2987,17 +2555,95 @@ describe('ChatView', () => {
      },
    )
  
@@ -34000,7 +34229,7 @@ index 2bc8286e93..3d7f7a6023 100644
      const processRow = view.getByText('inspect').closest('[data-chat-flow-kind="assistant-step"]') as HTMLElement
      expect(processRow.getAttribute('hidden')).toBeNull()
  
-@@ -3023,12 +2640,13 @@ describe('ChatView', () => {
+@@ -3023,12 +2669,13 @@ describe('ChatView', () => {
    }))
  
    it('preserves whole-Turn folding and manual expansion across work-details modes', () => {
@@ -34015,7 +34244,7 @@ index 2bc8286e93..3d7f7a6023 100644
      const view = render(<h.ChatView {...h.props} />)
      const processRow = view.getByText('inspect').closest('[data-chat-flow-kind="assistant-step"]') as HTMLElement
  
-@@ -3101,16 +2719,17 @@ describe('ChatView', () => {
+@@ -3101,16 +2748,17 @@ describe('ChatView', () => {
    })
  
    it('folds a completed Turn even while the reader is away from the tail', () => {
@@ -34035,7 +34264,7 @@ index 2bc8286e93..3d7f7a6023 100644
      readerScroll(scroller, 100)
  
      act(() => { h.set({
-@@ -3192,12 +2811,13 @@ describe('ChatView', () => {
+@@ -3192,12 +2840,13 @@ describe('ChatView', () => {
      const h = makeHarness({
        nodes: [
          user(1, 'question'),
@@ -34050,7 +34279,7 @@ index 2bc8286e93..3d7f7a6023 100644
      const view = render(<h.ChatView {...h.props} />)
      const row = view.container.querySelector<HTMLElement>('[data-chat-node-key="fixture:assistant:3"]')!
      const toggle = turnProcessControl(view.container)!
-@@ -3338,6 +2958,7 @@ describe('ChatView', () => {
+@@ -3338,6 +2987,7 @@ describe('ChatView', () => {
        nodes: [user(9, 'visible question'), assistant(10, 'visible answer', 2)],
        hasMore: true,
      })
@@ -34058,7 +34287,7 @@ index 2bc8286e93..3d7f7a6023 100644
      const view = render(<h.ChatView {...h.props} />)
      expect(turnProcessControl(view.container)).toBeNull()
  
-@@ -3345,7 +2966,7 @@ describe('ChatView', () => {
+@@ -3345,7 +2995,7 @@ describe('ChatView', () => {
        h.set({
          nodes: [
            user(1, 'older question'),
@@ -34067,7 +34296,7 @@ index 2bc8286e93..3d7f7a6023 100644
            assistant(4, 'older final answer', 1, 2),
            user(9, 'visible question'),
            assistant(10, 'visible answer', 2),
-@@ -3371,7 +2992,7 @@ describe('ChatView', () => {
+@@ -3371,7 +3021,7 @@ describe('ChatView', () => {
        nodes: [
          user(1, 'question'),
          context(2, 'runtime policy', 1),
@@ -34076,7 +34305,7 @@ index 2bc8286e93..3d7f7a6023 100644
          assistant(4, 'final answer', 1, 2),
        ],
        turnEnds: new Map([[1, 5]]),
-@@ -3395,6 +3016,7 @@ describe('ChatView', () => {
+@@ -3395,6 +3045,7 @@ describe('ChatView', () => {
        timeline: source.timeline,
      })
      const h = makeHarness({ chat: partial, hasMore: true })
@@ -34084,7 +34313,7 @@ index 2bc8286e93..3d7f7a6023 100644
      const view = render(<h.ChatView {...h.props} />)
      const toggle = turnProcessControl(view.container)!
      const processRow = view.getByText('working').closest('[data-chat-flow-kind="assistant-step"]')!
-@@ -3437,13 +3059,14 @@ describe('ChatView', () => {
+@@ -3437,13 +3088,14 @@ describe('ChatView', () => {
      Object.defineProperty(host, 'scrollTop', { value: 0, writable: true, configurable: true })
      document.body.appendChild(host)
      try {
@@ -34101,7 +34330,7 @@ index 2bc8286e93..3d7f7a6023 100644
        fireEvent.click(turnProcessControl(view.container)!)
        expect(turnProcessControl(view.container)?.getAttribute('aria-expanded')).toBe('true')
  
-@@ -3537,15 +3160,15 @@ describe('ChatView', () => {
+@@ -3537,15 +3189,15 @@ describe('ChatView', () => {
      })
      const view = render(<h.ChatView {...h.props} />)
      // The usage pill carries the compact total; cache hit stays dialog-only.
@@ -34121,7 +34350,7 @@ index 2bc8286e93..3d7f7a6023 100644
      fireEvent.keyDown(document, { key: 'Escape' })
      expect(view.queryByRole('dialog')).toBeNull()
      const footer = view.container.querySelector<HTMLElement>('[data-turn-tail="1"]')!
-@@ -3557,23 +3180,6 @@ describe('ChatView', () => {
+@@ -3557,23 +3209,6 @@ describe('ChatView', () => {
      expect(view.getByRole('button', { name: /用量/ })).toBeTruthy()
    })
  
@@ -34145,7 +34374,7 @@ index 2bc8286e93..3d7f7a6023 100644
    it('withholds the usage-details trigger when turn usage is outside the window', () => {
      const settled: AssistantMessageNode = {
        kind: 'assistant', seq: 2, time: 2_000, turn: 1, step: 1, blocks: [{ kind: 'text', text: 'answer' }],
-@@ -3604,7 +3210,7 @@ describe('ChatView', () => {
+@@ -3604,7 +3239,7 @@ describe('ChatView', () => {
        turnEnds: new Map(),
      }, { running: true })
      const view = render(<h.ChatView {...h.props} />)
@@ -34154,7 +34383,7 @@ index 2bc8286e93..3d7f7a6023 100644
    })
  
    it('keeps only the latest turn tail actions permanently visible', () => {
-@@ -3671,13 +3277,8 @@ describe('ChatView', () => {
+@@ -3671,13 +3306,8 @@ describe('ChatView', () => {
      expect(chat.locations.getTurn(1)).toContain(later.key)
      const branch = view.getByRole('button', { name: '在新对话中分支' })
      expect(branch.getAttribute('aria-disabled')).toBe('true')
@@ -34168,7 +34397,7 @@ index 2bc8286e93..3d7f7a6023 100644
    })
  
    it('keeps final content actions but disables branch when Tool and interrupted Think follow it', () => {
-@@ -3698,17 +3299,6 @@ describe('ChatView', () => {
+@@ -3698,17 +3328,6 @@ describe('ChatView', () => {
      expect(h.forkAt).not.toHaveBeenCalled()
    })
  
@@ -34186,7 +34415,7 @@ index 2bc8286e93..3d7f7a6023 100644
    it('renders assistant Markdown across history, streaming, final, and interrupted states while user text stays literal', () => {
      const markdown = '# Rendered\n\n- **one**\n- `two`'
      const h = makeHarness({ nodes: [user(1, markdown), assistant(2, markdown)] })
-@@ -3772,12 +3362,12 @@ describe('ChatView', () => {
+@@ -3772,12 +3391,12 @@ describe('ChatView', () => {
      // Count renderSlot invocations: the memo boundary holds when CallRow does
      // not re-render, so the row's renderSlot call count freezes during chunks.
      let rowRenders = 0
@@ -34202,7 +34431,7 @@ index 2bc8286e93..3d7f7a6023 100644
      const view = render(<h.ChatView {...h.props} />)
      expect(view.getByTestId('counting-row')).toBeTruthy()
      const afterMount = rowRenders
-@@ -3798,9 +3388,9 @@ describe('ChatView', () => {
+@@ -3798,9 +3417,9 @@ describe('ChatView', () => {
      const view = render(<h.ChatView {...h.props} />)
      expect(view.getByTestId('tool-seat-r1')).toBeTruthy()
      expect(h.toolOwners[0]?.block).toMatchObject({ callId: 'r1', argsRaw: '{"command":"cmd-r1"}' })
@@ -34214,7 +34443,7 @@ index 2bc8286e93..3d7f7a6023 100644
    }))
  
    it('keeps the Tool renderer mounted when a running call settles into log order', () => {
-@@ -3823,12 +3413,12 @@ describe('ChatView', () => {
+@@ -3823,12 +3442,12 @@ describe('ChatView', () => {
        nodes: [user(1, 'q'), assistant(4, 'later')],
        runningCalls: [runningCall('r1')],
      }, { running: true })
@@ -34231,7 +34460,7 @@ index 2bc8286e93..3d7f7a6023 100644
      const view = render(<h.ChatView {...h.props} />)
      const tool = view.getByTestId('stateful-tool')
      const row = view.container.querySelector('[data-chat-flow-key="fixture:tool:r1"]')
-@@ -3860,9 +3450,9 @@ describe('ChatView', () => {
+@@ -3860,9 +3479,9 @@ describe('ChatView', () => {
      const view = render(<h.ChatView {...h.props} />)
      const status = view.getByRole('status')
      const content = runningContent(view.container)!
@@ -34243,7 +34472,7 @@ index 2bc8286e93..3d7f7a6023 100644
      expect(status.getAttribute('aria-live')).toBe('polite')
      expect(status.getAttribute('aria-atomic')).toBe('true')
      expect(content.closest('[aria-live]')).toBeNull()
-@@ -3875,45 +3465,27 @@ describe('ChatView', () => {
+@@ -3875,45 +3494,27 @@ describe('ChatView', () => {
          role: 'user', source: { kind: 'user' },
        }] } })
      })
@@ -34295,7 +34524,7 @@ index 2bc8286e93..3d7f7a6023 100644
    it('the running clock reads hours once the turn passes an hour', withClock(3_600_000, () => {
      const startTime = 1_000
      const trigger = { ...userInTurn(1, 'go', 1), time: startTime + 1 }
-@@ -3923,14 +3495,14 @@ describe('ChatView', () => {
+@@ -3923,14 +3524,14 @@ describe('ChatView', () => {
      )
      const view = render(<h.ChatView {...h.props} />)
      const content = runningContent(view.container)!
@@ -34314,7 +34543,7 @@ index 2bc8286e93..3d7f7a6023 100644
      view.unmount()
      expect(vi.getTimerCount()).toBe(0)
    }))
-@@ -3939,10 +3511,10 @@ describe('ChatView', () => {
+@@ -3939,10 +3540,10 @@ describe('ChatView', () => {
      const block = toolResult(3, 'a')
      const h = makeHarness({ nodes: [block] })
      const calls: { key: string; owner: object; entryKey?: string }[] = []
@@ -34329,7 +34558,7 @@ index 2bc8286e93..3d7f7a6023 100644
      render(<h.ChatView {...h.props} />)
      expect(calls).toHaveLength(1)
      expect(calls[0]).toMatchObject({
-@@ -4163,13 +3735,20 @@ describe('ChatView', () => {
+@@ -4163,13 +3764,20 @@ describe('ChatView', () => {
  
    it('settles pinned deliveries before observer growth without reading row geometry', () => {
      let notify: (() => void) | undefined
@@ -34354,7 +34583,7 @@ index 2bc8286e93..3d7f7a6023 100644
      }
      vi.stubGlobal('ResizeObserver', ResizeObserverStub)
      const h = makeHarness({ nodes: [user(1, 'q'), assistant(2, 'a')] })
-@@ -4367,19 +3946,28 @@ describe('ChatView', () => {
+@@ -4367,19 +3975,28 @@ describe('ChatView', () => {
  
    it('one ResizeObserver owns pinned dynamic-height follow and ignores growth while away', () => {
      let notify: (() => void) | undefined
@@ -34388,7 +34617,7 @@ index 2bc8286e93..3d7f7a6023 100644
      Object.defineProperty(scroller, 'scrollHeight', { value: 1_000, writable: true })
      Object.defineProperty(scroller, 'clientHeight', { value: 300, writable: true })
      scroller.scrollTop = 700
-@@ -4392,9 +3980,10 @@ describe('ChatView', () => {
+@@ -4392,9 +4009,10 @@ describe('ChatView', () => {
      Object.defineProperty(scroller, 'scrollHeight', { value: 1_400, writable: true })
      act(() => { notify?.() })
      expect(scroller.scrollTop).toBe(200)
@@ -34400,7 +34629,7 @@ index 2bc8286e93..3d7f7a6023 100644
    })
  
    it('pinned dynamic-height updates select the latest Turn without reading row geometry', async () => {
-@@ -4564,6 +4153,50 @@ describe('ChatView', () => {
+@@ -4564,6 +4182,50 @@ describe('ChatView', () => {
      }
    })
  
@@ -34451,7 +34680,7 @@ index 2bc8286e93..3d7f7a6023 100644
    it('a remount while pinned to the bottom keeps the bottom jump', () => {
      const host = document.createElement('div')
      host.setAttribute('data-conversation-scroll', '')
-@@ -4654,8 +4287,9 @@ describe('ChatView', () => {
+@@ -4654,8 +4316,9 @@ describe('ChatView', () => {
      })
      const h = makeHarness({ nodes: [running] })
      const view = render(<h.ChatView {...h.props} />)
@@ -34462,7 +34691,7 @@ index 2bc8286e93..3d7f7a6023 100644
  
      act(() => {
        h.setChat({
-@@ -4670,10 +4304,10 @@ describe('ChatView', () => {
+@@ -4670,10 +4333,10 @@ describe('ChatView', () => {
        })
      })
  
@@ -34476,7 +34705,7 @@ index 2bc8286e93..3d7f7a6023 100644
      expect(row.getAttribute('aria-expanded')).toBe('false')
      expect(row.querySelector('[data-compaction-icon="context"]')).not.toBeNull()
      expect(row.querySelector('[data-compaction-disclosure="collapsed"]')).not.toBeNull()
-@@ -4684,7 +4318,7 @@ describe('ChatView', () => {
+@@ -4684,7 +4347,7 @@ describe('ChatView', () => {
      expect(view.getByRole('heading', { name: '压缩摘要' })).toBeTruthy()
    })
  
@@ -34485,7 +34714,7 @@ index 2bc8286e93..3d7f7a6023 100644
      const noHistory = makeHarness({
        nodes: [command({
          name: 'compact',
-@@ -4692,7 +4326,7 @@ describe('ChatView', () => {
+@@ -4692,7 +4355,7 @@ describe('ChatView', () => {
        })],
      })
      const noHistoryView = render(<noHistory.ChatView {...noHistory.props} />)
@@ -34494,7 +34723,7 @@ index 2bc8286e93..3d7f7a6023 100644
      expect(noHistoryView.queryByRole('button')).toBeNull()
  
      const failed = makeHarness({
-@@ -4703,72 +4337,30 @@ describe('ChatView', () => {
+@@ -4703,72 +4366,30 @@ describe('ChatView', () => {
        })],
      })
      const failedView = render(<failed.ChatView {...failed.props} />)

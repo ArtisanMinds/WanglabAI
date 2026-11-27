@@ -145,10 +145,11 @@ test('a non-Wanglab assembly without a remote working-directory consumer makes n
 	assert.deepEqual(h.routes, []);
 });
 
-test('current Flash binding wins over the historical request route and reuses its cached signed route', async t => {
+test('each managed child inherits the current workspace and reuses the signed parent route', async t => {
 	const h = await fixture(t);
 	const { agent, selection } = await h.agent('current-flash', { work: true });
-	for (const provider of ['wanglab-run-current-flash', 'wanglab-run-next']) {
+	for (const provider of ['wanglab-run-current-flash', 'wanglab-run-current-claude-sonnet-5-5',
+		'wanglab-run-current-gpt-6.1-sol', 'wanglab-run-next']) {
 		selection.current = { provider, model: 'fixture' };
 		await h.assemble(agent);
 		await h.assemble(agent);

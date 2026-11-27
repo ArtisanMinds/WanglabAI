@@ -5,6 +5,8 @@ export type ProcessActivity = 'read' | 'readImage' | 'search' | 'write' | 'edit'
 /** Distinct-call category ranking and the current live task detail. */
 export interface ProcessActivitySummary {
   readonly counts: readonly { readonly kind: ProcessActivity; readonly count: number }[]
+  /** Absent when every counted delegation returned successfully or there are no delegations. */
+  readonly subagentStart?: 'failed' | 'partialFailure' | 'unconfirmed'
   readonly running: ProcessActivity | undefined
   readonly runningDetail: string
   /** Present only while the selected live activity has not reached tool/call. */

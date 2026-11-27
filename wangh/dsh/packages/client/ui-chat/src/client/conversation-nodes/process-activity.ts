@@ -3,7 +3,7 @@ import { reasoningText } from '../reasoning-text.ts'
 import type { ToolArgs } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ProcessActivity, ProcessActivitySummary } from '../contract/process-groups.ts'
 import type { ChatNode } from '../contract/chat-nodes.ts'
-import { isRunningTool } from '../contract/chat-nodes.ts'
+import { isRunningTool, isSettledTool } from '../contract/chat-nodes.ts'
 import type { ToolCallBlock } from '../contract/snapshot.ts'
 
 function activity(name: string): ProcessActivity {
@@ -139,6 +139,8 @@ export function processActivity(nodes: readonly ChatNode[]): ProcessActivitySumm
   let runningDetail = ''
   let runningTime = -Infinity
   let preparing: boolean | undefined
+  let startedSubagents = 0
+  let failedSubagents = 0
   const visit = (tool: ToolCallBlock): void => {
     if (seen.has(tool.callId)) return
     seen.add(tool.callId)
@@ -152,6 +154,10 @@ export function processActivity(nodes: readonly ChatNode[]): ProcessActivitySumm
         runningTime = tool.time
       }
       counts.set(kind, (counts.get(kind) ?? 0) + 1)
+      if (kind === 'subagents' && isSettledTool(tool)) {
+        if (tool.isError) failedSubagents++
+        else startedSubagents++
+      }
     }
     for (const child of tool.subCalls) visit(child)
   }
@@ -159,10 +165,14 @@ export function processActivity(nodes: readonly ChatNode[]): ProcessActivitySumm
     if (node.kind === 'tool-call') visit(node.data.root)
   }
   if (running === undefined) runningDetail = liveReasoningDetail(nodes)
+  const subagentCalls = counts.get('subagents') ?? 0
+  const subagentStart = failedSubagents > 0 ? (failedSubagents === subagentCalls ? 'failed' : 'partialFailure')
+    : startedSubagents < subagentCalls ? 'unconfirmed' : undefined
   return {
     counts: [...counts].map(([kind, count]) => ({ kind, count })).sort((a, b) => b.count - a.count),
     running,
     runningDetail,
+    ...subagentStart === undefined ? {} : { subagentStart },
     ...preparing ? { preparing: true } : {},
   }
 }

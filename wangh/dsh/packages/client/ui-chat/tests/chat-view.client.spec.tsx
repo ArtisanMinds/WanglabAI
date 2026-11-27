@@ -798,6 +798,35 @@ describe('ChatView', () => {
     expect(view.queryByRole('textbox', { name: outside.key })).toBeNull()
   })
 
+  it.each([
+    { outcomes: ['started'], title: '已启动子智能体' },
+    { outcomes: ['failed'], title: '子智能体启动失败' },
+    { outcomes: ['started', 'failed'], title: '部分子智能体启动失败' },
+    { outcomes: [], title: '子智能体启动未确认' },
+  ])('shows the recorded subagent launch outcome as $title', ({ outcomes, title }) => {
+    const nodes = [
+      userInTurn(1, 'question', 2),
+      reasoningAssistant(2, 'delegate the task', 2, 1),
+      ...outcomes.map((outcome, index) => ({
+        ...toolResult(3 + index, `child-${index}`, 'subagent'),
+        isError: outcome === 'failed',
+        content: [{ type: 'text' as const, text: outcome === 'failed' ? 'route rejected' : 'started subagent child' }],
+      })),
+    ]
+    const groups = new ConversationGroupStore<ProcessGroupData>()
+    const chat = installGroupedSnapshot(new ChatSnapshotBuilder(), new ProcessState(), groups, chatSnapshotFixture({
+      nodes,
+      runningCalls: outcomes.length === 0 ? [runningCall('pending', 'subagent_fork')] : [],
+      turnEnds: new Map([[2, 10]]),
+      turnTimings: new Map([[2, { startTime: 0, endTime: 10_000 }]]),
+    }))
+    const h = makeHarness({ chat })
+    h.setGrouped(groups)
+    const view = render(<h.ChatView {...h.props} />)
+    fireEvent.click(view.getByRole('button', { name: '已完成，用时 10秒' }))
+    expect(view.getByRole('button', { name: new RegExp(`^${title}$`) })).toBeTruthy()
+  })
+
   it('expands only the running Turn groups when switching work-details modes', () => {
     const nodes = [
       userInTurn(1, 'old question', 1), reasoningAssistant(2, 'old analysis', 1, 1),

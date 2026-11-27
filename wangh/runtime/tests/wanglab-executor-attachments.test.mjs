@@ -190,10 +190,13 @@ for (const row of [
 	await assert.rejects(mapper.prepare('run', 'workspace-write', [FILE]), { code: 'FS_IO_ERROR' });
 });
 
-test('run parsing matches the root and default Flash child route', () => {
+test('all managed child model routes use the parent run', () => {
 	const id = '5aa44a3a-flash-4b5e-bd0e-246a2af65fae';
 	assert.equal(executorRunId(`wanglab-run-${id}`), id);
-	assert.equal(executorRunId(`wanglab-run-${id}-flash`), id);
+	for (const suffix of ['-flash', '-gpt-6.1-sol', '-claude-sonnet-5-5']) {
+		assert.equal(executorRunId(`wanglab-run-${id}${suffix}`), id);
+		assert.equal(executorRunId(`wanglab-run-${suffix}`), undefined);
+	}
 	assert.equal(executorRunId('wanglab-run-'), undefined);
 	assert.equal(executorRunId('openai'), undefined);
 });

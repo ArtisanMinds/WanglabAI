@@ -12,7 +12,10 @@ export function processTitle(
   summary: ProcessActivitySummary,
   t: ChatViewSlotProps['t'],
 ): string {
-  const labels = summary.counts.slice(0, 3).map(({ kind }) => t(`message.stepProcess.done.${kind}`))
+  const labels = summary.counts.slice(0, 3).map(({ kind }) =>
+    kind === 'subagents' && summary.subagentStart !== undefined
+      ? t(`message.stepProcess.subagents.${summary.subagentStart}`)
+      : t(`message.stepProcess.done.${kind}`))
   const first = labels[0]
   if (first === undefined) return t('message.stepProcess.done.thinking')
   const continuation = (label: string): string => label.charAt(0).toLowerCase() + label.slice(1)

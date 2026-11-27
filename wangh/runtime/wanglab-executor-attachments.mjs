@@ -3,6 +3,8 @@ import { posix } from 'node:path';
 import { FsError } from '@deepseek-ai/dsh-fs';
 
 const RUN_PROVIDER_PREFIX = 'wanglab-run-';
+// These model routes share the parent AgentRun's executor and workspace.
+const CHILD_PROVIDER_SUFFIXES = ['-flash', '-gpt-6.1-sol', '-claude-sonnet-5-5'];
 const ROUTE_BATCH_SIZE = 64;
 const MAX_ROUTE_CACHES = 64;
 const MAX_CACHED_FILES = 256;
@@ -10,7 +12,8 @@ const MAX_CACHED_FILES = 256;
 export function executorRunId(provider) {
 	if (typeof provider !== 'string' || !provider.startsWith(RUN_PROVIDER_PREFIX)) return undefined;
 	const value = provider.slice(RUN_PROVIDER_PREFIX.length);
-	return value.endsWith('-flash') ? value.slice(0, -'-flash'.length) || undefined : value || undefined;
+	const suffix = CHILD_PROVIDER_SUFFIXES.find(suffix => value.endsWith(suffix));
+	return (suffix ? value.slice(0, -suffix.length) : value) || undefined;
 }
 
 function refKey(ref) {
