@@ -174,7 +174,7 @@ class ProviderJobActivityTests(unittest.TestCase):
     candidate = {'worker_url': 'http://dsh-worker-4:8000', 'session_id': 'session', 'job_id': 'bash-job'}
     settled = {'owner': 'session', 'jobId': 'bash-job', 'status': 'killed'}
 
-    def native_probe(self, jobs, evidence):
+    def native_probe(self, jobs, evidence, *, paginate=False):
         setup = r'''
 const test = JSON.parse(process.argv[1]);
 globalThis.WebSocket = class extends EventTarget {
@@ -194,21 +194,26 @@ globalThis.WebSocket = class extends EventTarget {
 globalThis.fetch = async (url, options) => {
     if (test.evidence === null || !url.endsWith('/api/session/events')) throw new Error();
     const request = JSON.parse(options.body);
-    if (request.payload.args.request.address.sessionId !== 'session') throw new Error();
+    const page = request.payload.args.request;
+    if (page.address.sessionId !== 'session') throw new Error();
+    const firstPage = test.paginate && page.beforeSeq === undefined;
+    if (test.paginate && !firstPage && (page.beforeSeq !== 1 || page.throughSeq !== 1)) throw new Error();
+    const records = firstPage ? [{event: {type: 'step/end', seq: 1}}] :
+        test.evidence.map(data => ({event: {type: 'job/settled', seq: 0, data}}));
     return {ok: true, json: async () => ({rpcId: request.rpcId, result: {ok: true, value: {
-        records: test.evidence.map(data => ({event: {type: 'job/settled', seq: 0, data}})),
-        cursor: 0, hasMore: false,
+        records, cursor: test.paginate ? 1 : 0, hasMore: firstPage,
     }}})};
 };
 '''
         return subprocess.run(
-            ['node', '-e', setup + release.NATIVE_JOB_ACTIVITY, json.dumps({'jobs': jobs, 'evidence': evidence})],
+            ['node', '-e', setup + release.NATIVE_JOB_ACTIVITY,
+             json.dumps({'jobs': jobs, 'evidence': evidence, 'paginate': paginate})],
             input=json.dumps({'session': [{'index': 0, 'job_id': self.candidate['job_id']}]}),
             text=True, capture_output=True, timeout=10,
         )
 
     def test_killed_job_missing_from_live_roster_is_finished_with_matching_evidence(self):
-        result = self.native_probe([], [self.settled])
+        result = self.native_probe([], [self.settled], paginate=True)
         self.assertEqual(result.returncode, 0)
         self.assertEqual(json.loads(result.stdout), [0])
 
@@ -229,6 +234,11 @@ globalThis.fetch = async (url, options) => {
 
     def test_unavailable_history_fails_the_observation(self):
         result = self.native_probe([], None)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+
+    def test_invalid_live_roster_fails_the_observation(self):
+        result = self.native_probe([{'status': 'running'}], [self.settled])
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, '')
 

@@ -91,6 +91,7 @@ const origin = 'http://127.0.0.1:8765';
 const authFile = (process.env.DSH_HOME || '/home/user/.wangh') + '/gateway-auth.json';
 const headers = {Origin: origin, 'Content-Type': 'application/json'};
 const terminal = new Set(['completed', 'failed', 'killed']);
+const statuses = new Set([...terminal, 'running', 'stopping']);
 
 async function jobRows(sessionId) {
     const socket = new WebSocket('ws://127.0.0.1:8765/api/remote.mux', {headers});
@@ -108,12 +109,14 @@ async function jobRows(sessionId) {
             socket.addEventListener('message', ({data}) => {
                 try {
                     const frame = JSON.parse(data);
+                    const rows = frame.value?.jobs;
                     if (frame.streamId !== streamId || frame.type !== 'item' ||
-                        frame.value?.type !== 'rows' || !Array.isArray(frame.value.jobs)) {
+                        frame.value?.type !== 'rows' || !Array.isArray(rows) ||
+                        rows.some(row => typeof row?.id !== 'string' || !statuses.has(row.status))) {
                         reject();
                         return;
                     }
-                    resolve(frame.value.jobs);
+                    resolve(rows);
                 } catch {
                     reject();
                 }
@@ -143,6 +146,10 @@ async function settledJobs(sessionId, candidates) {
         const reply = await response.json();
         if (reply.rpcId !== rpcId || reply.result?.ok !== true) throw new Error('Session events unavailable');
         const {records, hasMore, cursor} = reply.result.value;
+        if (!Array.isArray(records) || typeof hasMore !== 'boolean' || !Number.isSafeInteger(cursor) ||
+            cursor < -1 || (request.throughSeq !== undefined && cursor !== request.throughSeq)) {
+            throw new Error('Invalid session events page');
+        }
         for (const {event} of records) {
             const data = event.data;
             if (event.type === 'job/settled' && data.owner === sessionId &&
