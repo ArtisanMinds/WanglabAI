@@ -29,9 +29,9 @@ from open_webui.models.library import (
 from open_webui.models.users import User
 from open_webui.models.library_writing import WritingBlob, WritingProject, WritingRevision
 from open_webui.utils.library import metadata, service, storage, supplements
-from open_webui.utils.library.bibliography import normalize_item_type, normalize_month, normalize_type_and_month
+from open_webui.utils.library.bibliography import normalize_item_type, normalize_month, normalize_type_and_month, venue_names
 from open_webui.utils.library.institution_names import (
-    affiliation_evidence_locations, institution_key, institution_localities, registered_institution,
+    affiliation_evidence_locations, institution_key, institution_localities, institution_short_names, registered_institution,
 )
 from open_webui.utils.user_tags import replace_user_tag
 
@@ -67,6 +67,8 @@ MAX_PROPOSALS = 100
 # with data.collection == "output". They are never counted as shares. A group member led one (first, co-first
 # or corresponding author) or participated as another co-author; the timeline dates one by its publication month.
 OUTPUT_ROLES = ("led", "participated")
+AUTHOR_POSITIONS = ("first", "co_first", "corresponding")
+OUTPUT_POSITIONS = (*AUTHOR_POSITIONS, "other")
 OUTPUT_FIELDS = ("member_authors", "role", "published")
 MAX_AFFILIATION_KEYWORDS = 10
 PUBLISHED = re.compile(r"\d{4}(-(0[1-9]|1[0-2]))?")
@@ -822,12 +824,12 @@ def published_of(share) -> dict:
     return getattr(share, "published", None) or {}
 
 
-def published_artifact_values(db):
+def published_artifact_values(db, published=LibraryGroupShare.published):
     """Each share's published artifacts as rows of `value`, for queries that read a few of them."""
     value = column("value", JSON)
     if db.get_bind().dialect.name == "sqlite":
-        return func.json_each(LibraryGroupShare.published, "$.published_artifacts").table_valued(value)
-    return func.jsonb_array_elements(LibraryGroupShare.published["published_artifacts"]).table_valued(value).render_derived()
+        return func.json_each(published, "$.published_artifacts").table_valued(value)
+    return func.jsonb_array_elements(published["published_artifacts"]).table_valued(value).render_derived()
 
 
 def _split_snapshot(values: dict) -> tuple[dict, dict]:
@@ -1532,9 +1534,45 @@ def derived_role(member_authors: list[dict]) -> str:
     return "led" if any(item["first"] or item["co_first"] or item["corresponding"] for item in member_authors) else "participated"
 
 
-def publication_positions(members, role):
-    marks = {key for key in ("first", "co_first", "corresponding") if any(item.get(key) for item in members)}
-    return marks or ({"other"} if members and role == "participated" else set())
+def _member_positions(member):
+    marks = {key for key in AUTHOR_POSITIONS if member.get(key)}
+    if "co_first" in marks:
+        marks.discard("first")
+    return marks
+
+
+def publication_positions(members):
+    by_author = {}
+    for member in members:
+        key = member["index"], _normalized(member["name"])
+        by_author.setdefault(key, set()).update(_member_positions(member))
+    for marks in by_author.values():
+        if "co_first" in marks:
+            marks.discard("first")
+    return set().union(*by_author.values()) or ({"other"} if by_author else set())
+
+
+def output_author_positions(data):
+    """Use saved member selections and their paper's author list."""
+    bib = data.get("bib") or {}
+    byline = {(mark["index"], name): mark for mark in author_marks(bib) if (name := _normalized(mark["name"]))}
+    authors = bib.get("authors") or []
+    confirmed = []
+    for member in data.get("member_authors") or []:
+        if not isinstance(member, dict):
+            continue
+        index, name = member.get("index"), _normalized(member.get("name"))
+        if type(index) is not int or index < 0 or not name:
+            continue
+        mark = byline.get((index, name))
+        if mark:
+            original = authors[index]
+            # Legacy selections may carry flags omitted from the saved bibliography.
+            confirmed.append({**member, **mark, **{key: member[key] for key in ("co_first", "corresponding")
+                                                   if key not in original and key in member}})
+        elif not byline and all(type(member.get(key)) is bool for key in AUTHOR_POSITIONS):
+            confirmed.append(member)
+    return confirmed
 
 
 def bib_published(bib: dict) -> str:
@@ -3520,14 +3558,6 @@ def _topic_index(rows):
     return keys, labels
 
 
-def _share_venue(bib: dict) -> str:
-    metrics = bib.get("metrics") if isinstance(bib.get("metrics"), dict) else {}
-    for value in (bib.get("venue"), bib.get("venue_short"), metrics.get("journal")):
-        if isinstance(value, str) and value.strip():
-            return " ".join(value.split())
-    return ""
-
-
 def _share_year(bib: dict):
     year = str(bib.get("year") or "")[:4]
     return int(year) if year.isdigit() and 1800 < int(year) < 2200 else None
@@ -3546,20 +3576,25 @@ def _ratio(count, total) -> float:
     return round(count / total, 4) if total else 0.0
 
 
+def _year_bucket(year, this_year):
+    return "earlier" if year <= this_year - YEAR_SPAN else str(year)
+
+
 def _year_rows(pairs, this_year: int, keys=("count",)) -> list[dict]:
     """Publication-year histogram: every year of the last decade from the first one with papers, gaps
     shown as zero, and anything older folded into one leading "earlier" bucket."""
     rows = {}
     for year, key in pairs:
-        rows.setdefault("earlier" if year <= this_year - YEAR_SPAN else str(year), Counter())[key] += 1
+        rows.setdefault(_year_bucket(year, this_year), Counter())[key] += 1
     recent = [int(label) for label in rows if label != "earlier"]
     labels = [*(["earlier"] if "earlier" in rows else []),
               *(str(year) for year in range(min(recent, default=0), max(recent, default=-1) + 1))]
     return [{"label": label, **{key: rows.get(label, Counter())[key] for key in keys}} for label in labels]
 
 
-def _ranked(counter: Counter, labels: dict, total: int, limit: int) -> list[dict]:
-    return [{"name": labels[key], "count": count, "share": _ratio(count, total)} for key, count in sorted(
+def _ranked(counter: Counter, labels: dict, total: int, limit: int, short_names=None) -> list[dict]:
+    return [{"name": labels[key], "count": count, "share": _ratio(count, total),
+             **({"short_name": short} if (short := (short_names or {}).get(key)) else {})} for key, count in sorted(
         counter.items(), key=lambda pair: (-pair[1], labels[pair[0]].casefold()))[:limit]]
 
 
@@ -3590,7 +3625,7 @@ def group_stats(db, group_id: str, period: str = "1w", start=None, end=None, sta
     counts = {window[0] + timedelta(days=offset): 0
               for offset in range(0, (min(window[1], today + timedelta(days=1)) - window[0]).days, step)}
     sharers = Counter()
-    topics, venue_labels = Counter(), {}
+    topics, venue_labels, venue_short_names = Counter(), {}, {}
     topics_by_share, topic_labels = _topic_index(rows)
     paper_topics = []
     types, journals, conferences, years, shares = Counter(), Counter(), Counter(), [], 0
@@ -3606,11 +3641,15 @@ def group_stats(db, group_id: str, period: str = "1w", start=None, end=None, sta
         topics.update(shared_topics)
         paper_topics.append(shared_topics)
         bib = (share.data or {}).get("bib") or {}
-        venue, year, kind = _share_venue(bib), _share_year(bib), _share_type(bib)
+        venue, short = venue_names(bib)
+        year, kind = _share_year(bib), _share_type(bib)
         types[kind] += 1
         if venue and kind in ("journalArticle", "conferencePaper"):
-            venue_labels.setdefault(_normalized(venue), venue)
-            (journals if kind == "journalArticle" else conferences)[_normalized(venue)] += 1
+            key = _normalized(venue)
+            venue_labels.setdefault(key, venue)
+            if short:
+                venue_short_names.setdefault(key, short)
+            (journals if kind == "journalArticle" else conferences)[key] += 1
         if year:
             years.append((year, "count"))
 
@@ -3631,8 +3670,8 @@ def group_stats(db, group_id: str, period: str = "1w", start=None, end=None, sta
         "weekly": [{"start": day.isoformat(), "end": (day + timedelta(days=6)).isoformat(), "shares": count}
                    for day, count in counts.items()] if weekly else [],
         "types": _type_split(types, shares),
-        "journals": _ranked(journals, venue_labels, shares, 10),
-        "conferences": _ranked(conferences, venue_labels, shares, 10),
+        "journals": _ranked(journals, venue_labels, shares, 10, venue_short_names),
+        "conferences": _ranked(conferences, venue_labels, shares, 10, venue_short_names),
         "years": [{**row, "share": _ratio(row["count"], shares)} for row in _year_rows(years, today.year)],
         "keywords": [{"name": topic_labels[key][0], "translation": topic_labels[key][1], "count": topics[key]} for key in shown],
         "keyword_edges": [{"source": topic_labels[a][0], "target": topic_labels[b][0], "count": count}
@@ -3642,15 +3681,17 @@ def group_stats(db, group_id: str, period: str = "1w", start=None, end=None, sta
 
 def _output_period(share):
     data = share.data or {}
+    bib = data.get("bib") or {}
+    period = bib_published(bib)
+    if len(period) == 7 and (day := str(bib.get("day") or "")) and re.fullmatch(r"[0-9]{1,2}", day):
+        try:
+            period = date.fromisoformat(f"{period}-{int(day):02d}").isoformat()
+        except ValueError:
+            pass
     published = data.get("published")
-    if isinstance(published, str) and PUBLISHED.fullmatch(published):
+    if isinstance(published, str) and PUBLISHED.fullmatch(published) and not period.startswith(published):
         return published
-    return bib_published(data.get("bib") or {})
-
-
-def _output_year(share):
-    period = _output_period(share)
-    return int(period[:4]) if period else None
+    return period
 
 
 _INSTITUTION = re.compile(r"\b(?:universit(?:y|ies)|hospital|college|academy|institute)\b|大学|大學|医院|醫院|研究院|研究所|学院|學院", re.I)
@@ -3828,51 +3869,69 @@ def _output_institutions(bib: dict, members: list[dict], _terms: list[str], *, r
     return {key: label for key, label, _ in resolved.values() if key and key not in home}
 
 
-def _fully_translated_outputs(db, shares):
+def _output_coverage(db, shares):
     from open_webui.utils.library.translation_source import TRANSLATION_WHITESPACE
 
-    receipts = {(paper_id, job_id): stage for paper_id, job_id, stage in
-                db.query(LibraryJob.paper_id, LibraryJob.id, LibraryJob.result["pipeline"]["translations"]).filter(
-                    LibraryJob.kind == "guide", LibraryJob.status == "completed", LibraryJob.id.in_([
-                        s.data["settled_guide_job"] for s in shares if s.data.get("settled_guide_job")]))}
-    complete = 0
-    legacy = {}
+    snapshot = LibraryGroupShare.published["published_parse"]
+    parser = func.coalesce(snapshot["parse_version"].as_string(), LibraryGroupShare.data["parse_version"].as_string())
+    status = snapshot["status"].as_string()
+    share_ids = [share.id for share in shares]
+    revisions = {share_id: (parse, state) for share_id, parse, state in db.query(LibraryGroupShare.id, parser, status)
+                 .filter(LibraryGroupShare.id.in_(share_ids))} if share_ids else {}
+    candidates, guided = {}, set()
     for share in shares:
-        info = share.data
-        if not info.get("include_translations") or not (parser := info.get("parse_version")):
+        data = share.data or {}
+        parse, parse_status = revisions[share.id]
+        if not parse:
             continue
-        version = f"{share.sha256}:{parser}"
-        guide = info.get("guide") or {}
-        stages = ((guide.get("pipeline") or {}).get("translations"),
-                  receipts.get((share.paper_id, info.get("settled_guide_job"))))
-        stage = next((s for s in stages if s and s.get("source_version") == version), None)
-        if stage:
-            complete += stage.get("status") == "ready"
-        elif info.get("published_complete"):
-            legacy[share.id] = (share.document_id, parser)
-    if not legacy:
-        return complete
+        version = f"{share.sha256}:{parse}"
+        guide = _public_guide(data.get("guide"))
+        if processing_state({"source_version": version, **guide}, None, version) == "done":
+            guided.add(share.id)
+        recognition = (guide.get("pipeline") or {}).get("recognition") or {}
+        if (data.get("include_translations") and parse_status in {None, "ready"}
+                and not (recognition.get("source_version") == version and recognition.get("status") != "ready")):
+            candidates[share.id] = (share.document_id, parse)
 
-    # Pre-receipt publications retain their frozen translations and the source revision's blocks.
-    totals = {(doc, parser): total for doc, parser, total in db.query(
-        LibraryBlock.document_id, LibraryBlock.parse_version, func.count(LibraryBlock.id)).filter(
-            tuple_(LibraryBlock.document_id, LibraryBlock.parse_version).in_(set(legacy.values())),
-            LibraryBlock.kind != "reference").group_by(LibraryBlock.document_id, LibraryBlock.parse_version)}
-    items = published_artifact_values(db)
-    item = items.c.value
-    trans = item["data"]
-    language = trans["target_language"].as_string()
-    parser = LibraryGroupShare.data["parse_version"].as_string()
-    counts = db.query(LibraryGroupShare.id, language, func.count(func.distinct(LibraryBlock.id))).select_from(
-        LibraryGroupShare).join(items, true()).join(LibraryBlock, LibraryBlock.id == trans["block_id"].as_string()).filter(
-            LibraryGroupShare.id.in_(legacy), item["kind"].as_string() == "translation",
-            item["source_version"].as_string() == LibraryGroupShare.sha256 + ":" + parser,
-            LibraryBlock.document_id == LibraryGroupShare.document_id, LibraryBlock.parse_version == parser,
-            LibraryBlock.kind != "reference", language.isnot(None), trans["translation_stale"].as_boolean().is_not(True),
-            func.coalesce(trans["source_block_text"].as_string(), trans["source"].as_string()) == LibraryBlock.text,
-            func.length(func.trim(trans["translation"].as_string(), TRANSLATION_WHITESPACE)) > 0
-        ).group_by(LibraryGroupShare.id, language)
-    return complete + len({share_id for share_id, _, n in counts if n == totals.get(legacy[share_id])})
+    translated = set()
+    if candidates:
+        totals = {(doc, parse): total for doc, parse, total in db.query(
+            LibraryBlock.document_id, LibraryBlock.parse_version, func.count(LibraryBlock.id)).filter(
+                tuple_(LibraryBlock.document_id, LibraryBlock.parse_version).in_(set(candidates.values())),
+                LibraryBlock.kind != "reference").group_by(LibraryBlock.document_id, LibraryBlock.parse_version)}
+        publications = db.query(LibraryGroupShare.id, LibraryGroupShare.document_id, LibraryGroupShare.published,
+            parser.label("parse_version"), (LibraryGroupShare.sha256 + ":" + parser).label("source_version")).filter(
+                LibraryGroupShare.id.in_(candidates)).cte().prefix_with("MATERIALIZED", dialect="postgresql")
+        items = published_artifact_values(db, publications.c.published)
+        item = items.c.value
+        trans = item["data"]
+        source_text = func.coalesce(trans["source_block_text"].as_string(), trans["source"].as_string())
+        # Resolve each frozen revision once before expanding its translations.
+        saved = db.query(publications.c.id.label("share_id"), publications.c.document_id, publications.c.parse_version,
+            trans["block_id"].as_string().label("block_id"), trans["target_language"].as_string().label("language"),
+            source_text.label("source_text")).join(items, true()).filter(item["kind"].as_string() == "translation",
+                item["source_version"].as_string() == publications.c.source_version,
+                trans["target_language"].as_string() != "", trans["translation_stale"].as_boolean().is_not(True),
+                func.length(func.trim(trans["translation"].as_string(), TRANSLATION_WHITESPACE)) > 0
+            ).cte().prefix_with("MATERIALIZED", dialect="postgresql")
+        counts = db.query(saved.c.share_id, saved.c.language, func.count(func.distinct(LibraryBlock.id))).join(
+            LibraryBlock, LibraryBlock.id == saved.c.block_id).filter(LibraryBlock.document_id == saved.c.document_id,
+                LibraryBlock.parse_version == saved.c.parse_version, LibraryBlock.kind != "reference",
+                LibraryBlock.text == saved.c.source_text).group_by(saved.c.share_id, saved.c.language)
+        translated = {share_id for share_id, _, n in counts if n == totals.get(candidates[share_id])}
+    if translated:
+        # Verified repairs update the frozen recognition metadata and its translations together.
+        if db.get_bind().dialect.name == "sqlite":
+            pages = func.json_each(LibraryGroupShare.published, "$.published_parse.meta.pages").table_valued(column("value", JSON))
+            unresolved = db.query(LibraryGroupShare.id).join(pages, true()).filter(
+                func.json_array_length(pages.c.value, "$.guide.quality.citation_issues") > 0)
+        else:
+            unresolved = db.query(LibraryGroupShare.id).filter(func.jsonb_path_exists(
+                snapshot, "$.meta.pages[*].guide.quality.citation_issues[*]"))
+        translated.difference_update(share_id for share_id, in unresolved.filter(LibraryGroupShare.id.in_(translated)))
+    return {"translated": len(translated), "guided": len(guided), "both": len(translated & guided),
+            "translated_only": len(translated - guided), "guided_only": len(guided - translated),
+            "neither": len(shares) - len(translated | guided)}
 
 
 def output_stats(db, group_id: str, year: int | None = None) -> dict:
@@ -3883,20 +3942,33 @@ def output_stats(db, group_id: str, year: int | None = None) -> dict:
     """
     rows = db.query(LibraryGroupShare).filter(LibraryGroupShare.group_id == group_id,
         LibraryGroupShare.revoked_at.is_(None), in_collection("output")).all()
-    rows.sort(key=lambda share: (_output_period(share), share.created_at), reverse=True)
+    publication = {share.id: _output_period(share) for share in rows}
+    rows.sort(key=lambda share: (publication[share.id], share.created_at, share.id), reverse=True)
     this_year = _beijing_day(int(time.time())).year
     terms = _keyword_terms(group_settings(db, group_id)["affiliation_keywords"])
     roster = group_author_roster(db, group_id)
     roster_names = [name for _, names in roster for name in names]
     topics_by_share, keyword_labels = _topic_index(rows)
-    all_years = [(value, (share.data or {}).get("role")) for share in rows if (value := _output_year(share))]
-    selected = [share for share in rows if year is None or _output_year(share) == year]
+    member_marks = {share.id: output_author_positions(share.data or {}) for share in rows}
+    paper_positions = {identity: publication_positions(members) for identity, members in member_marks.items()}
+    all_years, year_counts = [], {}
+    for share in rows:
+        if published := publication[share.id]:
+            published_year = int(published[:4])
+            role = (share.data or {}).get("role")
+            all_years.append((published_year, role))
+            counts = year_counts.setdefault(_year_bucket(published_year, this_year), Counter())
+            counts.update(paper_positions[share.id])
+            counts["total"] += 1
+            counts["unattributed"] += not paper_positions[share.id]
+    selected = [share for share in rows if year is None or publication[share.id][:4] == str(year)]
     papers = [{"id": share.id, "bib": (share.data or {}).get("bib") or {},
-               "member_authors": (share.data or {}).get("member_authors") or []} for share in selected]
+               "member_authors": member_marks[share.id]} for share in selected]
     affiliations = {paper["id"]: affiliation_institutions(paper["bib"]) for paper in papers}
     identities = _share_author_identities(papers, roster, affiliations)
-    roles, positions, types, venues, institutions, labels, months = Counter(), Counter(), Counter(), Counter(), Counter(), {}, []
-    guided = 0
+    roles, positions, types, venues, institutions = Counter(), Counter(), Counter(), Counter(), Counter()
+    labels, month_counts = {}, {}
+    venues_by_share, venue_short_names = {}, {}
     keywords = Counter()
     compare = {role: {"types": Counter(), "positions": Counter(), "institutions": Counter(), "topics": Counter(),
                       "venues": Counter()} for role in OUTPUT_ROLES}
@@ -3904,52 +3976,63 @@ def output_stats(db, group_id: str, year: int | None = None) -> dict:
     for share in selected:
         data = share.data or {}
         bib = data.get("bib") or {}
-        roles[data.get("role")] += 1
-        members = data.get("member_authors") or []
-        marks = publication_positions(members, data.get("role"))
+        role = data.get("role")
+        roles[role] += 1
+        marks = paper_positions[share.id]
         positions.update(marks)
-        positions["co_author"] += data.get("role") == "participated"
-        side = compare.get(data.get("role"))
+        positions["unattributed"] += not marks
+        side = compare.get(role)
         if side is not None:
             side["types"][_share_type(bib)] += 1
             side["positions"].update(marks)
             side["topics"].update(topics_by_share[share.id])
         keywords.update(topics_by_share[share.id])
-        # A member author leads a paper as its first, co-first or corresponding author.
-        byline = bib.get("authors") or []
-        for item in members:
-            index, name = item.get("index"), " ".join(str(item.get("name") or "").split())
-            if not name:
-                continue
+        by_author = {}
+        for item in member_marks[share.id]:
+            index, name = item["index"], " ".join(item["name"].split())
             identity = identities.get((share.id, index))
-            if identity and _normalized(byline[index].get("name")) != _normalized(name):
-                identity = None
-            key = identity.id if identity else (share.id, index, name)
+            key = identity.id if identity else (share.id, index, _normalized(name))
             author_labels.setdefault(key, identity.name if identity else name)
+            by_author.setdefault(key, set()).update(_member_positions(item))
+        for key, author_marks_on_paper in by_author.items():
+            if "co_first" in author_marks_on_paper:
+                author_marks_on_paper.discard("first")
             row = authors.setdefault(key, Counter())
-            row["led" if item["first"] or item["co_first"] or item["corresponding"] else "participated"] += 1
-            row["first"] += bool(item["first"] or item["co_first"])
-            row["corresponding"] += bool(item["corresponding"])
+            row["led" if author_marks_on_paper else "participated"] += 1
+            row.update(author_marks_on_paper)
         types[_share_type(bib)] += 1
-        published = _output_period(share)
-        if len(published) == 7:
-            months.append((int(published[5:]), data.get("role")))
-        if venue := _share_venue(bib):
-            labels.setdefault(_normalized(venue), venue)
-            venues[_normalized(venue)] += 1
+        published = publication[share.id]
+        if len(published) >= 7:
+            counts = month_counts.setdefault(int(published[5:7]), Counter())
+            counts.update(marks)
+            counts[role] += 1
+            counts["total"] += 1
+            counts["unattributed"] += not marks
+        venue, short = venue_names(bib)
+        venues_by_share[share.id] = venue, short
+        if venue:
+            key = _normalized(venue)
+            labels.setdefault(key, venue)
+            if short:
+                venue_short_names.setdefault(key, short)
+            venues[key] += 1
             if side is not None:
-                side["venues"][_normalized(venue)] += 1
-        for key, name in _output_institutions(bib, members, terms, roster_names=roster_names,
+                side["venues"][key] += 1
+        for key, name in _output_institutions(bib, data.get("member_authors") or [], terms, roster_names=roster_names,
                                               affiliations=affiliations[share.id]).items():
             labels.setdefault(key, name)
             institutions[key] += 1
             if side is not None:
                 side["institutions"][key] += 1
-        guided += processing_state(data.get("guide"), None) == "done"
     total = len(selected)
-    month_counts = {}
-    for month, role in months:
-        month_counts.setdefault(month, Counter())[role] += 1
+    institution_short_names_by_id = institution_short_names(institutions)
+
+    def positions_for(counts):
+        return {key: counts[key] for key in OUTPUT_POSITIONS}
+
+    def period_fields(counts):
+        return {"total": counts["total"], "positions": positions_for(counts), "unattributed": counts["unattributed"]}
+
     def ranked_keywords(counts, size, limit):
         keys = sorted(counts, key=lambda key: (-counts[key], key))[:limit]
         return [{"name": keyword_labels[key][0], "translation": keyword_labels[key][1],
@@ -3958,28 +4041,32 @@ def output_stats(db, group_id: str, year: int | None = None) -> dict:
     return {
         "year": year, "years": sorted({value for value, _ in all_years}, reverse=True), "configured": bool(terms),
         "total": total, "led": roles["led"], "participated": roles["participated"],
-        "positions": {key: positions[key] for key in ("first", "co_first", "corresponding", "other", "co_author")},
-        "by_year": _year_rows(all_years, this_year, OUTPUT_ROLES),
-        "by_month": [{"month": month, **{role: month_counts.get(month, Counter())[role] for role in OUTPUT_ROLES}}
-                     for month in range(1, 13)] if year else [],
+        "positions": {**positions_for(positions), "co_author": roles["participated"]},
+        "unattributed": positions["unattributed"],
+        "by_year": [{**row, **period_fields(year_counts.get(row["label"], Counter()))}
+                    for row in _year_rows(all_years, this_year, OUTPUT_ROLES)],
+        "by_month": [{"month": month, **{role: counts[role] for role in OUTPUT_ROLES}, **period_fields(counts)}
+                     for month in range(1, 13) for counts in [month_counts.get(month, Counter())]] if year else [],
         "types": _type_split(types, total),
-        "venues": _ranked(venues, labels, total, 10), "institutions": _ranked(institutions, labels, total, 10),
+        "venues": _ranked(venues, labels, total, 10, venue_short_names),
+        "institutions": _ranked(institutions, labels, total, 10, institution_short_names_by_id),
         "keywords": ranked_keywords(keywords, total, 10),
-        "coverage": {"translated": _fully_translated_outputs(db, selected), "guided": guided},
+        "coverage": _output_coverage(db, selected),
         "authors": sorted(({"name": author_labels[key], **{field: row[field] for field in
-                            ("led", "participated", "first", "corresponding")}} for key, row in authors.items()),
+                            (*OUTPUT_ROLES, *AUTHOR_POSITIONS)}} for key, row in authors.items()),
                           key=lambda item: (-item["led"] - item["participated"], -item["led"], item["name"].casefold())),
         # Led beside participated: shares are fractions of that role's papers.
         "by_role": {role: {"total": roles[role], "types": _type_split(side["types"], roles[role]),
-                           "positions": {key: side["positions"][key] for key in ("first", "co_first", "corresponding", "other")},
-                           "venues": _ranked(side["venues"], labels, roles[role], 5),
-                           "institutions": _ranked(side["institutions"], labels, roles[role], 5),
+                           "positions": positions_for(side["positions"]),
+                           "venues": _ranked(side["venues"], labels, roles[role], 5, venue_short_names),
+                           "institutions": _ranked(side["institutions"], labels, roles[role], 5, institution_short_names_by_id),
                            "keywords": ranked_keywords(side["topics"], roles[role], 5)}
                     for role, side in compare.items()},
         "latest": [{"share_id": share.id, "title": share.title, "role": (share.data or {}).get("role"),
-                    "published": (share.data or {}).get("published"),
+                    "published": publication[share.id] or None,
                     "member_authors": output_member_authors(share.data or {}),
-                    "venue": _share_venue((share.data or {}).get("bib") or {})} for share in selected[:5]],
+                    "venue": venue, **({"short_name": short} if short else {})}
+                   for share in selected[:5] for venue, short in [venues_by_share[share.id]]],
     }
 
 

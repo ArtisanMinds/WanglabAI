@@ -192,7 +192,8 @@ def activity(lab, monkeypatch):
                   include_translations=True, parse_version="v1",
                   guide={"sections": [{"title": "Aim", "content": "x"}], "pipeline": {
                       "translations": {"status": "ready", "source_version": "o1:v1"}}},
-                  published_artifacts=[{"kind": "translation", "data": {}}]),
+                  published_artifacts=[{"kind": "translation", "source_version": "o1:v1", "data": {
+                      "block_id": "o1-block", "target_language": "zh-CN", "source": "Paper text", "translation": "论文"}}]),
             share("o2", "bob", "2026-03-02T10:00:00+08:00", collection="output", role="participated", published="2025",
                   member_authors=[{"index": 1, "name": "B", "first": False, "co_first": False, "corresponding": False}],
                   bib={"item_type": "conferencePaper", "venue": "CHI", "year": 2025, "keywords_en": ["Own"],
@@ -206,6 +207,8 @@ def activity(lab, monkeypatch):
             share("future", "alice", "2026-03-04T10:01:00+08:00", bib={"keywords_en": ["Future"]}),
             share("withdrawn", "bob", "2026-03-01T09:00:00+08:00", revoked=True, bib={"keywords_en": ["Withdrawn"]}),
             share("elsewhere", "root", "2026-03-01T09:00:00+08:00", group_id="other", bib={"keywords_en": ["Elsewhere"]}),
+            models.LibraryBlock(id="o1-block", document_id="o1", user_id="alice", parse_version="v1",
+                page_index=0, block_index=0, text="Paper text"),
             comment("c1", "s1", "bob", "2026-02-27T08:00:00+08:00"),
             comment("c2", "s1", "alice", "2026-03-03T08:00:00+08:00"),
             comment("c3", "s1", "root", "2026-02-21T08:00:00+08:00"),
@@ -237,10 +240,47 @@ def test_legacy_translation_coverage_uses_one_language_and_the_frozen_blocks(act
         items = [translation(0, "zh-CN", "甲"), translation(1, "fr", "texte"), translation(1, "zh-CN", " ")]
         share.published = {"published_artifacts": items}
         db.flush()
-        assert groups._fully_translated_outputs(db, [share]) == 0
+        assert groups._output_coverage(db, [share])["translated"] == 0
         share.published = {"published_artifacts": [*items, translation(1, "zh-CN", "乙")]}
         db.flush()
-        assert groups._fully_translated_outputs(db, [share]) == 1
+        assert groups._output_coverage(db, [share])["translated"] == 1
+
+
+@pytest.mark.asyncio
+async def test_output_coverage_compares_the_same_frozen_publication(activity):
+    sections = [{"title": "Aim", "content": "Text"}]
+    translation = {"kind": "translation", "source_version": "o3:frozen", "data": {
+        "block_id": "o3-block", "source": "Text", "target_language": "zh-CN", "translation": "正文"}}
+    with activity.db() as db:
+        guide_only = db.get(models.LibraryGroupShare, "o2")
+        guide_only.data = {**guide_only.data, "parse_version": "v1", "include_translations": True,
+            "settled_guide_job": "ready-personal-job", "guide": {"source_version": "o2:v1", "sections": sections}}
+        db.add(models.LibraryJob(id="ready-personal-job", paper_id="o2", user_id="bob", kind="guide", status="completed",
+            result={"pipeline": {"translations": {"status": "ready", "source_version": "o2:v1"}}}, created_at=0, updated_at=0))
+        db.add(models.LibraryBlock(id="o2-block", document_id="o2", user_id="bob", parse_version="v1",
+            page_index=0, block_index=0, text="Text"))
+        translation_only = db.get(models.LibraryGroupShare, "o3")
+        translation_only.data = {**translation_only.data, "parse_version": "old", "include_translations": True,
+            "settled_guide_job": "partial-before-repair", "guide": {"source_version": "o3:old", "sections": sections}}
+        db.add(models.LibraryJob(id="partial-before-repair", paper_id="o3", user_id="alice", kind="guide", status="completed",
+            result={"pipeline": {"translations": {"status": "partial", "source_version": "o3:frozen"}}},
+            created_at=0, updated_at=0))
+        frozen_parse = {"parse_version": "frozen", "status": "ready"}
+        translation_only.published = {"published_parse": frozen_parse, "published_artifacts": [translation]}
+        db.add(models.LibraryBlock(id="o3-block", document_id="o3", user_id="alice", parse_version="frozen",
+            page_index=0, block_index=0, text="Text"))
+        db.add(models.LibraryBlock(id="o3-reference", document_id="o3", user_id="alice", parse_version="frozen",
+            page_index=0, block_index=1, kind="reference", text="Reference"))
+        db.commit()
+    coverage = (await output_stats_for(activity))["coverage"]
+    assert coverage == {"translated": 2, "guided": 2, "both": 1, "translated_only": 1, "guided_only": 1, "neither": 1}
+    with activity.db() as db:
+        share = db.get(models.LibraryGroupShare, "o3")
+        issues = {"pages": [{"guide": {"quality": {"citation_issues": [{"region_id": "o3-block"}]}}}]}
+        share.published = {**share.published, "published_parse": {**frozen_parse, "meta": issues}}
+        db.commit()
+    coverage = (await output_stats_for(activity))["coverage"]
+    assert coverage == {"translated": 1, "guided": 2, "both": 1, "translated_only": 0, "guided_only": 1, "neither": 2}
 
 
 @pytest.mark.asyncio
@@ -264,7 +304,8 @@ async def test_seven_days_of_sharing(activity):
     ]
     assert stats["types"] == [{"type": "journalArticle", "count": 1, "share": 0.5}, {"type": "conferencePaper", "count": 0, "share": 0},
                               {"type": "preprint", "count": 1, "share": 0.5}, {"type": "other", "count": 0, "share": 0}]
-    assert stats["journals"] == [{"name": "applied ergonomics", "count": 1, "share": 0.5}] and stats["conferences"] == []
+    assert stats["journals"] == [{"name": "applied ergonomics", "short_name": "Appl Ergon", "count": 1, "share": 0.5}]
+    assert stats["conferences"] == []
     assert stats["years"] == [{"label": "2025", "count": 1, "share": 0.5}]
     assert all(word not in str(stats) for word in ("Withdrawn", "Elsewhere", "Future", "Own", "Paper o1", "comments"))
 
@@ -281,7 +322,7 @@ async def test_last_month(activity):
         ("Workload", 3), ("eye tracking", 2), ("Driving", 1), ("Situation awareness", 1)]
     assert [(item["type"], item["count"], item["share"]) for item in stats["types"]] == [
         ("journalArticle", 2, 0.6667), ("conferencePaper", 1, 0.3333), ("preprint", 0, 0), ("other", 0, 0)]
-    assert stats["journals"] == [{"name": "applied ergonomics", "count": 2, "share": 0.6667}]
+    assert stats["journals"] == [{"name": "applied ergonomics", "short_name": "Appl Ergon", "count": 2, "share": 0.6667}]
     assert stats["conferences"] == [{"name": "HF", "count": 1, "share": 0.3333}]
     assert [(row["label"], row["count"]) for row in stats["years"]] == [("2023", 1), ("2024", 1), ("2025", 1)]
 
@@ -352,6 +393,7 @@ async def test_group_overview_uses_its_roster_without_affiliation_settings(lab):
 
     stats = await output_stats_for(lab)
     assert stats["configured"] is False
+    assert stats["unattributed"] == 1 and stats["led"] == 1 and stats["authors"] == []
     assert {item["name"] for item in stats["institutions"]} == {
         "Secondary Institute", "Coauthor Institute", "Visiting University"}
 
@@ -361,16 +403,23 @@ async def test_group_papers_by_year_month_venue_and_collaborators(activity):
     stats = await output_stats_for(activity)
     assert (stats["total"], stats["led"], stats["participated"], stats["configured"]) == (4, 3, 1, True)
     assert stats["years"] == [2025, 2024, 2012] and stats["by_month"] == []
-    assert stats["by_year"] == [{"label": "earlier", "led": 1, "participated": 0}, {"label": "2024", "led": 2, "participated": 0},
-                                {"label": "2025", "led": 0, "participated": 1}]
+    assert stats["by_year"] == [
+        {"label": "earlier", "total": 1, "led": 1, "participated": 0, "unattributed": 1,
+         "positions": {"first": 0, "co_first": 0, "corresponding": 0, "other": 0}},
+        {"label": "2024", "total": 2, "led": 2, "participated": 0, "unattributed": 1,
+         "positions": {"first": 1, "co_first": 0, "corresponding": 1, "other": 0}},
+        {"label": "2025", "total": 1, "led": 0, "participated": 1, "unattributed": 0,
+         "positions": {"first": 0, "co_first": 0, "corresponding": 0, "other": 1}},
+    ]
     assert [(item["type"], item["count"]) for item in stats["types"]] == [
         ("journalArticle", 2), ("conferencePaper", 1), ("preprint", 1), ("other", 0)]
     assert stats["venues"] == [{"name": "Ergonomics", "count": 2, "share": 0.5}, {"name": "CHI", "count": 1, "share": 0.25}]
     # Only a confirmed group lead author's primary institution is excluded on that paper.
     assert [(item["name"], item["count"]) for item in stats["institutions"]] == [
         ("MIT", 3), ("Peking University", 1), ("Stanford", 1), ("Tsinghua University", 1)]
-    assert stats["coverage"] == {"translated": 1, "guided": 1}
+    assert stats["coverage"] == {"translated": 1, "guided": 1, "both": 1, "translated_only": 0, "guided_only": 0, "neither": 3}
     assert stats["positions"] == {"first": 1, "co_first": 0, "corresponding": 1, "other": 1, "co_author": 1}
+    assert stats["unattributed"] == 2
     led, participated = stats["by_role"]["led"], stats["by_role"]["participated"]
     assert (led["total"], participated["total"]) == (3, 1)
     assert [(item["type"], item["share"]) for item in led["types"] if item["count"]] == [("journalArticle", 0.6667), ("preprint", 0.3333)]
@@ -378,17 +427,93 @@ async def test_group_papers_by_year_month_venue_and_collaborators(activity):
     assert participated["positions"] == {"first": 0, "co_first": 0, "corresponding": 0, "other": 1}
     assert [item["name"] for item in led["institutions"]] == ["MIT", "Peking University"]
     assert [item["name"] for item in participated["institutions"]] == ["MIT", "Stanford", "Tsinghua University"]
+    acronyms = {item["name"]: item["short_name"] for item in stats["institutions"] if "short_name" in item}
+    assert acronyms == {"Peking University": "PKU", "Tsinghua University": "THU"}
     assert [(item["name"], item["count"]) for item in led["keywords"]] == [("Own", 1), ("Workload", 1)]
     assert [item["name"] for item in led["venues"]] == ["Ergonomics"] and [item["name"] for item in participated["venues"]] == ["CHI"]
-    assert stats["authors"] == [{"name": "A", "led": 1, "participated": 0, "first": 1, "corresponding": 1},
-                                {"name": "B", "led": 0, "participated": 1, "first": 0, "corresponding": 0}]
+    assert stats["authors"] == [{"name": "A", "led": 1, "participated": 0, "first": 1, "co_first": 0, "corresponding": 1},
+                                {"name": "B", "led": 0, "participated": 1, "first": 0, "co_first": 0, "corresponding": 0}]
     assert [(item["share_id"], item["published"]) for item in stats["latest"]] == [
-        ("o2", "2025"), ("o3", None), ("o1", "2024-05"), ("o4", "2012-01")]
+        ("o2", "2025"), ("o3", "2024-11"), ("o1", "2024-05"), ("o4", "2012-01")]
 
     year = await output_stats_for(activity, 2024)
     assert (year["year"], year["total"], year["led"]) == (2024, 2, 2) and year["years"] == [2025, 2024, 2012]
     assert [(row["month"], row["led"]) for row in year["by_month"] if row["led"]] == [(5, 1), (11, 1)]
+    assert year["by_month"][4]["positions"] == {"first": 1, "co_first": 0, "corresponding": 1, "other": 0}
+    assert year["by_month"][10]["unattributed"] == 1
     assert len(year["by_month"]) == 12 and [item["share_id"] for item in year["latest"]] == ["o3", "o1"]
+    year_only = await output_stats_for(activity, 2025)
+    assert year_only["total"] == 1 and sum(row["total"] for row in year_only["by_month"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_position_counts_are_per_member_and_per_paper_and_preserve_a_chosen_role(lab):
+    authors = [author("Ann", co_first=True, corresponding=True), author("Bo", co_first=True),
+               author("Cal", corresponding=True), author("Di")]
+    byline = {"authors": authors}
+    confirmed = groups.author_marks(byline)
+    with lab.db() as db:
+        for identity, period, role, bib, members in (
+            ("multiple", "2024-05", "participated", byline, [*confirmed, confirmed[0]]),
+            ("only-other", "2024-05", "led", {"authors": [author("Outside"), author("Eli")]},
+                [{"index": 1, "name": "Eli", "first": False, "co_first": False, "corresponding": False}]),
+            ("stale-member", "2024-05", "led", {"authors": [author("Outside")]},
+                [{"index": 0, "name": "Former byline", "first": True, "co_first": False, "corresponding": False}]),
+        ):
+            db.add(models.LibraryGroupShare(id=identity, group_id="lab", user_id="alice", paper_id=identity,
+                document_id=identity, sha256=identity, title=identity, created_at=1, updated_at=1,
+                data={"collection": "output", "role": role, "published": period, "bib": bib, "member_authors": members}))
+        db.commit()
+
+    stats = await output_stats_for(lab, 2024)
+    positions = {"first": 0, "co_first": 1, "corresponding": 1, "other": 1}
+    assert stats["positions"] == {**positions, "co_author": 1}
+    assert stats["total"] == 3 and stats["unattributed"] == 1
+    year = next(row for row in stats["by_year"] if row["label"] == "2024")
+    assert year == {"label": "2024", "total": 3, "led": 2, "participated": 1, "positions": positions, "unattributed": 1}
+    assert stats["by_month"][4] == {"month": 5, **{key: value for key, value in year.items() if key != "label"}}
+    scores = {row["name"]: (row["first"], row["co_first"], row["corresponding"], row["led"], row["participated"])
+              for row in stats["authors"]}
+    assert scores == {"Ann": (0, 1, 1, 1, 0), "Bo": (0, 1, 0, 1, 0), "Cal": (0, 0, 1, 1, 0),
+                      "Di": (0, 0, 0, 0, 1), "Eli": (0, 0, 0, 0, 1)}
+    assert {paper["share_id"]: paper["role"] for paper in stats["latest"]} == {
+        "multiple": "participated", "only-other": "led", "stale-member": "led"}
+
+
+@pytest.mark.asyncio
+async def test_latest_uses_precise_bibliography_dates_and_retains_venue_names(activity):
+    with activity.db() as db:
+        older = db.get(models.LibraryGroupShare, "o1")
+        older.data = {**older.data, "published": "2024-11", "bib": {
+            **older.data["bib"], "year": 2024, "month": 11, "day": 26,
+            "venue": "Applied Ergonomics", "issn": ["0003-6870"],
+        }}
+        newer = db.get(models.LibraryGroupShare, "o3")
+        newer.created_at = older.created_at - 1
+        newer.data = {**newer.data, "published": "2024", "bib": {
+            **newer.data["bib"], "day": "27", "venue": "Appl Ergon", "issn": ["0003-6870"],
+        }}
+        db.commit()
+
+    stats = await output_stats_for(activity, 2024)
+    assert [(row["share_id"], row["published"]) for row in stats["latest"]] == [
+        ("o3", "2024-11-27"), ("o1", "2024-11-26"),
+    ]
+    assert all(row["venue"].casefold() == "applied ergonomics" and row["short_name"] == "Appl Ergon"
+               for row in stats["latest"])
+    assert stats["venues"] == [
+        {"name": stats["latest"][0]["venue"], "short_name": "Appl Ergon", "count": 2, "share": 1},
+    ]
+    assert stats["by_month"][10]["led"] == 2
+
+    with activity.db() as db:
+        newer = db.get(models.LibraryGroupShare, "o3")
+        newer.data = {**newer.data, "published": "2024-12"}
+        older = db.get(models.LibraryGroupShare, "o1")
+        older.data = {**older.data, "bib": {**older.data["bib"], "day": 31}}
+        db.commit()
+    stats = await output_stats_for(activity, 2024)
+    assert [row["published"] for row in stats["latest"]] == ["2024-12", "2024-11"]
 
 
 @pytest.mark.asyncio

@@ -33,6 +33,26 @@ def institution_localities(identities):
     return localities
 
 
+def institution_short_names(identities):
+    """Return an official acronym only when the resolved organization has one shorter candidate."""
+    ids = [identity for identity in identities if identity.startswith("https://ror.org/")]
+    if not ids:
+        return {}
+    short_names = {}
+    with closing(sqlite3.connect(f"{REGISTRY.as_uri()}?mode=ro&immutable=1", uri=True)) as db:
+        for offset in range(0, len(ids), 500):
+            batch = ids[offset:offset + 500]
+            placeholders = ",".join("?" for _ in batch)
+            for identity, name, aliases in db.execute(
+                f"SELECT id, name, aliases FROM organization WHERE id IN ({placeholders})", batch
+            ):
+                acronyms = [alias for alias in json.loads(aliases)
+                            if len(alias) < len(name) and re.fullmatch(r"[A-Z][A-Z0-9&-]{1,9}", alias)]
+                if len(acronyms) == 1:
+                    short_names[identity] = acronyms[0]
+    return short_names
+
+
 def affiliation_evidence_locations(name, evidence):
     """Find address fields immediately after the named institution in saved quotations."""
     target = institution_key(name)

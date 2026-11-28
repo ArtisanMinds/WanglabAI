@@ -147,26 +147,30 @@ export type LibraryGroupStatsPeriod = WeekPeriod | '7d' | '14d' | '30d' | 'last_
 export type LibraryGroupDateRange = { start_date: string; end_date: string; days: number };
 export type LibraryGroupKeyword = { name: string; translation: string; count: number };
 /** `share` is a fraction of the papers shared in the window. */
-export type LibraryGroupRanked = { name: string; count: number; share: number };
+export type LibraryGroupRanked = { name: string; short_name?: string; count: number; share: number };
 export type LibraryGroupShareType = 'journalArticle' | 'conferencePaper' | 'preprint' | 'other';
 export type LibraryGroupTypeSplit = { type: LibraryGroupShareType; count: number; share: number }[];
+export type LibraryGroupOutputPositions = { first: number; co_first: number; corresponding: number; other: number };
+type LibraryGroupOutputPeriod = {
+	total: number; led: number; participated: number; positions: LibraryGroupOutputPositions; unattributed: number;
+};
 /** All time or one publication year. `by_year` labels are years or 'earlier' (older than ten years);
  * `by_month` has twelve rows when a year is selected. */
 export type LibraryGroupOutputStats = {
-	year: number | null; years: number[]; configured: boolean; total: number; led: number; participated: number;
-	by_year: { label: string; led: number; participated: number }[];
-	by_month: { month: number; led: number; participated: number }[];
+	year: number | null; years: number[]; configured: boolean; total: number; led: number; participated: number; unattributed: number;
+	by_year: ({ label: string } & LibraryGroupOutputPeriod)[];
+	by_month: ({ month: number } & LibraryGroupOutputPeriod)[];
 	types: LibraryGroupTypeSplit; venues: LibraryGroupRanked[]; institutions: LibraryGroupRanked[];
 	keywords: (LibraryGroupRanked & Pick<LibraryGroupKeyword, 'translation'>)[];
-	positions: { first: number; co_first: number; corresponding: number; other: number; co_author: number };
-	coverage: { translated: number; guided: number };
+	positions: LibraryGroupOutputPositions & { co_author: number };
+	coverage: { translated: number; guided: number; both: number; translated_only: number; guided_only: number; neither: number };
 	by_role: Record<LibraryOutputRole, {
-		total: number; types: LibraryGroupTypeSplit; positions: { first: number; co_first: number; corresponding: number; other: number };
+		total: number; types: LibraryGroupTypeSplit; positions: LibraryGroupOutputPositions;
 		venues: LibraryGroupRanked[]; institutions: LibraryGroupRanked[]; keywords: LibraryGroupRanked[];
 	}>;
 	/** Member authors: led when first, co-first or corresponding on that paper. */
-	authors: { name: string; led: number; participated: number; first: number; corresponding: number }[];
-	latest: { share_id: string; title: string; role: LibraryOutputRole | null; published: string | null; venue: string; member_authors: LibraryAuthorMark[] }[];
+	authors: { name: string; led: number; participated: number; first: number; co_first: number; corresponding: number }[];
+	latest: { share_id: string; title: string; role: LibraryOutputRole | null; published: string | null; venue: string; short_name?: string; member_authors: LibraryAuthorMark[] }[];
 };
 export type LibraryGroupKeywordPair = { name: string; translation: string; shared: number; ours: number };
 /** All-time keywords in shared papers and group publications. */

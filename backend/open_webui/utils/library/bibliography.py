@@ -605,7 +605,7 @@ def _journal_index():
     for journal, abbr, issn, eissn, factor, jcr in rows:
         partitions = {cas_by_issn[code] for code in (issn, eissn) if code in cas_by_issn}
         cas = partitions.pop() if len(partitions) == 1 else None
-        entry = {"journal": journal, "impact_factor": factor or None,
+        entry = {"journal": journal, "journal_abbr": abbr, "impact_factor": factor or None,
                  "jcr_quartile": jcr if jcr in ("Q1", "Q2", "Q3", "Q4") else None,
                  "cas_quartile": f"{cas}区" if cas else None, "cas_year": CAS_YEAR if cas else None,
                  "year": IMPACT_FACTOR_YEAR}
@@ -620,17 +620,39 @@ def _journal_index():
     return by_issn, by_name
 
 
-def journal_metrics(issn_list, venue=None, venue_short=None) -> dict | None:
-    """Match by ISSN/eISSN, then title. JCR and CAS have independent editions."""
+def _journal_record(issn_list, venue=None, venue_short=None) -> dict | None:
     by_issn, by_name = _journal_index()
     issns = [issn_list] if isinstance(issn_list, str) else issn_list or []
     for issn in filter(None, map(_issn, issns)):
         if issn in by_issn:
-            return dict(by_issn[issn])
+            return by_issn[issn]
     for key in filter(None, map(_journal_key, (venue, venue_short))):
         if key in by_name:
-            return dict(by_name[key])
+            return by_name[key]
     return None
+
+
+def journal_metrics(issn_list, venue=None, venue_short=None) -> dict | None:
+    """Match by ISSN/eISSN, then title. JCR and CAS have independent editions."""
+    entry = _journal_record(issn_list, venue, venue_short)
+    return {key: value for key, value in entry.items() if key != "journal_abbr"} if entry else None
+
+
+def venue_names(bib: dict) -> tuple[str, str]:
+    """Return the venue title and a shorter name available from the bibliography or journal index."""
+    metrics = bib.get("metrics")
+    metric_title = metrics.get("journal") if isinstance(metrics, dict) else None
+    venue, short, indexed_title = (_SPACE.sub(" ", value).strip() if isinstance(value, str) else ""
+        for value in (bib.get("venue"), bib.get("venue_short"), metric_title))
+    if normalize_item_type(bib.get("item_type")) == "journalArticle":
+        if entry := _journal_record(bib.get("issn"), venue, short):
+            full = entry["journal"]
+            indexed_short = entry["journal_abbr"] or ""
+            short = short or indexed_short
+            if not venue or _journal_key(venue) == _journal_key(indexed_short) != _journal_key(full):
+                venue = full
+    name = venue or indexed_title or short
+    return name, short if 0 < len(short) < len(name) and _journal_key(short) != _journal_key(name) else ""
 
 
 # ---------------------------------------------------------------- citation export

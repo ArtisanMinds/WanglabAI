@@ -32,6 +32,10 @@
 	const positionParts = [['first', 'First author', 'var(--journal)'], ['co_first', 'Co-first author', 'var(--preprint)'],
 		['corresponding', 'Corresponding author', 'var(--conference)'], ['other', 'Other position', 'var(--other)']] as const;
 	const roleColors = { led: 'var(--led)', participated: 'var(--participated)' } as const;
+	type Column = {
+		label: string; title: string; parts: { name: string; value: number; color: string }[];
+		detail?: string; year?: string; total?: number;
+	};
 
 	let period: import('$lib/apis/library').WeekPeriod = '1w';
 	let customStart = '';
@@ -154,14 +158,19 @@
 		: (stats?.daily ?? []).map(day => ({ label: day.date, count: day.shares }));
 	$: trendPeak = peak(...trend.map((item) => item.count));
 	$: yearItems = [{ value: '', label: $i18n.t('All years') }, ...(outputs?.years ?? []).map((year) => ({ value: String(year), label: String(year) }))];
-	$: outputRows = outputs ? (outputs.year
-		? outputs.by_month.map((row) => ({ label: String(row.month), title: `${outputs?.year}-${String(row.month).padStart(2, '0')}`, parts: roleParts(row) }))
-		: outputs.by_year.map((row) => ({ label: yearLabel(row.label), title: yearLabel(row.label), parts: roleParts(row) }))) : [];
+	$: outputRows = (outputs?.year ? outputs.by_month : outputs?.by_year ?? []).map((row): Column => {
+		const label = 'month' in row ? String(row.month) : yearLabel(row.label);
+		const title = 'month' in row ? `${outputs?.year}-${String(row.month).padStart(2, '0')}` : label;
+		const detail = positionParts.map(([key, text]) => `${$i18n.t(text)} ${row.positions[key]}`);
+		if (row.unattributed) detail.push(`${$i18n.t('Author position unrecorded')} ${row.unattributed}`);
+		return { label, title, total: row.total, parts: roleParts(row), detail: detail.join(' · '),
+			year: 'label' in row && outputs?.years.includes(Number(row.label)) ? row.label : undefined };
+	});
+	$: unknownMonths = outputs?.year ? outputs.total - outputs.by_month.reduce((n, row) => n + row.total, 0) : 0;
 	$: outputPeak = peak(...outputRows.map((row) => row.parts.reduce((sum, part) => sum + part.value, 0)));
 	$: positionRows = outputs ? positionParts.map(([key, label, color]) => ({
 		name: $i18n.t(label), count: outputs!.positions[key], color
 	})) : [];
-	$: positionPeak = peak(...positionRows.map((row) => row.count));
 </script>
 
 {#snippet retrySection(retry: () => void)}
@@ -172,14 +181,14 @@
 {/snippet}
 
 <!-- Ranked horizontal bars: one series on a shared scale, the count and share at the tip. -->
-{#snippet bars(title: string, items: { name: string; count: number; share?: number; rank?: number; color?: string }[], color: string, scale: number, empty: string)}
+{#snippet bars(title: string, items: { name: string; short_name?: string; count: number; share?: number; rank?: number }[], color: string, scale: number, empty: string)}
 	<div class="overview-card rounded-xl border border-gray-100 p-3 dark:border-gray-850">
 		<h4 class="text-xs font-medium text-gray-500">{title}</h4>
 		<ol class="mt-3 min-h-0 flex-1 space-y-2 overflow-y-auto">
 			{#each items as item, index (index)}
-				<li class="grid min-h-4 items-center gap-2 text-xs {item.color ? 'grid-cols-[minmax(0,3fr)_minmax(0,2fr)_2rem]' : 'grid-cols-[minmax(0,2fr)_minmax(0,3fr)_4.5rem]'}">
-					<span class="truncate text-gray-800 dark:text-gray-200" title={item.name}>{#if item.rank}<span class="mr-2 inline-block min-w-4 text-right tabular-nums text-gray-500">{item.rank}</span>{/if}{item.name || $i18n.t('Unknown user')}</span>
-					<span class="h-2" aria-hidden="true"><span class="block h-full rounded-r" style:background-color={item.color ?? color} style:width={`${(item.count / scale) * 100}%`}></span></span>
+				<li class="grid min-h-4 grid-cols-[minmax(0,2fr)_minmax(0,3fr)_4.5rem] items-center gap-2 text-xs">
+					<span class="truncate text-gray-800 dark:text-gray-200" title={item.name}>{#if item.rank}<span class="mr-2 inline-block min-w-4 text-right tabular-nums text-gray-500">{item.rank}</span>{/if}{item.short_name || item.name || $i18n.t('Unknown user')}</span>
+					<span class="h-2" aria-hidden="true"><span class="block h-full rounded-r" style:background-color={color} style:width={`${(item.count / scale) * 100}%`}></span></span>
 					<span class="text-right tabular-nums text-gray-700 dark:text-gray-300">{item.count}{#if item.share !== undefined}<span class="ml-1.5 inline-block w-8 text-gray-400">{percent(item.share)}</span>{/if}</span>
 				</li>
 			{:else}
@@ -188,17 +197,22 @@
 		</ol>
 	</div>
 {/snippet}
-{#snippet columns(rows: { label: string; title: string; parts: { name: string; value: number; color: string }[] }[], scale: number, label: string)}
-	<ol class="mt-3 flex h-36 items-end gap-1.5 text-center text-xs tabular-nums" aria-label={label}>
+{#snippet columns(rows: Column[], scale: number, label: string)}
+	<ol class="mt-3 flex items-end gap-1 text-center text-xs tabular-nums" aria-label={label}>
 		{#each rows as row (row.title)}
-			{@const total = row.parts.reduce((sum, part) => sum + part.value, 0)}
-			<li class="min-w-0 max-w-14 flex-1">
-				<Tooltip className="block" content={`${row.title} · ${row.parts.map((part) => `${part.name} ${part.value}`).join(' · ')}`} allowHTML={false}>
-					<div class="h-4 text-gray-700 dark:text-gray-300">{total || ''}</div>
-					<div class="mx-auto flex h-24 max-w-6 flex-col-reverse gap-[2px]" aria-hidden="true">
-						{#each row.parts as part (part.name)}{#if part.value}<span class="block w-full rounded-t" style:background-color={part.color} style:height={`${(part.value / scale) * 100}%`}></span>{/if}{/each}
-					</div>
-					<div class="mt-1 truncate border-t border-gray-200 pt-1 text-gray-500 dark:border-gray-700">{row.label}</div>
+			{@const total = row.total ?? row.parts.reduce((sum, part) => sum + part.value, 0)}
+			{@const summary = [row.title, ...row.parts.map(part => `${part.name} ${part.value}`), row.detail].filter(Boolean).join(' · ')}
+			<li class="min-w-0 flex-1">
+				{#snippet columnBody()}
+					<span class="flex h-28 w-full flex-col items-center justify-end" aria-hidden="true">
+						<span class="text-gray-600 dark:text-gray-300">{total || ''}</span>
+						{#each [...row.parts].reverse() as part (part.name)}{#if part.value}<span class="block w-2/3 max-w-8 shrink-0" style:background-color={part.color} style:height={`${part.value / scale * 5.5}rem`}></span>{/if}{/each}
+					</span>
+					<span class="block border-t border-gray-200 pt-1 text-gray-500 dark:border-gray-700">{row.label}</span>
+				{/snippet}
+				<Tooltip className="block" content={summary} allowHTML={false} tippyOptions={{ trigger: 'mouseenter focusin' }}>
+					{#if row.year}<button type="button" class="block w-full rounded hover:bg-gray-100 focus-visible:outline-blue-500 dark:hover:bg-gray-800" aria-label={summary} on:click={() => (outputYear = row.year!)}>{@render columnBody()}</button>
+					{:else}<span class="block" aria-label={summary}>{@render columnBody()}</span>{/if}
 				</Tooltip>
 			</li>
 		{:else}
@@ -334,17 +348,23 @@
 					{#each roles as role (role)}
 						<div class="flex items-baseline gap-1.5"><span class="size-2.5 self-center rounded-sm" style:background-color={roleColors[role]}></span><span class="text-xs text-gray-500">{$i18n.t(outputRoleLabels[role])}</span><span class="text-lg font-semibold tabular-nums">{outputs[role]}</span><span class="text-xs tabular-nums text-gray-400">{percent(ratio(outputs[role], outputs.total))}</span></div>
 					{/each}
-					<div class="ml-auto text-xs tabular-nums text-gray-500">{$i18n.t('Translated')} {outputs.coverage.translated}/{outputs.total} · {$i18n.t('AI guide')} {outputs.coverage.guided}/{outputs.total}</div>
+					<div class="ml-auto text-xs tabular-nums text-gray-500">
+						<Tooltip allowHTML={false} tippyOptions={{ trigger: 'mouseenter focusin' }} content={`${$i18n.t('Both complete')} ${outputs.coverage.both} · ${$i18n.t('Translation only')} ${outputs.coverage.translated_only} · ${$i18n.t('AI guide only')} ${outputs.coverage.guided_only} · ${$i18n.t('Neither complete')} ${outputs.coverage.neither}`}>
+							<span tabindex="0">{$i18n.t('Fully translated')} {outputs.coverage.translated}/{outputs.total} · {$i18n.t('AI guide')} {outputs.coverage.guided}/{outputs.total}</span>
+						</Tooltip>
+					</div>
 				</div>
-				<div class="overview-pair grid gap-4">
-					<div class="min-w-0 rounded-xl border border-gray-100 p-3 dark:border-gray-850">
+				<div class="min-w-0 rounded-xl border border-gray-100 p-3 dark:border-gray-850">
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<h4 class="text-xs font-medium text-gray-500">{outputs.year ? $i18n.t('By month') : $i18n.t('By year')}</h4>
 							{@render legend(roles.map((role) => [$i18n.t(outputRoleLabels[role]), roleColors[role]]))}
 						</div>
 						{@render columns(outputRows, outputPeak, outputs.year ? $i18n.t('By month') : $i18n.t('By year'))}
-					</div>
-					{@render bars($i18n.t('Member author positions'), outputs.total ? positionRows : [], 'var(--papers)', positionPeak, $i18n.t('No papers yet.'))}
+						<dl class="mt-3 flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-gray-100 pt-2 text-xs dark:border-gray-800" aria-label={$i18n.t('Member author positions')}>
+							{#each positionRows as item (item.name)}<div class="flex gap-1.5"><dt class="text-gray-500">{item.name}</dt><dd class="tabular-nums">{item.count}</dd></div>{/each}
+							{#if outputs.unattributed}<div class="flex gap-1.5"><dt class="text-gray-500">{$i18n.t('Author position unrecorded')}</dt><dd>{outputs.unattributed}</dd></div>{/if}
+							{#if unknownMonths > 0}<div class="flex gap-1.5"><dt class="text-gray-500">{$i18n.t('Month unrecorded')}</dt><dd>{unknownMonths}</dd></div>{/if}
+						</dl>
 				</div>
 				<div class="overview-rankings grid gap-4">
 					{@render bars($i18n.t('Venues'), outputs.venues, 'var(--journal)', peak(...outputs.venues.map((item) => item.count)), $i18n.t('None yet.'))}
@@ -355,27 +375,35 @@
 					<div class="min-w-0 rounded-xl border border-gray-100 p-3 dark:border-gray-850">
 						<h4 class="text-xs font-medium text-gray-500">{$i18n.t('Member authors')}</h4>
 						<div class="mt-1 max-h-64 overflow-auto">
-							<table class="w-full text-left text-sm">
+							<table class="member-positions w-full text-right text-sm tabular-nums">
 								<thead class="sticky top-0 bg-white text-xs text-gray-500 dark:bg-gray-900">
 									<tr class="border-b border-gray-100 dark:border-gray-850">
-										<th class="py-2 pr-3 font-medium">{$i18n.t('Name')}</th>
-										<th class="w-16 py-2 pr-3 font-medium">{$i18n.t(outputRoleLabels.led)}</th>
-										<th class="w-16 py-2 pr-3 font-medium">{$i18n.t(outputRoleLabels.participated)}</th>
-										<th class="w-20 py-2 pr-3 font-medium">{$i18n.t('First author')}</th>
-										<th class="w-20 py-2 font-medium">{$i18n.t('Corresponding author')}</th>
+										<th scope="col" rowspan="2" class="text-left">{$i18n.t('Name')}</th>
+										<th scope="colgroup" colspan="4" class="text-center">
+											<Tooltip className="inline-flex" tippyOptions={{ trigger: 'mouseenter focusin' }} content={$i18n.t('Each paper counts once for a member who is first, co-first or corresponding author. A corresponding author can also be first or co-first.')}>
+												<span tabindex="0">{$i18n.t(outputRoleLabels.led)}</span>
+											</Tooltip>
+										</th>
+										<th scope="col" rowspan="2" class="member-participation">{$i18n.t(outputRoleLabels.participated)}</th>
+									</tr>
+									<tr class="border-b border-gray-100 dark:border-gray-850">
+										{#each ['Total', 'First author', 'Co-first author', 'Corresponding author'] as heading}
+											<th scope="col">{$i18n.t(heading)}</th>
+										{/each}
 									</tr>
 								</thead>
 								<tbody>
-									{#each outputs.authors as person (person.name)}
+									{#each outputs.authors as person}
 										<tr class="border-b border-gray-50 tabular-nums dark:border-gray-850/60">
-											<td class="max-w-40 truncate py-1.5 pr-3 font-medium" title={person.name}>{person.name}</td>
-											<td class="py-1.5 pr-3">{person.led}</td>
-											<td class="py-1.5 pr-3">{person.participated}</td>
-											<td class="py-1.5 pr-3 text-gray-500">{person.first}</td>
-											<td class="py-1.5 text-gray-500">{person.corresponding}</td>
+											<th scope="row" class="text-left font-medium">{person.name}</th>
+											<td>{person.led}</td>
+											<td class="text-gray-500">{person.first}</td>
+											<td class="text-gray-500">{person.co_first}</td>
+											<td class="text-gray-500">{person.corresponding}</td>
+											<td class="member-participation">{person.participated}</td>
 										</tr>
 									{:else}
-										<tr><td colspan="5" class="py-6 text-center text-xs text-gray-400">{$i18n.t('Mark which authors are group members when adding a group paper.')}</td></tr>
+										<tr><td colspan="6" class="py-6 text-center text-xs text-gray-400">{$i18n.t('Mark which authors are group members when adding a group paper.')}</td></tr>
 									{/each}
 								</tbody>
 							</table>
@@ -386,10 +414,20 @@
 						<ol class="mt-2 max-h-64 overflow-auto">
 							{#each outputs.latest as paper (paper.share_id)}
 								<li>
-									<button type="button" class="flex w-full items-baseline gap-3 rounded-lg px-1.5 py-1.5 text-left hover:bg-gray-50 disabled:hover:bg-transparent dark:hover:bg-gray-850" disabled={!onOpenShare} on:click={() => onOpenShare?.(paper.share_id)}>
-										<LibraryOutputTag role={paper.role} authors={paper.member_authors} />
-										<span class="min-w-0 flex-1 truncate" title={paper.title}>{paper.title}</span>
-										<span class="max-w-[40%] shrink-0 truncate text-xs text-gray-500 tabular-nums">{[paper.venue, paper.published].filter(Boolean).join(' · ')}</span>
+									<button type="button" class="grid w-full grid-cols-[minmax(0,1fr)_auto] items-start gap-3 rounded-lg px-1.5 py-2 text-left hover:bg-gray-50 disabled:hover:bg-transparent dark:hover:bg-gray-850" disabled={!onOpenShare} on:click={() => onOpenShare?.(paper.share_id)}>
+										<span class="min-w-0">
+											<span class="line-clamp-2 break-words text-[13px] font-medium leading-5" title={paper.title}>{paper.title}</span>
+											<span class="mt-0.5 flex min-w-0 items-baseline gap-2 text-gray-500 dark:text-gray-400">
+												<span class="inline-flex shrink-0 items-center gap-1">
+													{#if paper.role}<span class="size-1.5 rounded-sm" style:background-color={roleColors[paper.role]} aria-hidden="true"></span>{/if}
+													<LibraryOutputTag role={paper.role} authors={paper.member_authors} />
+												</span>
+												{#if paper.venue || paper.short_name}
+													<Tooltip as="span" className="min-w-0 truncate text-xs" content={paper.venue} allowHTML={false}>{paper.short_name || paper.venue}</Tooltip>
+												{/if}
+											</span>
+											</span>
+											{#if paper.published}<time class="whitespace-nowrap text-right text-xs leading-5 text-gray-500 tabular-nums dark:text-gray-400" datetime={paper.published}>{paper.published}</time>{/if}
 									</button>
 								</li>
 							{/each}
@@ -439,6 +477,10 @@
 </div>
 
 <style>
+	.member-positions :is(th, td) { padding: .375rem .25rem; }
+	.member-positions thead th { font-weight: 500; }
+	.member-positions th[scope='row'] { overflow-wrap: anywhere; }
+	.member-positions .member-participation { border-inline-start: 1px solid; border-color: inherit; }
 	.overview :is(.overflow-auto, .overflow-y-auto) { scrollbar-gutter: stable; padding-inline-end: 0.75rem; }
 	.overview-card { display: flex; flex-direction: column; height: 12.5rem; min-width: 0; }
 	@container group-overview (min-width: 42rem) {

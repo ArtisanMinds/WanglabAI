@@ -216,7 +216,7 @@ def _rows(db, group_id: str, conditions: dict) -> tuple[list[dict], int]:
         papers.append({"id": identity, "title": title, "output": output, "at": at, "sharer": sharer,
                        "role": info["role"] if output else None,
                        "when": str(info["published"] or month) if output else month, "bib": bib,
-                       "members": [item for item in info["member_authors"] or [] if isinstance(item, dict)],
+                       "members": groups.output_author_positions(info) if output else [],
                        "entities": set(), "terms": set(), "references": []})
     return papers, start
 
@@ -425,7 +425,7 @@ def led_vs_participated(window_outputs, all_outputs, graph, start: int) -> dict:
     positions = Counter()
     for paper in window_outputs:
         years[paper["when"][:4]][paper["role"]] += 1
-        positions.update(groups.publication_positions(paper["members"], paper["role"]))
+        positions.update(groups.publication_positions(paper["members"]))
 
     def is_role(role):
         return lambda paper: paper["role"] == role
@@ -538,7 +538,7 @@ def progress(window_outputs, partners: dict) -> dict:
         items = years.get(year, [])
         positions = Counter()
         for paper in items:
-            positions.update(groups.publication_positions(paper["members"], paper["role"]))
+            positions.update(groups.publication_positions(paper["members"]))
         ranked = sorted(items, key=lambda p: (-(venues[p["id"]].get("impact_factor") or 0), p["role"] != "led", p["id"]))
         roles = _role_counts(items)
         rows.append({"year": year, "papers": len(items), "led": roles["led"], "participated": roles["participated"],
