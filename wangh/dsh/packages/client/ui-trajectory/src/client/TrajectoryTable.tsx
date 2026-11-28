@@ -3589,18 +3589,20 @@ export function TrajectoryTable({
             {!promptSelected && selected !== undefined && activeTab === 'output' && (
               selected.cell.kind === 'tool' || selected.cell.kind === 'subtool'
                 ? <div className={css.resultSections}>
-                  <section className={css.resultSection} aria-label={t('record.rawResult')}>
-                    <header className={css.overviewHeading}>
-                      <h3 className={css.resultTitle}>{t('record.rawResult')}</h3>
-                    </header>
-                    {resultValue === undefined
-                      ? <p className={css.noPayload}>{t(stateOf(selected) === 'running' ? 'code.running' : 'record.rawResultUnavailable')}</p>
-                      : resultValue !== null && typeof resultValue === 'object'
-                        ? <JsonTree data={resultValue} label={t('record.resultJson')}
-                          labels={jsonTreeLabels(t)} stringWrapping={stringWrapping}
-                          collapsedStringLines={12} className={css.jsonPayload} />
-                        : <pre className={css.programOutput}>{JSON.stringify(resultValue)}</pre>}
-                  </section>
+                  {watchToolResult !== undefined && (
+                    <section className={css.resultSection} aria-label={t('record.rawResult')}>
+                      <header className={css.overviewHeading}>
+                        <h3 className={css.resultTitle}>{t('record.rawResult')}</h3>
+                      </header>
+                      {resultValue === undefined
+                        ? <p className={css.noPayload}>{t(stateOf(selected) === 'running' ? 'code.running' : 'record.rawResultUnavailable')}</p>
+                        : resultValue !== null && typeof resultValue === 'object'
+                          ? <JsonTree data={resultValue} label={t('record.resultJson')}
+                            labels={jsonTreeLabels(t)} stringWrapping={stringWrapping}
+                            collapsedStringLines={12} className={css.jsonPayload} />
+                          : <pre className={css.programOutput}>{JSON.stringify(resultValue)}</pre>}
+                    </section>
+                  )}
                   <section className={css.resultSection} aria-label={t('record.renderedResult')}>
                     <header className={css.overviewHeading}>
                       <h3 className={css.resultTitle}>{t('record.renderedResult')}</h3>

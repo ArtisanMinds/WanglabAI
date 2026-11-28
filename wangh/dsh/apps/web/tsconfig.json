@@ -24,6 +24,7 @@
   // cannot see both sides of the cordis Context merges).
   "exclude": [
     "tests/embedded-history-workflow.e2e.ts",
+    "tests/embedded-subagent.e2e.ts",
     "tests/sidebar-drawer.e2e.ts",
     "tests/creation-recommendations.e2e.ts",
     "tests/plugin-recommendations.e2e.ts",

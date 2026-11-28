@@ -116,6 +116,8 @@ GUI 模型选择要求确切提供方／模型对出现在可用目录中；不�
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-api-session-controller)是所有受支持字段及其 JSDoc 的完整来源。
 
+为每次运行绑定模型的宿主可启用 `deferSubagentNotificationsWithoutRunBinding`。控制器管理的会话在没有绑定时，将子代理消息和结束通知保存在 Session 收件箱，等到下一次输入获准后再交付。此选项默认为 false。
+
 -----
 
 Blockquote 作为普通 prompt 文本传递，不携带 quote 元数据。本地提交回显与持久消息使用同一文本渲染规则；队列编辑替换 content，同时保留 prompt 关联信息。

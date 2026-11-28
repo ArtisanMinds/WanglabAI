@@ -6,9 +6,9 @@ import { conversationPhase } from '../contract/snapshot.ts'
 import css from './ConversationRoot.module.css'
 
 /**
- * Keeps standalone navigation available and embedded Session view tabs reachable.
+ * Keeps standalone navigation, embedded Session view tabs, and subagent navigation reachable.
  * @param props - Optional Session sources and authorized header slots.
- * @returns Standalone header chrome or the embedded Session's compact view switch.
+ * @returns Standalone header chrome or the embedded Session's compact navigation.
  */
 export function ConversationHeader({ sessionId, useSession, useConversation, renderSlot }: ConversationHeaderProps) {
   const session = useSession(s => s)
@@ -16,7 +16,7 @@ export function ConversationHeader({ sessionId, useSession, useConversation, ren
   const blank = session === undefined || conversation === undefined
     || (session.blank && conversationPhase(session, conversation) === 'blank')
   const embedded = dshEmbedded()
-  if (embedded && blank) return null
+  if (embedded && blank && !session?.subagent) return null
   return (
     <header
       className={clsx(

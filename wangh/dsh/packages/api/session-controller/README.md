@@ -118,6 +118,8 @@ Run-scoped `bindModel` validates model controls before replacing an active bindi
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-api-session-controller) is the exhaustive source for accepted fields and their JSDoc.
 
+Hosts that bind a model for each run can enable `deferSubagentNotificationsWithoutRunBinding`. On controller-owned conversations without a binding, child messages and settlement notices stay in the Session inbox until the next admitted input. The option defaults to false.
+
 -----
 
 Blockquotes travel as ordinary prompt text without quote metadata. Local submission echoes and durable messages use the same text rendering rules; queue edits replace content while retaining prompt correlation.

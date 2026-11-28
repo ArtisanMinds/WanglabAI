@@ -1,4 +1,4 @@
-/** Idle retirement and demand resume through the real Loader, durable store, and AgentLoop. */
+/** Session lifecycle through the real Loader, durable store, and AgentLoop. */
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,25 +27,40 @@ import SqliteSessionQuery from '@deepseek-ai/dsh-session-query-sqlite'
 import Storage from '@deepseek-ai/dsh-storage'
 import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
 import * as JsonStorage from '@deepseek-ai/dsh-storage-json'
+import SubagentRuntime from '@deepseek-ai/dsh-subagent'
+import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as ToolSubagent from '@deepseek-ai/dsh-tool-subagent'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
+import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import SessionController from '../src/index.ts'
+import type { Config } from '../src/index.ts'
 import type { SessionFollowFrame, SessionPromptRequest, SessionRequestId, SessionSummary } from '../src/types.ts'
 
 /** Only the external model transport is scripted; every request runs through the production loop. */
 class ReplyAdapter extends LlmAdapter {
   readonly requests: GenerateOptions[] = []
+  readonly childGate = Promise.withResolvers<void>()
+  childFailure?: Error
 
   override listModels(provider: string) {
-    return Promise.resolve([{ provider, id: 'default', name: 'Default' }, { provider, id: 'selected', name: 'Selected' }])
+    return Promise.resolve([
+      { provider, id: 'default', name: 'Default' },
+      { provider, id: 'selected', name: 'Selected' },
+      { provider, id: 'child', name: 'Child' },
+    ])
   }
 
   async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     this.requests.push(options)
+    if (options.model === 'child') {
+      await this.childGate.promise
+      if (this.childFailure !== undefined) throw this.childFailure
+    }
     const text = `reply-${String(this.requests.length)}`
     yield { type: 'block-start', index: 0, blockType: 'text' }
     yield { type: 'text-delta', index: 0, text }
@@ -54,11 +69,13 @@ class ReplyAdapter extends LlmAdapter {
   }
 }
 
-async function assembledHost() {
+async function assembledHost(subagents?: Pick<Config, 'deferSubagentNotificationsWithoutRunBinding'>) {
   const root = await mkdtemp(join(tmpdir(), 'dsh-idle-retirement-'))
   const ctx = new Context()
+  const adapter = new ReplyAdapter()
   onTestFinished(async () => {
     vi.useRealTimers()
+    adapter.childGate.resolve()
     await ctx.fiber.dispose()
     await rm(root, { recursive: true, force: true })
   })
@@ -90,6 +107,12 @@ async function assembledHost() {
     ['@deepseek-ai/dsh-agent-loop', AgentLoop],
     ['@deepseek-ai/dsh-api-session-controller', SessionController],
   ])
+  if (subagents !== undefined) {
+    modules.set('@deepseek-ai/dsh-working-directory', WorkingDirectory)
+    modules.set('@deepseek-ai/dsh-subagent', SubagentRuntime)
+    modules.set('@deepseek-ai/dsh-subagent-spawn-in-process', SubagentSpawn)
+    modules.set('@deepseek-ai/dsh-tool-subagent', ToolSubagent)
+  }
   const configs: Record<string, object> = {
     '@deepseek-ai/dsh-storage-json': { root: join(root, 'storage') },
     '@deepseek-ai/dsh-storage-domain': { backend: 'json' },
@@ -104,7 +127,10 @@ async function assembledHost() {
     '@deepseek-ai/dsh-api-session-controller': {
       nativeOpen: false, persistSelectedModelAsDefault: false,
       liveAgentIdleTimeoutMinutes: 1, liveAgentReapIntervalSeconds: 1,
+      ...subagents,
     },
+    '@deepseek-ai/dsh-working-directory': { defaultDirectory: root },
+    '@deepseek-ai/dsh-tool-subagent': { provider: 'spawn' },
   }
   const configPath = join(root, 'cordis.yml')
   await writeFile(configPath, JSON.stringify([...modules.keys()].map(name => ({ name, config: configs[name] ?? {} }))))
@@ -126,7 +152,6 @@ async function assembledHost() {
   await ctx.loader.await()
   const controller = ctx.get('sessionController')
   if (controller === undefined) throw new Error('Session Controller did not activate through Loader')
-  const adapter = new ReplyAdapter()
   ctx.effect(() => ctx.llm.registerAdapter(['mock'], adapter))
   const added: SessionSummary[] = []
   const removed: SessionId[] = []
@@ -248,5 +273,98 @@ describe('idle retirement real Loader composition', () => {
     } finally {
       await writer.close()
     }
+  })
+})
+
+describe('child notifications with host run bindings', () => {
+  const selection = { provider: 'mock', model: 'selected' }
+  const signal = new AbortController().signal
+
+  async function startChild(host: Awaited<ReturnType<typeof assembledHost>>) {
+    const { ctx, controller, root } = host
+    const sessionId = SessionId('parent-notifications')
+    await controller.create({ sessionId, cwd: root })
+    await controller.selectTools({ sessionId, tools: ['subagent'], subagentsEnabled: true })
+    const parent = ctx.agents.get(sessionId)
+    if (parent === undefined) throw new Error('parent Agent was not live')
+    const activation = await ctx.subagents.startActivation({
+      provider: 'spawn',
+      label: 'delegated task',
+      request: {
+        parent, prompt: [{ type: 'text', text: 'delegated task' }],
+        agentOptions: { provider: 'mock', model: 'child' },
+      },
+      delivery: 'parent',
+      signal,
+    })
+    const child = ctx.agents.get(activation.childId)
+    if (child === undefined) throw new Error('child Agent was not live')
+    const notifyParent = () => ctx.subagents.sendMessage(
+      child, parent.id, [{ type: 'text', text: 'child progress' }], { signal },
+    )
+    return { parent, activation, notifyParent }
+  }
+
+  it('persists both late notifications and delivers them with the next admitted prompt', async () => {
+    const host = await assembledHost({ deferSubagentNotificationsWithoutRunBinding: true })
+    const { ctx, controller, adapter } = host
+    adapter.childFailure = new Error('child execution failed')
+    const { parent, activation, notifyParent } = await startChild(host)
+    const sessionId = parent.id
+    await controller.bindModel({ sessionId, owner: 'first-run', selection })
+    await controller.prompt(prompt(sessionId, 'first', 'first question'), signal)
+    await parent.whenIdle()
+    expect((await controller.bindModel({ sessionId, owner: 'first-run', selection: null })).applied).toBe(true)
+
+    await notifyParent()
+    adapter.childGate.resolve()
+    expect((await activation.result).stopReason).toBe('error')
+    await parent.whenIdle()
+    expect(adapter.requests.filter(request => request.model !== 'child')).toHaveLength(1)
+    expect(parent.inbox.nextStep.map(message => message.source.kind)).toEqual(['agent-message', 'subagent-settled'])
+    await ctx.sessions.flush(parent.session)
+    await using stored = await ctx.sessionPersistence.open(sessionId, 'read')
+    const { events } = await stored.read()
+    expect(events.filter(event => event.type === 'turn/start')).toHaveLength(1)
+    expect(events.filter(event => event.type === 'agent/inbox/spliced')
+      .flatMap(event => event.data.inserted.map(message => message.source.kind)))
+      .toEqual(expect.arrayContaining(['agent-message', 'subagent-settled']))
+
+    await controller.bindModel({ sessionId, owner: 'next-run', selection })
+    await controller.prompt(prompt(sessionId, 'next', 'next question'), signal)
+    await parent.whenIdle()
+    const requests = adapter.requests.filter(request => request.model !== 'child')
+    expect(requests).toHaveLength(2)
+    const input = requests[1]?.messages
+      .flatMap(message => message.role === 'user'
+        ? message.content.flatMap(block => block.type === 'text' ? [block.text] : [])
+        : [])
+    expect(input).toEqual(expect.arrayContaining([
+      'child progress', `Background subagent ${activation.childId} failed before it finished.`, 'next question',
+    ]))
+    expect(parent.inbox.nextStep).toEqual([])
+  })
+
+  it.each([
+    { mode: 'hosted with an active binding', hosted: true },
+    { mode: 'standalone', hosted: false },
+  ])('wakes an idle parent for each notification in $mode mode', async ({ hosted }) => {
+    const host = await assembledHost(hosted ? { deferSubagentNotificationsWithoutRunBinding: true } : {})
+    const { controller, adapter } = host
+    const { parent, activation, notifyParent } = await startChild(host)
+    if (hosted) {
+      await controller.bindModel({ sessionId: parent.id, owner: 'first-run', selection })
+      await controller.bindModel({ sessionId: parent.id, owner: 'next-run', selection })
+      expect((await controller.bindModel({ sessionId: parent.id, owner: 'first-run', selection: null })).applied).toBe(false)
+    }
+
+    await notifyParent()
+    await parent.whenIdle()
+    expect(adapter.requests.filter(request => request.model !== 'child')).toHaveLength(1)
+    adapter.childGate.resolve()
+    expect((await activation.result).stopReason).toBe('completed')
+    await parent.whenIdle()
+    expect(adapter.requests.filter(request => request.model !== 'child')).toHaveLength(2)
+    expect(parent.inbox.nextStep).toEqual([])
   })
 })

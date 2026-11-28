@@ -488,6 +488,201 @@ index 0000000000..cd39c2ff5e
 +    try { await browser.close() } finally { await scaffold.close() }
 +  }
 +}, 150_000)
+diff --git a/apps/web/tests/embedded-subagent.e2e.ts b/apps/web/tests/embedded-subagent.e2e.ts
+new file mode 100644
+index 0000000000..37659fca2e
+--- /dev/null
++++ b/apps/web/tests/embedded-subagent.e2e.ts
+@@ -0,0 +1,181 @@
++import { fileURLToPath } from 'node:url'
++import { chromium } from 'playwright'
++import { expect, it, onTestFailed, onTestFinished } from 'vitest'
++import { createUserMessage, LlmAdapter, ToolCallId, type StreamChunk } from '@deepseek-ai/dsh-llm'
++import { SessionId } from '@deepseek-ai/dsh-session'
++import { defineTool } from '@deepseek-ai/dsh-tools'
++import type {} from '@deepseek-ai/dsh-subagent'
++import { launchWebScaffold } from './scaffold.ts'
++import { newEnglishPage } from './support.ts'
++
++const PROVIDER = 'embedded-subagent-test'
++const PARENT_RESULT = 'PARENT_RESULT'
++const CHILD_RESULT = 'CHILD_RESULT'
++const CHILD_LABEL = 'Delegated researcher'
++const TOOLS = [
++  { name: 'embedded_probe', output: 'CHILD_TOOL_OUTPUT' },
++  { name: 'embedded_failure', output: 'CHILD_TOOL_FAILURE' },
++] as const
++
++function* reply(text: string): Generator<StreamChunk> {
++  yield { type: 'block-start', index: 0, blockType: 'text' }
++  yield { type: 'text-delta', index: 0, text }
++  yield { type: 'block-end', index: 0, block: { type: 'text', text } }
++  yield { type: 'finish', reason: { kind: 'stop' } }
++}
++
++/** The parent finishes, then the child runs two tools and waits before returning its answer. */
++class SubagentTestAdapter extends LlmAdapter {
++  readonly finishChild = Promise.withResolvers<void>()
++  private calls = 0
++
++  override async *stream(): AsyncIterable<StreamChunk> {
++    switch (this.calls++) {
++      case 0:
++        yield* reply(PARENT_RESULT)
++        return
++      case 1:
++        for (const [index, { name }] of TOOLS.entries()) {
++          const id = ToolCallId(`embedded-subagent-tool-${index}`)
++          const args = '{}'
++          yield { type: 'block-start', index, blockType: 'tool-call' }
++          yield { type: 'tool-call-delta', index, id, name, argumentsDelta: args }
++          yield { type: 'block-end', index, block: { type: 'tool-call', id, name, arguments: args } }
++        }
++        yield { type: 'finish', reason: { kind: 'tool-calls' } }
++        return
++      default:
++        await this.finishChild.promise
++        yield* reply(CHILD_RESULT)
++    }
++  }
++}
++
++it.each([
++  { width: 1440, colorScheme: 'light' },
++  { width: 320, colorScheme: 'dark' },
++] as const)('opens the running subagent trajectory and returns to the embedded parent at $width px in $colorScheme mode', async ({ width, colorScheme }) => {
++  const scaffold = await launchWebScaffold({
++    extraOverlayPath: fileURLToPath(new URL('./embedded-subagent.overlay.yml', import.meta.url)),
++  })
++  const adapter = new SubagentTestAdapter()
++  const browser = await chromium.launch()
++  onTestFinished(async () => {
++    adapter.finishChild.resolve()
++    await browser.close()
++    await scaffold.close()
++  })
++  scaffold.ctx.effect(() => scaffold.ctx.llm.registerAdapter([PROVIDER], adapter), 'embedded subagent test adapter')
++  const [probe, failure] = TOOLS
++  scaffold.ctx.effect(() => scaffold.ctx.tools.register(defineTool({
++    name: probe.name, description: 'Return the subagent fixture result.', parameters: {},
++    output: { schema: { type: 'string' }, render: (_args, result) => [{ type: 'text', text: result }] },
++    execute: async () => probe.output,
++  })))
++  scaffold.ctx.effect(() => scaffold.ctx.tools.register(defineTool({
++    name: failure.name, description: 'Report the subagent fixture error.', parameters: {},
++    output: { schema: { type: 'null' }, render: () => [] },
++    execute: async () => { throw new Error(failure.output) },
++  })))
++  const id = SessionId('embedded-subagent-parent')
++  const parent = await scaffold.ctx.agents.create({
++    sessionId: id, meta: { cwd: scaffold.workspaceCwd, agentPreset: 'standard' },
++    agentOptions: { provider: PROVIDER, model: 'test' },
++  })
++  parent.agent.session.append('tool/selection', { tools: ['subagent'], source: 'user', subagentsEnabled: true })
++  parent.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Delegate research.' }], source: { kind: 'user' } }))
++  await parent.agent.whenIdle()
++  expect(parent.agent.session.snapshotEvents()).toEqual(expect.arrayContaining([
++    expect.objectContaining({ type: 'assistant/message', data: expect.objectContaining({ message:
++      expect.objectContaining({ content: expect.arrayContaining([{ type: 'text', text: PARENT_RESULT }]) }),
++    }) }),
++  ]))
++  const page = await newEnglishPage(browser)
++  await page.setViewportSize({ width, height: 844 })
++  await page.emulateMedia({ colorScheme })
++  const timeline: string[] = []
++  let follows = 0
++  let sockets = 0
++  let projectionReads = 0
++  page.on('request', request => {
++    if (new URL(request.url()).pathname === '/api/session/projections') projectionReads += 1
++  })
++  page.on('websocket', socket => {
++    sockets += 1
++    socket.on('framesent', ({ payload }) => {
++      if (typeof payload !== 'string') return
++      const sent = JSON.parse(payload) as { type: string; endpoint?: string }
++      if (sent.type === 'open' && sent.endpoint === 'session/follow') follows += 1
++    })
++  })
++  page.on('pageerror', error => { timeline.push(error.message) })
++  onTestFailed(() => { console.error(timeline) })
++  await page.addInitScript(({ id, cwd }) => {
++    if (window === window.parent) return
++    Object.assign(window, { __DSH_EMBEDDED__: true, __DSH_BASE_PATH__: '/', __DSH_SESSION_ID__: id,
++      __DSH_SESSION_BLANK__: false, __DSH_WORKSPACE_ROOT__: cwd,
++      __WANGH_WORKSPACE__: { sessionId: id, root: cwd, chatId: id, chatPath: `/c/${id}` },
++    })
++    document.addEventListener('DOMContentLoaded', () => {
++      document.documentElement.style.setProperty('--wangh-host-controls-start-inset', '42px')
++      document.documentElement.style.setProperty('--wangh-host-controls-inset', '120px')
++    }, { once: true })
++  }, { id, cwd: scaffold.workspaceCwd })
++  await page.goto(scaffold.authenticatedUrl)
++  const host = new URL('/__embedded-subagent', scaffold.baseUrl).href
++  await page.route(host, route => route.fulfill({ contentType: 'text/html', body:
++    '<style>body { margin: 0 }iframe { border: 0; width: 100%; height: 100vh }</style><iframe src="/"></iframe>' }))
++  await page.goto(host)
++  const frame = page.frameLocator('iframe')
++  const parentResult = frame.getByText(PARENT_RESULT, { exact: true })
++  await parentResult.waitFor({ timeout: 30_000 })
++  await expect.poll(() => frame.locator('body').getAttribute('data-ds-dark-theme')).toBe(colorScheme === 'dark' ? '' : null)
++  const input = frame.locator('[data-composer-input][contenteditable="true"]').last()
++  await input.fill('Parent draft')
++
++  const rootProjectionReads = projectionReads
++  const child = await scaffold.ctx.subagents.startActivation({
++    delivery: 'caller', provider: 'spawn', label: CHILD_LABEL, signal: new AbortController().signal,
++    request: { prompt: [{ type: 'text', text: 'Check the source.' }], parent: parent.agent,
++      agentOptions: { provider: PROVIDER, model: 'test' } },
++  })
++  await expect.poll(() => scaffold.ctx.agents.get(child.childId)?.status).toBe('running')
++  const tree = frame.getByRole('tree', { name: 'Subagent sessions' })
++  await frame.getByRole('button', { name: '1 subagent running', exact: true }).click()
++  expect(projectionReads).toBe(rootProjectionReads)
++  const beforeOpen = { follows, sockets, projectionReads, time: performance.now() }
++  await tree.getByRole('treeitem', { name: new RegExp(CHILD_LABEL) }).click()
++  const hierarchy = frame.getByRole('navigation', { name: 'Session hierarchy' })
++  await hierarchy.getByRole('button', { name: `Switch subagent: ${CHILD_LABEL}` }).waitFor()
++  await frame.getByText(/Check the source/).first().waitFor()
++  expect(follows - beforeOpen.follows).toBe(1)
++  expect(sockets).toBe(beforeOpen.sockets)
++  expect(projectionReads).toBe(beforeOpen.projectionReads)
++  console.info(`Running child first screen: ${Math.round(performance.now() - beforeOpen.time)} ms`)
++  await frame.getByRole('tab', { name: 'Trajectory', exact: true }).click()
++  for (const { name, output } of TOOLS) {
++    await frame.locator('tr[data-kind="tool"]').filter({ hasText: name }).click()
++    const details = frame.getByRole('complementary', { name: 'Event details' })
++    await details.getByRole('tab', { name: 'Result', exact: true }).click()
++    await expect.poll(() => details.getByRole('tabpanel').textContent(), { timeout: 6000 }).toContain(output)
++    await details.getByRole('button', { name: 'Close details' }).click()
++  }
++
++  adapter.finishChild.resolve()
++  await frame.getByRole('tab', { name: 'Chat', exact: true }).click()
++  await frame.getByText(CHILD_RESULT, { exact: true }).waitFor()
++  const back = hierarchy.getByRole('button', { name: 'Back', exact: true })
++  await back.click()
++  await parentResult.waitFor()
++  await expect.poll(() => input.textContent()).toBe('Parent draft')
++  await frame.getByRole('button', { name: '1 subagent', exact: true }).click()
++  const finishedOpen = { follows, sockets, projectionReads, time: performance.now() }
++  await tree.getByRole('treeitem', { name: new RegExp(`${CHILD_LABEL}.*completed`) }).click()
++  await frame.getByText(CHILD_RESULT, { exact: true }).waitFor()
++  expect(follows - finishedOpen.follows).toBe(1)
++  expect(sockets).toBe(finishedOpen.sockets)
++  expect(projectionReads).toBe(finishedOpen.projectionReads)
++  console.info(`Completed child first screen: ${Math.round(performance.now() - finishedOpen.time)} ms`)
++  await back.click()
++  await parentResult.waitFor()
++}, 60_000)
+diff --git a/apps/web/tests/embedded-subagent.overlay.yml b/apps/web/tests/embedded-subagent.overlay.yml
+new file mode 100644
+index 0000000000..ec22c3f550
+--- /dev/null
++++ b/apps/web/tests/embedded-subagent.overlay.yml
+@@ -0,0 +1,2 @@
++- id: entry-customization
++  disabled: true
 diff --git a/apps/web/tests/expected/cordis-history/ui.expected.md b/apps/web/tests/expected/cordis-history/ui.expected.md
 index 2b9508ea33..498802ebfa 100644
 --- a/apps/web/tests/expected/cordis-history/ui.expected.md
@@ -1118,18 +1313,19 @@ index 86fabe1acb..60f36c47d4 100644
      expect(await page.getByRole('dialog').count()).toBe(0)
  
 diff --git a/apps/web/tsconfig.json b/apps/web/tsconfig.json
-index 47acf9c48c..0eaab25fab 100644
+index 47acf9c48c..35e78e6b25 100644
 --- a/apps/web/tsconfig.json
 +++ b/apps/web/tsconfig.json
-@@ -23,6 +23,7 @@
+@@ -23,6 +23,8 @@
    // this client-registered project must not also hold them (one program
    // cannot see both sides of the cordis Context merges).
    "exclude": [
 +    "tests/embedded-history-workflow.e2e.ts",
++    "tests/embedded-subagent.e2e.ts",
      "tests/sidebar-drawer.e2e.ts",
      "tests/creation-recommendations.e2e.ts",
      "tests/plugin-recommendations.e2e.ts",
-@@ -136,6 +137,7 @@
+@@ -136,6 +138,7 @@
      "tests/deepseek-messages-settings.e2e.ts",
      "tests/model-badge.e2e.ts",
      "tests/deepseek-messages-chat.e2e.ts",
@@ -14933,10 +15129,10 @@ index 3807baee59..242d4873c8 100644
      const { client, start } = await benchFiber(
        vi.fn<ConnectionHandle['rpc']['call']>(),
 diff --git a/packages/api/session-controller/README.i18n.yaml b/packages/api/session-controller/README.i18n.yaml
-index 8bea04d9db..0f672462cc 100644
+index 8bea04d9db..44f95039f9 100644
 --- a/packages/api/session-controller/README.i18n.yaml
 +++ b/packages/api/session-controller/README.i18n.yaml
-@@ -15,13 +15,13 @@
+@@ -15,17 +15,17 @@
    en: 1fdf707322fb6996
    zh: 0204f7e9d4aa3cce
  /session-controller/use-this-package:
@@ -14954,7 +15150,13 @@ index 8bea04d9db..0f672462cc 100644
 +  en: 1d3f154e332cb56e
    zh: 6bd9a7d2ea965aed
  /session-controller/configuration:
-   en: c92590fbaf75e45e
+-  en: c92590fbaf75e45e
+-  zh: fcac67017bb0e3ab
++  en: b1ac9c7af61754f5
++  zh: b307639f0502d612
+ /session-controller/model-experience:
+   en: 30b917bf822bb4df
+   zh: b0b023b5b526c317
 @@ -36,5 +36,5 @@
    en: 5db0f9f69a8be926
    zh: 6ba1cc4a3850fcbc
@@ -14964,7 +15166,7 @@ index 8bea04d9db..0f672462cc 100644
 +  en: 500cfeb45b193ce3
 +  zh: 7e30975c2a0dadf9
 diff --git a/packages/api/session-controller/README.md b/packages/api/session-controller/README.md
-index 3a9dc2cd6b..e05674aa68 100644
+index 3a9dc2cd6b..8ea8b5a325 100644
 --- a/packages/api/session-controller/README.md
 +++ b/packages/api/session-controller/README.md
 @@ -27,13 +27,19 @@ Desktop analytics follows the [product collection policy](../../client/product-a
@@ -15032,7 +15234,16 @@ index 3a9dc2cd6b..e05674aa68 100644
  -----
  
  <a id="configuration"></a>
-@@ -141,3 +153,7 @@ No direct effect; model requests remain owned by the Agent and LLM packages.
+@@ -106,6 +118,8 @@ A successful `selectModel` response acknowledges the recorded Session selection
+ 
+ The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-api-session-controller) is the exhaustive source for accepted fields and their JSDoc.
+ 
++Hosts that bind a model for each run can enable `deferSubagentNotificationsWithoutRunBinding`. On controller-owned conversations without a binding, child messages and settlement notices stay in the Session inbox until the next admitted input. The option defaults to false.
++
+ -----
+ 
+ Blockquotes travel as ordinary prompt text without quote metadata. Local submission echoes and durable messages use the same text rendering rules; queue edits replace content while retaining prompt correlation.
+@@ -141,3 +155,7 @@ No direct effect; model requests remain owned by the Agent and LLM packages.
  None.
  
  </details>
@@ -15041,7 +15252,7 @@ index 3a9dc2cd6b..e05674aa68 100644
 +
 +The professional-search tool description and bundled skill guide one retrieval intent per query, reuse of returned fields and periods, and focused follow-ups for material gaps. A refinement that adds no relevant evidence ends that line of inquiry. These are model instructions, not an enforced call limit; ordinary web tools remain subject to the user's selection.
 diff --git a/packages/api/session-controller/README.zh.md b/packages/api/session-controller/README.zh.md
-index 9259bdad17..e4cddb079b 100644
+index 9259bdad17..b0a54fb3db 100644
 --- a/packages/api/session-controller/README.zh.md
 +++ b/packages/api/session-controller/README.zh.md
 @@ -27,13 +27,19 @@ kind: "package-reference"
@@ -15100,7 +15311,16 @@ index 9259bdad17..e4cddb079b 100644
  
  引用保活本地会话数据、作用域 Context 和历史流，不保活 Host Agent。普通 Session 不因保留引用而添加目录行。已保留且具有明确直接父子地址的 subagent 即使尚未收到父目录，也会保留兜底行并通知列表读取方；这些行不加入 Host 列表成员集合。Fork 标题设置直接发送 rename 并应用返回的标题投影，不 retain 子会话，也不打开其历史。最后一个引用释放时，generation 先退出可访问映射，再执行清理；后续获取可以为同一 id 创建新 generation。`binding(id)` 和 `scope(id)` 只借用已有 generation。`retainInfo(id)` 独立于目录成员关系观察稳定的只读来源计数，不执行历史 I/O。消费方来源键可通过声明合并扩展；导航和完成确认属于 UI 消费方，不属于本控制器。所有权与清理规则见 [Client 会话引用](../../../.agents/notes/implemented/architecture/2026-09-15-client-session-references.zh.md)。 模式未知的子代理地址允许读取历史，但仍校验直接父级。成功恢复 descriptor 后确定展示模式；失败只影响该子会话，控制请求仍要求已确认的 continuable 身份。
  
-@@ -141,3 +151,7 @@ Blockquote 作为普通 prompt 文本传递，不携带 quote 元数据。本地
+@@ -106,6 +116,8 @@ GUI 模型选择要求确切提供方／模型对出现在可用目录中；不
+ 
+ 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-api-session-controller)是所有受支持字段及其 JSDoc 的完整来源。
+ 
++为每次运行绑定模型的宿主可启用 `deferSubagentNotificationsWithoutRunBinding`。控制器管理的会话在没有绑定时，将子代理消息和结束通知保存在 Session 收件箱，等到下一次输入获准后再交付。此选项默认为 false。
++
+ -----
+ 
+ Blockquote 作为普通 prompt 文本传递，不携带 quote 元数据。本地提交回显与持久消息使用同一文本渲染规则；队列编辑替换 content，同时保留 prompt 关联信息。
+@@ -141,3 +153,7 @@ Blockquote 作为普通 prompt 文本传递，不携带 quote 元数据。本地
  无。
  
  </details>
@@ -15109,7 +15329,7 @@ index 9259bdad17..e4cddb079b 100644
 +
 +专业搜索的工具说明和内置技能指导模型每次只查询一个明确意图，复用已返回的字段与报告期，仅针对重要缺项补查。补查没有新增相关证据时，结束该方向的查询。这些属于模型指引，不是强制调用次数限制；普通联网工具仍遵循用户的开关选择。
 diff --git a/packages/api/session-controller/package.json b/packages/api/session-controller/package.json
-index d69f6937e6..4c31318aac 100644
+index d69f6937e6..8518b03995 100644
 --- a/packages/api/session-controller/package.json
 +++ b/packages/api/session-controller/package.json
 @@ -73,10 +73,11 @@
@@ -15167,7 +15387,16 @@ index d69f6937e6..4c31318aac 100644
      "@deepseek-ai/dsh-session-projection": "workspace:*",
      "@deepseek-ai/dsh-session-projection-cache": "workspace:*",
      "@deepseek-ai/dsh-session-query": "workspace:*",
-@@ -168,6 +176,11 @@
+@@ -160,6 +168,8 @@
+     "@deepseek-ai/dsh-storage-domain": "workspace:*",
+     "@deepseek-ai/dsh-storage-json": "workspace:*",
+     "@deepseek-ai/dsh-subagent": "workspace:*",
++    "@deepseek-ai/dsh-subagent-spawn-in-process": "workspace:*",
++    "@deepseek-ai/dsh-tool-subagent": "workspace:*",
+     "@deepseek-ai/dsh-typert-protocol": "workspace:*",
+     "@deepseek-ai/dsh-typert-registry": "workspace:*",
+     "@deepseek-ai/dsh-util-crypto": "workspace:*",
+@@ -168,6 +178,11 @@
      "@deepseek-ai/dsh-util-workspace-path": "workspace:*",
      "@deepseek-ai/dsh-workspace": "workspace:*",
      "@types/mime-types": "^3.0.1",
@@ -15285,7 +15514,7 @@ index 0000000000..89b5413a9d
 +  }
 +}
 diff --git a/packages/api/session-controller/src/agent.ts b/packages/api/session-controller/src/agent.ts
-index d16e041773..41c1df7966 100644
+index d16e041773..79c53756fb 100644
 --- a/packages/api/session-controller/src/agent.ts
 +++ b/packages/api/session-controller/src/agent.ts
 @@ -3,9 +3,9 @@
@@ -15300,7 +15529,7 @@ index d16e041773..41c1df7966 100644
  import type {} from '@deepseek-ai/dsh-agent-preset-registry'
  import { brandString } from '@deepseek-ai/dsh-brand'
  import type { Session, SessionId } from '@deepseek-ai/dsh-session'
-@@ -13,6 +13,25 @@ import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-ses
+@@ -13,6 +13,26 @@ import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-ses
  import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
  import type {} from '@deepseek-ai/dsh-typert-registry'
  
@@ -15310,6 +15539,7 @@ index d16e041773..41c1df7966 100644
 +import { SessionCapabilities } from './capabilities.ts'
 +import type {} from '@deepseek-ai/dsh-system-prompt'
 +import type {} from '@deepseek-ai/dsh-permission-presets'
++import type {} from '@deepseek-ai/dsh-subagent'
 +import { validateSessionToolWireDefinition, wanghToolDefinition } from './wangh-tools.ts'
 +import { imageGenerationTool } from './image-tool.ts'
 +import { professionalSearchTool } from './professional-search-tool.ts'
@@ -15326,7 +15556,7 @@ index d16e041773..41c1df7966 100644
  /** Cold Session identity absent from persistence. */
  export class ApiSessionNotFound extends Error {}
  
-@@ -60,6 +79,10 @@ export interface ApiSessionCreateRequest {
+@@ -60,6 +80,10 @@ export interface ApiSessionCreateRequest {
    readonly cwd: string
    /** Preset the Session runs; the configured default when omitted. */
    readonly agentPreset?: string
@@ -15337,7 +15567,7 @@ index d16e041773..41c1df7966 100644
    /**
     * Placement rule the caller owns, such as Workspace membership and archive state.
     * @param sessionId - existing Session named by the request.
-@@ -80,6 +103,7 @@ export interface ApiSessionCreated {
+@@ -80,6 +104,7 @@ export interface ApiSessionCreated {
  interface ApiSessionComposition {
    readonly agentPreset?: string
    readonly setup: AgentSetup
@@ -15345,7 +15575,7 @@ index d16e041773..41c1df7966 100644
  }
  
  /** Failures produced while resolving one ordinary Session identity to its live Agent. */
-@@ -122,19 +146,63 @@ export function apiSessionSubagentOwnershipError(sessionId: SessionId): ApiSessi
+@@ -122,19 +147,64 @@ export function apiSessionSubagentOwnershipError(sessionId: SessionId): ApiSessi
    )
  }
  
@@ -15396,7 +15626,8 @@ index d16e041773..41c1df7966 100644
    /** @param ctx - Host context carrying Agent, model, persistence, and Typert services. */
 -  constructor(private readonly ctx: Context) {}
 +  constructor(private readonly ctx: Context, idleTimeoutMs = 0, reapIntervalMs = 30_000,
-+    onSessionDisposed?: (session: Session, idleRetirement: boolean) => void) {
++    onSessionDisposed?: (session: Session, idleRetirement: boolean) => void,
++    private readonly deferSubagentNotificationsWithoutRunBinding = false) {
 +    this.lifecycle = new SessionAgentLifecycle(ctx, idleTimeoutMs, reapIntervalMs,
 +      agent => this.bindings.has(agent), onSessionDisposed)
 +    this.capabilities = new SessionCapabilities(ctx)
@@ -15411,7 +15642,7 @@ index d16e041773..41c1df7966 100644
      const ctx = this.ctx
      ctx.typert.lookups.configure('agent', async (sessionId: SessionId) => {
        const found = await this.resolveAgent(sessionId)
-@@ -175,6 +243,7 @@ export class ApiSessionAgentController {
+@@ -175,6 +245,7 @@ export class ApiSessionAgentController {
      sessionId: SessionId,
      observation?: SessionObservation,
    ): Promise<ApiSessionAgentResult> {
@@ -15419,7 +15650,7 @@ index d16e041773..41c1df7966 100644
      const live = this.liveAgent(sessionId)
      if (live !== undefined) return live
      const attached = this.ctx.sessions.get(sessionId)
-@@ -238,8 +307,12 @@ export class ApiSessionAgentController {
+@@ -238,8 +309,12 @@ export class ApiSessionAgentController {
     */
    async createSession(request: ApiSessionCreateRequest): Promise<ApiSessionCreated> {
      const named = request.sessionId
@@ -15434,7 +15665,7 @@ index d16e041773..41c1df7966 100644
    }
  
    /**
-@@ -266,23 +339,175 @@ export class ApiSessionAgentController {
+@@ -266,23 +341,179 @@ export class ApiSessionAgentController {
    /**
     * Resolve the preset id and pre-publication Agent setup for a create or resume.
     * @param presetId - requested preset or the configured default when omitted.
@@ -15576,6 +15807,10 @@ index d16e041773..41c1df7966 100644
 +
 +  private installHostTools(agentCtx: Context, agent: Agent): void {
 +    installModelSelectionOverride(agentCtx, () => this.bindings.get(agent)?.selection)
++    if (this.deferSubagentNotificationsWithoutRunBinding) {
++      agentCtx.on('subagent/defer-parent-notification',
++        parent => parent === agent && !this.bindings.has(agent) ? true : undefined)
++    }
 +    agentCtx.effect(() => () => {
 +      this.bindings.get(agent)?.release()
 +      this.bindings.delete(agent)
@@ -15613,7 +15848,7 @@ index d16e041773..41c1df7966 100644
    private liveAgent(sessionId: SessionId): ApiSessionAgentResult | undefined {
      const agent = this.ctx.agents.get(sessionId)
      if (agent === undefined) return undefined
-@@ -321,11 +546,11 @@ export class ApiSessionAgentController {
+@@ -321,11 +552,11 @@ export class ApiSessionAgentController {
      if (published !== undefined && hasApiSessionSubagentOwner(this.ctx, published, live)) {
        throw new ApiSessionSubagentOwnership(sessionId)
      }
@@ -15627,7 +15862,7 @@ index d16e041773..41c1df7966 100644
    }
  
    private async inOrder<Value>(sessionId: SessionId, operation: () => Promise<Value>): Promise<Value> {
-@@ -350,7 +575,7 @@ export class ApiSessionAgentController {
+@@ -350,7 +581,7 @@ export class ApiSessionAgentController {
        if (live.session.header.cwd !== request.cwd) {
          throw new ApiSessionCwdConflict(live.id, request.cwd, live.session.header.cwd)
        }
@@ -15636,7 +15871,7 @@ index d16e041773..41c1df7966 100644
        return await this.reuseLive(live, request, composition) ?? this.createMinted(request.cwd, composition)
      }
      let observation: SessionObservation
-@@ -358,7 +583,7 @@ export class ApiSessionAgentController {
+@@ -358,7 +589,7 @@ export class ApiSessionAgentController {
        observation = await this.ctx.sessionQuery.observeSession(sessionId)
      } catch (error: unknown) {
        if (!(error instanceof SessionQueryError) || error.code !== 'SESSION_QUERY_SESSION_NOT_FOUND') throw error
@@ -15645,7 +15880,7 @@ index d16e041773..41c1df7966 100644
      }
      let reusable: boolean
      {
-@@ -371,15 +596,15 @@ export class ApiSessionAgentController {
+@@ -371,15 +602,15 @@ export class ApiSessionAgentController {
        }
        reusable = request.reusable(sessionId) && !observed.events.some(event => event.type === 'turn/start')
      }
@@ -15664,7 +15899,7 @@ index d16e041773..41c1df7966 100644
      } catch (error: unknown) {
        if (error instanceof ApiSessionStartedSinceObserved) return this.createMinted(request.cwd, composition)
        if (!(error instanceof Error) || error.name !== 'SessionAlreadyOwnedError') throw error
-@@ -450,15 +675,23 @@ export class ApiSessionAgentController {
+@@ -450,15 +681,23 @@ export class ApiSessionAgentController {
      } catch (error: unknown) {
        throw new Error(`failed to ensure project directory "${cwd}": ${String(error)}`, { cause: error })
      }
@@ -17009,7 +17244,7 @@ index 0000000000..6b8d57b06b
 +  }
 +}
 diff --git a/packages/api/session-controller/src/index.ts b/packages/api/session-controller/src/index.ts
-index 8e81986f0b..8552497ba4 100644
+index 8e81986f0b..a4eedc3d45 100644
 --- a/packages/api/session-controller/src/index.ts
 +++ b/packages/api/session-controller/src/index.ts
 @@ -20,8 +20,11 @@ import {
@@ -17041,12 +17276,14 @@ index 8e81986f0b..8552497ba4 100644
    SessionWorkspacePathApplication,
    SessionAddress,
    SessionAttachmentRequest,
-@@ -112,6 +125,12 @@ export interface Config {
+@@ -112,6 +125,14 @@ export interface Config {
    readonly nativeOpen?: boolean
    /** Positive integral milliseconds of list work before yielding between complete rows. */
    readonly listWorkSliceMs?: number
 +  /** Persist next-chat defaults only for standalone DSH deployments. */
 +  readonly persistSelectedModelAsDefault?: boolean
++  /** Store child notifications without starting a turn when the parent has no host run binding. */
++  readonly deferSubagentNotificationsWithoutRunBinding?: boolean
 +  /** Retire controller-owned idle Agents while keeping durable history. */
 +  readonly liveAgentIdleTimeoutMinutes?: number
 +  /** Interval between idle retirement scans. */
@@ -17054,11 +17291,12 @@ index 8e81986f0b..8552497ba4 100644
  }
  
  /** Deployment policy after schema defaults have been applied. */
-@@ -152,12 +171,15 @@ export class SessionController extends TypertRemoteService {
+@@ -152,12 +173,16 @@ export class SessionController extends TypertRemoteService {
    static Config: z<Config, ResolvedConfig> = z.object({
      nativeOpen: z.boolean(),
      listWorkSliceMs: z.natural().min(1).default(16),
 +    persistSelectedModelAsDefault: z.boolean().default(true),
++    deferSubagentNotificationsWithoutRunBinding: z.boolean().default(false),
 +    liveAgentIdleTimeoutMinutes: z.natural().default(0),
 +    liveAgentReapIntervalSeconds: z.natural().min(1).default(30),
    })
@@ -17071,7 +17309,7 @@ index 8e81986f0b..8552497ba4 100644
    private agents!: ApiSessionAgentController
    private commands!: SessionCommandController
    private controlState!: SessionControlController
-@@ -167,6 +189,7 @@ export class SessionController extends TypertRemoteService {
+@@ -167,6 +192,7 @@ export class SessionController extends TypertRemoteService {
    private readonly openFileApplication: typeof openNativeFileApplication
    private readonly revealPath: (path: string, signal: AbortSignal) => Promise<void>
    private readonly canOpenPath: () => boolean
@@ -17079,7 +17317,7 @@ index 8e81986f0b..8552497ba4 100644
    private readonly listWorkSliceMs: number
    private readonly promotions = new Set<Promise<void>>()
  
-@@ -177,7 +200,8 @@ export class SessionController extends TypertRemoteService {
+@@ -177,7 +203,8 @@ export class SessionController extends TypertRemoteService {
     */
    constructor(ctx: Context, config: Config, internals: SessionControllerInternals = {}) {
      super(ctx, 'sessionController', { namespace: 'session' })
@@ -17089,7 +17327,7 @@ index 8e81986f0b..8552497ba4 100644
      this.fileApplications = internals.fileApplications ?? nativeFileApplications
      this.openFileApplication = internals.openFileApplication ?? openNativeFileApplication
      this.openPath = internals.openPath ?? openNativeAssociatedPath
-@@ -189,9 +213,15 @@ export class SessionController extends TypertRemoteService {
+@@ -189,9 +216,16 @@ export class SessionController extends TypertRemoteService {
    protected async [Service.init](): Promise<void> {
      const ctx = this.ctx
      ctx.typert.resources.register('session', { resolve: resolveSessionResource })
@@ -17101,14 +17339,15 @@ index 8e81986f0b..8552497ba4 100644
 +      (this.controllerConfig.liveAgentReapIntervalSeconds ?? 30) * 1_000,
 +      (session, idleRetirement) => {
 +        if (!idleRetirement) ctx.emit('api-session/removed', session.id)
-+      })
++      },
++      this.controllerConfig.deferSubagentNotificationsWithoutRunBinding)
 +    await this.agents.initialize()
 +    this.importer = new SessionHistoryImporter(ctx)
 +    this.commands = new SessionCommandController(ctx, this.agents, process.cwd(), this.controllerConfig.persistSelectedModelAsDefault ?? true)
      ctx.effect(() => ctx.fileUploads.registerAgentResolver(async (sessionId) => {
        const result = await this.agents.resolveAgent(sessionId)
        if ('error' in result) throw result.error
-@@ -221,9 +251,6 @@ export class SessionController extends TypertRemoteService {
+@@ -221,9 +255,6 @@ export class SessionController extends TypertRemoteService {
      ctx.on('session/created', (session) => {
        ctx.emit('api-session/added', this.listState.summaryFor(session))
      })
@@ -17118,7 +17357,7 @@ index 8e81986f0b..8552497ba4 100644
      const publishAgentAvailability = ({ agent }: { agent: Agent }): undefined => {
        if (ctx.sessions.get(agent.id) === agent.session) {
          ctx.emit('api-session/added', this.listState.summaryFor(agent.session))
-@@ -260,6 +287,29 @@ export class SessionController extends TypertRemoteService {
+@@ -260,6 +291,29 @@ export class SessionController extends TypertRemoteService {
      void task.finally(() => { this.promotions.delete(task) })
    }
  
@@ -17148,7 +17387,7 @@ index 8e81986f0b..8552497ba4 100644
    /**
     * Resolve or resume one ordinary Session for another Host API domain.
     * @param sessionId - Session identity whose Agent owns the operation.
-@@ -271,13 +321,13 @@ export class SessionController extends TypertRemoteService {
+@@ -271,13 +325,13 @@ export class SessionController extends TypertRemoteService {
  
    /**
     * Read all visible Session rows without resuming an Agent.
@@ -17165,7 +17404,7 @@ index 8e81986f0b..8552497ba4 100644
      return { items: items.filter(item => this.ctx.remoteAccess.allows({ kind: 'session', id: item.sessionId })) }
    }
  
-@@ -291,7 +341,7 @@ export class SessionController extends TypertRemoteService {
+@@ -291,7 +345,7 @@ export class SessionController extends TypertRemoteService {
     */
    @Remote('search')
    async search(request: SessionSearchRequest, signal: AbortSignal): Promise<SessionSearchValue> {
@@ -17174,7 +17413,7 @@ index 8e81986f0b..8552497ba4 100644
      return { ...result, items: result.items.filter(item => this.ctx.remoteAccess.allows({ kind: 'session', id: item.sessionId })) }
    }
  
-@@ -315,6 +365,95 @@ export class SessionController extends TypertRemoteService {
+@@ -315,6 +369,95 @@ export class SessionController extends TypertRemoteService {
      return this.commands.selectModel(request)
    }
  
@@ -18279,11 +18518,11 @@ index 0000000000..aba45d8b03
 +})
 diff --git a/packages/api/session-controller/tests/idle-retirement-loader.host.spec.ts b/packages/api/session-controller/tests/idle-retirement-loader.host.spec.ts
 new file mode 100644
-index 0000000000..19e74893de
+index 0000000000..3df2e203e5
 --- /dev/null
 +++ b/packages/api/session-controller/tests/idle-retirement-loader.host.spec.ts
-@@ -0,0 +1,252 @@
-+/** Idle retirement and demand resume through the real Loader, durable store, and AgentLoop. */
+@@ -0,0 +1,370 @@
++/** Session lifecycle through the real Loader, durable store, and AgentLoop. */
 +import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
@@ -18312,25 +18551,40 @@ index 0000000000..19e74893de
 +import Storage from '@deepseek-ai/dsh-storage'
 +import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
 +import * as JsonStorage from '@deepseek-ai/dsh-storage-json'
++import SubagentRuntime from '@deepseek-ai/dsh-subagent'
++import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 +import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 +import ToolRuntime from '@deepseek-ai/dsh-tools'
 +import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
++import * as ToolSubagent from '@deepseek-ai/dsh-tool-subagent'
 +import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
++import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 +import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
 +import { describe, expect, it, onTestFinished, vi } from 'vitest'
 +import SessionController from '../src/index.ts'
++import type { Config } from '../src/index.ts'
 +import type { SessionFollowFrame, SessionPromptRequest, SessionRequestId, SessionSummary } from '../src/types.ts'
 +
 +/** Only the external model transport is scripted; every request runs through the production loop. */
 +class ReplyAdapter extends LlmAdapter {
 +  readonly requests: GenerateOptions[] = []
++  readonly childGate = Promise.withResolvers<void>()
++  childFailure?: Error
 +
 +  override listModels(provider: string) {
-+    return Promise.resolve([{ provider, id: 'default', name: 'Default' }, { provider, id: 'selected', name: 'Selected' }])
++    return Promise.resolve([
++      { provider, id: 'default', name: 'Default' },
++      { provider, id: 'selected', name: 'Selected' },
++      { provider, id: 'child', name: 'Child' },
++    ])
 +  }
 +
 +  async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
 +    this.requests.push(options)
++    if (options.model === 'child') {
++      await this.childGate.promise
++      if (this.childFailure !== undefined) throw this.childFailure
++    }
 +    const text = `reply-${String(this.requests.length)}`
 +    yield { type: 'block-start', index: 0, blockType: 'text' }
 +    yield { type: 'text-delta', index: 0, text }
@@ -18339,11 +18593,13 @@ index 0000000000..19e74893de
 +  }
 +}
 +
-+async function assembledHost() {
++async function assembledHost(subagents?: Pick<Config, 'deferSubagentNotificationsWithoutRunBinding'>) {
 +  const root = await mkdtemp(join(tmpdir(), 'dsh-idle-retirement-'))
 +  const ctx = new Context()
++  const adapter = new ReplyAdapter()
 +  onTestFinished(async () => {
 +    vi.useRealTimers()
++    adapter.childGate.resolve()
 +    await ctx.fiber.dispose()
 +    await rm(root, { recursive: true, force: true })
 +  })
@@ -18375,6 +18631,12 @@ index 0000000000..19e74893de
 +    ['@deepseek-ai/dsh-agent-loop', AgentLoop],
 +    ['@deepseek-ai/dsh-api-session-controller', SessionController],
 +  ])
++  if (subagents !== undefined) {
++    modules.set('@deepseek-ai/dsh-working-directory', WorkingDirectory)
++    modules.set('@deepseek-ai/dsh-subagent', SubagentRuntime)
++    modules.set('@deepseek-ai/dsh-subagent-spawn-in-process', SubagentSpawn)
++    modules.set('@deepseek-ai/dsh-tool-subagent', ToolSubagent)
++  }
 +  const configs: Record<string, object> = {
 +    '@deepseek-ai/dsh-storage-json': { root: join(root, 'storage') },
 +    '@deepseek-ai/dsh-storage-domain': { backend: 'json' },
@@ -18389,7 +18651,10 @@ index 0000000000..19e74893de
 +    '@deepseek-ai/dsh-api-session-controller': {
 +      nativeOpen: false, persistSelectedModelAsDefault: false,
 +      liveAgentIdleTimeoutMinutes: 1, liveAgentReapIntervalSeconds: 1,
++      ...subagents,
 +    },
++    '@deepseek-ai/dsh-working-directory': { defaultDirectory: root },
++    '@deepseek-ai/dsh-tool-subagent': { provider: 'spawn' },
 +  }
 +  const configPath = join(root, 'cordis.yml')
 +  await writeFile(configPath, JSON.stringify([...modules.keys()].map(name => ({ name, config: configs[name] ?? {} }))))
@@ -18411,7 +18676,6 @@ index 0000000000..19e74893de
 +  await ctx.loader.await()
 +  const controller = ctx.get('sessionController')
 +  if (controller === undefined) throw new Error('Session Controller did not activate through Loader')
-+  const adapter = new ReplyAdapter()
 +  ctx.effect(() => ctx.llm.registerAdapter(['mock'], adapter))
 +  const added: SessionSummary[] = []
 +  const removed: SessionId[] = []
@@ -18533,6 +18797,99 @@ index 0000000000..19e74893de
 +    } finally {
 +      await writer.close()
 +    }
++  })
++})
++
++describe('child notifications with host run bindings', () => {
++  const selection = { provider: 'mock', model: 'selected' }
++  const signal = new AbortController().signal
++
++  async function startChild(host: Awaited<ReturnType<typeof assembledHost>>) {
++    const { ctx, controller, root } = host
++    const sessionId = SessionId('parent-notifications')
++    await controller.create({ sessionId, cwd: root })
++    await controller.selectTools({ sessionId, tools: ['subagent'], subagentsEnabled: true })
++    const parent = ctx.agents.get(sessionId)
++    if (parent === undefined) throw new Error('parent Agent was not live')
++    const activation = await ctx.subagents.startActivation({
++      provider: 'spawn',
++      label: 'delegated task',
++      request: {
++        parent, prompt: [{ type: 'text', text: 'delegated task' }],
++        agentOptions: { provider: 'mock', model: 'child' },
++      },
++      delivery: 'parent',
++      signal,
++    })
++    const child = ctx.agents.get(activation.childId)
++    if (child === undefined) throw new Error('child Agent was not live')
++    const notifyParent = () => ctx.subagents.sendMessage(
++      child, parent.id, [{ type: 'text', text: 'child progress' }], { signal },
++    )
++    return { parent, activation, notifyParent }
++  }
++
++  it('persists both late notifications and delivers them with the next admitted prompt', async () => {
++    const host = await assembledHost({ deferSubagentNotificationsWithoutRunBinding: true })
++    const { ctx, controller, adapter } = host
++    adapter.childFailure = new Error('child execution failed')
++    const { parent, activation, notifyParent } = await startChild(host)
++    const sessionId = parent.id
++    await controller.bindModel({ sessionId, owner: 'first-run', selection })
++    await controller.prompt(prompt(sessionId, 'first', 'first question'), signal)
++    await parent.whenIdle()
++    expect((await controller.bindModel({ sessionId, owner: 'first-run', selection: null })).applied).toBe(true)
++
++    await notifyParent()
++    adapter.childGate.resolve()
++    expect((await activation.result).stopReason).toBe('error')
++    await parent.whenIdle()
++    expect(adapter.requests.filter(request => request.model !== 'child')).toHaveLength(1)
++    expect(parent.inbox.nextStep.map(message => message.source.kind)).toEqual(['agent-message', 'subagent-settled'])
++    await ctx.sessions.flush(parent.session)
++    await using stored = await ctx.sessionPersistence.open(sessionId, 'read')
++    const { events } = await stored.read()
++    expect(events.filter(event => event.type === 'turn/start')).toHaveLength(1)
++    expect(events.filter(event => event.type === 'agent/inbox/spliced')
++      .flatMap(event => event.data.inserted.map(message => message.source.kind)))
++      .toEqual(expect.arrayContaining(['agent-message', 'subagent-settled']))
++
++    await controller.bindModel({ sessionId, owner: 'next-run', selection })
++    await controller.prompt(prompt(sessionId, 'next', 'next question'), signal)
++    await parent.whenIdle()
++    const requests = adapter.requests.filter(request => request.model !== 'child')
++    expect(requests).toHaveLength(2)
++    const input = requests[1]?.messages
++      .flatMap(message => message.role === 'user'
++        ? message.content.flatMap(block => block.type === 'text' ? [block.text] : [])
++        : [])
++    expect(input).toEqual(expect.arrayContaining([
++      'child progress', `Background subagent ${activation.childId} failed before it finished.`, 'next question',
++    ]))
++    expect(parent.inbox.nextStep).toEqual([])
++  })
++
++  it.each([
++    { mode: 'hosted with an active binding', hosted: true },
++    { mode: 'standalone', hosted: false },
++  ])('wakes an idle parent for each notification in $mode mode', async ({ hosted }) => {
++    const host = await assembledHost(hosted ? { deferSubagentNotificationsWithoutRunBinding: true } : {})
++    const { controller, adapter } = host
++    const { parent, activation, notifyParent } = await startChild(host)
++    if (hosted) {
++      await controller.bindModel({ sessionId: parent.id, owner: 'first-run', selection })
++      await controller.bindModel({ sessionId: parent.id, owner: 'next-run', selection })
++      expect((await controller.bindModel({ sessionId: parent.id, owner: 'first-run', selection: null })).applied).toBe(false)
++    }
++
++    await notifyParent()
++    await parent.whenIdle()
++    expect(adapter.requests.filter(request => request.model !== 'child')).toHaveLength(1)
++    adapter.childGate.resolve()
++    expect((await activation.result).stopReason).toBe('completed')
++    await parent.whenIdle()
++    expect(adapter.requests.filter(request => request.model !== 'child')).toHaveLength(2)
++    expect(parent.inbox.nextStep).toEqual([])
 +  })
 +})
 diff --git a/packages/api/session-controller/tests/image-tool.host.spec.ts b/packages/api/session-controller/tests/image-tool.host.spec.ts
@@ -37003,7 +37360,7 @@ index 85c0d55967..3ebf129f41 100644
      await expect(wait).resolves.toEqual(CMDS)
    })
 diff --git a/packages/client/ui-conversation/README.i18n.yaml b/packages/client/ui-conversation/README.i18n.yaml
-index f17358e4b5..38e3361a9b 100644
+index f17358e4b5..b60a1bee85 100644
 --- a/packages/client/ui-conversation/README.i18n.yaml
 +++ b/packages/client/ui-conversation/README.i18n.yaml
 @@ -9,23 +9,23 @@
@@ -37012,8 +37369,8 @@ index f17358e4b5..38e3361a9b 100644
  /deepseek-ai-dsh-client-ui-conversation/summary:
 -  en: 8811c28013fdc6dc
 -  zh: 0a86edc422b38ba8
-+  en: bc227d416fb512b5
-+  zh: 2470d69150249791
++  en: 287b053febf50af0
++  zh: 726332f1d220e272
  /deepseek-ai-dsh-client-ui-conversation/table-of-contents:
    en: eef4f18c3972ccc4
    zh: 6be65c6ac84ce497
@@ -37028,8 +37385,8 @@ index f17358e4b5..38e3361a9b 100644
  /deepseek-ai-dsh-client-ui-conversation/shell-and-standard-props:
 -  en: 99ec447f0a6bda48
 -  zh: 922cf64666676530
-+  en: b10d41550303f627
-+  zh: 3787f5007e2647ba
++  en: af44dc94d55dafbf
++  zh: 222b6add356bb129
  /deepseek-ai-dsh-client-ui-conversation/temporary-composer-entries:
 -  en: 59cd63057dfb6eeb
 -  zh: b2e2c86e810b7bb8
@@ -37052,7 +37409,7 @@ index f17358e4b5..38e3361a9b 100644
 +  en: d9d389467a8e2f83
 +  zh: 7c7ae510d941ee9b
 diff --git a/packages/client/ui-conversation/README.md b/packages/client/ui-conversation/README.md
-index 14f54dc287..3de02473da 100644
+index 14f54dc287..523fab7b4d 100644
 --- a/packages/client/ui-conversation/README.md
 +++ b/packages/client/ui-conversation/README.md
 @@ -11,7 +11,12 @@ Desktop product events use the optional [product analytics service](../product-a
@@ -37119,7 +37476,7 @@ index 14f54dc287..3de02473da 100644
 -A blank Session retains the header's leading and corner controls, including the right-sidebar opener, while hiding its title, actions, utilities, and View tabs. Selecting a Workspace creates the Session needed by these controls; the first message is not required. Without a selected Session, the strict header is absent; the resident header keeps the blank-Session 40px row on every platform, so the Hero input card sits at the same height before and after a Workspace is bound; on macOS desktop that row is also the window drag row. Sidebar entries retain their own data and execution prerequisites. A started Session header uses one row when fewer than two Views are available; the tab row reserves space only while rendered. When the title and actions do not fit, the title area clips them and fades its trailing edge before the utilities, which stay fully visible and clickable; overlays in the title and actions slots portal to stay outside that clip.
 +A blank standalone Session retains the header's leading and corner controls, including the right-sidebar opener, while hiding its title, actions, utilities, and View tabs. Selecting a Workspace creates the Session needed by these controls; the first message is not required. Without a selected Session, the strict header is absent; the resident header keeps a 40px window strip on macOS desktop that it owns as its drag row, and no empty vertical space on Web, Windows, or Linux. Sidebar entries retain their own data and execution prerequisites. A started standalone Session header uses one row when fewer than two Views are available; the tab row reserves space only while rendered.
 +
-+In a host-embedded document, the main header renders only the existing View tabs for a started Session with multiple available Views or active Trajectory. It omits its title and global navigation. Selecting Chat retains the Session binding, draft, and View store without reloading history. Blank Sessions and a sole Chat View reserve no header space. The main shell confirms its opened, settled Session from a React layout effect; embedded navigation waits for that commit before exposing a replacement view.
++The host-embedded header renders View tabs for a started Session with multiple available Views or active Trajectory. The subagent catalog opens a child Session in the same conversation area. In a child Session, its breadcrumb switcher and Back button can switch children or return to the immediate parent. Selecting Chat retains the Session binding, draft, and View store without reloading history. When there are no View tabs or subagent controls, the embedded header takes up no space. The main shell confirms its opened, settled Session from a React layout effect; embedded navigation waits for that commit before exposing a replacement view.
  
  View selection is deterministic: a registered persisted selection wins, otherwise registered `chat` wins, otherwise no View renders. It never chooses the first registered View. Shell phase combines Session lifecycle with the active-target set; no target-specific snapshot is read by the shell.
  
@@ -37176,7 +37533,7 @@ index 14f54dc287..3de02473da 100644
 +
 +Professional search (`web_research`) is optional in Chat and Work. The host supplies its run credential only when configured; session tool selection controls availability. Turn and conversation usage retain separate retrieval receipts and group ordinary search and fetch for display.
 diff --git a/packages/client/ui-conversation/README.zh.md b/packages/client/ui-conversation/README.zh.md
-index 473e15825e..0b50d35721 100644
+index 473e15825e..a8df66a20f 100644
 --- a/packages/client/ui-conversation/README.zh.md
 +++ b/packages/client/ui-conversation/README.zh.md
 @@ -11,7 +11,12 @@ kind: "package-reference"
@@ -37243,7 +37600,7 @@ index 473e15825e..0b50d35721 100644
 -blank Session 保留 header 的 leading 与 corner 控件，包括右侧栏展开入口，同时隐藏标题、actions、utilities 和 View tabs。选择 Workspace 会创建这些控件所需的 Session，无需先发送消息。没有选中 Session 时，strict header 不挂载；常驻 header 在所有平台都保留与 blank Session 相同的 40px 行，因此绑定 Workspace 前后 Hero 输入卡片的高度位置不变；在 macOS 桌面上，这一行同时是窗口拖拽行。侧栏各入口仍遵循自身的数据与执行环境要求。 已开始的 Session 在可用 View 少于两个时使用单行标题栏，仅在渲染标签行时保留其高度。标题与 actions 放不下时，标题区域会裁剪它们，并在 utilities 之前渐隐其末端；utilities 始终完整可见且可点击；标题与 actions slot 中的浮层通过 portal 渲染，不受该裁剪影响。
 +独立运行的 blank Session 保留 header 的 leading 与 corner 控件，包括右侧栏展开入口，同时隐藏标题、actions、utilities 和 View tabs。选择 Workspace 会创建这些控件所需的 Session，无需先发送消息。没有选中 Session 时，strict header 不挂载；常驻 header 在 macOS 桌面保留 40px 的窗口顶条，由它自己作为拖拽行持有，在 Web、Windows 或 Linux 上不预留空白高度。侧栏各入口仍遵循自身的数据与执行环境要求。已开始的独立 Session 在可用 View 少于两个时使用单行标题栏，仅在渲染标签行时保留其高度。
 +
-+宿主嵌入的文档中，主 header 仅为已开始且具有多个可用 View、或当前激活 Trajectory 的 Session 渲染原有 View 标签，不显示标题与全局导航。选择 Chat 保留同一个 Session binding、草稿和 View store，不重新读取历史。blank Session 与仅有 Chat 的 View 不预留 header 空间。主外壳在 React layout effect 中确认已打开并完成过渡的 Session；嵌入式导航等待该提交后才展示替换后的视图。
++宿主嵌入的文档中，主 header 为已开始且具有多个可用 View、或当前激活 Trajectory 的 Session 渲染 View 标签。子代理目录在同一对话区域打开子会话，子会话提供同级切换及返回直接父会话的按钮。选择 Chat 保留同一个 Session binding、草稿和 View store，不重新读取历史。没有 View 标签和子代理控件时，嵌入 header 不占空间。主外壳在 React layout effect 中确认已打开并完成过渡的 Session；嵌入式导航等待该提交后才展示替换后的视图。
  
  View 选择规则固定：有效且已注册的持久化选择优先，其次是已注册的 `chat`，否则不渲染 View；绝不选择第一个已注册 View。Shell phase 只组合 Session lifecycle 与 active-target set，不读取任何 target-specific 快照。
  
@@ -40811,7 +41168,7 @@ index 218082ae31..6a6c24e348 100644
        <WidthControls container={body} phase={phase} />
      </div>
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationHeader.tsx b/packages/client/ui-conversation/src/client/skeleton/ConversationHeader.tsx
-index c1e4862f2f..bd0a871422 100644
+index c1e4862f2f..7befc2861a 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ConversationHeader.tsx
 +++ b/packages/client/ui-conversation/src/client/skeleton/ConversationHeader.tsx
 @@ -1,27 +1,36 @@
@@ -40824,10 +41181,10 @@ index c1e4862f2f..bd0a871422 100644
  
  /**
 - * Keeps global navigation available before a Session exists.
-+ * Keeps standalone navigation available and embedded Session view tabs reachable.
++ * Keeps standalone navigation, embedded Session view tabs, and subagent navigation reachable.
   * @param props - Optional Session sources and authorized header slots.
 - * @returns The persistent header with any selected Session's title and views.
-+ * @returns Standalone header chrome or the embedded Session's compact view switch.
++ * @returns Standalone header chrome or the embedded Session's compact navigation.
   */
  export function ConversationHeader({ sessionId, useSession, useConversation, renderSlot }: ConversationHeaderProps) {
    const session = useSession(s => s)
@@ -40835,7 +41192,7 @@ index c1e4862f2f..bd0a871422 100644
    const blank = session === undefined || conversation === undefined
      || (session.blank && conversationPhase(session, conversation) === 'blank')
 +  const embedded = dshEmbedded()
-+  if (embedded && blank) return null
++  if (embedded && blank && !session?.subagent) return null
    return (
 -    <header className={clsx(css.header, blank && css.headerBlank)} data-window-drag>
 -      <div className={css.headerLeading} data-conversation-header-leading="">
@@ -40890,7 +41247,7 @@ index 674b644a9f..4c004439ba 100644
    return (
      <div className={css.root} data-phase={phase}>
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css b/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css
-index cfe0953095..2c9576496a 100644
+index cfe0953095..5793b3515d 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css
 +++ b/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css
 @@ -10,9 +10,8 @@
@@ -40905,7 +41262,7 @@ index cfe0953095..2c9576496a 100644
  .header {
    display: grid;
    grid-template-columns: auto minmax(0, 1fr);
-@@ -28,9 +27,16 @@
+@@ -28,9 +27,35 @@
    padding-bottom: 10px;
  }
  
@@ -40917,15 +41274,34 @@ index cfe0953095..2c9576496a 100644
 +  padding-top: 0;
 +}
 +
-+.headerEmbedded:where(:not(:has(.tabs))) {
++.headerEmbedded:where(:not(:has(.tabs, .embeddedSubagents:not(:empty)))) {
 +  display: none;
++}
++
++.embeddedSubagents {
++  grid-column: 1 / -1;
++  min-width: 0;
++  padding: 4px 0;
++}
++
++.embeddedSubagents:empty {
++  display: none;
++}
++
++.headerEmbedded:where(:not(:has(.tabs))) .embeddedSubagents {
++  padding-inline-start: max(8px, calc(var(--wangh-host-controls-start-inset, 0px) + 8px - 20px));
++  padding-inline-end: max(0px, calc(var(--wangh-host-controls-inset, 0px) + 8px - 28px));
++}
++
++.embeddedParent {
++  flex: none;
 +}
 +
 +/* Blank Sessions retain navigation controls without conversation title or tabs. */
  .headerBlank {
    min-height: 0;
    padding-bottom: 0;
-@@ -41,6 +47,15 @@
+@@ -41,6 +66,15 @@
    margin-left: auto;
  }
  
@@ -40941,7 +41317,7 @@ index cfe0953095..2c9576496a 100644
  /* macOS hiddenInset titlebar: the header block owns the window drag over its
     own box — title row plus the view tab strip, so the draggable geometry is the
     header's geometry and no frame band has to match its height. The header marks
-@@ -74,13 +89,6 @@
+@@ -74,13 +108,6 @@
    padding-inline-start: max(0px, calc(var(--dsh-frame-leading-clearance, 0px) - 20px));
  }
  
@@ -40955,7 +41331,7 @@ index cfe0953095..2c9576496a 100644
  .titleCluster {
    display: flex;
    flex: 1;
-@@ -94,11 +102,12 @@
+@@ -94,11 +121,12 @@
    mask-image: linear-gradient(to left, transparent calc(0.3 * var(--title-cluster-fade)), #000 var(--title-cluster-fade));
  }
  
@@ -40969,7 +41345,7 @@ index cfe0953095..2c9576496a 100644
  /* The auto grid column collapses with an empty or CSS-hidden occupant.
     The occupant owns its trailing gap so hidden controls reserve no space. */
  .headerLeading {
-@@ -153,12 +162,12 @@
+@@ -153,13 +181,13 @@
    font-size: 12px;
    line-height: 18px;
  }
@@ -40980,13 +41356,14 @@ index cfe0953095..2c9576496a 100644
 -  }
 +button.crumb:hover {
 +  background: var(--dsw-alias-interactive-bg-hover);
- }
 +}
-+
+ }
  
++
  .crumbCurrent {
    font-weight: 500;
-@@ -201,42 +210,51 @@
+   color: var(--dsw-alias-label-primary);
+@@ -201,42 +229,51 @@
    display: none;
  }
  
@@ -41032,6 +41409,12 @@ index cfe0953095..2c9576496a 100644
 +.headerEmbedded .tabs {
 +  margin-top: 16px;
 +  padding-inline-start: max(8px, calc(var(--wangh-host-controls-start-inset, 0px) + 8px - 20px));
++}
++
++/* Embedded tabs share the host controls' and the Sidebar strip's 24px center line
++   (16px top + 16px text), and the 38px strip height, so both header rules meet. */
++.headerEmbedded .viewTabs {
++  min-height: 22px;
  }
  
 -/* The 16px text line retains 9px below it. The press target extends 10px
@@ -41040,12 +41423,6 @@ index cfe0953095..2c9576496a 100644
 -   margins keep the layout box at its 25px row and text width. The active bar
 -   spans the text and reaches 1px past the tab box to sit over the header
 -   rule. */
-+/* Embedded tabs share the host controls' and the Sidebar strip's 24px center line
-+   (16px top + 16px text), and the 38px strip height, so both header rules meet. */
-+.headerEmbedded .viewTabs {
-+  min-height: 22px;
-+}
-+
 +/* figma .Tab 34:11442: 13/16 text (figma wt510, rendered 500). The 2px bar
 +   reaches 1px past the tab's box to end flush with the header's bottom edge,
 +   sitting over the rule. The press target extends 10px above the text into
@@ -41054,7 +41431,7 @@ index cfe0953095..2c9576496a 100644
  .tab {
    --dsh-tab-hit-inline: 10px;
  
-@@ -276,30 +294,10 @@
+@@ -276,30 +313,10 @@
    background: var(--dsw-alias-state-business-primary);
  }
  
@@ -41089,7 +41466,7 @@ index cfe0953095..2c9576496a 100644
  }
  
  .viewArea {
-@@ -309,91 +307,6 @@
+@@ -309,91 +326,6 @@
    min-height: 0;
  }
  
@@ -41181,7 +41558,7 @@ index cfe0953095..2c9576496a 100644
  /* Composer context stack (Figma 9:937): standalone dock cards share one
     rhythm above the input card. */
  .composerStack {
-@@ -456,8 +369,8 @@
+@@ -456,8 +388,8 @@
  
  .embeddedBody {
    overflow: hidden;
@@ -41192,7 +41569,7 @@ index cfe0953095..2c9576496a 100644
    --dsh-composer-side-clearance: 8px;
    --dsh-composer-dock-inset: 8px;
  }
-@@ -495,38 +408,15 @@
+@@ -495,38 +427,15 @@
  .embeddedBody[data-content-phase='active'] .composerSeat {
    position: sticky;
    bottom: 0;
@@ -41236,7 +41613,7 @@ index cfe0953095..2c9576496a 100644
  }
  
  /* Views may opt into a composer overlay while ConversationRoot retains
-@@ -587,28 +477,22 @@
+@@ -587,28 +496,22 @@
  
  .heroWorkspaceRow {
    display: flex;
@@ -41272,7 +41649,7 @@ index cfe0953095..2c9576496a 100644
  }
  
  /* Hero: the composer sits inside the session scroll body; center there so
-@@ -619,6 +503,20 @@
+@@ -619,6 +522,20 @@
    overflow-y: auto;
  }
  
@@ -41294,15 +41671,16 @@ index cfe0953095..2c9576496a 100644
     mounted but invisible so no wrong layout flashes before the phase lands. */
  .root[data-phase='settling'] .composerSeat,
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx b/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx
-index 14602cbca0..41685de9f4 100644
+index 14602cbca0..1f75b58a98 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx
 +++ b/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx
 @@ -2,13 +2,14 @@
  
  import { useLayoutEffect, useMemo, useRef, useState } from 'react'
  import clsx from 'clsx'
+-import { Button, IconEllipsisOutlineRegular, Menu, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 +import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
- import { Button, IconEllipsisOutlineRegular, Menu, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
++import { Button, IconChevronLeftOutlineRegular, IconEllipsisOutlineRegular, Menu, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
  import type { SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
  import type { SessionId } from '@deepseek-ai/dsh-session/types'
  import type {
@@ -41313,20 +41691,25 @@ index 14602cbca0..41685de9f4 100644
  import { FIXED_VIEW_ID } from '../view-pins.ts'
  import { DefaultConversationViews } from './DefaultConversationViews.tsx'
  import css from './ConversationRoot.module.css'
-@@ -103,7 +104,7 @@ function equalBreadcrumbs(left: readonly Breadcrumb[], right: readonly Breadcrum
+@@ -103,10 +104,10 @@ function equalBreadcrumbs(left: readonly Breadcrumb[], right: readonly Breadcrum
  /**
   * Renders Session header chrome above the resident conversation scrollport.
   * @param props - Strict Session store, view ledger, navigation, render, and locale shares.
 - * @returns Session navigation controls, with title and tabs after conversation starts.
-+ * @returns Session navigation chrome, or only the needed view tabs when embedded.
++ * @returns Session navigation chrome, including the compact subagent navigation in embedded Sessions.
   */
  export function ConversationSessionHeader({
-   sessionId, hideChrome, useSessions, useConversationViews, useStore,
-@@ -114,9 +115,10 @@ export function ConversationSessionHeader({
+-  sessionId, hideChrome, useSessions, useConversationViews, useStore,
++  sessionId, hideChrome, useSession, useSessions, useConversationViews, useStore,
+   renderSlot, open, useContextMenu, selectView, setPinned, t, useEntryPins, useEntryActions,
+ }: ConversationSessionHeaderProps) {
+   const { getTriggerProps } = useContextMenu()
+@@ -114,9 +115,11 @@ export function ConversationSessionHeader({
    const selectedId = useStore(s => s.view)
    const active = resolveActiveView(tabs, selectedId)
    const ancestry = useSessions(s => deriveAncestry(s, sessionId), equalBreadcrumbs)
 +  const embedded = dshEmbedded()
++  const parentSessionId = useSession(session => session.subagent?.address.parentSessionId)
    const unpinned = useEntryPins(ids => ids)
    const hasEntryActions = useEntryActions(registered => registered)
 -  const showTabs = !hideChrome && tabs.length > 1
@@ -41334,7 +41717,7 @@ index 14602cbca0..41685de9f4 100644
    const tabRow = useRef<HTMLDivElement>(null)
    const [visibleViewLimit, setVisibleViewLimit] = useState(1)
    // Observe only the available row width; individual tabs are not measured.
-@@ -144,77 +146,79 @@ export function ConversationSessionHeader({
+@@ -144,77 +147,79 @@ export function ConversationSessionHeader({
    const currentInMore = moreTabs.some(tab => tab.id === active?.id)
    return (
      <>
@@ -41458,9 +41841,6 @@ index 14602cbca0..41685de9f4 100644
 +                <div className={css.headerActions}>
 +                  {renderSlot('conversation.session.header.actions', {})}
 +                </div>
-+              </div>
-+              <div className={css.headerUtilities}>
-+                {renderSlot('conversation.session.header.utilities', {})}
                </div>
 -            </div>
 -            <div className={css.headerUtilities}>
@@ -41470,6 +41850,9 @@ index 14602cbca0..41685de9f4 100644
 -        )}
 -        <div className={css.headerCorner} data-conversation-header-corner="">
 -          {renderSlot('conversation.session.header.corner', {})}
++              <div className={css.headerUtilities}>
++                {renderSlot('conversation.session.header.utilities', {})}
++              </div>
 +            </>
 +          )}
 +          <div className={css.headerCorner} data-conversation-header-corner="">
@@ -41481,6 +41864,31 @@ index 14602cbca0..41685de9f4 100644
        {showTabs && (
          // data-conversation-tabs: marks the tab strip, which the window-chrome
          // geometry and the browser coverage lane anchor on.
+@@ -248,6 +253,24 @@ export function ConversationSessionHeader({
+           )}
+         </div>
+       )}
++      {embedded && (!hideChrome || parentSessionId !== undefined) && (
++        <div className={css.embeddedSubagents}>
++          {parentSessionId === undefined
++            ? renderSlot('conversation.session.header.actions', {}, { only: 'subagent-catalog' })
++            : (
++              <nav className={css.crumbs} aria-label={t('session.hierarchy')}>
++                <Button size="sm" icon={<IconChevronLeftOutlineRegular size={16} />} className={css.embeddedParent}
++                  onClick={() => { open(parentSessionId) }}>
++                  {t('workspace.backToParent')}
++                </Button>
++                {renderSlot('conversation.session.header.lineage', {
++                  lineageSessionId: sessionId,
++                  displayTitle: ancestry.at(-1)?.displayTitle ?? sessionId,
++                })}
++              </nav>
++            )}
++        </div>
++      )}
+     </>
+   )
+ }
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationWidthControls.tsx b/packages/client/ui-conversation/src/client/skeleton/ConversationWidthControls.tsx
 index 782aacfe0a..fbf4432153 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ConversationWidthControls.tsx
@@ -61373,7 +61781,7 @@ index 0000000000..e6bfca0a9f
 +OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 +SOFTWARE.
 diff --git a/packages/client/ui-primitives/README.i18n.yaml b/packages/client/ui-primitives/README.i18n.yaml
-index 6bdac6f1ab..90667872c7 100644
+index 6bdac6f1ab..f25f06c5a3 100644
 --- a/packages/client/ui-primitives/README.i18n.yaml
 +++ b/packages/client/ui-primitives/README.i18n.yaml
 @@ -6,8 +6,8 @@
@@ -61416,7 +61824,7 @@ index 6bdac6f1ab..90667872c7 100644
  /deepseek-ai-dsh-client-ui-primitives/understand-the-implementation/source-map:
    en: fd510d34404eb090
    zh: d05b0890db929ae6
-@@ -39,11 +39,11 @@
+@@ -39,14 +39,14 @@
    en: cb61e1a37d6c27e5
    zh: 1f3fa79dd5ab2e45
  /deepseek-ai-dsh-client-ui-primitives/understand-the-implementation/streaming-markdown:
@@ -61430,10 +61838,15 @@ index 6bdac6f1ab..90667872c7 100644
 +  en: c4eee6b376235454
 +  zh: 025f5e57c1fcafc0
  /deepseek-ai-dsh-client-ui-primitives/further-exploration:
-   en: daa908e173136285
-   zh: 5f8492ce8a4c4e48
+-  en: daa908e173136285
+-  zh: 5f8492ce8a4c4e48
++  en: 4a0201adb82c8f6f
++  zh: e397f855c14aabd1
+ /deepseek-ai-dsh-client-ui-primitives/model-experience:
+   en: 3120df665299c634
+   zh: 1d9f365d091d0d2a
 diff --git a/packages/client/ui-primitives/README.md b/packages/client/ui-primitives/README.md
-index 1e38950360..9ff9e8c470 100644
+index 1e38950360..aa008264bf 100644
 --- a/packages/client/ui-primitives/README.md
 +++ b/packages/client/ui-primitives/README.md
 @@ -7,6 +7,8 @@ kind: "package-library"
@@ -61535,8 +61948,17 @@ index 1e38950360..9ff9e8c470 100644
  
  </details>
  
+@@ -207,7 +227,7 @@ These pages place the atoms in the client stack and the design system.
+ 
+ `QuotePreview` shares the compact quote excerpt and clipped-only inline HoverCard between composers and sent messages. The popover sizes to its text up to 300px and stays within the viewport. Both surfaces display the exact text; editable drafts may supply a localized whole-quote removal action. Quotes opt into the nearest `HoverCardGroup` for exclusive preview display. The primitive performs no recognition or navigation.
+ 
+-`MarkdownDelegate.getTriggerProps` receives explicit file, URL, or original-image targets and returns gesture props. File paths and line numbers are carried by callbacks. File mentions can supply `contextMenuProps`; `ImageLightbox.contextMenuProps` delegates the original image gesture. An image menu owns Escape and Tab while it holds focus, returning to the preview before closing it.
++`MarkdownDelegate.getTriggerProps` receives explicit file, URL, or original-image targets and returns gesture props. File paths and line numbers are carried by callbacks. File mentions can supply `contextMenuProps`; `ImageLightbox.contextMenuProps` delegates the original image gesture. An image menu owns Escape and Tab while it holds focus, returning to the preview before closing it. In WanglabAI, the lightbox close button clears the host toolbar using the measured `--wangh-host-controls-inset`.
+ 
+ <a id="model-experience"></a>
+ ## Model Experience
 diff --git a/packages/client/ui-primitives/README.zh.md b/packages/client/ui-primitives/README.zh.md
-index d7c8b68585..4c5fc36175 100644
+index d7c8b68585..1495eb8dc8 100644
 --- a/packages/client/ui-primitives/README.zh.md
 +++ b/packages/client/ui-primitives/README.zh.md
 @@ -7,6 +7,8 @@ kind: "package-library"
@@ -61636,6 +62058,15 @@ index d7c8b68585..4c5fc36175 100644
  
  </details>
  
+@@ -207,7 +225,7 @@ kind: "package-library"
+ 
+ `QuotePreview` 在 composer 与已发送消息之间共享紧凑 quote 摘录和仅截断时显示的行内 HoverCard。原文弹层按文本内容确定宽度，最大为 300px，并限制在视口内。两处均展示原文；可编辑草稿可以提供本地化的整条 quote 删除操作。quote 加入最近的 `HoverCardGroup`，使原文弹层互斥显示。该 primitive 不负责识别或导航。
+ 
+-`MarkdownDelegate.getTriggerProps` 接收明确的文件、链接或原图目标并返回手势 props。文件路径与行号通过回调传递。文件引用可提供 `contextMenuProps`；`ImageLightbox.contextMenuProps` 转发原图手势。图片菜单持有焦点时负责 Escape 与 Tab，先返回预览再关闭预览。
++`MarkdownDelegate.getTriggerProps` 接收明确的文件、链接或原图目标并返回手势 props。文件路径与行号通过回调传递。文件引用可提供 `contextMenuProps`；`ImageLightbox.contextMenuProps` 转发原图手势。图片菜单持有焦点时负责 Escape 与 Tab，先返回预览再关闭预览。嵌入 WanglabAI 时，原图关闭按钮通过实测的 `--wangh-host-controls-inset` 避开宿主工具栏。
+ 
+ <a id="model-experience"></a>
+ ## 模型体验
 diff --git a/packages/client/ui-primitives/package.json b/packages/client/ui-primitives/package.json
 index bf0754ee00..9280120df5 100644
 --- a/packages/client/ui-primitives/package.json
@@ -62607,6 +63038,19 @@ index 5679f43bd3..5523635965 100644
 -  position: fixed;
 -  z-index: 100;
 -}
+diff --git a/packages/client/ui-primitives/src/ImageLightbox.module.css b/packages/client/ui-primitives/src/ImageLightbox.module.css
+index 4cffa16c36..fd5a5ec419 100644
+--- a/packages/client/ui-primitives/src/ImageLightbox.module.css
++++ b/packages/client/ui-primitives/src/ImageLightbox.module.css
+@@ -37,7 +37,7 @@
+ .close {
+   position: absolute;
+   top: 20px;
+-  right: 20px;
++  inset-inline-end: max(20px, calc(var(--wangh-host-controls-inset, 0px) + 8px));
+   z-index: 1;
+   display: grid;
+   place-items: center;
 diff --git a/packages/client/ui-primitives/src/LinkIcon.tsx b/packages/client/ui-primitives/src/LinkIcon.tsx
 index d8f8347282..2d931e9772 100644
 --- a/packages/client/ui-primitives/src/LinkIcon.tsx
@@ -93573,10 +94017,10 @@ index 9ec915030d..ef6b321c79 100644
      // The row reflects the error state so the summary line still reads as failed.
      expect(view.container.querySelector('[data-state="error"]')).not.toBeNull()
 diff --git a/packages/client/ui-trajectory/README.i18n.yaml b/packages/client/ui-trajectory/README.i18n.yaml
-index 262d052c0b..08e7701201 100644
+index 262d052c0b..94bce010cd 100644
 --- a/packages/client/ui-trajectory/README.i18n.yaml
 +++ b/packages/client/ui-trajectory/README.i18n.yaml
-@@ -15,11 +15,11 @@
+@@ -15,17 +15,17 @@
    en: d152484eb41ac6b4
    zh: 09388d293f9be9cb
  /deepseek-ai-dsh-client-ui-trajectory/use-this-package:
@@ -93592,8 +94036,16 @@ index 262d052c0b..08e7701201 100644
  /deepseek-ai-dsh-client-ui-trajectory/use-this-package/the-timing-overview:
    en: 0f4ee2189324ac06
    zh: 12e76fed22c09bc1
+ /deepseek-ai-dsh-client-ui-trajectory/understand-the-implementation:
+-  en: 0d22ad8a6bfc0eab
+-  zh: 3221c4dd5874c585
++  en: 804ac865f88a9aed
++  zh: 503caebfa8796749
+ /deepseek-ai-dsh-client-ui-trajectory/understand-the-implementation/virtual-rows:
+   en: c85e342bc7eee4e6
+   zh: 9feab66ef1755b94
 diff --git a/packages/client/ui-trajectory/README.md b/packages/client/ui-trajectory/README.md
-index 265c6fffd9..9108e23e84 100644
+index 265c6fffd9..7754f81a22 100644
 --- a/packages/client/ui-trajectory/README.md
 +++ b/packages/client/ui-trajectory/README.md
 @@ -27,9 +27,13 @@ The Trajectory tab lets you inspect agent activity as a turn-aware ledger and in
@@ -93611,8 +94063,17 @@ index 265c6fffd9..9108e23e84 100644
  
  Calls are identified by their recorded tool name. For `run_code`, the row shows the program description and the inspector opens numbered, highlighted source. The Code tab provides wrapping, a `{}` toggle for the original JSON arguments, and exact source copying, including trailing newlines. Copying the original arguments retains their recorded JSON whitespace. Each newly opened code view takes the last wrapping choice; changing it leaves other open views as they are. Output preserves the recorded text, using a tree for complete JSON objects or arrays. Highlighting reads the leading `Execute a program in` language declaration and the legacy `code` parameter description from the recorded tool schema. Only TypeScript and Python are supported. Missing or conflicting hints, or an explicit declaration of another language, leave plain source; later examples in the tool description do not affect language selection.
  
+@@ -63,6 +67,8 @@ Native and nested PTC Tool results retain their raw structured error details and
+ 
+ Failed records use non-empty recorded result text for ledger previews, inspector output, and output copying, preserving whitespace-only text. JSON failure output stays as recorded text in Summary and the rendered section of Result. With that text present, structured error names and codes are neither displayed nor separately indexed for search. Only failures without any non-empty text block fall back to the error code in the ledger and the error name and code in the inspector; image content remains visible beside that fallback.
+ 
++Embedded Wanglab conversations show the persisted rendered result in the Result tab. Standalone DSH can also inspect the raw value of a live result.
++
+ Tool records begin at durable tool/call events and retain complete argument text with a lazy `args` view, reused by paired results. Chat's transient preparing stage does not create Trajectory tool rows or alter historical tool timing.
+ 
+ A complete appended prompt without a loaded request header appears as a standalone system row; only its known text is available, with no inferred request options or tool catalog. Prepending its request history replaces that standalone presentation without duplicating the prompt. In-history system prompt changes compare against the most recent request state, including earlier prompt updates without a new request header. Each request retains the prompt and change that applied at its own position. Surface replacements, including compaction, restore the last nonempty surviving system prompt even without a new system event; an unloaded prompt remains unavailable until its page arrives.
 diff --git a/packages/client/ui-trajectory/README.zh.md b/packages/client/ui-trajectory/README.zh.md
-index bed828aa7f..d50993bce2 100644
+index bed828aa7f..c3d42ba9b9 100644
 --- a/packages/client/ui-trajectory/README.zh.md
 +++ b/packages/client/ui-trajectory/README.zh.md
 @@ -27,9 +27,13 @@ Trajectory 标签页让你以按轮次组织的事件记录表和交互式时间
@@ -93630,11 +94091,28 @@ index bed828aa7f..d50993bce2 100644
  
  调用按已记录的工具名识别。对于 `run_code`，记录行展示程序说明，检查器显示带行号和语法高亮的源码。“代码”页提供换行、查看原始 JSON 参数的 `{}` 切换按钮，以及保留末尾换行的源码原样复制。复制原始参数时保留记录中 JSON 的空白。每个新打开的代码视图采用上次选择的换行状态；切换时，其他已打开视图保持原状。输出保留记录中的文本，完整 JSON 对象或数组使用树形展示。高亮从已记录的工具 Schema 中读取开头的 `Execute a program in` 语言声明及旧式 `code` 参数说明，仅支持 TypeScript 和 Python。提示缺失或冲突，或明确声明了其他语言时，显示纯文本源码；工具说明后文的示例不影响语言选择。
  
+@@ -63,6 +67,8 @@ Trajectory 标签页让你以按轮次组织的事件记录表和交互式时间
+ 
+ 失败记录在记录表预览、检查器输出和输出复制中使用已记录的非空结果文本，并保留仅含空白字符的文本。JSON 失败输出在“概述”和“结果”的渲染区域保持原文。存在这类文本时，结构化错误名称和代码既不显示，也不单独纳入搜索索引。仅在失败结果没有任何非空文本块时，记录表才回退到错误代码，检查器才回退到错误名称和代码；图片内容仍显示在回退信息旁边。
+ 
++Wanglab 嵌入会话的结果标签页显示已持久化的渲染结果。独立 DSH 还可查看实时结果的原始值。
++
+ 工具记录从持久 tool/call 事件开始，保留完整参数文本和由配对结果复用的懒计算 `args` 视图。Chat 的瞬态 preparing 阶段不创建 Trajectory 工具行，也不改变历史工具计时。
+ 
+ 完整的追加提示词在请求头未加载时显示为独立系统行；仅提供已知文本，不推断请求选项或工具目录。补入其请求历史后，该独立展示被替代而不重复提示词。历史中的系统提示词变更与最近的请求状态比较，包括没有新请求头的先前提示词更新。每个请求保留其所在位置生效的提示词与变更。包括压缩在内的 surface 替换会恢复最后一个非空的存活系统提示词，即使没有新的系统事件；未加载的提示词在对应分页到达前仍不可用。
 diff --git a/packages/client/ui-trajectory/package.json b/packages/client/ui-trajectory/package.json
-index 0a4541381a..791e7b3d6c 100644
+index 0a4541381a..0edd82d20f 100644
 --- a/packages/client/ui-trajectory/package.json
 +++ b/packages/client/ui-trajectory/package.json
-@@ -91,7 +91,8 @@
+@@ -59,6 +59,7 @@
+   },
+   "devDependencies": {
+     "@deepseek-ai/dsh-agent": "workspace:*",
++    "@deepseek-ai/dsh-client-connection": "workspace:*",
+     "@deepseek-ai/dsh-client-locale": "workspace:*",
+     "@deepseek-ai/dsh-client-test-runtime": "workspace:*",
+     "@deepseek-ai/dsh-client-ui-primitives": "workspace:*",
+@@ -91,7 +92,8 @@
      "lib/typert.host.js",
      "lib/typert.host.d.ts",
      "lib/typert.remote-client.js",
@@ -93724,7 +94202,7 @@ index 0000000000..4a1554ccc9
 +  </ViewLoadBoundary>
 +}
 diff --git a/packages/client/ui-trajectory/src/client/TrajectoryTable.tsx b/packages/client/ui-trajectory/src/client/TrajectoryTable.tsx
-index 6b7acc0dca..efabd38564 100644
+index 6b7acc0dca..7c6607a88f 100644
 --- a/packages/client/ui-trajectory/src/client/TrajectoryTable.tsx
 +++ b/packages/client/ui-trajectory/src/client/TrajectoryTable.tsx
 @@ -2,11 +2,12 @@
@@ -93879,6 +94357,39 @@ index 6b7acc0dca..efabd38564 100644
                  ? `${css.detailBody} ${css.detailBodyProgram}`
                  : css.detailBody}
              role="tabpanel"
+@@ -3570,18 +3589,20 @@ export function TrajectoryTable({
+             {!promptSelected && selected !== undefined && activeTab === 'output' && (
+               selected.cell.kind === 'tool' || selected.cell.kind === 'subtool'
+                 ? <div className={css.resultSections}>
+-                  <section className={css.resultSection} aria-label={t('record.rawResult')}>
+-                    <header className={css.overviewHeading}>
+-                      <h3 className={css.resultTitle}>{t('record.rawResult')}</h3>
+-                    </header>
+-                    {resultValue === undefined
+-                      ? <p className={css.noPayload}>{t(stateOf(selected) === 'running' ? 'code.running' : 'record.rawResultUnavailable')}</p>
+-                      : resultValue !== null && typeof resultValue === 'object'
+-                        ? <JsonTree data={resultValue} label={t('record.resultJson')}
+-                          labels={jsonTreeLabels(t)} stringWrapping={stringWrapping}
+-                          collapsedStringLines={12} className={css.jsonPayload} />
+-                        : <pre className={css.programOutput}>{JSON.stringify(resultValue)}</pre>}
+-                  </section>
++                  {watchToolResult !== undefined && (
++                    <section className={css.resultSection} aria-label={t('record.rawResult')}>
++                      <header className={css.overviewHeading}>
++                        <h3 className={css.resultTitle}>{t('record.rawResult')}</h3>
++                      </header>
++                      {resultValue === undefined
++                        ? <p className={css.noPayload}>{t(stateOf(selected) === 'running' ? 'code.running' : 'record.rawResultUnavailable')}</p>
++                        : resultValue !== null && typeof resultValue === 'object'
++                          ? <JsonTree data={resultValue} label={t('record.resultJson')}
++                            labels={jsonTreeLabels(t)} stringWrapping={stringWrapping}
++                            collapsedStringLines={12} className={css.jsonPayload} />
++                          : <pre className={css.programOutput}>{JSON.stringify(resultValue)}</pre>}
++                    </section>
++                  )}
+                   <section className={css.resultSection} aria-label={t('record.renderedResult')}>
+                     <header className={css.overviewHeading}>
+                       <h3 className={css.resultTitle}>{t('record.renderedResult')}</h3>
 diff --git a/packages/client/ui-trajectory/src/client/TrajectoryToolbar.module.css b/packages/client/ui-trajectory/src/client/TrajectoryToolbar.module.css
 index ca3465659b..b05f56f3b2 100644
 --- a/packages/client/ui-trajectory/src/client/TrajectoryToolbar.module.css
@@ -93984,10 +94495,18 @@ index 3c70561dad..36b0b65d55 100644
            ...(request?.error === undefined ? {} : { error: request.error }),
            ...(request?.errorCode === undefined ? {} : { errorCode: request.errorCode }),
 diff --git a/packages/client/ui-trajectory/src/client/index.ts b/packages/client/ui-trajectory/src/client/index.ts
-index 28bf045ab4..09221e1ca9 100644
+index 28bf045ab4..4378787a57 100644
 --- a/packages/client/ui-trajectory/src/client/index.ts
 +++ b/packages/client/ui-trajectory/src/client/index.ts
-@@ -27,7 +27,8 @@ import {
+@@ -5,6 +5,7 @@
+ import type { Context } from '@deepseek-ai/cordis'
+ import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
+ import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
++import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
+ import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
+ import type { SessionId } from '@deepseek-ai/dsh-session/types'
+ // Type-only: pulls the locale plugin's Context merge (ctx.locale).
+@@ -27,7 +28,8 @@ import {
  } from './trajectory-snapshot-builder.ts'
  import type { TrajectorySnapshot } from './trajectory-contract.ts'
  import { registerTrajectoryToolDefinition } from './trajectory-tool-definition.ts'
@@ -93997,7 +94516,22 @@ index 28bf045ab4..09221e1ca9 100644
  
  export type { TrajectoryKey } from './locales.ts'
  export type {
-@@ -111,5 +112,5 @@ export function apply(ctx: Context): void {
+@@ -92,9 +94,11 @@ export function apply(ctx: Context): void {
+       const trajectory = ctx.uiConversation.binding(sessionId).target('trajectory')
+       return {
+         hooks: { duration },
+-        watchToolResult: createToolResultWatcher(ctx.remote, sessionId, (error) => {
+-          ctx.logger.warn('live tool result unavailable: %s', error)
+-        }),
++        ...dshEmbedded() ? {} : {
++          watchToolResult: createToolResultWatcher(ctx.remote, sessionId, (error) => {
++            ctx.logger.warn('live tool result unavailable: %s', error)
++          }),
++        },
+         jsonStringWrapping: {
+           getDefault: () => stringWrapping.getSnapshot(),
+           setDefault: (value) => { stringWrapping.set(value) },
+@@ -111,5 +115,5 @@ export function apply(ctx: Context): void {
          setActualDuration: (value) => { duration.set(value) },
        }
      },
@@ -94618,7 +95152,7 @@ index 0000000000..2378bba584
 +  })
 +})
 diff --git a/packages/client/ui-trajectory/tests/table.client.spec.tsx b/packages/client/ui-trajectory/tests/table.client.spec.tsx
-index 802d54e5f7..716a7e074c 100644
+index 802d54e5f7..eaeb92ddda 100644
 --- a/packages/client/ui-trajectory/tests/table.client.spec.tsx
 +++ b/packages/client/ui-trajectory/tests/table.client.spec.tsx
 @@ -1,6 +1,6 @@
@@ -94735,6 +95269,43 @@ index 802d54e5f7..716a7e074c 100644
    })
  
    it('shows the custom role tooltip only from the responsive icon', () => {
+@@ -1169,6 +1189,17 @@ describe('TrajectoryTable', () => {
+     view.unmount()
+   })
+ 
++  it('shows persisted tool output when raw inspection is unavailable', () => {
++    const turns: readonly TrajectoryTurnModel[] = [{ turn: 1, groups: [{ title: 'Step 1', cells: [
++      { index: 1, kind: 'tool', text: 'recorded', outputDetail: 'rendered answer', resultSeq: 42, timeSeconds: 0.1 },
++    ] }] }]
++    render(<TrajectoryTable turns={turns} {...FOLD_PROPS} />)
++    fireEvent.click(screen.getByRole('row', { name: /recorded/ }))
++    fireEvent.click(screen.getByRole('tab', { name: 'Result' }))
++    expect(screen.queryByRole('region', { name: 'Raw result' })).toBeNull()
++    expect(within(screen.getByRole('region', { name: 'Rendered result' })).getByText('rendered answer')).toBeTruthy()
++  })
++
+   it.each(['tool', 'subtool'] as const)('shows an in-flight PTC %s as running before retaining its failure output', (kind) => {
+     const cell: TrajectoryCellProps = {
+       index: 1, kind, text: 'pending-call', timeSeconds: null, toolName: 'run_code',
+@@ -1177,7 +1208,8 @@ describe('TrajectoryTable', () => {
+     const turns = (current: TrajectoryCellProps): readonly TrajectoryTurnModel[] => [
+       { turn: 1, groups: [{ title: 'Step 1', cells: [current] }] },
+     ]
+-    const view = render(<TrajectoryTable turns={turns(cell)} {...FOLD_PROPS} />)
++    const watchToolResult: NonNullable<TableProps['watchToolResult']> = () => () => {}
++    const view = render(<TrajectoryTable turns={turns(cell)} {...FOLD_PROPS} watchToolResult={watchToolResult} />)
+     fireEvent.click(screen.getByRole('row', { name: /pending-call/ }))
+     fireEvent.click(screen.getByRole('tab', { name: 'Result' }))
+     const raw = screen.getByRole('region', { name: 'Raw result' })
+@@ -1185,7 +1217,7 @@ describe('TrajectoryTable', () => {
+     expect(within(raw).queryByText('Raw results are only available for live tool calls')).toBeNull()
+     view.rerender(<TrajectoryTable turns={turns({
+       ...cell, isError: true, outputDetail: 'Error: execution failed', timeSeconds: 0.1,
+-    })} {...FOLD_PROPS} />)
++    })} {...FOLD_PROPS} watchToolResult={watchToolResult} />)
+     expect(within(raw).getByText('Raw results are only available for live tool calls')).toBeTruthy()
+     expect(screen.getByRole('region', { name: 'Rendered result' }).textContent).toContain('Error: execution failed')
+   })
 diff --git a/packages/client/ui-trajectory/tests/views.client.spec.tsx b/packages/client/ui-trajectory/tests/views.client.spec.tsx
 index 9b61aaef03..a88560b9ef 100644
 --- a/packages/client/ui-trajectory/tests/views.client.spec.tsx
@@ -94875,6 +95446,20 @@ index 9b61aaef03..a88560b9ef 100644
  
  })
 +
+diff --git a/packages/client/ui-trajectory/tsconfig.client.json b/packages/client/ui-trajectory/tsconfig.client.json
+index 8e671ca7f1..2a1c715c4f 100644
+--- a/packages/client/ui-trajectory/tsconfig.client.json
++++ b/packages/client/ui-trajectory/tsconfig.client.json
+@@ -12,6 +12,9 @@
+     {
+       "path": "../locale/tsconfig.client.json"
+     },
++    {
++      "path": "../connection/tsconfig.client.json"
++    },
+     {
+       "path": "../store"
+     },
 diff --git a/packages/client/ui-trajectory/tsdown.config.ts b/packages/client/ui-trajectory/tsdown.config.ts
 index 620261533c..7a5e873868 100644
 --- a/packages/client/ui-trajectory/tsdown.config.ts
@@ -95837,7 +96422,7 @@ index 9ba88045d8..4b86311d34 100644
      ctx.provide('sessions', sessions)
      const openSession = vi.fn(async () => {})
 diff --git a/packages/client/ui-workspace/README.i18n.yaml b/packages/client/ui-workspace/README.i18n.yaml
-index 6cdd5b79c3..0871bca1ee 100644
+index 6cdd5b79c3..70de4a3a97 100644
 --- a/packages/client/ui-workspace/README.i18n.yaml
 +++ b/packages/client/ui-workspace/README.i18n.yaml
 @@ -27,17 +27,17 @@
@@ -95854,8 +96439,8 @@ index 6cdd5b79c3..0871bca1ee 100644
  /deepseek-ai-dsh-client-ui-workspace/use-this-package/active-schedule-markers:
 -  en: cb2dea9fe7e3b060
 -  zh: f8d65c3920ff2cff
-+  en: e27d116000293fff
-+  zh: b46b77e3fdb8de4c
++  en: 1ab4fbd471347493
++  zh: d04b8a71fa9e2bb1
  /deepseek-ai-dsh-client-ui-workspace/understand-the-implementation:
 -  en: e14859b6f1043860
 -  zh: 7cd95796084b2158
@@ -95865,7 +96450,7 @@ index 6cdd5b79c3..0871bca1ee 100644
    en: 868904dbfb5713f8
    zh: 35d3c285ed770885
 diff --git a/packages/client/ui-workspace/README.md b/packages/client/ui-workspace/README.md
-index 625fdb7d6c..f826cfa438 100644
+index 625fdb7d6c..e9cc0c374d 100644
 --- a/packages/client/ui-workspace/README.md
 +++ b/packages/client/ui-workspace/README.md
 @@ -67,7 +67,7 @@ Archive commits without a confirmation dialog for a quiet Session and retains th
@@ -95887,7 +96472,7 @@ index 625fdb7d6c..f826cfa438 100644
  Session and Workspace rows derive their affordances from the browser root's access Hooks: the global `useRemoteAccess('session/create')` gates every New Session entry, `useWorkspaceAccess` gates a Workspace's create, rename, delete, and reorder verbs, and `useSessionAccess` gates a Session row's rename, fork, drag, pin, archive, and unarchive verbs plus the search result's restore control. A refused verb is not rendered, while every Host request remains authoritative. Startup restoration retains its main reference without changing the selected panel or cancelling a later navigation. Archiving the main Session releases its reference and clears the main selection. Selection failure leaves a global panel visible. Session rows read `usePanelInfo` to suppress their selected appearance while a global panel is active; search and directory-picker focus alone do not leave that panel.
  
 -Navigation and startup restoration obtain the selected Session's projections from its `follow`; neither issues a separate projection refresh for that Session or its parent, except that restoring a saved blank first reloads that Session's projections, because listed values are cached hints that can lag its log after an unclean Host exit.
-+Embedded history opens the Host-authored ordinary Session address immediately while native catalog discovery continues independently; Session Controller activates the Agent in the background after the first snapshot. Native follow validates existence and ownership, and supersession or disposal releases the retained reference. An unmaterialized draft starts HTTP creation alongside push-carrier connection and waits for the current connection generation before retention. Host catalog publication starts a temporary `workspaceOperation` reference while the original create request finishes model initialization. Creation and a successful first `follow` snapshot must both finish before the main view acquires that same Session and acknowledges display with native projections available. Supersession or disposal releases the temporary reference, including while follow is pending. Without early catalog publication, opening follows creation. Drafts, existing history, and reconnect acknowledge only after native history opens successfully and the selected main Conversation commits. A committed main view is reused across healthy reconnects and workspace metadata changes; a different target requires its own commit. Opening failures report their RPC code and message.
++Embedded history opens the Host-authored ordinary Session address immediately while native catalog discovery continues independently; Session Controller activates the Agent in the background after the first snapshot. Native follow validates existence and ownership, and supersession or disposal releases the retained reference. An unmaterialized draft starts HTTP creation alongside push-carrier connection and waits for the current connection generation before retention. Host catalog publication starts a temporary `workspaceOperation` reference while the original create request finishes model initialization. Creation and a successful first `follow` snapshot must both finish before the main view acquires that same Session and acknowledges display with native projections available. Supersession or disposal releases the temporary reference, including while follow is pending. Without early catalog publication, opening follows creation. Drafts, existing history, and reconnect acknowledge only after native history opens successfully and the selected main Conversation commits. Reconnecting within the same account and root preserves the selected subagent and acknowledges the root to the Host once the selected Session is ready. Changing the Host's target clears that selection and requires its own commit. Opening failures report their RPC code and message.
  
 -New Session, Workspace reopening, and explicit draft preparation name the first eligible blank in catalog order. A request that names a preset skips a blank whose listed preset is a different one, so a preset flow such as the creator entry does not take over another preset's draft; a request without a preset may name any eligible blank, which the Host switches to its default. A reused blank may keep the preset composition it was created with. Startup restoration names the saved blank. The Host reuses the named blank under the requested preset, or under its default when the request names none, and creates another Session when the blank has started, left the Workspace, or is held by another writer; navigation opens the returned Session without trying other blanks. `startSession` with draft options, `openWorkspace`, and `connectWorkspace` accept `{ agentPreset }` for a flow that knows its preset before it starts, such as the creator entry; a connection joins the latest in-flight connection to its Workspace only when both request the same preset, so the latest request always reaches the Host. Startup restoration passes the preset the saved blank's log recorded, so the draft keeps that preset; when the Host reports the preset as missing (`agent-preset/not-found`) or failing to activate (`agent-preset/invalid`), restoration asks again without a preset and the draft continues under the Host default. Other failures abort the request: an explicit New Session or hero Workspace pick shows the failure as a transient notice quoting the Host's code and message (for example a preset that fails to mount) or, for a failure that is not a Host refusal, that failure's own message; a request a later navigation or owner disposal superseded raises no notice, and startup restoration reports only to the console. Released blanks retain their slash-command state when reused. Later navigation cancels a pending startup selection and prevents failed restoration from retrying on later catalog updates.
 +New Session tries to acquire the first eligible blank in catalog order; startup restoration tries the saved blank. If that writer is held, navigation creates a new Session without trying other blanks. Other acquisition failures abort the request: an explicit New Session or hero Workspace pick shows the failure as a transient notice quoting the Host's code and message (for example a preset that fails to mount) or, for a failure that is not a Host refusal, that failure's own message; a request a later navigation or owner disposal superseded raises no notice, and startup restoration reports only to the console. Released blanks retain their slash-command state when reused. Later navigation cancels a pending startup selection.
@@ -95904,7 +96489,7 @@ index 625fdb7d6c..f826cfa438 100644
  
  Each registration declares a **directory-flow child hole** (`single` kind: `conversation.hero.workspace.directoryFlow` / `sidebar.workspaces.directoryFlow`) that the composed picker package's client half fills with its picking interaction — the `-native` backend's renderless OS-chooser driver, an in-app browsing dialog under a `-browse` composition. The flat **Add workspace...** action renders only while the surface's hole is occupied; an empty hole means the composition has no picking affordance. The sidebar Add workspace action preserves an existing blank Session and its draft. This package owns the trigger and the adoption: the occupant reports one picked path per open through the hole's owner conversation (`open`/`busy`/`onPicked`/`onCancel`/`onError`), and the owner adopts it through the object layer, selecting the committed Workspace only after its list projection has refreshed.
 diff --git a/packages/client/ui-workspace/README.zh.md b/packages/client/ui-workspace/README.zh.md
-index 567be2eee3..4f1be06d9f 100644
+index 567be2eee3..b54adf2f74 100644
 --- a/packages/client/ui-workspace/README.zh.md
 +++ b/packages/client/ui-workspace/README.zh.md
 @@ -67,7 +67,7 @@ Session 行内的 Rename 操作打开一个以该行显示标题预填的对话
@@ -95926,7 +96511,7 @@ index 567be2eee3..4f1be06d9f 100644
  Session 行与 Workspace 行的可用操作来自浏览器根的访问 Hook：全局 `useRemoteAccess('session/create')` 门控所有新建会话入口，`useWorkspaceAccess` 门控 Workspace 的新建、重命名、删除与排序动作，`useSessionAccess` 门控 Session 行的重命名、分叉、拖拽、置顶、归档与取消归档动作，以及搜索结果的恢复控件。被拒绝的动作不渲染，但每个发往 Host 的请求仍以其授权为准。启动恢复会 retain 主 reference，不改变已选面板，也不取消后续导航。归档主 Session 会释放其 reference 并清除主选择。选择失败时保留当前全局面板。Session 行读取 `usePanelInfo`，在全局面板活跃时不显示 Session 选中样式；仅把焦点移到搜索框或目录选择器不会离开该面板。
  
 -导航和启动恢复通过所选 Session 的 `follow` 获取投影，不会另行刷新该 Session 或其父会话的投影；例外是恢复已保存的空白会话时先重新加载该 Session 的投影，因为列表中的值是缓存提示，Host 非正常退出后可能落后于其日志。
-+嵌入式历史页面立即打开 Host 提供的普通 Session 显式地址，原生目录发现独立继续。Session Controller 在首个快照之后后台激活 Agent。原生 follow 校验存在性与所有权；请求被替代或所属上下文销毁时释放保留的引用。尚未创建的草稿在推送载体连接期间并行发起 HTTP 创建，并等待当前连接 generation 后再 retain。Host 目录发布后会先获取临时 `workspaceOperation` 引用，同时等待原有创建请求完成模型初始化。创建成功且首个 `follow` 快照成功到达后，主视图才获取同一个 Session，并在原生投影可用时向宿主确认可展示。请求被替代或所属上下文销毁时会释放临时引用，包括 follow 尚未完成的情形。目录未提前发布时，仍在创建完成后打开。草稿、已有历史与重连仅在原生历史成功打开且所选主 Conversation 提交渲染后确认。健康重连与工作区元数据变更复用已提交的主视图；切换目标需要目标自身的提交确认。打开失败时报告 RPC 错误码和消息。
++嵌入式历史页面立即打开 Host 提供的普通 Session 显式地址，原生目录发现独立继续。Session Controller 在首个快照之后后台激活 Agent。原生 follow 校验存在性与所有权；请求被替代或所属上下文销毁时释放保留的引用。尚未创建的草稿在推送载体连接期间并行发起 HTTP 创建，并等待当前连接 generation 后再 retain。Host 目录发布后会先获取临时 `workspaceOperation` 引用，同时等待原有创建请求完成模型初始化。创建成功且首个 `follow` 快照成功到达后，主视图才获取同一个 Session，并在原生投影可用时向宿主确认可展示。请求被替代或所属上下文销毁时会释放临时引用，包括 follow 尚未完成的情形。目录未提前发布时，仍在创建完成后打开。草稿、已有历史与重连仅在原生历史成功打开且所选主 Conversation 提交渲染后确认。同一账号和根会话内重连会保留已选中的子代理，并在该子会话就绪后向宿主确认根会话。宿主切换目标时清除子代理选择，并等待新目标提交渲染。打开失败时报告 RPC 错误码和消息。
  
 -新会话、重新打开工作区和显式准备草稿向 Host 请求 Session 时，指明列表中第一个符合条件的空白会话。指明 preset 的请求会跳过列出其他 preset 的空白会话，因此创造模式入口等 preset 流程不会接管其他 preset 的草稿；未指明 preset 的请求可以指明任何符合条件的空白会话，由 Host 切换到其默认 preset。被复用的空白会话可能沿用创建时的 preset 装配。启动恢复指明已保存的空白会话。Host 以请求的 preset 复用该空白会话，请求未指明 preset 时使用其默认 preset；若该空白会话已开始、已离开该工作区或写锁被其他写者占用，Host 改为新建 Session；导航打开 Host 返回的 Session，不再尝试其他空白会话。带草稿选项的 `startSession`、`openWorkspace` 和 `connectWorkspace` 接受 `{ agentPreset }`，供开始前已确定 preset 的流程使用，例如创造模式入口；一次连接仅在与该工作区最近一次进行中的连接请求相同 preset 时与之合并，因此最新的请求总会到达 Host。启动恢复传入已保存空白会话日志记录的 preset，使草稿保留该 preset；当 Host 报告该 preset 不存在（`agent-preset/not-found`）或无法激活（`agent-preset/invalid`）时，启动恢复改为不带 preset 再请求一次，草稿在 Host 默认 preset 下继续。其他错误会中止请求：显式新建会话或在 hero 中选择工作区时，失败以短暂提示展示，引用 Host 的错误码和消息（例如 preset 挂载失败），非 Host 拒绝的失败则显示其自身消息；已被后续导航或 owner 销毁取代的请求不弹提示，启动恢复仍只报告到控制台。已释放的空白会话被复用时保留 slash 命令状态。后续导航会取消尚未完成的启动选择，并阻止失败的恢复在后续列表更新时重试。
 +新建会话尝试获取列表中第一个符合条件的空白会话；启动恢复尝试已保存的空白会话。若该写锁被占用，导航直接新建 Session，不再尝试其他空白会话。其他获取错误会中止请求：显式新建会话或在 hero 中选择工作区时，失败以短暂提示展示，引用 Host 的错误码和消息（例如 preset 挂载失败），非 Host 拒绝的失败则显示其自身消息；已被后续导航或 owner 销毁取代的请求不弹提示，启动恢复仍只报告到控制台。已释放的空白会话被复用时保留 slash 命令状态。后续导航会取消尚未完成的启动选择。
@@ -96039,7 +96624,7 @@ index ff7890aec5..f3be14336b 100644
        name: 'conversation.hero.workspace',
        children: { 'conversation.hero.workspace.directoryFlow': { kind: 'single', scope: 'root' } },
 diff --git a/packages/client/ui-workspace/src/client/navigation.ts b/packages/client/ui-workspace/src/client/navigation.ts
-index 42265f1af6..9dc7ae9be2 100644
+index 42265f1af6..a20d273555 100644
 --- a/packages/client/ui-workspace/src/client/navigation.ts
 +++ b/packages/client/ui-workspace/src/client/navigation.ts
 @@ -1,6 +1,12 @@
@@ -96048,7 +96633,7 @@ index 42265f1af6..9dc7ae9be2 100644
  import { Service, type Context } from '@deepseek-ai/cordis'
 +import {
 +  dshEmbedded, dshReadOnly, dshInjectedSessionId, dshInjectedWorkspaceRoot, dshInjectedSessionBlank,
-+  dshEmbeddedTargetMessage, dshEmbeddedChatTitleMessage, setDshEmbeddedChatTitle,
++  dshEmbeddedTargetMessage, dshEmbeddedChatTitleMessage, dshEmbeddedModelDirectoryScope, setDshEmbeddedChatTitle,
 +  setDshEmbeddedTarget, DSH_EMBEDDED_REBOUND_MESSAGE,
 +} from '@deepseek-ai/dsh-client-connection/embed'
 +import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
@@ -96102,11 +96687,11 @@ index 42265f1af6..9dc7ae9be2 100644
    connectWorkspace(workspaceId: WorkspaceId, options: Pick<StartSessionOptions, 'agentPreset'> = {}): Promise<SessionId> {
      return this.connectBlank(workspaceId, options)
    }
-@@ -420,6 +439,269 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+@@ -420,6 +439,279 @@ class UiWorkspaceService extends Service implements UiWorkspace {
      return result.value
    }
  
-+  /** Publish resident carrier loss through runtime-state; host retargets and first connection are excluded. */
++  /** Restore the resident view after carrier loss and report readiness for the Host's root. */
 +  private watchEmbeddedNavigation(): () => void {
 +    const connection = this.ctx.get('connection') as ConnectionHandle
 +    let navigation = new AbortController()
@@ -96132,6 +96717,7 @@ index 42265f1af6..9dc7ae9be2 100644
 +      cwd: string
 +      ready: boolean
 +      rendered: boolean
++      keepsSubagent: boolean
 +    } | undefined
 +    const parent = window.parent
 +    const publish = (type: string, detail: Record<string, unknown>): void => {
@@ -96188,8 +96774,11 @@ index 42265f1af6..9dc7ae9be2 100644
 +      }
 +      navigation.abort()
 +      navigation = new AbortController()
++      const subagent = loadedId === id ? this.selection.getSnapshot().subagentAddress : undefined
++      const viewId = subagent?.childSessionId ?? id
 +      const current = { generation, connected: Promise.withResolvers<void>(), id, cwd, ready: false,
-+        rendered: this.mainReference?.sessionId === id && this.renderedMainSessionId === id }
++        rendered: this.mainReference?.sessionId === viewId && this.renderedMainSessionId === viewId,
++        keepsSubagent: subagent !== undefined }
 +      if (generation !== undefined) current.connected.resolve()
 +      activation = current
 +      const signal = AbortSignal.any([navigation.signal, this.lifetime.signal])
@@ -96206,10 +96795,13 @@ index 42265f1af6..9dc7ae9be2 100644
 +          await prepared.ready
 +          signal.throwIfAborted()
 +        }
++        // Reacquire the current child's opening wait without changing the selected view.
++        using child = subagent === undefined ? undefined
++          : this.sessions.retain(subagent, { source: 'workspaceOperation', signal })
 +        // The embedding Host already supplies an owned ordinary address.
 +        // Its follow validates existence without waiting for the catalog RPC.
-+        if (draft === undefined) this.openSession({ kind: 'session', sessionId: id })
-+        const reference = draft ?? this.mainReference
++        if (draft === undefined && child === undefined) this.openSession({ kind: 'session', sessionId: id })
++        const reference = draft ?? child ?? this.mainReference
 +        if (reference === undefined) throw new Error('Embedded Session reference is unavailable')
 +        const binding = await reference.ready
 +        signal.throwIfAborted()
@@ -96261,9 +96853,12 @@ index 42265f1af6..9dc7ae9be2 100644
 +      const target = dshEmbeddedTargetMessage(event, parent, window.location.origin)
 +      if (target === null) return
 +      requestId = target.requestId
++      const previousAccount = dshEmbeddedModelDirectoryScope()?.cacheKey
++      const nextAccount = target.modelDirectory?.cacheKey
++      const accountChanged = previousAccount !== undefined && nextAccount !== undefined && previousAccount !== nextAccount
 +      const previousWorkspace = (globalThis as { __WANGH_WORKSPACE__?: unknown }).__WANGH_WORKSPACE__
 +      const previousSessionId = dshInjectedSessionId()
-+      const sameChatReplacement = typeof previousWorkspace === 'object' && previousWorkspace !== null
++      const sameChatReplacement = !accountChanged && typeof previousWorkspace === 'object' && previousWorkspace !== null
 +        && typeof target.workspace.chatId === 'string'
 +        && (previousWorkspace as { chatId?: unknown }).chatId === target.workspace.chatId
 +        && previousSessionId !== undefined && previousSessionId !== target.sessionId
@@ -96278,7 +96873,7 @@ index 42265f1af6..9dc7ae9be2 100644
 +          && announcedReplacement.sessionId === target.sessionId))
 +        && this.mainReference?.sessionId === previousSessionId
 +      announcedReplacement = undefined
-+      const changed = setDshEmbeddedTarget(target)
++      const changed = setDshEmbeddedTarget(target) || accountChanged
 +      if (changed || connection.generation.getSnapshot() === undefined) retargeting = true
 +      window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: target.workspace }))
 +      if (changed) {
@@ -96298,12 +96893,12 @@ index 42265f1af6..9dc7ae9be2 100644
 +    }
 +    this.embeddedMainRendered = (id) => {
 +      const current = activation
-+      if (current === undefined || current.rendered || current.id !== id
++      if (current === undefined || current.rendered || (current.id !== id && !current.keepsSubagent)
 +        || this.mainReference?.sessionId !== id || current.generation === undefined
 +        || navigation.signal.aborted || this.lifetime.signal.aborted
 +        || connection.generation.getSnapshot() !== current.generation) return
 +      current.rendered = true
-+      if (current.ready) acknowledge(id, current.cwd)
++      if (current.ready) acknowledge(current.id, current.cwd)
 +    }
 +    const announceReplacement = (event: Event): void => {
 +      const detail = (event as CustomEvent<{ sourceSessionId?: unknown; sessionId?: unknown } | null>).detail
@@ -96372,7 +96967,7 @@ index 42265f1af6..9dc7ae9be2 100644
    whenAccess(workspaceId: WorkspaceId, action: RemoteEndpoint, callback: () => AccessEffect): () => void {
      // `ctx.get` traces the service to the caller's Context, which then owns the controller.
      const access = this.ctx.get('remoteAccess')
-@@ -515,6 +797,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+@@ -515,6 +807,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
    private clearMain(): void {
      const previous = this.mainReference
      this.mainReference = undefined
@@ -96380,7 +96975,7 @@ index 42265f1af6..9dc7ae9be2 100644
      this.selection.set({})
      previous?.release()
      this.ctx.layout.selectPanel(null)
-@@ -535,7 +818,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+@@ -535,7 +828,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
          reference.release()
          return
        }
@@ -96389,7 +96984,7 @@ index 42265f1af6..9dc7ae9be2 100644
          ? this.sessions.subagentAddress(reference.sessionId)
          : target
        this.selection.set({
-@@ -548,6 +831,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+@@ -548,6 +841,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
      }
      const previous = this.mainReference
      this.mainReference = reference
@@ -96422,10 +97017,10 @@ index 180c13fbcb..7e3573cca4 100644
      .find(row => (row.retainedBy.mainView ?? 0) > 0)
 diff --git a/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts b/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts
 new file mode 100644
-index 0000000000..4433e5e789
+index 0000000000..e2d586933e
 --- /dev/null
 +++ b/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts
-@@ -0,0 +1,416 @@
+@@ -0,0 +1,462 @@
 +// @vitest-environment jsdom
 +/** Native readiness through the real Controller, Gateway, Connection and Workspace navigation. */
 +import { afterEach, expect, vi } from 'vitest'
@@ -96780,6 +97375,52 @@ index 0000000000..4433e5e789
 +  expect(client.ctx.sessions.list.getSnapshot().byId[ID]?.projectionValues?.modelSelection?.next?.imageGeneration)
 +    .toEqual(imageGeneration)
 +  expect(mock.log.streams('session/follow')).toHaveLength(1)
++  expect(mock.remote.session.create).not.toHaveBeenCalled()
++})
++
++it('reconnects the selected subagent and only opens a new root on host retarget', async ({ mock, start }) => {
++  const child = SessionId('child-history')
++  const nextRoot = SessionId('next-history')
++  const postMessage = embeddedHistory(mock)
++  mock.remote.session.projections.mockResolvedValue(ok({ kind: 'sequenced', asOfSeq: -1, values: {} }))
++  let childFollows = 0
++  let publishChild: (() => void) | undefined
++  mock.stream('session/follow', ([request], stream) => {
++    const address = request.address
++    const id = address.kind === 'session' ? address.sessionId : address.childSessionId
++    const baseline = snapshot()
++    const publish = (): void => { stream.push({ ...baseline, header: { ...baseline.header, id } }) }
++    if (id === child && ++childFollows === 2) publishChild = publish
++    else publish()
++  })
++  const client = await start()
++  const navigation = navigate(client)
++  await commitMain(client, navigation)
++  navigation.openSession({ parentSessionId: ID, childSessionId: child, mode: 'one-shot' })
++  await commitMain(client, navigation, child)
++  const childBinding = client.ctx.sessions.binding(child)
++  postMessage.mockClear()
++  client.connection.reconnect()
++  mock.streams.fail('session/follow', new RemoteStreamCarrierError('native follow generation lost'))
++  metadata('recover-child')
++  await vi.waitFor(() => { expect(publishChild).toBeDefined() })
++  expect(client.ctx.sessions.retainInfo(child).getSnapshot().retainedBy.mainView).toBe(1)
++  expect(client.ctx.sessions.retainInfo(ID).getSnapshot().retainedBy.mainView).toBeUndefined()
++  expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'wangh:dsh:chat-rebound' }), window.location.origin)
++  publishChild?.()
++  await vi.waitFor(() => { expect(postMessage).toHaveBeenLastCalledWith({ type: 'wangh:dsh:chat-rebound',
++    requestId: 'recover-child', sessionId: ID, workspaceRoot: '/workspace/chat' }, window.location.origin) })
++  expect(client.ctx.sessions.binding(child)).toBe(childBinding)
++  expect(mock.log.streams('session/follow')).toHaveLength(3)
++
++  window.dispatchEvent(new MessageEvent('message', { source: window.parent, origin: window.location.origin,
++    data: { type: 'wangh:dsh:chat-rebind', requestId: 'switch-root', basePath: '/next-chat', sessionId: nextRoot,
++      workspaceRoot: '/workspace/next', modelId: 'same-model',
++      workspace: { chatId: 'next-chat', sessionId: nextRoot, chatPath: '/c/next-chat', root: '/workspace/next' } } }))
++  await commitMain(client, navigation, nextRoot)
++  await vi.waitFor(() => { expect(postMessage).toHaveBeenLastCalledWith({ type: 'wangh:dsh:chat-rebound',
++    requestId: 'switch-root', sessionId: nextRoot, workspaceRoot: '/workspace/next' }, window.location.origin) })
++  expect(client.ctx.sessions.retainInfo(child).getSnapshot().retainedBy.mainView).toBeUndefined()
 +  expect(mock.remote.session.create).not.toHaveBeenCalled()
 +})
 +
@@ -116967,7 +117608,7 @@ index 04ff5f6e2b..51ff0a9eaf 100644
  
    it('maps a child that hit its token ceiling to stopReason "max-tokens"', async () => {
 diff --git a/packages/subagent/subagent/README.i18n.yaml b/packages/subagent/subagent/README.i18n.yaml
-index c0ef42f353..bbec10581d 100644
+index c0ef42f353..2beec83823 100644
 --- a/packages/subagent/subagent/README.i18n.yaml
 +++ b/packages/subagent/subagent/README.i18n.yaml
 @@ -21,8 +21,8 @@
@@ -116981,9 +117622,14 @@ index c0ef42f353..bbec10581d 100644
  /deepseek-ai-dsh-subagent/use-this-package/activation-capacity:
    en: 7c9548b9d02efe1f
    zh: e23bd30b4c9cdabd
-@@ -36,11 +36,11 @@
-   en: 050177fbbaade432
-   zh: 99f2b9f98088314d
+@@ -33,14 +33,14 @@
+   en: a740e5e9bdd661d9
+   zh: 712a5458fc8b3615
+ /deepseek-ai-dsh-subagent/use-this-package/messaging-interrupting-and-discovering:
+-  en: 050177fbbaade432
+-  zh: 99f2b9f98088314d
++  en: 3ab2cf82e3d6945c
++  zh: 9e588d8b8693d88f
  /deepseek-ai-dsh-subagent/use-this-package/failure-and-recovery:
 -  en: 245fb0d5c3df5ccf
 -  zh: e69eed9e5070ce25
@@ -116998,7 +117644,7 @@ index c0ef42f353..bbec10581d 100644
    en: ed526b6f34a3d6bf
    zh: 47a90717b89d4c79
 diff --git a/packages/subagent/subagent/README.md b/packages/subagent/subagent/README.md
-index a0c0c2681d..8416aefc89 100644
+index a0c0c2681d..f455a2c0f9 100644
 --- a/packages/subagent/subagent/README.md
 +++ b/packages/subagent/subagent/README.md
 @@ -48,6 +48,9 @@ The tool returns a child session id immediately. The parent receives a completio
@@ -117011,7 +117657,13 @@ index a0c0c2681d..8416aefc89 100644
  ### Activation capacity
  
  Set `maxActiveSubagents` on the host plugin to limit live and materializing children in each activation tree. It defaults to `8` and accepts positive safe integers. A top-level parent starts a pool shared by its local and external descendants; the root parent consumes no slot. Creation and cold resume reserve before yielding, and disposal returns the slot only after cleanup. Waiting parents, pending inbox work, and stopping activations remain counted. Sending to a resident child reuses its slot. Delegation depth is a separate policy.
-@@ -70,6 +73,8 @@ Every exact live Agent can use `sendMessage()` with a direct continuable child;
+@@ -66,10 +69,14 @@ In-process spawn accepts an independent `agentPreset`; fork and external backend
+ 
+ ### Messaging, interrupting, and discovering
+ 
++The embedding host can defer delivery to a top-level parent through the [Session Controller configuration](../../api/session-controller/README.md#configuration).
++
+ Every exact live Agent can use `sendMessage()` with a direct continuable child; a resident continuable child can also use it with its direct parent. A working target receives the Agent message through Steer at its nearest step; an idle target starts a turn, and only a direct child can be cold-resumed. The parent can also interrupt a running descendant or list its children at any time. A browser continuation prompt independently selects Queue or Steer and may carry image parts: the Host admits and persists each image batch through the attachment store before the child inbox accepts the message, and refuses delivery when the child's declared model does not accept image input. Direct-child discovery reads the parent-owned `subagentCatalog` projection. `listChildren(parentSessionId, signal?)` owns a live-preferred Session observation and returns the catalog asynchronously without reading child logs. It forwards cancellation and releases the observation after materialization. Materialization preserves parent event order in O(D) time for D facts. External entries are leaves and require no child Session observation. Descendant discovery recursively reads local child catalogs in parent event order, observing each reachable Session once. It skips branches whose catalogs cannot be read and returns diagnostics for them; neither path loads or resumes a child Agent.
  
  ### Failure and recovery
  
@@ -117020,7 +117672,7 @@ index a0c0c2681d..8416aefc89 100644
  Starting without the `agents` service rejects with `CONTINUATION_UNAVAILABLE`; an available runtime rejects a missing or replaced parent with `UNAUTHORIZED`. Providers implementing neither execution method are rejected at registration with `UNSUPPORTED_CAPABILITY`; unsupported requested capabilities reject creation with the same code. The caller signal cancels only unpublished work; after publication, `dispose()` cancels the exact activation and waits for its descendants, including pending startups, and their resource cleanup. `result` settles after teardown and notifications, carrying output, optional structured data, and a stop reason; capture failures reject it after teardown. Cleanup failures reject `dispose()` and mark the lifecycle end as failed; the result promise and parent notification retain the captured execution result.
  
  -----
-@@ -77,6 +82,9 @@ Starting without the `agents` service rejects with `CONTINUATION_UNAVAILABLE`; a
+@@ -77,6 +84,9 @@ Starting without the `agents` service rejects with `CONTINUATION_UNAVAILABLE`; a
  <a id="understand-the-implementation"></a>
  ## Understand the implementation
  
@@ -117031,7 +117683,7 @@ index a0c0c2681d..8416aefc89 100644
  <summary>Implementation internals — click to expand</summary>
  
 diff --git a/packages/subagent/subagent/README.zh.md b/packages/subagent/subagent/README.zh.md
-index fa4eaee106..4f51fdfaca 100644
+index fa4eaee106..cb05a918c5 100644
 --- a/packages/subagent/subagent/README.zh.md
 +++ b/packages/subagent/subagent/README.zh.md
 @@ -48,6 +48,9 @@ kind: "package-reference"
@@ -117044,7 +117696,13 @@ index fa4eaee106..4f51fdfaca 100644
  ### Activation 容量
  
  在 Host 插件上设置 `maxActiveSubagents`，限制每棵 activation 树中在线和正在创建的子级数量。默认值为 `8`，接受正安全整数。顶层父级建立由本地和外部后代共享的池，根父级不占名额。新建和冷恢复在让出执行前预留名额，资源释放完成后才归还。等待后代、有待处理收件箱内容以及正在停止的 activation 仍计入容量；向驻留子级发送消息复用其名额。委派深度是独立策略。
-@@ -70,6 +73,8 @@ kind: "package-reference"
+@@ -66,10 +69,14 @@ kind: "package-reference"
+ 
+ ### 消息、中断与发现
+ 
++嵌入宿主可通过 [Session Controller 配置](../../api/session-controller/README.zh.md#configuration)延后向顶层父会话投递通知。
++
+ 每个确切在线 Agent 都可以对直接可继续 child 使用 `sendMessage()`；驻留的可继续 child 还可以对自己的直接 parent 使用它。正在工作的目标通过 Steer 在最近 step 接收 Agent 消息；空闲目标启动轮次，且只有直接 child 可以冷恢复。parent 也可以随时中断正在运行的后代或列举自己的子级。浏览器发出的继续执行 prompt 会独立选择 Queue 或 Steer，并且可以携带图片部分：Host 先通过附件存储完成整批图片的准入与持久化，子级 inbox 才接受这条消息；当子级声明的模型不接受图片输入时拒绝投递。 直接子级发现读取 parent 自有的 `subagentCatalog` projection。`listChildren(parentSessionId, signal?)` 持有一次优先实时来源的 Session 观察，异步返回目录，不读取子级日志。它转发取消信号，并在物化后释放观察。物化以 O(D) 时间保留 D 条事实的父日志事件顺序。外部条目是叶节点，不需要观察子 Session。后代发现按父事件顺序递归读取子级目录，每个可达 Session 观察一次。无法读取目录的分支会被跳过，并返回诊断；两条路径都不加载或恢复子级 Agent。
  
  ### 失败与恢复
  
@@ -117053,7 +117711,7 @@ index fa4eaee106..4f51fdfaca 100644
  缺少 `agents` 服务时，启动请求以 `CONTINUATION_UNAVAILABLE` 拒绝；运行时可用但父级缺失或被替换时，以 `UNAUTHORIZED` 拒绝。未实现任何执行方法的提供方会在注册时以 `UNSUPPORTED_CAPABILITY` 被拒绝；请求不受支持的能力会以同一码使创建失败。调用方信号仅取消尚未发布的工作；发布后通过 `dispose()` 取消该次 activation，并等待其后代（包括正在启动的后代）及其资源清理完成。`result` 在清理与通知结束后完成，携带输出、可选结构化数据与停止原因；结果捕获故障在清理后使其拒绝。清理失败使 `dispose()` 拒绝，并将生命周期结束事件标记为失败；结果 promise 与父级通知保留已捕获的执行结果。
  
  -----
-@@ -77,6 +82,9 @@ kind: "package-reference"
+@@ -77,6 +84,9 @@ kind: "package-reference"
  <a id="understand-the-implementation"></a>
  ## 理解实现
  
@@ -117342,7 +118000,7 @@ index 96409074f5..0190967bfa 100644
    }
  }
 diff --git a/packages/subagent/subagent/src/index.ts b/packages/subagent/subagent/src/index.ts
-index fd30901a6c..6a2af496db 100644
+index fd30901a6c..cede1fade7 100644
 --- a/packages/subagent/subagent/src/index.ts
 +++ b/packages/subagent/subagent/src/index.ts
 @@ -38,7 +38,7 @@ import type { Scoped } from '@deepseek-ai/dsh-scope'
@@ -117375,7 +118033,7 @@ index fd30901a6c..6a2af496db 100644
  export type { AgentMessageSource, SubagentSettledMessageSource } from './continuation-messages.ts'
  export type * from './control-types.ts'
  export type { SubagentDescendantListEntry } from './list-children.ts'
-@@ -134,6 +135,17 @@ declare module '@deepseek-ai/cordis' {
+@@ -134,6 +135,25 @@ declare module '@deepseek-ai/cordis' {
    }
  
    interface Events {
@@ -117390,10 +118048,18 @@ index fd30901a6c..6a2af496db 100644
 +     */
 +    'subagent/authorize'(parent: Agent): void
 +
++    /**
++     * Defer a child message or settlement for a top-level parent until its next admitted input.
++     * Return true to store the notification in the parent's inbox without starting a turn.
++     * @param parent - exact live Agent receiving the notification.
++     * @mode bail
++     */
++    'subagent/defer-parent-notification'(this: Scoped<Agent>, parent: Agent): true | void
++
      /**
       * A provider became resolvable in the registry.
       * @param provider - the registered provider.
-@@ -190,6 +202,14 @@ export interface Config {
+@@ -190,6 +210,14 @@ export interface Config {
    maxDepth: Volatile<number>
  }
  
@@ -117408,7 +118074,7 @@ index fd30901a6c..6a2af496db 100644
  /** Named provider registry with managed activations, durable discovery, and local child messaging. */
  export class SubagentRuntime extends TypertRemoteService {
    static Config = z.object({
-@@ -198,6 +218,7 @@ export class SubagentRuntime extends TypertRemoteService {
+@@ -198,6 +226,7 @@ export class SubagentRuntime extends TypertRemoteService {
    })
    static inject = ['workingDirectory', 'sessionProjections']
    private providers = new Map<string, SubagentProvider>()
@@ -117416,7 +118082,7 @@ index fd30901a6c..6a2af496db 100644
    private manager: SubagentManager | undefined
    /**
     * The contained lifecycle-edge publisher. Built here because scoped dispatch
-@@ -236,6 +257,28 @@ export class SubagentRuntime extends TypertRemoteService {
+@@ -236,6 +265,28 @@ export class SubagentRuntime extends TypertRemoteService {
      await sessionProjections.register(subagentIdentityProjectionDefinition)
    }
  
@@ -117445,7 +118111,7 @@ index fd30901a6c..6a2af496db 100644
    /**
     * Resolve a delegation tool's depth policy against the current user setting.
     * @param configured - Explicit tool limit, or provider-managed for external delegation.
-@@ -269,6 +312,7 @@ export class SubagentRuntime extends TypertRemoteService {
+@@ -269,6 +320,7 @@ export class SubagentRuntime extends TypertRemoteService {
     * childId requires a local backend and guarantees an accepted messageId.
     */
    async startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation> {
@@ -117453,7 +118119,21 @@ index fd30901a6c..6a2af496db 100644
      const provider = this.expectProvider(spec.provider)
      if (spec.childId !== undefined && provider.prepareContinuable === undefined) {
        throw new SubagentError('reserved child ids require a local backend', 'UNSUPPORTED_CAPABILITY')
-@@ -315,6 +359,7 @@ export class SubagentRuntime extends TypertRemoteService {
+@@ -298,9 +350,10 @@ export class SubagentRuntime extends TypertRemoteService {
+   /**
+    * Steer one model-authored message to the sender's direct parent or direct
+    * continuable child. A running target admits it at the nearest step boundary;
+-   * an idle target starts a turn, and an absent direct child cold-resumes from
+-   * persistence. The service derives durable sender attribution from the exact
+-   * live sender. Caller cancellation stops only pre-acceptance work.
++   * an idle target starts a turn unless the host defers parent delivery.
++   * An absent direct child cold-resumes from persistence. The service derives
++   * durable sender attribution from the exact live sender. Caller cancellation
++   * stops only pre-acceptance work.
+    * @param sender - exact live Agent authorizing and originating the message.
+    * @param targetId - durable direct-parent or direct-child session id.
+    * @param content - model-authored content to deliver.
+@@ -315,6 +368,7 @@ export class SubagentRuntime extends TypertRemoteService {
      content: ContentBlock[],
      options: SubagentSendMessageOptions,
    ): Promise<MessageId> {
@@ -117461,7 +118141,7 @@ index fd30901a6c..6a2af496db 100644
      return this.requireManager().sendMessage(sender, targetId, content, options)
    }
  
-@@ -338,6 +383,7 @@ export class SubagentRuntime extends TypertRemoteService {
+@@ -338,6 +392,7 @@ export class SubagentRuntime extends TypertRemoteService {
      signal: AbortSignal,
      delivery: SubagentDelivery,
    ): Promise<MessageId> {
@@ -117469,7 +118149,7 @@ index fd30901a6c..6a2af496db 100644
      return delivery === 'steer'
        ? this.requireManager().steerPrompt(parent, childId, content, source, signal)
        : this.requireManager().queuePrompt(parent, childId, content, source, signal)
-@@ -638,7 +684,7 @@ export class SubagentRuntime extends TypertRemoteService {
+@@ -638,7 +693,7 @@ export class SubagentRuntime extends TypertRemoteService {
        )
      }
      const needs: { when: boolean; cap: keyof SubagentCapabilities }[] = [
@@ -117479,10 +118159,18 @@ index fd30901a6c..6a2af496db 100644
        { when: request.maxDepth !== undefined, cap: 'depthLimit' },
      ]
 diff --git a/packages/subagent/subagent/src/manager.ts b/packages/subagent/subagent/src/manager.ts
-index aa28ddd557..98b7d1119e 100644
+index aa28ddd557..2ab81c4de1 100644
 --- a/packages/subagent/subagent/src/manager.ts
 +++ b/packages/subagent/subagent/src/manager.ts
-@@ -387,7 +387,7 @@ export class SubagentManager {
+@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
+ import { isAbsolute, resolve } from 'node:path'
+ import type {} from '@deepseek-ai/dsh-working-directory'
+ import type { Context } from '@deepseek-ai/cordis'
++import { agentCarrier } from '@deepseek-ai/dsh-agent'
+ import type { Agent, AgentOptions, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
+ import { brandString } from '@deepseek-ai/dsh-brand'
+ import { ReasoningEffortId, contentHasImage, createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
+@@ -387,7 +388,7 @@ export class SubagentManager {
      const childDepth = resolveChildDepth(parent, request.maxDepth)
      // Snapshot before any await: invalid descriptor JSON rejects the call
      // before a child exists, and the detached value is what reaches the log.
@@ -117491,7 +118179,17 @@ index aa28ddd557..98b7d1119e 100644
      const agentProvider = agentOptions.provider
      const agentModel = agentOptions.model
      const agentReasoningEffort = agentOptions.reasoningEffort
-@@ -889,8 +889,34 @@ export class SubagentManager {
+@@ -685,7 +686,8 @@ export class SubagentManager {
+       }
+       return
+     }
+-    if (delivery === 'steer') parent.steer(message)
++    if (this.ctx.bail(agentCarrier(parent), 'subagent/defer-parent-notification', parent) === true) parent.inject(message)
++    else if (delivery === 'steer') parent.steer(message)
+     else parent.followup(message)
+   }
+ 
+@@ -889,8 +891,34 @@ export class SubagentManager {
            }
            child.session.append('subagent/descriptor', create.descriptor)
            appendDelegatedPolicyOverrides(child.session, create.delegatedPolicies)
@@ -117527,7 +118225,7 @@ index aa28ddd557..98b7d1119e 100644
            await workingDirectory.set(child, create.cwd, inputs.signal)
          }
          if (inputs.composition.agentPreset === undefined) await applyChildComposition(childCtx, parent, inputs.composition)
-@@ -1366,7 +1392,16 @@ export class SubagentManager {
+@@ -1366,7 +1394,16 @@ export class SubagentManager {
      this.assertAdmitting(parent)
      this.authorizeLineage(parent, childId, source.header.parentSession)
      const ownEvents = source.events.slice(source.inheritedEventCount)
@@ -125552,7 +126250,7 @@ index 111e09dcee..efc87c3992 100644
  index 7da1c45..296d131 100644
  --- a/dist/api/pi-messages.js
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index d6ef3e506e..5f3e6c6bb8 100644
+index d6ef3e506e..2460ae22bf 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
 @@ -11,7 +11,7 @@ overrides:
@@ -125628,16 +126326,22 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@deepseek-ai/dsh-session-title':
          specifier: workspace:*
          version: link:../../session/session-title
-@@ -1733,12 +1755,21 @@ importers:
+@@ -1733,12 +1755,27 @@ importers:
        '@deepseek-ai/dsh-subagent':
          specifier: workspace:*
          version: link:../../subagent/subagent
++      '@deepseek-ai/dsh-subagent-spawn-in-process':
++        specifier: workspace:*
++        version: link:../../subagent/subagent-spawn-in-process
 +      '@deepseek-ai/dsh-system-prompt':
 +        specifier: workspace:*
 +        version: link:../../core/system-prompt
 +      '@deepseek-ai/dsh-tools':
 +        specifier: workspace:*
 +        version: link:../../core/tools
++      '@deepseek-ai/dsh-tool-subagent':
++        specifier: workspace:*
++        version: link:../../subagent/tool-subagent
        '@deepseek-ai/dsh-typert-protocol':
          specifier: workspace:*
          version: link:../../typert/protocol
@@ -125650,7 +126354,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@deepseek-ai/dsh-util-crypto':
          specifier: workspace:*
          version: link:../../util/crypto
-@@ -3427,6 +3458,9 @@ importers:
+@@ -3427,6 +3464,9 @@ importers:
        '@deepseek-ai/dsh-typert-protocol':
          specifier: workspace:*
          version: link:../../typert/protocol
@@ -125660,7 +126364,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        zod:
          specifier: 4.4.3
          version: 4.4.3
-@@ -3940,6 +3974,9 @@ importers:
+@@ -3940,6 +3980,9 @@ importers:
        '@deepseek-ai/dsh-llm-retry':
          specifier: workspace:*
          version: link:../../llm/llm-retry
@@ -125670,7 +126374,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@deepseek-ai/dsh-session':
          specifier: workspace:*
          version: link:../../core/session
-@@ -3961,6 +3998,9 @@ importers:
+@@ -3961,6 +4004,9 @@ importers:
        '@deepseek-ai/dsh-tool-executor-ptc':
          specifier: workspace:*
          version: link:../../core/tool-executor-ptc
@@ -125680,7 +126384,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@deepseek-ai/dsh-util-values':
          specifier: workspace:*
          version: link:../../util/values
-@@ -4109,6 +4149,9 @@ importers:
+@@ -4109,6 +4155,9 @@ importers:
        '@deepseek-ai/dsh-brand':
          specifier: workspace:*
          version: link:../../util/brand
@@ -125690,7 +126394,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@deepseek-ai/dsh-client-file-upload':
          specifier: workspace:*
          version: link:../file-upload
-@@ -4211,6 +4254,9 @@ importers:
+@@ -4211,6 +4260,9 @@ importers:
        '@lexical/utils':
          specifier: ^0.49.0
          version: 0.49.0(typescript@6.0.3)
@@ -125700,7 +126404,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        clsx:
          specifier: ^2.0.0
          version: 2.1.1
-@@ -4223,6 +4269,9 @@ importers:
+@@ -4223,6 +4275,9 @@ importers:
        react-dom:
          specifier: ^18.2.0
          version: 18.3.1(react@18.3.1)
@@ -125710,7 +126414,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        zod:
          specifier: 4.4.3
          version: 4.4.3
-@@ -4314,6 +4363,9 @@ importers:
+@@ -4314,6 +4369,9 @@ importers:
        '@deepseek-ai/dsh-tool-present':
          specifier: workspace:*
          version: link:../../deliverables/tool-present
@@ -125720,7 +126424,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@deepseek-ai/dsh-util-values':
          specifier: workspace:*
          version: link:../../util/values
-@@ -4842,6 +4894,9 @@ importers:
+@@ -4842,6 +4900,9 @@ importers:
        '@deepseek-ai/dsh-client-ui-session':
          specifier: workspace:*
          version: link:../ui-session
@@ -125730,7 +126434,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@deepseek-ai/dsh-client-ui-slots':
          specifier: workspace:*
          version: link:../ui-slots
-@@ -4857,6 +4912,9 @@ importers:
+@@ -4857,6 +4918,9 @@ importers:
        clsx:
          specifier: ^2.1.1
          version: 2.1.1
@@ -125740,7 +126444,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        react:
          specifier: ^18.2.0
          version: 18.3.1
-@@ -5224,6 +5282,9 @@ importers:
+@@ -5224,6 +5288,9 @@ importers:
        '@deepseek-ai/dsh-util-code-language':
          specifier: workspace:*
          version: link:../../util/code-language
@@ -125750,7 +126454,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@deepseek-ai/dsh-util-file-drag':
          specifier: workspace:*
          version: link:../../util/file-drag
-@@ -5236,6 +5297,15 @@ importers:
+@@ -5236,6 +5303,15 @@ importers:
        '@types/mdast':
          specifier: ^4.0.4
          version: 4.0.4
@@ -125766,7 +126470,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        anser:
          specifier: ^2.3.5
          version: 2.3.5
-@@ -5245,6 +5315,9 @@ importers:
+@@ -5245,6 +5321,9 @@ importers:
        diff:
          specifier: ^9.0.0
          version: 9.0.0
@@ -125776,7 +126480,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        katex:
          specifier: ^0.18.7
          version: 0.18.7
-@@ -5257,6 +5330,9 @@ importers:
+@@ -5257,6 +5336,9 @@ importers:
        mdast-util-math:
          specifier: ^3.0.0
          version: 3.0.0(supports-color@9.4.0)
@@ -125786,7 +126490,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        micromark-core-commonmark:
          specifier: ^2.0.3
          version: 2.0.3
-@@ -5299,6 +5375,9 @@ importers:
+@@ -5299,6 +5381,9 @@ importers:
        simple-icons:
          specifier: 16.31.0
          version: 16.31.0
@@ -125796,7 +126500,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
  
    packages/client/ui-reference:
      devDependencies:
-@@ -6228,6 +6307,9 @@ importers:
+@@ -6228,6 +6313,9 @@ importers:
        '@deepseek-ai/dsh-session':
          specifier: workspace:*
          version: link:../../core/session
@@ -125806,7 +126510,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@deepseek-ai/dsh-util-workspace-path':
          specifier: workspace:*
          version: link:../../util/workspace-path
-@@ -6285,6 +6367,9 @@ importers:
+@@ -6285,6 +6373,9 @@ importers:
        '@deepseek-ai/dsh-api-remotes':
          specifier: workspace:*
          version: link:../../api/remotes
@@ -125816,7 +126520,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@deepseek-ai/dsh-api-workspace-files':
          specifier: workspace:*
          version: link:../../api/workspace-files
-@@ -6303,6 +6388,9 @@ importers:
+@@ -6303,6 +6394,9 @@ importers:
        '@deepseek-ai/dsh-client-ui-context-menu':
          specifier: workspace:*
          version: link:../ui-context-menu
@@ -125826,7 +126530,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@deepseek-ai/dsh-client-ui-dockkit':
          specifier: workspace:*
          version: link:../ui-dockkit
-@@ -6321,12 +6409,24 @@ importers:
+@@ -6321,12 +6415,24 @@ importers:
        '@deepseek-ai/dsh-client-ui-slots':
          specifier: workspace:*
          version: link:../ui-slots
@@ -125851,7 +126555,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@deepseek-ai/dsh-util-workspace-path':
          specifier: workspace:*
          version: link:../../util/workspace-path
-@@ -6480,6 +6580,9 @@ importers:
+@@ -6480,6 +6586,9 @@ importers:
        '@xterm/addon-fit':
          specifier: ^0.11.0
          version: 0.11.0
@@ -125861,7 +126565,17 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@xterm/xterm':
          specifier: ^6.0.0
          version: 6.0.0
-@@ -7202,6 +7305,12 @@ importers:
+@@ -6824,6 +6933,9 @@ importers:
+       '@deepseek-ai/dsh-attachment':
+         specifier: workspace:*
+         version: link:../../attachment/attachment
++      '@deepseek-ai/dsh-client-connection':
++        specifier: workspace:*
++        version: link:../connection
+       '@deepseek-ai/dsh-client-locale':
+         specifier: workspace:*
+         version: link:../locale
+@@ -7202,6 +7314,12 @@ importers:
        '@deepseek-ai/schemastery':
          specifier: link:../../../vendor/schemastery
          version: link:../../../vendor/schemastery
@@ -125874,7 +126588,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
      devDependencies:
        '@deepseek-ai/cordis':
          specifier: workspace:~
-@@ -7236,6 +7345,9 @@ importers:
+@@ -7236,6 +7354,9 @@ importers:
        '@deepseek-ai/dsh-llm':
          specifier: workspace:*
          version: link:../../llm/llm
@@ -125884,7 +126598,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@deepseek-ai/dsh-llm-retry':
          specifier: workspace:*
          version: link:../../llm/llm-retry
-@@ -11003,7 +11115,7 @@ importers:
+@@ -11003,7 +11124,7 @@ importers:
          version: link:../../../vendor/schemastery
        '@earendil-works/pi-ai':
          specifier: ^1.3.0
@@ -125893,7 +126607,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@earendil-works/pi-coding-agent':
          specifier: ^1.3.0
          version: 1.3.0(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(ws@8.21.3)(zod@4.4.3)
-@@ -12828,6 +12940,12 @@ importers:
+@@ -12828,6 +12949,12 @@ importers:
        '@deepseek-ai/dsh-commands':
          specifier: workspace:*
          version: link:../commands
@@ -125906,7 +126620,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@deepseek-ai/dsh-sandbox':
          specifier: workspace:*
          version: link:../../sandbox/sandbox
-@@ -12846,6 +12964,9 @@ importers:
+@@ -12846,6 +12973,9 @@ importers:
        '@deepseek-ai/dsh-shell':
          specifier: workspace:*
          version: link:../../shell/shell
@@ -125916,7 +126630,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@deepseek-ai/dsh-typert-protocol':
          specifier: workspace:*
          version: link:../../typert/protocol
-@@ -13277,7 +13398,10 @@ importers:
+@@ -13277,7 +13407,10 @@ importers:
          version: link:../../../vendor/schemastery
        '@earendil-works/pi-ai':
          specifier: ^1.3.0
@@ -125928,7 +126642,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
      devDependencies:
        '@deepseek-ai/cordis':
          specifier: workspace:~
-@@ -15042,6 +15166,9 @@ importers:
+@@ -15042,6 +15175,9 @@ importers:
  
    packages/session/session-turn-outline:
      dependencies:
@@ -125938,7 +126652,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        zod:
          specifier: 4.4.3
          version: 4.4.3
-@@ -16680,6 +16807,9 @@ importers:
+@@ -16680,6 +16816,9 @@ importers:
        '@deepseek-ai/cordis':
          specifier: workspace:~
          version: link:../../../vendor/cordis
@@ -125948,7 +126662,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@deepseek-ai/cordis-plugin-loader':
          specifier: workspace:~
          version: link:../../../vendor/loader
-@@ -17683,6 +17813,9 @@ importers:
+@@ -17683,6 +17822,9 @@ importers:
        '@deepseek-ai/schemastery':
          specifier: link:../../../vendor/schemastery
          version: link:../../../vendor/schemastery
@@ -125958,7 +126672,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        undici:
          specifier: 8.11.2
          version: 8.11.2
-@@ -18583,10 +18716,10 @@ importers:
+@@ -18583,10 +18725,10 @@ importers:
          version: 5.4.21(@types/node@22.20.1)(lightningcss@1.33.0)
        vitepress:
          specifier: ^1.6.4
@@ -125971,7 +126685,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        vue:
          specifier: 3.5.42
          version: 3.5.42(typescript@6.0.3)
-@@ -20307,10 +20440,12 @@ packages:
+@@ -20307,10 +20449,12 @@ packages:
  
    '@modelcontextprotocol/server-everything@2026.8.31':
      resolution: {integrity: sha512-5U3OZh8Xq0Li4nA26l6uNvV9/1suMDuWSn+NjLZIhzinhMY6N3A4DCrxVecBGPf2PsNFKTEv5krxGPRwzxc7jQ==}
@@ -125984,7 +126698,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
      hasBin: true
  
    '@modelcontextprotocol/server@2.2.0':
-@@ -21281,6 +21416,9 @@ packages:
+@@ -21281,6 +21425,9 @@ packages:
    '@smithy/core@3.35.0':
      resolution: {integrity: sha512-zRMhfkByhT2snNdr1si24vJitU6Cr9ix2MikUfWmkAgp4jrNP0GcKSP5YvwQ+TlI8AZXER5QOGJn3JsVtSD9/A==}
      engines: {node: '>=18.0.0'}
@@ -125994,7 +126708,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
  
    '@smithy/credential-provider-imds@4.5.2':
      resolution: {integrity: sha512-A9uSdn72ozbRUSit0eib0TW7nXuNPlaeM0zcGkJ+nE6tFcSDbnmtwoxbTCFBukVQcszDAyvsd7+rTduPTXpygg==}
-@@ -21540,6 +21678,9 @@ packages:
+@@ -21540,6 +21687,9 @@ packages:
    '@types/geojson@7946.0.16':
      resolution: {integrity: sha512-6C8nqWur3j98U6+lXDfTUWIfgvZU+EumvpHKcYjujKH7woYyLj2sUmff0tRhrqM7BohUw7Pz3ZB1jj2gW9Fvmg==}
  
@@ -126004,7 +126718,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    '@types/hast@3.0.5':
      resolution: {integrity: sha512-rp/ezSWaD1m44dPKICGhiskI13nVr7qTloFwDa/IYkhhf5nzwP+zIQcIJh3WIFSBOy/H1PzB40jPjMDksN4F+g==}
  
-@@ -21576,6 +21717,9 @@ packages:
+@@ -21576,6 +21726,9 @@ packages:
    '@types/markdown-it@14.1.2':
      resolution: {integrity: sha512-promo4eFwuiW+TfGxhi+0x3czqTYJkG8qB17ZUJiVF10Xm7NLVRSLUsfRTU/6h1e24VvRnXCx+hG7li58lkzog==}
  
@@ -126014,7 +126728,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    '@types/mdast@4.0.4':
      resolution: {integrity: sha512-kGaNbPh1k7AFzgpud/gMdvIm5xuECykRR+JnWKQno9TAXVa6WIVCGTPvYGekIDL4uwCZQSYbUxNBSb1aUo79oA==}
  
-@@ -21615,6 +21759,9 @@ packages:
+@@ -21615,6 +21768,9 @@ packages:
    '@types/papaparse@5.5.2':
      resolution: {integrity: sha512-gFnFp/JMzLHCwRf7tQHrNnfhN4eYBVYYI897CGX4MY1tzY9l2aLkVyx2IlKZ/SAqDbB3I1AOZW5gTMGGsqWliA==}
  
@@ -126024,7 +126738,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    '@types/picomatch@3.0.2':
      resolution: {integrity: sha512-n0i8TD3UDB7paoMMxA3Y65vUncFJXjcUf7lQY7YyKGl6031FNjfsLs6pdLFCy2GNFxItPJG8GvvpbZc2skH7WA==}
  
-@@ -21659,6 +21806,9 @@ packages:
+@@ -21659,6 +21815,9 @@ packages:
    '@types/serve-static@2.2.0':
      resolution: {integrity: sha512-8mam4H1NHLtu7nmtalF7eyBH14QyOASmcxHhSfEoRyr0nP/YdoesEtU+uSRvMe96TW/HPTtkoKqQLl53N7UXMQ==}
  
@@ -126034,7 +126748,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    '@types/spdx-expression-parse@4.0.0':
      resolution: {integrity: sha512-odQzy87phelGS4inXOzjmusx4hoCVD0IbxUANxHzVkmTzMRTNnUPoq1urIl7S1qf09KcDWKLFIftPmLtgbsAHA==}
  
-@@ -21671,6 +21821,9 @@ packages:
+@@ -21671,6 +21830,9 @@ packages:
    '@types/turndown@5.0.6':
      resolution: {integrity: sha512-ru00MoyeeouE5BX4gRL+6m/BsDfbRayOskWqUvh7CLGW+UXxHQItqALa38kKnOiZPqJrtzJUgAC2+F0rL1S4Pg==}
  
@@ -126044,7 +126758,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    '@types/unist@3.0.3':
      resolution: {integrity: sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q==}
  
-@@ -21746,6 +21899,96 @@ packages:
+@@ -21746,6 +21908,96 @@ packages:
    '@ungap/structured-clone@1.3.3':
      resolution: {integrity: sha512-60YRaenCQcVjYEKOcG824+DRGGIQ3VKErcBoAEDJZz5bKIs2ZG+X/H9Nk+Q6EVkwJk5QNApxbrc5QtBSwtrXAg==}
  
@@ -126141,7 +126855,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    '@upsetjs/venn.js@2.0.0':
      resolution: {integrity: sha512-WbBhLrooyePuQ1VZxrJjtLvTc4NVfpOyKx0sKqioq9bX1C1m7Jgykkn8gLrtwumBioXIqam8DLxp88Adbue6Hw==}
  
-@@ -21962,6 +22205,9 @@ packages:
+@@ -21962,6 +22214,9 @@ packages:
    '@xterm/addon-serialize@0.14.0':
      resolution: {integrity: sha512-uteyTU1EkrQa2Ux6P/uFl2fzmXI46jy5uoQMKEOM0fKTyiW7cSn0WrFenHm5vO5uEXX/GpwW/FgILvv3r0WbkA==}
  
@@ -126151,7 +126865,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    '@xterm/headless@6.0.0':
      resolution: {integrity: sha512-5Yj1QINYCyzrZtf8OFIHi47iQtI+0qYFPHmouEfG8dHNxbZ9Tb9YGSuLcsEwj9Z+OL75GJqPyJbyoFer80a2Hw==}
  
-@@ -22151,6 +22397,9 @@ packages:
+@@ -22151,6 +22406,9 @@ packages:
        react-native-b4a:
          optional: true
  
@@ -126161,7 +126875,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    balanced-match@1.0.2:
      resolution: {integrity: sha512-3oSeUO0TMV67hN1AmbXsK4yaqU7tjiHlbxRDZOpH0KW9+CeX4bRAaX0Anxt0tx2MrpRpWwQaPwIlISEJhYU5Pw==}
  
-@@ -22464,6 +22713,13 @@ packages:
+@@ -22464,6 +22722,13 @@ packages:
    color-name@1.1.4:
      resolution: {integrity: sha512-dOy+3AuW3a2wNbZHIuMZpTcgjGuLU/uBL/ubcZF9OXbDo8ff4O8yVp5Bf0efS8uEoYo5q4Fx7dY9OgQGXgAsQA==}
  
@@ -126175,7 +126889,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    combined-stream@1.0.8:
      resolution: {integrity: sha512-FQN4MRfuJeHf7cBbBMJFXhKSDq+2kAArBlmRBvcvFE5BB1HZKXtSFASDhdlz9zOYwxh8lDdnvmMOe/+5cdoEdg==}
      engines: {node: '>= 0.8'}
-@@ -22590,6 +22846,11 @@ packages:
+@@ -22590,6 +22855,11 @@ packages:
      resolution: {integrity: sha512-X7sjQzceUhu1u7Y/ylrRZFU2FS6LRiFVp6rKLPg23y3x3c3DOKAwuXGDp+PAGjh6CSnCjYeAul8pcT8bAl+lSA==}
      engines: {node: ^10 || ^12.20.0 || ^14.13.0 || >=15.0.0}
  
@@ -126187,7 +126901,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    csstype@3.2.3:
      resolution: {integrity: sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ==}
  
-@@ -23494,12 +23755,64 @@ packages:
+@@ -23494,12 +23764,64 @@ packages:
      resolution: {integrity: sha512-T2UbfbBEF32wiepXIsMlTW9+dDYC6wMh/t/vYA4tuOMKqWz/n3vr1NFSxQiyP+zk2mXsoMA/i/7qV6LKut1t1A==}
      engines: {node: '>= 0.4'}
  
@@ -126252,7 +126966,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    he@1.2.0:
      resolution: {integrity: sha512-F/1DnUGPopORZi0ni+CvrCgHQ5FyEAHRLSApuYWMmrbSwoN2Mn/7k+Gl38gJnR7yyDZk6WLXwiGod1JOWNDKGw==}
      hasBin: true
-@@ -23536,6 +23849,9 @@ packages:
+@@ -23536,6 +23858,9 @@ packages:
    html-escaper@2.0.2:
      resolution: {integrity: sha512-H2iMtd0I4Mt5eYiapRdIDjp+XzelXQ0tFE4JS7YFwFevXXMmOp9myNrUvCg0D6ws8iqkRPBfKHgbwig1SmlLfg==}
  
@@ -126262,7 +126976,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    html-void-elements@3.0.0:
      resolution: {integrity: sha512-bEqo66MRXsUGxWHV5IP0PUiAWwoEjba4VCzg0LjFJBpchPaTfyfCKTG6bc5F8ucKec3q5y6qOdGyYTSBEvhCrg==}
  
-@@ -23670,6 +23986,13 @@ packages:
+@@ -23670,6 +23995,13 @@ packages:
      resolution: {integrity: sha512-aq+t5NAc+cS6rZQQVWC2x98CPqGtKKTMDd4Gaodv0wShnItdKg/51djkGJ1hqH+Oy0ivDftCbSLCQob8zso01w==}
      engines: {node: '>= 10'}
  
@@ -126276,7 +126990,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    is-core-module@2.16.2:
      resolution: {integrity: sha512-evOr8xfXKxE6qSR0hSXL2r3sd7ALj8+7jQEUvPYcm5sgZFdJ+AYzT6yNmJenvIYQBgIGwfwz08sL8zoL7yq2BA==}
      engines: {node: '>= 0.4'}
-@@ -24184,6 +24507,11 @@ packages:
+@@ -24184,6 +24516,11 @@ packages:
      resolution: {integrity: sha512-Jo6dJ04CmSjuznwJSS3pUeWmd/H0ffTlkXXgwZi+eq1UCmqQwCh+eLsYOYCwY991i2Fah4h1BEMCx4qThGbsiA==}
      engines: {node: '>=10'}
  
@@ -126288,7 +127002,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    lz-string@1.5.0:
      resolution: {integrity: sha512-h5bgJWpxJNswbU7qCrV0tIKQCaS3blPDrqKWx+QxzuzL1zGUzij9XCWLrSLsJPu5t+eWA/ycetzYAO5IOMcWAQ==}
      hasBin: true
-@@ -24249,15 +24577,24 @@ packages:
+@@ -24249,15 +24586,24 @@ packages:
    mdast-util-math@3.0.0:
      resolution: {integrity: sha512-Tl9GBNeG/AhJnQM221bJR2HPvLOSnLE/T9cJI9tlc6zwQk2nPk/4f0cHkOdEixQPC/j8UtKDdITswvLAy1OZ1w==}
  
@@ -126313,7 +127027,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    mdast-util-to-string@4.0.0:
      resolution: {integrity: sha512-0H44vDimn51F0YwvxSJSm0eCDOJTRlmN0R1yBh4HLj9wiV1Dn0QoXGbvFAWj2hSItVTlCmBF1hqKlIyUBVFLPg==}
  
-@@ -24317,6 +24654,9 @@ packages:
+@@ -24317,6 +24663,9 @@ packages:
    micromark-factory-whitespace@2.0.1:
      resolution: {integrity: sha512-Ob0nuZ3PKt/n0hORHyvoD9uZhr+Za8sFoP+OnMcnWK5lngSzALgQYKMr9RJVOWLqQYuyn6ulqGWSXdwf6F80lQ==}
  
@@ -126323,7 +127037,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    micromark-util-character@2.1.1:
      resolution: {integrity: sha512-wv8tdUTJ3thSFFFJKtpYKOYiGP2+v96Hvk4Tu8KpCAsTMs6yi+nVmGh1syvSCsaxz45J6Jbw+9DD6g97+NV67Q==}
  
-@@ -24329,9 +24669,15 @@ packages:
+@@ -24329,9 +24678,15 @@ packages:
    micromark-util-combine-extensions@2.0.1:
      resolution: {integrity: sha512-OnAnH8Ujmy59JcyZw8JSbK9cGpdVY44NKgSM7E9Eh7DiLS2E9RNQf0dONaGDzEG9yjEl5hcqeIsj4hfRkLH/Bg==}
  
@@ -126339,7 +127053,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    micromark-util-decode-string@2.0.1:
      resolution: {integrity: sha512-nDV/77Fj6eH1ynwscYTOsbK7rR//Uj0bZXBwJZRfaLEJ1iGBR6kIfNmlNqaqJf649EP0F3NWNdeJi03elllNUQ==}
  
-@@ -24353,9 +24699,15 @@ packages:
+@@ -24353,9 +24708,15 @@ packages:
    micromark-util-subtokenize@2.1.0:
      resolution: {integrity: sha512-XQLu552iSctvnEcgXw6+Sx75GflAPNED1qx7eBJ+wydBb2KCbRZe+NwvIEEMM83uml1+2WSXpBAcp9IUCgCYWA==}
  
@@ -126355,7 +127069,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    micromark-util-types@2.0.2:
      resolution: {integrity: sha512-Yw0ECSpJoViF1qTU4DC6NwtC4aWGt1EkzaQB8KPPyCRR8z9TWeV0HbEFGTO+ZY1wB22zmxnJqhPyTpOVCpeHTA==}
  
-@@ -24769,6 +25121,9 @@ packages:
+@@ -24769,6 +25130,9 @@ packages:
      resolution: {integrity: sha512-TXfryirbmq34y8QBwgqCVLi+8oA3oWx2eAnSn62ITyEhEYaWRlVZ2DvMM9eZbMs/RfxPu/PK/aBLyGj4IrqMHw==}
      engines: {node: '>=18'}
  
@@ -126365,7 +127079,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    parse5@8.0.1:
      resolution: {integrity: sha512-z1e/HMG90obSGeidlli3hj7cbocou0/wa5HacvI3ASx34PecNjNQeaHNo5WIZpWofN9kgkqV1q5YvXe3F0FoPw==}
  
-@@ -24929,6 +25284,16 @@ packages:
+@@ -24929,6 +25293,16 @@ packages:
      resolution: {integrity: sha512-vkcDPrRZo1QZLbn5RLGPpg/WmIQ65qoWWhcGKf/b5eplkkarX0m9z8ppCat4mlOqUsWpyNuYgO3VRyrYHSzX5g==}
      engines: {node: '>= 0.8.0'}
  
@@ -126382,7 +127096,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    pretty-format@27.5.1:
      resolution: {integrity: sha512-Qb1gy5OrP5+zDf2Bvnzdl3jsTf1qXVMazbvCoKhtKqVs4/YK4ozX4gKQJJVyNe+cajNPn0KoC0MC3FUmaHWEmQ==}
      engines: {node: ^10.13.0 || ^12.13.0 || ^14.15.0 || >=15.0.0}
-@@ -24959,6 +25324,9 @@ packages:
+@@ -24959,6 +25333,9 @@ packages:
    proper-lockfile@4.1.2:
      resolution: {integrity: sha512-TjNPblN4BwAWMXU8s9AEz4JmQxnD1NNL7bNOY/AKUzyamc379FWASUhc/K1pL2noVb+XmZKLL68cjzLsiOAMaA==}
  
@@ -126392,7 +127106,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    property-information@7.2.0:
      resolution: {integrity: sha512-IAtzIB6sUiWaJYrX9smp3V46pBGbBeLFRGdh25kg1334VcBlD8HzhPeNIWQH9zhGmo2itIe25EHt9dQP7G5hmg==}
  
-@@ -25095,6 +25463,21 @@ packages:
+@@ -25095,6 +25472,21 @@ packages:
      resolution: {integrity: sha512-sZuz1dYW/ZsfG17WSAG7eS85r5a0dDsvg+7BiiYR5o6lKCAtUrEwdmRmaGF6rwVj3LcmAeYkOWKEPlbPzN3Y3A==}
      engines: {node: ^12.0.0 || ^14.0.0 || >=16.0.0}
  
@@ -126414,7 +127128,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    require-directory@2.1.1:
      resolution: {integrity: sha512-fGxEI7+wsG9xrvdjsrlmL22OMTTiHRwAMroiEeMgq8gzoLC/PQr7RsRDSTLUg/bZAZtF+TVIkHc6/4RIKrui+Q==}
      engines: {node: '>=0.10.0'}
-@@ -25390,6 +25773,9 @@ packages:
+@@ -25390,6 +25782,9 @@ packages:
      resolution: {integrity: sha512-dDEqvQrmxL7ZnqQtGHGjCNW6CfiwzAif+83Hol9JXAnAB6wh2zsZD7Sc1kWT0O/RRAKt7xfG8W6UZhYBPD+GAA==}
      engines: {node: '>=0.12.18'}
  
@@ -126424,7 +127138,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    simple-update-notifier@2.0.0:
      resolution: {integrity: sha512-a2B9Y0KlNXl9u/vsW6sTIu9vGEpfKu2wRV6l1H3XEas/0gUIzGzBoP/IouTcUQbm9JWZLH3COxyn03TYlFax6w==}
      engines: {node: '>=10'}
-@@ -25398,6 +25784,9 @@ packages:
+@@ -25398,6 +25793,9 @@ packages:
      resolution: {integrity: sha512-hpd+HLON7HdZXqYchMM/+LaTTbdK0AU3NngIJ4KVyWbY9bfQqdL9cD+4yf6dUoU2Ap4VsU0JkQi6FxAI1B2mXQ==}
      engines: {node: '>= 18'}
  
@@ -126434,7 +127148,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    source-map-js@1.2.2:
      resolution: {integrity: sha512-KGj/8Y43x35aZVDtt+J4mK1hoLGHULMYfSkODJNQjNDC3oW1PqPoxMwo0pLUsWM/UEGzON/NxeHywEfNXNP3Vw==}
      engines: {node: '>=0.10.0'}
-@@ -25640,9 +26029,18 @@ packages:
+@@ -25640,9 +26038,18 @@ packages:
      resolution: {integrity: sha512-L0Orpi8qGpRG//Nd+H90vFB+3iHnue1zSSGmNOOCh1GLJ7rUKVwV2HvijphGQS2UmhUZewS9VgvxYIdgr+fG1A==}
      hasBin: true
  
@@ -126453,7 +127167,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    truncate-utf8-bytes@1.0.2:
      resolution: {integrity: sha512-95Pu1QXQvruGEhv62XCMO3Mm90GscOCClvrIUwCM0PYOXK3kaF3l3sIHxx71ThJfcbM2O5Au6SO3AWCSEfW4mQ==}
  
-@@ -25798,25 +26196,49 @@ packages:
+@@ -25798,25 +26205,49 @@ packages:
      resolution: {integrity: sha512-+QBBXBCvifc56fsbuxZQ6Sic3wqqc3WWaqxs58gvJrcOuN83HGTCwz3oS5phzU9LthRNE9VrJCFCLUgHeeFnfA==}
      engines: {node: '>=18'}
  
@@ -126503,7 +127217,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    unist-util-visit@5.1.0:
      resolution: {integrity: sha512-m+vIdyeCOpdr/QeQCu2EzxX/ohgS8KbnPDgFni4dQsfSCtpz8UqDyY5GjRru8PDKuYn7Fq19j1CQ+nJSsGKOzg==}
  
-@@ -25890,9 +26312,18 @@ packages:
+@@ -25890,9 +26321,18 @@ packages:
      resolution: {integrity: sha512-ZZKSmDAEFOijERBLkmYfJ+vmk3w+7hOLYDNkRCuRuMJGEmqYNCNLyBBFwWKVMhfwaEF3WOd0Zlw86U/WC/+nYw==}
      engines: {'0': node >=0.6.0}
  
@@ -126522,7 +127236,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    vfile@6.0.3:
      resolution: {integrity: sha512-KzIbH/9tXat2u30jf+smMwFCsno4wHVdNmzFyL+T/L3UGqqk6JKfVqOFOZEpZSHADH1k40ab6NUIXZq422ov3Q==}
  
-@@ -26100,6 +26531,9 @@ packages:
+@@ -26100,6 +26540,9 @@ packages:
      resolution: {integrity: sha512-o8qghlI8NZHU1lLPrpi2+Uq7abh4GGPpYANlalzWxyWteJOCsr/P+oPBA49TOLu5FTZO4d3F9MnWJfiMo4BkmA==}
      engines: {node: '>=18'}
  
@@ -126532,7 +127246,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    web-streams-polyfill@3.3.3:
      resolution: {integrity: sha512-d2JWLCivmZYTSIoge9MsgFCZrt571BikcWGYkjC1khllbTeDlGqZ2D8vD8E/lJa8WGWbb7Plm8/XJYV7IJHZZw==}
      engines: {node: '>= 8'}
-@@ -26847,7 +27281,7 @@ snapshots:
+@@ -26847,7 +27290,7 @@ snapshots:
    '@botiverse/oar@0.67.0(patch_hash=65de2ca1966421e30893d8d4fed6a3d88e4247e131e7575fe791246e594538d6)(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(ws@8.21.3)(zod@4.4.3)':
      dependencies:
        '@agentclientprotocol/sdk': 1.4.0(zod@4.4.3)
@@ -126541,7 +127255,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@earendil-works/pi-coding-agent': 1.3.0(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(ws@8.21.3)(zod@4.4.3)
        cross-spawn: 7.0.6
        undici: 8.10.2
-@@ -26978,7 +27412,7 @@ snapshots:
+@@ -26978,7 +27421,7 @@ snapshots:
  
    '@earendil-works/pi-agent-core@1.3.0(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)':
      dependencies:
@@ -126550,7 +127264,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        typebox: 1.3.27
      transitivePeerDependencies:
        - '@aws-sdk/credential-provider-node'
-@@ -26993,7 +27427,7 @@ snapshots:
+@@ -26993,7 +27436,7 @@ snapshots:
        - ws
        - zod
  
@@ -126559,7 +127273,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
      dependencies:
        '@anthropic-ai/sdk': 0.129.0(zod@4.4.3)
        '@aws-sdk/client-bedrock-runtime': 3.1127.0
-@@ -27018,7 +27452,7 @@ snapshots:
+@@ -27018,7 +27461,7 @@ snapshots:
        - ws
        - zod
  
@@ -126568,7 +127282,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
      dependencies:
        '@anthropic-ai/sdk': 0.129.0(zod@4.4.3)
        '@aws-sdk/client-bedrock-runtime': 3.1127.0
-@@ -27050,7 +27484,7 @@ snapshots:
+@@ -27050,7 +27493,7 @@ snapshots:
    '@earendil-works/pi-coding-agent@1.3.0(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(ws@8.21.3)(zod@4.4.3)':
      dependencies:
        '@earendil-works/pi-agent-core': 1.3.0(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(supports-color@9.4.0)(zod@4.4.3))(@smithy/signature-v4@5.7.4)(supports-color@9.4.0)(undici@8.10.2)(ws@8.21.3)(zod@4.4.3)
@@ -126577,7 +127291,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        '@earendil-works/pi-codemode': 1.3.0
        '@earendil-works/pi-mcp': 1.3.0
        '@earendil-works/pi-tui': 1.3.0
-@@ -29007,6 +29441,10 @@ snapshots:
+@@ -29007,6 +29450,10 @@ snapshots:
  
    '@types/geojson@7946.0.16': {}
  
@@ -126588,7 +127302,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    '@types/hast@3.0.5':
      dependencies:
        '@types/unist': 3.0.3
-@@ -29043,6 +29481,10 @@ snapshots:
+@@ -29043,6 +29490,10 @@ snapshots:
        '@types/linkify-it': 5.0.0
        '@types/mdurl': 2.0.0
  
@@ -126599,7 +127313,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    '@types/mdast@4.0.4':
      dependencies:
        '@types/unist': 3.0.3
-@@ -29086,6 +29528,8 @@ snapshots:
+@@ -29086,6 +29537,8 @@ snapshots:
      dependencies:
        '@types/node': 22.20.1
  
@@ -126608,7 +127322,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    '@types/picomatch@3.0.2': {}
  
    '@types/picomatch@4.0.3': {}
-@@ -29128,6 +29572,8 @@ snapshots:
+@@ -29128,6 +29581,8 @@ snapshots:
        '@types/http-errors': 2.0.5
        '@types/node': 22.20.1
  
@@ -126617,7 +127331,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    '@types/spdx-expression-parse@4.0.0': {}
  
    '@types/tough-cookie@4.0.5': {}
-@@ -29136,6 +29582,8 @@ snapshots:
+@@ -29136,6 +29591,8 @@ snapshots:
  
    '@types/turndown@5.0.6': {}
  
@@ -126626,7 +127340,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    '@types/unist@3.0.3': {}
  
    '@types/use-sync-external-store@1.7.0': {}
-@@ -29194,6 +29642,254 @@ snapshots:
+@@ -29194,6 +29651,254 @@ snapshots:
  
    '@ungap/structured-clone@1.3.3': {}
  
@@ -126881,7 +127595,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    '@upsetjs/venn.js@2.0.0':
      optionalDependencies:
        d3-selection: 3.0.0
-@@ -29413,13 +30109,14 @@ snapshots:
+@@ -29413,13 +30118,14 @@ snapshots:
      transitivePeerDependencies:
        - typescript
  
@@ -126897,7 +127611,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
      transitivePeerDependencies:
        - typescript
  
-@@ -29437,6 +30134,8 @@ snapshots:
+@@ -29437,6 +30143,8 @@ snapshots:
  
    '@xterm/addon-serialize@0.14.0': {}
  
@@ -126906,7 +127620,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    '@xterm/headless@6.0.0': {}
  
    '@xterm/xterm@6.0.0': {}
-@@ -29708,6 +30407,8 @@ snapshots:
+@@ -29708,6 +30416,8 @@ snapshots:
  
    b4a@1.8.1: {}
  
@@ -126915,7 +127629,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    balanced-match@1.0.2: {}
  
    balanced-match@4.0.4: {}
-@@ -30007,6 +30708,16 @@ snapshots:
+@@ -30007,6 +30717,16 @@ snapshots:
  
    color-name@1.1.4: {}
  
@@ -126932,7 +127646,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    combined-stream@1.0.8:
      dependencies:
        delayed-stream: 1.0.0
-@@ -30138,6 +30849,8 @@ snapshots:
+@@ -30138,6 +30858,8 @@ snapshots:
        mdn-data: 2.27.1
        source-map-js: 1.2.2
  
@@ -126941,7 +127655,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    csstype@3.2.3: {}
  
    cytoscape-cose-bilkent@4.1.0(cytoscape@3.34.0):
-@@ -31326,6 +32039,81 @@ snapshots:
+@@ -31326,6 +32048,81 @@ snapshots:
      dependencies:
        function-bind: 1.1.2
  
@@ -127023,7 +127737,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    hast-util-to-html@9.0.5:
      dependencies:
        '@types/hast': 3.0.5
-@@ -31340,10 +32128,56 @@ snapshots:
+@@ -31340,10 +32137,56 @@ snapshots:
        stringify-entities: 4.0.4
        zwitch: 2.0.4
  
@@ -127080,7 +127794,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    he@1.2.0: {}
  
    highlight.js@10.7.3: {}
-@@ -31374,6 +32208,8 @@ snapshots:
+@@ -31374,6 +32217,8 @@ snapshots:
  
    html-escaper@2.0.2: {}
  
@@ -127089,7 +127803,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    html-void-elements@3.0.0: {}
  
    http-cache-semantics@4.2.0: {}
-@@ -31523,6 +32359,10 @@ snapshots:
+@@ -31523,6 +32368,10 @@ snapshots:
  
    ipaddr.js@2.5.0: {}
  
@@ -127100,7 +127814,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    is-core-module@2.16.2:
      dependencies:
        hasown: 2.0.4
-@@ -31954,6 +32794,10 @@ snapshots:
+@@ -31954,6 +32803,10 @@ snapshots:
      dependencies:
        yallist: 4.0.0
  
@@ -127111,7 +127825,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    lz-string@1.5.0: {}
  
    magic-string@0.30.21:
-@@ -32078,6 +32922,11 @@ snapshots:
+@@ -32078,6 +32931,11 @@ snapshots:
      transitivePeerDependencies:
        - supports-color
  
@@ -127123,7 +127837,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    mdast-util-phrasing@4.1.0:
      dependencies:
        '@types/mdast': 4.0.4
-@@ -32095,6 +32944,17 @@ snapshots:
+@@ -32095,6 +32953,17 @@ snapshots:
        unist-util-visit: 5.1.0
        vfile: 6.0.3
  
@@ -127141,7 +127855,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    mdast-util-to-markdown@2.1.2:
      dependencies:
        '@types/mdast': 4.0.4
-@@ -32107,6 +32967,10 @@ snapshots:
+@@ -32107,6 +32976,10 @@ snapshots:
        unist-util-visit: 5.1.0
        zwitch: 2.0.4
  
@@ -127152,7 +127866,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    mdast-util-to-string@4.0.0:
      dependencies:
        '@types/mdast': 4.0.4
-@@ -32261,6 +33125,11 @@ snapshots:
+@@ -32261,6 +33134,11 @@ snapshots:
        micromark-util-symbol: 2.0.1
        micromark-util-types: 2.0.2
  
@@ -127164,7 +127878,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    micromark-util-character@2.1.1:
      dependencies:
        micromark-util-symbol: 2.0.1
-@@ -32281,10 +33150,21 @@ snapshots:
+@@ -32281,10 +33159,21 @@ snapshots:
        micromark-util-chunked: 2.0.1
        micromark-util-types: 2.0.2
  
@@ -127186,7 +127900,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    micromark-util-decode-string@2.0.1:
      dependencies:
        decode-named-character-reference: 1.3.0
-@@ -32317,8 +33197,12 @@ snapshots:
+@@ -32317,8 +33206,12 @@ snapshots:
        micromark-util-symbol: 2.0.1
        micromark-util-types: 2.0.2
  
@@ -127199,7 +127913,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    micromark-util-types@2.0.2: {}
  
    micromark@4.0.2(supports-color@9.4.0):
-@@ -32721,6 +33605,8 @@ snapshots:
+@@ -32721,6 +33614,8 @@ snapshots:
  
    parse-ms@4.0.0: {}
  
@@ -127208,7 +127922,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    parse5@8.0.1:
      dependencies:
        entities: 8.0.0
-@@ -32852,6 +33738,10 @@ snapshots:
+@@ -32852,6 +33747,10 @@ snapshots:
  
    prelude-ls@1.2.1: {}
  
@@ -127219,7 +127933,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    pretty-format@27.5.1:
      dependencies:
        ansi-regex: 5.0.1
-@@ -32881,6 +33771,8 @@ snapshots:
+@@ -32881,6 +33780,8 @@ snapshots:
        retry: 0.12.0
        signal-exit: 3.0.7
  
@@ -127228,7 +127942,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    property-information@7.2.0: {}
  
    protobufjs@7.6.5:
-@@ -33032,6 +33924,37 @@ snapshots:
+@@ -33032,6 +33933,37 @@ snapshots:
        '@eslint-community/regexpp': 4.12.2
        refa: 0.12.1
  
@@ -127266,7 +127980,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    require-directory@2.1.1: {}
  
    require-from-string@2.0.2: {}
-@@ -33422,12 +34345,18 @@ snapshots:
+@@ -33422,12 +34354,18 @@ snapshots:
  
    simple-icons@16.31.0: {}
  
@@ -127285,7 +127999,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    source-map-js@1.2.2: {}
  
    source-map-support@0.5.21:
-@@ -33715,8 +34644,14 @@ snapshots:
+@@ -33715,8 +34653,14 @@ snapshots:
  
    tree-kill@1.2.2: {}
  
@@ -127300,7 +128014,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    truncate-utf8-bytes@1.0.2:
      dependencies:
        utf8-byte-length: 1.0.5
-@@ -33839,14 +34774,49 @@ snapshots:
+@@ -33839,14 +34783,49 @@ snapshots:
  
    unicorn-magic@0.3.0: {}
  
@@ -127350,7 +128064,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    unist-util-position@5.0.0:
      dependencies:
        '@types/unist': 3.0.3
-@@ -33856,15 +34826,30 @@ snapshots:
+@@ -33856,15 +34835,30 @@ snapshots:
        '@types/unist': 3.0.3
        unist-util-visit: 5.1.0
  
@@ -127381,7 +128095,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    unist-util-visit@5.1.0:
      dependencies:
        '@types/unist': 3.0.3
-@@ -33939,11 +34924,28 @@ snapshots:
+@@ -33939,11 +34933,28 @@ snapshots:
        core-util-is: 1.0.2
        extsprintf: 1.3.0
  
@@ -127410,7 +128124,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
    vfile@6.0.3:
      dependencies:
        '@types/unist': 3.0.3
-@@ -34000,14 +35002,14 @@ snapshots:
+@@ -34000,14 +35011,14 @@ snapshots:
        tsx: 4.23.13
        yaml: 2.9.0
  
@@ -127428,7 +128142,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
      dependencies:
        '@docsearch/css': 3.8.2
        '@docsearch/js': 3.8.2(@algolia/client-search@5.55.2)(@types/react@18.3.31)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(search-insights@2.17.3)
-@@ -34020,7 +35022,7 @@ snapshots:
+@@ -34020,7 +35031,7 @@ snapshots:
        '@vue/devtools-api': 7.7.10
        '@vue/shared': 3.5.39
        '@vueuse/core': 12.8.2(typescript@6.0.3)
@@ -127437,7 +128151,7 @@ index d6ef3e506e..5f3e6c6bb8 100644
        focus-trap: 7.8.0
        mark.js: 8.11.1
        minisearch: 7.2.0
-@@ -34144,6 +35146,8 @@ snapshots:
+@@ -34144,6 +35155,8 @@ snapshots:
      dependencies:
        xml-name-validator: 5.0.0
  

@@ -19,6 +19,7 @@ import { SessionAgentLifecycle } from './agent-lifecycle.ts'
 import { SessionCapabilities } from './capabilities.ts'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-permission-presets'
+import type {} from '@deepseek-ai/dsh-subagent'
 import { validateSessionToolWireDefinition, wanghToolDefinition } from './wangh-tools.ts'
 import { imageGenerationTool } from './image-tool.ts'
 import { professionalSearchTool } from './professional-search-tool.ts'
@@ -192,7 +193,8 @@ export class ApiSessionAgentController {
 
   /** @param ctx - Host context carrying Agent, model, persistence, and Typert services. */
   constructor(private readonly ctx: Context, idleTimeoutMs = 0, reapIntervalMs = 30_000,
-    onSessionDisposed?: (session: Session, idleRetirement: boolean) => void) {
+    onSessionDisposed?: (session: Session, idleRetirement: boolean) => void,
+    private readonly deferSubagentNotificationsWithoutRunBinding = false) {
     this.lifecycle = new SessionAgentLifecycle(ctx, idleTimeoutMs, reapIntervalMs,
       agent => this.bindings.has(agent), onSessionDisposed)
     this.capabilities = new SessionCapabilities(ctx)
@@ -474,6 +476,10 @@ export class ApiSessionAgentController {
 
   private installHostTools(agentCtx: Context, agent: Agent): void {
     installModelSelectionOverride(agentCtx, () => this.bindings.get(agent)?.selection)
+    if (this.deferSubagentNotificationsWithoutRunBinding) {
+      agentCtx.on('subagent/defer-parent-notification',
+        parent => parent === agent && !this.bindings.has(agent) ? true : undefined)
+    }
     agentCtx.effect(() => () => {
       this.bindings.get(agent)?.release()
       this.bindings.delete(agent)

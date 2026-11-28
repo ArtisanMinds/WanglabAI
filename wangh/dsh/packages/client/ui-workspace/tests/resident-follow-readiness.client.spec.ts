@@ -9,7 +9,7 @@ import { RemoteError, type RemoteResult } from '@deepseek-ai/dsh-typert-protocol
 import { SESSION_FORMAT_VERSION, SessionId } from '@deepseek-ai/dsh-session/types'
 import type { IWorkspaces } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { ClientRemote } from '@deepseek-ai/dsh-api-remotes/client'
-import type { SessionFollowFrame, SessionListValue } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { SessionFollowFrame, SessionFollowRequest, SessionListValue } from '@deepseek-ai/dsh-api-session-controller/types'
 import { UiWorkspaceService } from '../src/client/navigation.ts'
 
 const it = createClientTest({ roster: webApp.closure(['@deepseek-ai/dsh-api-session-controller']) })
@@ -352,6 +352,52 @@ it('publishes one loss notification and reconnects the same resident binding aft
   expect(client.ctx.sessions.list.getSnapshot().byId[ID]?.projectionValues?.modelSelection?.next?.imageGeneration)
     .toEqual(imageGeneration)
   expect(mock.log.streams('session/follow')).toHaveLength(1)
+  expect(mock.remote.session.create).not.toHaveBeenCalled()
+})
+
+it('reconnects the selected subagent and only opens a new root on host retarget', async ({ mock, start }) => {
+  const child = SessionId('child-history')
+  const nextRoot = SessionId('next-history')
+  const postMessage = embeddedHistory(mock)
+  mock.remote.session.projections.mockResolvedValue(ok({ kind: 'sequenced', asOfSeq: -1, values: {} }))
+  let childFollows = 0
+  let publishChild: (() => void) | undefined
+  mock.stream('session/follow', ([request], stream) => {
+    const address = (request as SessionFollowRequest).address
+    const id = address.kind === 'session' ? address.sessionId : address.childSessionId
+    const baseline = snapshot()
+    const publish = (): void => { stream.push({ ...baseline, header: { ...baseline.header, id } }) }
+    if (id === child && ++childFollows === 2) publishChild = publish
+    else publish()
+  })
+  const client = await start()
+  const navigation = navigate(client)
+  await commitMain(client, navigation)
+  navigation.openSession({ parentSessionId: ID, childSessionId: child, mode: 'one-shot' })
+  await commitMain(client, navigation, child)
+  const childBinding = client.ctx.sessions.binding(child)
+  postMessage.mockClear()
+  client.connection.reconnect()
+  mock.streams.fail('session/follow', new RemoteStreamCarrierError('native follow generation lost'))
+  metadata('recover-child')
+  await vi.waitFor(() => { expect(publishChild).toBeDefined() })
+  expect(client.ctx.sessions.retainInfo(child).getSnapshot().retainedBy.mainView).toBe(1)
+  expect(client.ctx.sessions.retainInfo(ID).getSnapshot().retainedBy.mainView).toBeUndefined()
+  expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'wangh:dsh:chat-rebound' }), window.location.origin)
+  publishChild?.()
+  await vi.waitFor(() => { expect(postMessage).toHaveBeenLastCalledWith({ type: 'wangh:dsh:chat-rebound',
+    requestId: 'recover-child', sessionId: ID, workspaceRoot: '/workspace/chat' }, window.location.origin) })
+  expect(client.ctx.sessions.binding(child)).toBe(childBinding)
+  expect(mock.log.streams('session/follow')).toHaveLength(3)
+
+  window.dispatchEvent(new MessageEvent('message', { source: window.parent, origin: window.location.origin,
+    data: { type: 'wangh:dsh:chat-rebind', requestId: 'switch-root', basePath: '/next-chat', sessionId: nextRoot,
+      workspaceRoot: '/workspace/next', modelId: 'same-model',
+      workspace: { chatId: 'next-chat', sessionId: nextRoot, chatPath: '/c/next-chat', root: '/workspace/next' } } }))
+  await commitMain(client, navigation, nextRoot)
+  await vi.waitFor(() => { expect(postMessage).toHaveBeenLastCalledWith({ type: 'wangh:dsh:chat-rebound',
+    requestId: 'switch-root', sessionId: nextRoot, workspaceRoot: '/workspace/next' }, window.location.origin) })
+  expect(client.ctx.sessions.retainInfo(child).getSnapshot().retainedBy.mainView).toBeUndefined()
   expect(mock.remote.session.create).not.toHaveBeenCalled()
 })
 

@@ -3,6 +3,7 @@
     # OpenWebUI owns the next-chat default. A conversation model switch must
     # not rewrite DSH's shared settings or invalidate every worker catalog.
     persistSelectedModelAsDefault: false
+    deferSubagentNotificationsWithoutRunBinding: true
     # Workers stay hot; only durable, currently idle Session objects retire.
     # OpenWebUI owns this lifetime (AGENT_IDLE_TIMEOUT_MINUTES, default 15);
     # values round up to 5 min. Terminals uses AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES.

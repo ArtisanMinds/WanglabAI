@@ -37,7 +37,7 @@
 .close {
   position: absolute;
   top: 20px;
-  right: 20px;
+  inset-inline-end: max(20px, calc(var(--wangh-host-controls-inset, 0px) + 8px));
   z-index: 1;
   display: grid;
   place-items: center;

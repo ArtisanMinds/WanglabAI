@@ -1189,6 +1189,17 @@ describe('TrajectoryTable', () => {
     view.unmount()
   })
 
+  it('shows persisted tool output when raw inspection is unavailable', () => {
+    const turns: readonly TrajectoryTurnModel[] = [{ turn: 1, groups: [{ title: 'Step 1', cells: [
+      { index: 1, kind: 'tool', text: 'recorded', outputDetail: 'rendered answer', resultSeq: 42, timeSeconds: 0.1 },
+    ] }] }]
+    render(<TrajectoryTable turns={turns} {...FOLD_PROPS} />)
+    fireEvent.click(screen.getByRole('row', { name: /recorded/ }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Result' }))
+    expect(screen.queryByRole('region', { name: 'Raw result' })).toBeNull()
+    expect(within(screen.getByRole('region', { name: 'Rendered result' })).getByText('rendered answer')).toBeTruthy()
+  })
+
   it.each(['tool', 'subtool'] as const)('shows an in-flight PTC %s as running before retaining its failure output', (kind) => {
     const cell: TrajectoryCellProps = {
       index: 1, kind, text: 'pending-call', timeSeconds: null, toolName: 'run_code',
@@ -1197,7 +1208,8 @@ describe('TrajectoryTable', () => {
     const turns = (current: TrajectoryCellProps): readonly TrajectoryTurnModel[] => [
       { turn: 1, groups: [{ title: 'Step 1', cells: [current] }] },
     ]
-    const view = render(<TrajectoryTable turns={turns(cell)} {...FOLD_PROPS} />)
+    const watchToolResult: NonNullable<TableProps['watchToolResult']> = () => () => {}
+    const view = render(<TrajectoryTable turns={turns(cell)} {...FOLD_PROPS} watchToolResult={watchToolResult} />)
     fireEvent.click(screen.getByRole('row', { name: /pending-call/ }))
     fireEvent.click(screen.getByRole('tab', { name: 'Result' }))
     const raw = screen.getByRole('region', { name: 'Raw result' })
@@ -1205,7 +1217,7 @@ describe('TrajectoryTable', () => {
     expect(within(raw).queryByText('Raw results are only available for live tool calls')).toBeNull()
     view.rerender(<TrajectoryTable turns={turns({
       ...cell, isError: true, outputDetail: 'Error: execution failed', timeSeconds: 0.1,
-    })} {...FOLD_PROPS} />)
+    })} {...FOLD_PROPS} watchToolResult={watchToolResult} />)
     expect(within(raw).getByText('Raw results are only available for live tool calls')).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Rendered result' }).textContent).toContain('Error: execution failed')
   })

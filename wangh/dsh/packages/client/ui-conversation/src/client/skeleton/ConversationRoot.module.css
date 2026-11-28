@@ -32,8 +32,27 @@
   padding-top: 0;
 }
 
-.headerEmbedded:where(:not(:has(.tabs))) {
+.headerEmbedded:where(:not(:has(.tabs, .embeddedSubagents:not(:empty)))) {
   display: none;
+}
+
+.embeddedSubagents {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: 4px 0;
+}
+
+.embeddedSubagents:empty {
+  display: none;
+}
+
+.headerEmbedded:where(:not(:has(.tabs))) .embeddedSubagents {
+  padding-inline-start: max(8px, calc(var(--wangh-host-controls-start-inset, 0px) + 8px - 20px));
+  padding-inline-end: max(0px, calc(var(--wangh-host-controls-inset, 0px) + 8px - 28px));
+}
+
+.embeddedParent {
+  flex: none;
 }
 
 /* Blank Sessions retain navigation controls without conversation title or tabs. */

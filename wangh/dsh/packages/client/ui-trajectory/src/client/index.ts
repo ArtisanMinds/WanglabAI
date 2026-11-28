@@ -5,6 +5,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
+import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
@@ -93,9 +94,11 @@ export function apply(ctx: Context): void {
       const trajectory = ctx.uiConversation.binding(sessionId).target('trajectory')
       return {
         hooks: { duration },
-        watchToolResult: createToolResultWatcher(ctx.remote, sessionId, (error) => {
-          ctx.logger.warn('live tool result unavailable: %s', error)
-        }),
+        ...dshEmbedded() ? {} : {
+          watchToolResult: createToolResultWatcher(ctx.remote, sessionId, (error) => {
+            ctx.logger.warn('live tool result unavailable: %s', error)
+          }),
+        },
         jsonStringWrapping: {
           getDefault: () => stringWrapping.getSnapshot(),
           setDefault: (value) => { stringWrapping.set(value) },

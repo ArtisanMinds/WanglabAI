@@ -3,7 +3,7 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
 import {
   dshEmbedded, dshReadOnly, dshInjectedSessionId, dshInjectedWorkspaceRoot, dshInjectedSessionBlank,
-  dshEmbeddedTargetMessage, dshEmbeddedChatTitleMessage, setDshEmbeddedChatTitle,
+  dshEmbeddedTargetMessage, dshEmbeddedChatTitleMessage, dshEmbeddedModelDirectoryScope, setDshEmbeddedChatTitle,
   setDshEmbeddedTarget, DSH_EMBEDDED_REBOUND_MESSAGE,
 } from '@deepseek-ai/dsh-client-connection/embed'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
@@ -439,7 +439,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     return result.value
   }
 
-  /** Publish resident carrier loss through runtime-state; host retargets and first connection are excluded. */
+  /** Restore the resident view after carrier loss and report readiness for the Host's root. */
   private watchEmbeddedNavigation(): () => void {
     const connection = this.ctx.get('connection') as ConnectionHandle
     let navigation = new AbortController()
@@ -465,6 +465,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       cwd: string
       ready: boolean
       rendered: boolean
+      keepsSubagent: boolean
     } | undefined
     const parent = window.parent
     const publish = (type: string, detail: Record<string, unknown>): void => {
@@ -521,8 +522,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       }
       navigation.abort()
       navigation = new AbortController()
+      const subagent = loadedId === id ? this.selection.getSnapshot().subagentAddress : undefined
+      const viewId = subagent?.childSessionId ?? id
       const current = { generation, connected: Promise.withResolvers<void>(), id, cwd, ready: false,
-        rendered: this.mainReference?.sessionId === id && this.renderedMainSessionId === id }
+        rendered: this.mainReference?.sessionId === viewId && this.renderedMainSessionId === viewId,
+        keepsSubagent: subagent !== undefined }
       if (generation !== undefined) current.connected.resolve()
       activation = current
       const signal = AbortSignal.any([navigation.signal, this.lifetime.signal])
@@ -539,10 +543,13 @@ class UiWorkspaceService extends Service implements UiWorkspace {
           await prepared.ready
           signal.throwIfAborted()
         }
+        // Reacquire the current child's opening wait without changing the selected view.
+        using child = subagent === undefined ? undefined
+          : this.sessions.retain(subagent, { source: 'workspaceOperation', signal })
         // The embedding Host already supplies an owned ordinary address.
         // Its follow validates existence without waiting for the catalog RPC.
-        if (draft === undefined) this.openSession({ kind: 'session', sessionId: id })
-        const reference = draft ?? this.mainReference
+        if (draft === undefined && child === undefined) this.openSession({ kind: 'session', sessionId: id })
+        const reference = draft ?? child ?? this.mainReference
         if (reference === undefined) throw new Error('Embedded Session reference is unavailable')
         const binding = await reference.ready
         signal.throwIfAborted()
@@ -594,9 +601,12 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       const target = dshEmbeddedTargetMessage(event, parent, window.location.origin)
       if (target === null) return
       requestId = target.requestId
+      const previousAccount = dshEmbeddedModelDirectoryScope()?.cacheKey
+      const nextAccount = target.modelDirectory?.cacheKey
+      const accountChanged = previousAccount !== undefined && nextAccount !== undefined && previousAccount !== nextAccount
       const previousWorkspace = (globalThis as { __WANGH_WORKSPACE__?: unknown }).__WANGH_WORKSPACE__
       const previousSessionId = dshInjectedSessionId()
-      const sameChatReplacement = typeof previousWorkspace === 'object' && previousWorkspace !== null
+      const sameChatReplacement = !accountChanged && typeof previousWorkspace === 'object' && previousWorkspace !== null
         && typeof target.workspace.chatId === 'string'
         && (previousWorkspace as { chatId?: unknown }).chatId === target.workspace.chatId
         && previousSessionId !== undefined && previousSessionId !== target.sessionId
@@ -611,7 +621,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
           && announcedReplacement.sessionId === target.sessionId))
         && this.mainReference?.sessionId === previousSessionId
       announcedReplacement = undefined
-      const changed = setDshEmbeddedTarget(target)
+      const changed = setDshEmbeddedTarget(target) || accountChanged
       if (changed || connection.generation.getSnapshot() === undefined) retargeting = true
       window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: target.workspace }))
       if (changed) {
@@ -631,12 +641,12 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     }
     this.embeddedMainRendered = (id) => {
       const current = activation
-      if (current === undefined || current.rendered || current.id !== id
+      if (current === undefined || current.rendered || (current.id !== id && !current.keepsSubagent)
         || this.mainReference?.sessionId !== id || current.generation === undefined
         || navigation.signal.aborted || this.lifetime.signal.aborted
         || connection.generation.getSnapshot() !== current.generation) return
       current.rendered = true
-      if (current.ready) acknowledge(id, current.cwd)
+      if (current.ready) acknowledge(current.id, current.cwd)
     }
     const announceReplacement = (event: Event): void => {
       const detail = (event as CustomEvent<{ sourceSessionId?: unknown; sessionId?: unknown } | null>).detail

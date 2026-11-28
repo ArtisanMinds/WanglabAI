@@ -147,6 +147,14 @@ declare module '@deepseek-ai/cordis' {
     'subagent/authorize'(parent: Agent): void
 
     /**
+     * Defer a child message or settlement for a top-level parent until its next admitted input.
+     * Return true to store the notification in the parent's inbox without starting a turn.
+     * @param parent - exact live Agent receiving the notification.
+     * @mode bail
+     */
+    'subagent/defer-parent-notification'(this: Scoped<Agent>, parent: Agent): true | void
+
+    /**
      * A provider became resolvable in the registry.
      * @param provider - the registered provider.
      * @mode emit
@@ -342,9 +350,10 @@ export class SubagentRuntime extends TypertRemoteService {
   /**
    * Steer one model-authored message to the sender's direct parent or direct
    * continuable child. A running target admits it at the nearest step boundary;
-   * an idle target starts a turn, and an absent direct child cold-resumes from
-   * persistence. The service derives durable sender attribution from the exact
-   * live sender. Caller cancellation stops only pre-acceptance work.
+   * an idle target starts a turn unless the host defers parent delivery.
+   * An absent direct child cold-resumes from persistence. The service derives
+   * durable sender attribution from the exact live sender. Caller cancellation
+   * stops only pre-acceptance work.
    * @param sender - exact live Agent authorizing and originating the message.
    * @param targetId - durable direct-parent or direct-child session id.
    * @param content - model-authored content to deliver.

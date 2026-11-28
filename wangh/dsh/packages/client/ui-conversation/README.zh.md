@@ -113,7 +113,7 @@ root 作用域的 `conversation.session.header.views.actions` list 有注册项�
 
 独立运行的 blank Session 保留 header 的 leading 与 corner 控件，包括右侧栏展开入口，同时隐藏标题、actions、utilities 和 View tabs。选择 Workspace 会创建这些控件所需的 Session，无需先发送消息。没有选中 Session 时，strict header 不挂载；常驻 header 在 macOS 桌面保留 40px 的窗口顶条，由它自己作为拖拽行持有，在 Web、Windows 或 Linux 上不预留空白高度。侧栏各入口仍遵循自身的数据与执行环境要求。已开始的独立 Session 在可用 View 少于两个时使用单行标题栏，仅在渲染标签行时保留其高度。
 
-宿主嵌入的文档中，主 header 仅为已开始且具有多个可用 View、或当前激活 Trajectory 的 Session 渲染原有 View 标签，不显示标题与全局导航。选择 Chat 保留同一个 Session binding、草稿和 View store，不重新读取历史。blank Session 与仅有 Chat 的 View 不预留 header 空间。主外壳在 React layout effect 中确认已打开并完成过渡的 Session；嵌入式导航等待该提交后才展示替换后的视图。
+宿主嵌入的文档中，主 header 为已开始且具有多个可用 View、或当前激活 Trajectory 的 Session 渲染 View 标签。子代理目录在同一对话区域打开子会话，子会话提供同级切换及返回直接父会话的按钮。选择 Chat 保留同一个 Session binding、草稿和 View store，不重新读取历史。没有 View 标签和子代理控件时，嵌入 header 不占空间。主外壳在 React layout effect 中确认已打开并完成过渡的 Session；嵌入式导航等待该提交后才展示替换后的视图。
 
 View 选择规则固定：有效且已注册的持久化选择优先，其次是已注册的 `chat`，否则不渲染 View；绝不选择第一个已注册 View。Shell phase 只组合 Session lifecycle 与 active-target set，不读取任何 target-specific 快照。
 

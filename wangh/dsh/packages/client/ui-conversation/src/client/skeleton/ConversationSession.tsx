@@ -3,7 +3,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
-import { Button, IconEllipsisOutlineRegular, Menu, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconChevronLeftOutlineRegular, IconEllipsisOutlineRegular, Menu, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
@@ -104,10 +104,10 @@ function equalBreadcrumbs(left: readonly Breadcrumb[], right: readonly Breadcrum
 /**
  * Renders Session header chrome above the resident conversation scrollport.
  * @param props - Strict Session store, view ledger, navigation, render, and locale shares.
- * @returns Session navigation chrome, or only the needed view tabs when embedded.
+ * @returns Session navigation chrome, including the compact subagent navigation in embedded Sessions.
  */
 export function ConversationSessionHeader({
-  sessionId, hideChrome, useSessions, useConversationViews, useStore,
+  sessionId, hideChrome, useSession, useSessions, useConversationViews, useStore,
   renderSlot, open, useContextMenu, selectView, setPinned, t, useEntryPins, useEntryActions,
 }: ConversationSessionHeaderProps) {
   const { getTriggerProps } = useContextMenu()
@@ -116,6 +116,7 @@ export function ConversationSessionHeader({
   const active = resolveActiveView(tabs, selectedId)
   const ancestry = useSessions(s => deriveAncestry(s, sessionId), equalBreadcrumbs)
   const embedded = dshEmbedded()
+  const parentSessionId = useSession(session => session.subagent?.address.parentSessionId)
   const unpinned = useEntryPins(ids => ids)
   const hasEntryActions = useEntryActions(registered => registered)
   const showTabs = !hideChrome && (tabs.length > 1 || (embedded && active?.id === TRAJECTORY_VIEW_ID))
@@ -250,6 +251,24 @@ export function ConversationSessionHeader({
               renderSlot={renderSlot}
             />
           )}
+        </div>
+      )}
+      {embedded && (!hideChrome || parentSessionId !== undefined) && (
+        <div className={css.embeddedSubagents}>
+          {parentSessionId === undefined
+            ? renderSlot('conversation.session.header.actions', {}, { only: 'subagent-catalog' })
+            : (
+              <nav className={css.crumbs} aria-label={t('session.hierarchy')}>
+                <Button size="sm" icon={<IconChevronLeftOutlineRegular size={16} />} className={css.embeddedParent}
+                  onClick={() => { open(parentSessionId) }}>
+                  {t('workspace.backToParent')}
+                </Button>
+                {renderSlot('conversation.session.header.lineage', {
+                  lineageSessionId: sessionId,
+                  displayTitle: ancestry.at(-1)?.displayTitle ?? sessionId,
+                })}
+              </nav>
+            )}
         </div>
       )}
     </>

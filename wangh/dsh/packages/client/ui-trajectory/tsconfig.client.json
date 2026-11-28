@@ -13,6 +13,9 @@
       "path": "../locale/tsconfig.client.json"
     },
     {
+      "path": "../connection/tsconfig.client.json"
+    },
+    {
       "path": "../store"
     },
     {

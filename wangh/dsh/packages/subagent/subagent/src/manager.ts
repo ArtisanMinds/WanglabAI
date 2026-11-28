@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute, resolve } from 'node:path'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import type { Context } from '@deepseek-ai/cordis'
+import { agentCarrier } from '@deepseek-ai/dsh-agent'
 import type { Agent, AgentOptions, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { ReasoningEffortId, contentHasImage, createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
@@ -685,7 +686,8 @@ export class SubagentManager {
       }
       return
     }
-    if (delivery === 'steer') parent.steer(message)
+    if (this.ctx.bail(agentCarrier(parent), 'subagent/defer-parent-notification', parent) === true) parent.inject(message)
+    else if (delivery === 'steer') parent.steer(message)
     else parent.followup(message)
   }
 

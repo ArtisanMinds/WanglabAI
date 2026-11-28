@@ -127,6 +127,8 @@ export interface Config {
   readonly listWorkSliceMs?: number
   /** Persist next-chat defaults only for standalone DSH deployments. */
   readonly persistSelectedModelAsDefault?: boolean
+  /** Store child notifications without starting a turn when the parent has no host run binding. */
+  readonly deferSubagentNotificationsWithoutRunBinding?: boolean
   /** Retire controller-owned idle Agents while keeping durable history. */
   readonly liveAgentIdleTimeoutMinutes?: number
   /** Interval between idle retirement scans. */
@@ -172,6 +174,7 @@ export class SessionController extends TypertRemoteService {
     nativeOpen: z.boolean(),
     listWorkSliceMs: z.natural().min(1).default(16),
     persistSelectedModelAsDefault: z.boolean().default(true),
+    deferSubagentNotificationsWithoutRunBinding: z.boolean().default(false),
     liveAgentIdleTimeoutMinutes: z.natural().default(0),
     liveAgentReapIntervalSeconds: z.natural().min(1).default(30),
   })
@@ -218,7 +221,8 @@ export class SessionController extends TypertRemoteService {
       (this.controllerConfig.liveAgentReapIntervalSeconds ?? 30) * 1_000,
       (session, idleRetirement) => {
         if (!idleRetirement) ctx.emit('api-session/removed', session.id)
-      })
+      },
+      this.controllerConfig.deferSubagentNotificationsWithoutRunBinding)
     await this.agents.initialize()
     this.importer = new SessionHistoryImporter(ctx)
     this.commands = new SessionCommandController(ctx, this.agents, process.cwd(), this.controllerConfig.persistSelectedModelAsDefault ?? true)
