@@ -156,7 +156,7 @@ _s2_next = 0.0
 _paused: dict[str, float] = {}  # source -> monotonic time its rate limit ends
 _keys: contextvars.ContextVar[dict] = contextvars.ContextVar("library_reference_keys", default={})
 
-_SECTION = re.compile(r"^\s*(?:references(?: and notes)?|bibliography|参考文献)\s*$", re.I)
+_SECTION = re.compile(r"^\s*(?:\u25a0\s*)?(?:references(?: and notes)?|bibliography|参考文献)\s*$", re.I)
 _ENTRY = re.compile(r"^\s*(?P<label>\[\s*\d{1,4}\s*\]|\(\s*\d{1,4}\s*\)|\d{1,4}\s*\.(?!\d))\s*(?P<text>.*)$")
 _END_SECTION = re.compile(
     r"^\s*(?:acknowledg(?:e)?ments?|author contributions?|competing interests?|"

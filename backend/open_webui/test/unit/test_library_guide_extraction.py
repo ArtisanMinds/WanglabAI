@@ -468,6 +468,22 @@ def test_guide_sections_are_not_repeated_and_author_year_labels_are_not_numbers(
     assert refs[0]["number"] is None
 
 
+def test_square_heading_recovers_printed_reference_numbers(tmp_path):
+    import pymupdf
+
+    path = tmp_path / "square-heading.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((72, 100), "\u25a0REFERENCES", fontname="china-s")
+        page.insert_text((72, 120), "(1) First printed reference.\n(2) Second printed reference.")
+        pdf.save(path)
+
+    recognized = {"kind": "reference", "label": "(1)", "text": "First printed reference."}
+    rows = guide.references({0: {"regions": [recognized]}}, path=path)
+    assert [row["number"] for row in rows] == [1, 2]
+    assert guide.reference_stage(rows, path=path, recognition_complete=True)["coverage_source"] == "printed"
+
+
 def test_references_fill_printed_gaps_only_on_recognized_pages(tmp_path):
     import pymupdf
 
