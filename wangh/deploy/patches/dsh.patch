@@ -97017,7 +97017,7 @@ index 180c13fbcb..7e3573cca4 100644
      .find(row => (row.retainedBy.mainView ?? 0) > 0)
 diff --git a/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts b/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts
 new file mode 100644
-index 0000000000..e2d586933e
+index 0000000000..490e41fa1c
 --- /dev/null
 +++ b/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts
 @@ -0,0 +1,462 @@
@@ -97032,7 +97032,7 @@ index 0000000000..e2d586933e
 +import { SESSION_FORMAT_VERSION, SessionId } from '@deepseek-ai/dsh-session/types'
 +import type { IWorkspaces } from '@deepseek-ai/dsh-api-workspace-controller/client'
 +import type { ClientRemote } from '@deepseek-ai/dsh-api-remotes/client'
-+import type { SessionFollowFrame, SessionListValue } from '@deepseek-ai/dsh-api-session-controller/types'
++import type { SessionFollowFrame, SessionFollowRequest, SessionListValue } from '@deepseek-ai/dsh-api-session-controller/types'
 +import { UiWorkspaceService } from '../src/client/navigation.ts'
 +
 +const it = createClientTest({ roster: webApp.closure(['@deepseek-ai/dsh-api-session-controller']) })
@@ -97386,7 +97386,7 @@ index 0000000000..e2d586933e
 +  let childFollows = 0
 +  let publishChild: (() => void) | undefined
 +  mock.stream('session/follow', ([request], stream) => {
-+    const address = request.address
++    const address = (request as SessionFollowRequest).address
 +    const id = address.kind === 'session' ? address.sessionId : address.childSessionId
 +    const baseline = snapshot()
 +    const publish = (): void => { stream.push({ ...baseline, header: { ...baseline.header, id } }) }
