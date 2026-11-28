@@ -51,7 +51,7 @@ function workspace() {
 	};
 	const actions = runInNewContext(ts.transpileModule(`
 		let selected = new Set(), selectionAnchor = '', visible = files, pendingDelete = null;
-		let busy = false, viewKey = 'files', purgeScopes = [], showConfirm = false;
+		let busy = false, viewKey = 'files', purgeEntries = [], showConfirm = false;
 		const entryKey = entry => entry.path;
 		${functions}
 		const selectAllAction = ${selectAll};
@@ -63,7 +63,8 @@ function workspace() {
 			},
 			toggleSelection, fileAction, confirmDelete,
 			selected: () => [...selected],
-			injectDelete: entries => { pendingDelete = entries; }
+			injectDelete: entries => { pendingDelete = entries; },
+			injectEmptyTrash: entries => { purgeEntries = entries; }
 		});
 	`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
 	return { ...actions, recycle, context };
@@ -90,5 +91,24 @@ describe('workspace read-only entry protection', () => {
 		view.injectDelete(files);
 		await view.confirmDelete();
 		expect(view.recycle.mock.calls.map(call => call[2])).toEqual(['first.md', 'last.md']);
+	});
+
+	it('empties only confirmed IDs and keeps legacy conversation trash in its own scope', async () => {
+		const view = workspace();
+		const work = { projectId: null, folderId: 'work', chatId: null };
+		const nested = { projectId: null, folderId: 'nested', chatId: null };
+		const confirmed = [
+			{ name: 'same.md', scope: work, trash_id: 'work-id' },
+			{ name: 'extra.md', scope: work, trash_id: 'extra-id' },
+			{ name: 'same.md', scope: nested, trash_id: 'nested-id' },
+			{ name: 'same.md', scope: work, trash_id: 'old-id', source_chat_id: 'conversation' }
+		];
+		view.injectEmptyTrash(confirmed);
+		await view.confirmDelete();
+		expect(view.context.emptyWorkspaceTrash.mock.calls).toEqual([
+			['token', work, ['work-id', 'extra-id'], undefined],
+			['token', nested, ['nested-id'], undefined],
+			['token', work, ['old-id'], 'conversation']
+		]);
 	});
 });

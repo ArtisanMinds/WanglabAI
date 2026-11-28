@@ -128,6 +128,7 @@ export type WorkspaceScope = {
 	chatId?: string | null;
 	folderId?: string | null;
 };
+export type WorkspaceDirectory = { key: string; name: string; path?: string; scope: WorkspaceScope };
 export type WorkspaceFile = {
 	path: string;
 	name: string;
@@ -142,7 +143,10 @@ export type WorkspaceFile = {
 	file_id?: string;
 	source_file_id?: string;
 	chat_id?: string | null;
+	folder_id?: string;
+	project_id?: number;
 	source_chat_id?: string;
+	workspace_name?: string;
 	read_only?: boolean;
 };
 export type WorkspaceTrashEntry = WorkspaceFile & { trash_id: string; deleted_at: number };
@@ -175,7 +179,7 @@ export type WorkspaceOverview = WorkspaceQuota & {
 		missing_bytes: number;
 		stored_bytes: number;
 	};
-	workspaces: { key: string; used_bytes: number; deleted_bytes: number; object_count: number; directories?: Record<string, number> }[];
+	workspaces: { key: string; name?: string; used_bytes: number; deleted_bytes: number; object_count: number; directories?: Record<string, number> }[];
 };
 
 const WORKSPACE_API = `${WEBUI_API_BASE_URL}/wanglab/agents/workspace`;
@@ -249,10 +253,10 @@ export const getWorkspaceFiles = async (
 export const getWorkspaceStorage = (token: string, scope: WorkspaceScope, signal?: AbortSignal) =>
 	request<WorkspaceStorage>(token, `${workspacePath('storage', scope)}&include_conversation_trash=true`, { signal }, WORKSPACE_API);
 
-export const getPersonalFiles = (token: string, trash = false, signal?: AbortSignal) =>
+export const getPersonalFiles = (token: string, trash = false, signal?: AbortSignal, allWorkspaces = false) =>
 	request<{ entries: WorkspaceFile[]; unavailable_directories?: number }>(
 		token,
-		`/files?trash=${trash}`,
+		`/files?trash=${trash}${allWorkspaces ? '&all_workspaces=true' : ''}`,
 		{ signal },
 		WORKSPACE_API
 	);
@@ -283,9 +287,10 @@ export const workspaceDownloadUrl = (
 	path: string,
 	trashId?: string,
 	archive = false,
-	archiveName?: string
+	archiveName?: string,
+	sourceChatId?: string
 ) =>
-	`${WORKSPACE_API}${workspacePath('download', scope, path)}${trashId ? `&trash_id=${encodeURIComponent(trashId)}` : ''}${archive ? '&archive=true' : ''}${archiveName ? `&archive_name=${encodeURIComponent(archiveName)}` : ''}`;
+	`${WORKSPACE_API}${workspacePath('download', scope, path)}${trashId ? `&trash_id=${encodeURIComponent(trashId)}` : ''}${archive ? '&archive=true' : ''}${archiveName ? `&archive_name=${encodeURIComponent(archiveName)}` : ''}${sourceChatId ? `&source_chat_id=${encodeURIComponent(sourceChatId)}` : ''}`;
 
 export const recycleWorkspaceEntry = (token: string, scope: WorkspaceScope, path: string) =>
 	request(token, workspacePath('delete', scope, path), { method: 'DELETE' }, WORKSPACE_API);

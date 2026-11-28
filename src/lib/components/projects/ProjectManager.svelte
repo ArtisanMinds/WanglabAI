@@ -11,6 +11,7 @@
 	} from '$lib/apis/projects';
 	import Folder from '$lib/components/icons/Folder.svelte';
 	import Document from '$lib/components/icons/Document.svelte';
+	import Grid from '$lib/components/icons/Grid.svelte';
 	import Search from '$lib/components/icons/Search.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import IconButton from '$lib/components/common/IconButton.svelte';
@@ -22,7 +23,11 @@
 	import WorkspaceStorage from './WorkspaceStorage.svelte';
 
 	const i18n = getContext('i18n');
-	let selected = 'personal';
+	const homeEntries = [
+		{ key: 'all', title: 'All workspaces', icon: Grid },
+		{ key: 'personal', title: 'Conversation files', icon: Document }
+	];
+	let selected = 'all';
 	let scope: WorkspaceScope = { projectId: null, folderId: null };
 	let label = '';
 	let query = '';
@@ -46,7 +51,8 @@
 		? item.path.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
 		: item.ancestors.every((id) => !collapsed.has(id)));
 	$: activeDirectory = directories.find((item) => item.key === selected);
-	$: if (!loading && selected !== 'personal' && !activeDirectory) select('personal', '', { projectId: null, folderId: null });
+	$: homeEntry = homeEntries.find((entry) => entry.key === selected);
+	$: if (!loading && selected.startsWith('folder:') && !activeDirectory) select('all', '', { projectId: null, folderId: null });
 
 	function newFolder(parentId: string | null) {
 		newFolderParent = parentId;
@@ -72,6 +78,18 @@
 		selected = key;
 		label = name;
 		scope = target;
+	}
+
+	function openWorkspace({ detail }: CustomEvent<WorkspaceScope>) {
+		if (detail.folderId) {
+			const directory = directories.find((item) => item.scope.folderId === detail.folderId);
+			if (directory) select(directory.key, directory.name, detail);
+		} else if (detail.projectId != null) {
+			const key = `project:${detail.projectId}`;
+			select(key, usageByKey.get(key)?.name ?? key, detail);
+		} else {
+			select('personal', '', detail);
+		}
 	}
 
 	function refreshUsage() {
@@ -113,17 +131,19 @@
 		aria-label={$i18n.t('File folders')}
 	>
 		<h1>{$i18n.t('Workspace')}</h1>
+		{#each homeEntries as entry (entry.key)}
 		<button
 			type="button"
 			class="directory-link hover:bg-gray-50 aria-[current=page]:bg-gray-100 dark:hover:bg-gray-850 dark:aria-[current=page]:bg-gray-850"
-			aria-current={selected === 'personal' ? 'page' : undefined}
-			on:click={() => select('personal', '', { projectId: null, folderId: null })}
+			aria-current={selected === entry.key ? 'page' : undefined}
+			on:click={() => select(entry.key, '', { projectId: null, folderId: null })}
 		>
-			<Document className="size-4 shrink-0" /><span class="flex-1">{$i18n.t('Conversation files')}</span>
-			{#if overview}<small class="shrink-0 tabular-nums text-gray-500"
+			<svelte:component this={entry.icon} className="size-4 shrink-0" /><span class="flex-1">{$i18n.t(entry.title)}</span>
+			{#if entry.key === 'personal' && overview}<small class="shrink-0 tabular-nums text-gray-500"
 					>{formatFileSize(overview.personal_bytes)}</small
 				>{/if}
 		</button>
+		{/each}
 		<div class="folder-heading flex items-center justify-between text-gray-500">
 			<span>{$i18n.t('File folders')}</span>
 			<IconButton label={$i18n.t('New folder')} disabled={loading} on:click={() => newFolder(null)}><Plus className="size-4" /></IconButton>
@@ -181,10 +201,13 @@
 	</aside>
 	<main class="workspace-main">
 		<WorkspaceStorage
+			allWorkspaces={selected === 'all'}
+			workspaceDirectories={directories}
 			projectId={scope.projectId}
 			folderId={scope.folderId}
-			name={selected === 'personal' ? $i18n.t('Conversation files') : (activeDirectory?.name ?? label)}
+			name={homeEntry ? $i18n.t(homeEntry.title) : (activeDirectory?.name ?? label)}
 			{overview}
+			on:openWorkspace={openWorkspace}
 			on:change={refreshUsage}
 			on:refresh={refreshUsage}
 			on:back={() => (showFolders = true)}

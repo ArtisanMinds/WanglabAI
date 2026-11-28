@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 from fastapi import HTTPException
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 from starlette.requests import Request
 from starlette.background import BackgroundTask
 from starlette.responses import Response, StreamingResponse
@@ -16,6 +18,10 @@ from starlette.responses import Response, StreamingResponse
 os.environ.setdefault("ENABLE_DB_MIGRATIONS", "False")
 
 from open_webui.routers import agent_files
+from open_webui.models.agents import AgentSession, AgentWorkspace
+from open_webui.models.chats import Chat
+from open_webui.models.folders import Folder
+from open_webui.models.projects import Project
 from open_webui.utils import agent_workspace, harness_runtime
 
 
@@ -450,6 +456,110 @@ async def test_file_library_lists_files_without_creating_chat_directories(monkey
 
 
 @pytest.mark.asyncio
+async def test_all_workspace_trash_lists_owned_sources_and_preserves_mutation_scope(monkeypatch, tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'trash.db'}")
+    for model in (Chat, AgentWorkspace, AgentSession, Folder, Project):
+        model.__table__.create(engine)
+
+    @contextmanager
+    def database(_db=None):
+        with Session(engine) as db:
+            yield db
+
+    monkeypatch.setattr(agent_files, "get_db", database)
+    monkeypatch.setattr("open_webui.models.folders.get_db_context", database)
+    monkeypatch.setattr("open_webui.models.projects.get_db_context", database)
+    with database() as db:
+        db.add_all([
+            Folder(id="work", name="Work", user_id="owner", created_at=0, updated_at=0),
+            Folder(id="nested", name="Nested", parent_id="work", user_id="owner", created_at=0, updated_at=0),
+            Folder(id="foreign", name="Foreign", user_id="other", created_at=0, updated_at=0),
+            Project(id=7, name="Legacy", slug="legacy", user_id="owner", created_at=0, updated_at=0),
+            Project(id=8, name="Foreign", slug="foreign", user_id="other", created_at=0, updated_at=0),
+            Chat(id="default-chat", user_id="owner"),
+            Chat(id="filed-chat", user_id="owner", folder_id="work"),
+            Chat(id="foreign-chat", user_id="other", folder_id="work"),
+        ])
+        db.commit()
+
+    user = SimpleNamespace(id="owner")
+    workspace = agent_workspace.AGENT_WORKSPACE_ROOT
+    work = f"{workspace}/.folders/work"
+    chat = lambda owner, chat_id: agent_workspace.conversation_workspace_path(None, owner, chat_id)
+    general = agent_workspace.general_workspace_path(user.id)
+    legacy = agent_workspace.project_workspace_path(7)
+    rows = {
+        "general": f"{general}/same.md",
+        "parent": f"{work}/same.md",
+        "nested": f"{work}/Nested/same.md",
+        "removed-child-folder": f"{work}/Nested",
+        "legacy": f"{legacy}/same.md",
+        "chat": f"{chat('owner', 'default-chat')}/same.md",
+        "filed": f"{chat('owner', 'filed-chat')}/same.md",
+        "other-folder": f"{workspace}/.folders/foreign/same.md",
+        "other-project": f"{agent_workspace.project_workspace_path(8)}/same.md",
+        "other-chat": f"{chat('other', 'foreign-chat')}/same.md",
+    }
+    rows.update({f"many-{number}": f"{work}/Nested/{number}.md" for number in range(120)})
+    calls = []
+
+    async def proxy(request, owner, endpoint):
+        assert owner is user
+        if endpoint == "workspace/storage":
+            root = request.query_params["root"]
+            calls.append(root)
+            return {"trash": [
+                {"trash_id": trash_id, "path": path.removeprefix(f"{root}/")}
+                for trash_id, path in rows.items() if path.startswith(f"{root}/")
+            ]}, 200
+        body = await request.json()
+        root = body["workspace_root"]
+        targets = body.get("trash_ids") or [body["trash_id"]]
+        if any(not rows[target].startswith(f"{root}/") for target in targets):
+            raise HTTPException(403)
+        if endpoint == "files/trash/restore":
+            return {"path": rows.pop(targets[0])}, 200
+        assert endpoint == "files/trash/purge"
+        for target in targets:
+            rows.pop(target)
+        return {"purged": len(targets)}, 200
+
+    monkeypatch.setattr(agent_files, "_proxy_json", proxy)
+    result = await agent_files.list_personal_files(_request("GET"), trash=True, all_workspaces=True, user=user)
+    entries = {entry["trash_id"]: entry for entry in result["entries"]}
+    assert len(result["entries"]) == len(entries) == 127
+    assert not any(entry.startswith("other-") for entry in entries)
+    assert entries["nested"] == {"trash_id": "nested", "path": "same.md", "folder_id": "nested", "workspace_name": "Nested"}
+    assert entries["removed-child-folder"]["folder_id"] == "work"
+    assert entries["legacy"]["project_id"] == 7
+    assert entries["chat"]["chat_id"] == "default-chat"
+    assert entries["filed"]["source_chat_id"] == "filed-chat"
+    assert entries["filed"]["folder_id"] == "work"
+    assert entries["many-119"]["path"] == "119.md"
+    assert len(set(calls)) == len(calls) == 4
+
+    restored = await agent_files.restore_workspace_entry(
+        _request("POST", {"trash_id": "nested"}), project_id=None, folder_id="nested", user=user,
+    )
+    assert restored["path"] == "same.md"
+    with pytest.raises(HTTPException) as denied:
+        await agent_files.purge_deleted_workspace_entries(
+            _request("POST", {"trash_ids": ["other-folder"]}), project_id=None, folder_id="nested", user=user,
+        )
+    assert denied.value.status_code == 403
+    with pytest.raises(HTTPException) as foreign_folder:
+        await agent_files.purge_deleted_workspace_entries(
+            _request("POST", {"trash_ids": ["other-folder"]}), project_id=None, folder_id="foreign", user=user,
+        )
+    assert foreign_folder.value.status_code == 404
+    await agent_files.purge_deleted_workspace_entries(
+        _request("POST", {"trash_ids": ["filed"], "source_chat_id": "filed-chat"}), project_id=None, folder_id="work", user=user,
+    )
+    assert "filed" not in rows
+    assert {"parent", "other-folder", "other-project", "other-chat"} <= rows.keys()
+
+
+@pytest.mark.asyncio
 async def test_overview_skips_absent_history_and_counts_nested_roots_once(monkeypatch):
     user = SimpleNamespace(id="owner")
     general = agent_workspace.general_workspace_path(user.id)
@@ -457,7 +567,7 @@ async def test_overview_skips_absent_history_and_counts_nested_roots_once(monkey
     absent = agent_workspace.conversation_workspace_path(None, user.id, "absent")
     folder = f"{agent_workspace.AGENT_WORKSPACE_ROOT}/.folders/work"
     monkeypatch.setattr(agent_files, "_overview_sources", lambda _: (
-        [{"key": "folder:work", "root": folder}], [general, chat, absent], {"stored_bytes": 17},
+        [{"key": "folder:work", "root": folder, "name": "Work"}], [general, chat, absent], {"stored_bytes": 17},
     ))
 
     async def present(*_args):
@@ -478,7 +588,7 @@ async def test_overview_skips_absent_history_and_counts_nested_roots_once(monkey
     result = await agent_files.workspace_overview(_request("GET"), user)
     assert result["personal_bytes"] == 47
     assert result["personal_deleted_bytes"] == 5
-    assert result["workspaces"] == [{"key": "folder:work", "used_bytes": 30, "deleted_bytes": 0}]
+    assert result["workspaces"] == [{"key": "folder:work", "name": "Work", "used_bytes": 30, "deleted_bytes": 0}]
     assert result["quota_used_bytes"] == 41
     assert result["available_bytes"] == 59
 

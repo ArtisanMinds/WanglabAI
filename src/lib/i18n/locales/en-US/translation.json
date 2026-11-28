@@ -2373,6 +2373,7 @@
 	"Default workspace": "Default workspace",
 	"Excluded from workspace quota": "Excluded from workspace quota",
 	"Conversation files": "Conversation files",
+	"All workspaces": "All workspaces",
 	"Default files": "Default files",
 	"Move to Trash": "Move to Trash",
 	"Move {{name}} to Trash?": "Move {{name}} to Trash?",

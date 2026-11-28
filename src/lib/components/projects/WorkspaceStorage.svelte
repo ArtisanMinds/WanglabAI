@@ -20,6 +20,7 @@
 		restoreWorkspaceEntry,
 		workspaceDownloadUrl,
 		writeWorkspaceFile,
+		type WorkspaceDirectory,
 		type WorkspaceFile,
 		type WorkspaceScope,
 		type WorkspaceSourceChat,
@@ -58,6 +59,8 @@
 	export let folderId: string | null = null;
 	export let name = '';
 	export let overview: WorkspaceOverview | null = null;
+	export let allWorkspaces = false;
+	export let workspaceDirectories: WorkspaceDirectory[] = [];
 	type Entry = WorkspaceFile & { scope: WorkspaceScope; trash_id?: string; deleted_at?: number };
 	type Crumb = { name: string; path: string; chatId: string | null };
 	const i18n = getContext('i18n');
@@ -72,6 +75,7 @@
 	let loading = false;
 	let busy = false;
 	let error = '';
+	let workspaceRows: WorkspaceDirectory[];
 	let request: AbortController | null = null;
 	const directoryCache = new Map<string, { time: number; entries: WorkspaceFile[]; storage?: StorageInfo | null; unavailable_directories?: number }>();
 	const preparedFolders = new Map<string, WorkspacePreparation>();
@@ -90,7 +94,7 @@
 	let downloads = new Set<string>();
 	let showConfirm = false;
 	let pendingDelete: Entry[] | null = null;
-	let purgeScopes: WorkspaceScope[] = [];
+	let purgeEntries: Entry[] = [];
 	let showForm = false;
 	let formAction: 'create' | 'mkdir' | 'rename' | 'move' = 'mkdir';
 	let formEntry: Entry | null = null;
@@ -120,12 +124,14 @@
 	let linkedChats: Record<string, WorkspaceSourceChat[]> = {};
 	let sourcesController: AbortController | null = null;
 	$: if (!showSources) cancelSourceSearch();
-	$: scopeKey = `${projectId ?? ''}:${folderId ?? ''}`;
+	$: scopeKey = allWorkspaces ? 'all' : `${projectId ?? ''}:${folderId ?? ''}`;
 	$: scope = { projectId, folderId, chatId };
-	$: viewKey = JSON.stringify([projectId, folderId, chatId, directory, tab]);
+	$: viewKey = JSON.stringify([scopeKey, chatId, directory, tab]);
 	$: personal = projectId === null && folderId === null;
 	$: folderUsage = overview?.workspaces.find(item => item.key === (folderId ? `folder:${folderId}` : `project:${projectId}`));
-	$: usage = personal && chatId === null
+	$: usage = allWorkspaces
+		? overview && { used_bytes: overview.quota_used_bytes, deleted_bytes: entries.reduce((sum, entry) => sum + (entry.size ?? 0), 0) }
+		: personal && chatId === null
 		? overview && { used_bytes: overview.personal_bytes, deleted_bytes: overview.personal_deleted_bytes }
 		: ((!chatId && folderUsage) || storage);
 	$: collator = new Intl.Collator($i18n.language, { numeric: true });
@@ -134,6 +140,14 @@
 		timeStyle: 'short'
 	});
 	$: search = query.trim().toLocaleLowerCase();
+	$: workspaceUsage = new Map(overview?.workspaces.map((item) => [item.key, item.used_bytes]) ?? []);
+	$: workspaceRows = [
+		{ key: 'personal', name: $i18n.t('Conversation files'), scope: { projectId: null, folderId: null } },
+		...workspaceDirectories,
+		...(overview?.workspaces.flatMap(({ key, name }) => key.startsWith('project:') && name
+			? [{ key, name, scope: { projectId: Number(key.slice(8)), folderId: null } }]
+			: []) ?? [])
+	].filter((item: WorkspaceDirectory) => (item.path ?? item.name).toLocaleLowerCase().includes(search));
 	$: fileTypes = [...new Set(entries.filter((entry) => entry.type !== 'directory').map(extension))].sort();
 	$: missingFiles = entries.filter((entry) => entry.content_available === false);
 	$: typeUsage = [...entries.reduce((groups, entry) => {
@@ -145,7 +159,8 @@
 		return groups;
 	}, new Map<string, { type: string; count: number; bytes: number }>()).values()].sort((a, b) => b.bytes - a.bytes);
 	$: filtered = entries
-		.filter((entry) => entry.name.toLocaleLowerCase().includes(search)
+		.filter((entry) => (entry.name.toLocaleLowerCase().includes(search)
+			|| (allWorkspaces && [entry.workspace_name, entry.path].some((value) => value?.toLocaleLowerCase().includes(search))))
 			&& (!fileType || extension(entry) === fileType)
 			&& (!availability || availability === fileStatus(entry)))
 		.sort((a, b) => {
@@ -210,7 +225,8 @@
 					entry.path,
 					entry.trash_id,
 					archive,
-					archive ? entry.name : undefined
+					archive ? entry.name : undefined,
+					entry.source_chat_id
 				);
 	}
 	function timestamp(value: number | string | undefined) {
@@ -251,8 +267,10 @@
 		const target = { projectId, folderId, chatId: targetChatId };
 		const targetKey = scopeKey;
 		const targetTab = tab;
+		const targetAll = allWorkspaces;
 		const cacheKey = JSON.stringify([targetKey, targetChatId, targetTab, path]);
 		const library =
+			!targetAll &&
 			target.projectId === null &&
 			target.folderId === null &&
 			targetChatId === null &&
@@ -275,7 +293,9 @@
 				}
 			}
 			const cached = directoryCache.get(cacheKey);
-			if (cached && Date.now() - cached.time < 15000) result = cached;
+			if (targetAll && targetTab === 'files') result = { entries: [] };
+			else if (cached && Date.now() - cached.time < 15000) result = cached;
+			else if (targetAll) result = await getPersonalFiles(localStorage.token, true, controller.signal, true);
 			else if (library)
 				result = await getPersonalFiles(
 					localStorage.token,
@@ -297,7 +317,11 @@
 				...entry,
 				...(targetTab === 'files' && !targetChatId && path === '.' && entry.type === 'directory' && folderUsage?.directories?.[entry.name] !== undefined
 					? { size: folderUsage.directories[entry.name] } : {}),
-				scope: { ...target, chatId: entry.chat_id === undefined ? target.chatId : entry.chat_id }
+				scope: {
+					projectId: entry.project_id ?? target.projectId,
+					folderId: entry.folder_id ?? target.folderId,
+					chatId: entry.chat_id === undefined ? target.chatId : entry.chat_id
+				}
 			}));
 			storage = library ? null : (result.storage === undefined ? storage : result.storage);
 			listedScope = targetKey;
@@ -398,28 +422,31 @@
 		if (busy) return;
 		busy = true;
 		const view = viewKey;
-		const targets = pendingDelete?.filter(canSelect) ?? pendingDelete;
-		const scopes = purgeScopes;
+		const targets = (pendingDelete ?? purgeEntries).filter(canSelect);
 		const failures: string[] = [];
+		const purges = new Map<string, { scope: WorkspaceScope; sourceChatId?: string; ids: string[]; names: string[] }>();
 		try {
-			if (targets) {
-				for (const entry of targets) {
-					try {
-						if (entry.trash_id)
-							await emptyWorkspaceTrash(localStorage.token, entry.scope, [entry.trash_id], entry.source_chat_id);
-						else if (entry.file_id) await deleteFileById(localStorage.token, entry.file_id);
-						else await recycleWorkspaceEntry(localStorage.token, entry.scope, entry.path);
-					} catch (reason) {
-						failures.push(`${entry.name}: ${errorMessage(reason)}`);
-					}
+			for (const entry of targets) {
+				if (entry.trash_id) {
+					const key = JSON.stringify([entry.scope, entry.source_chat_id]);
+					const batch = purges.get(key) ?? { scope: entry.scope, sourceChatId: entry.source_chat_id, ids: [], names: [] };
+					batch.ids.push(entry.trash_id);
+					batch.names.push(entry.name);
+					purges.set(key, batch);
+					continue;
 				}
-			} else {
-				for (const target of scopes) {
-					try {
-						await emptyWorkspaceTrash(localStorage.token, target);
-					} catch (reason) {
-						failures.push(errorMessage(reason));
-					}
+				try {
+					if (entry.file_id) await deleteFileById(localStorage.token, entry.file_id);
+					else await recycleWorkspaceEntry(localStorage.token, entry.scope, entry.path);
+				} catch (reason) {
+					failures.push(`${entry.name}: ${errorMessage(reason)}`);
+				}
+			}
+			for (const { scope, sourceChatId, ids, names } of purges.values()) {
+				try {
+					await emptyWorkspaceTrash(localStorage.token, scope, ids, sourceChatId);
+				} catch (reason) {
+					failures.push(`${names.join(', ')}: ${errorMessage(reason)}`);
 				}
 			}
 			if (view === viewKey) await load();
@@ -835,7 +862,7 @@
 					{#if downloads.has(entryKey(currentFolderEntry()))}<Spinner className="size-4" />{:else}<ArrowDownTray className="size-4" />{/if}
 				</IconButton>
 			{/if}
-			{#if tab === 'files'}
+			{#if tab === 'files' && !allWorkspaces}
 				<AttachmentUploadMenu disabled={personal || busy || loading}
 					disabledReason={personal ? $i18n.t('Conversation files collects files from your chats. Upload in a chat or open a folder to add files.') : ''}
 					onNewFile={() => edit('create')} onNewFolder={() => edit('mkdir')}
@@ -874,21 +901,21 @@
 				>{usage ? formatFileSize(usage.used_bytes) : loading ? '...' : '—'}</span
 			>
 		</div>
-		<div>
+		{#if !allWorkspaces || tab === 'trash'}<div>
 			<span class="text-gray-500">{$i18n.t('Trash')}</span><span
 				class="ml-2 tabular-nums font-medium"
 				>{usage ? formatFileSize(usage.deleted_bytes) : loading ? '...' : '—'}</span
 			>
-		</div>
+		</div>{/if}
 		<div class="ml-auto flex items-center gap-2">
-			{#if personal}<span class="text-gray-500">{$i18n.t('Separate storage')}</span>
+			{#if personal && !allWorkspaces}<span class="text-gray-500">{$i18n.t('Separate storage')}</span>
 			{:else}<div>
 					<span class="text-gray-500">{$i18n.t('Available')}</span><span
 						class="ml-2 tabular-nums font-medium"
 						>{overview ? formatFileSize(overview.available_bytes) : loading ? '...' : '—'}</span
 					>
 				</div>{/if}
-			<IconButton label={$i18n.t('Storage details')} className="-my-2" on:click={() => (showUsage = true)}><ChartBar className="size-4" /></IconButton>
+			{#if !allWorkspaces}<IconButton label={$i18n.t('Storage details')} className="-my-2" on:click={() => (showUsage = true)}><ChartBar className="size-4" /></IconButton>{/if}
 		</div>
 	</div>
 	<div class="flex h-12 min-w-0 shrink-0 items-center gap-3">
@@ -953,6 +980,8 @@
 								tab = value as typeof tab;
 								crumbs = [];
 								query = '';
+								fileType = '';
+								availability = '';
 								void load('.', null, false);
 							}
 						}}>{$i18n.t(value === 'files' ? 'Files' : 'Trash')}</button
@@ -968,11 +997,11 @@
 				type="search"
 				bind:value={query}
 				on:input={() => (page = 1)}
-				placeholder={$i18n.t('Search files')}
-				aria-label={$i18n.t('Search files')}
+				placeholder={$i18n.t(allWorkspaces && tab === 'files' ? 'Search folders' : 'Search files')}
+				aria-label={$i18n.t(allWorkspaces && tab === 'files' ? 'Search folders' : 'Search files')}
 			/>
 		</label>
-		<DropdownMenu.Root>
+		{#if !allWorkspaces || tab === 'trash'}<DropdownMenu.Root>
 			<DropdownMenu.Trigger class="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800" aria-label={$i18n.t('Sort files')} title={$i18n.t('Sort files')}><BarsArrowUp className="size-4" /></DropdownMenu.Trigger>
 			<DropdownMenu.Content class="z-[9999] w-48 rounded-lg border border-gray-100 bg-white p-1 shadow-lg dark:border-gray-800 dark:bg-gray-850" align="end" sideOffset={4}>
 				{#each [{ key: 'name', label: 'Name' }, { key: 'modified', label: tab === 'trash' ? 'Date deleted' : 'Modified' }, { key: 'created', label: 'Date added' }, { key: 'size', label: 'Size' }, { key: 'type', label: 'File type' }, { key: 'status', label: 'Availability' }] as option}
@@ -983,16 +1012,14 @@
 					<DropdownMenu.Item class="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm cursor-pointer outline-none data-[highlighted]:bg-gray-100 dark:data-[highlighted]:bg-gray-800" on:click={() => (descending = order)}><span class="size-4">{#if descending === order}<Check className="size-4" />{/if}</span>{$i18n.t(order ? 'Descending' : 'Ascending')}</DropdownMenu.Item>
 				{/each}
 			</DropdownMenu.Content>
-		</DropdownMenu.Root>
+		</DropdownMenu.Root>{/if}
 		{#if tab === 'trash' && !chosen.length}
 			<IconButton
 				label={$i18n.t('Empty Trash')}
 				disabled={busy || loading || !entries.length}
 				on:click={() => {
 					pendingDelete = null;
-					purgeScopes = [
-						...new Map(entries.map((entry) => [JSON.stringify(entry.scope), entry.scope])).values()
-					];
+					purgeEntries = entries;
 					showConfirm = true;
 				}}><GarbageBin className="size-4" /></IconButton
 			>
@@ -1036,6 +1063,22 @@
 				>{$i18n.t('{{count}} folders could not be loaded', { count: unavailableDirectories })}</span
 			><button class="underline" on:click={() => load()}>{$i18n.t('Retry')}</button>
 		</div>{/if}
+	{#if allWorkspaces && tab === 'files'}
+		<div class="file-list" role="tabpanel">
+			{#each workspaceRows as row (row.key)}
+				<button type="button" class="flex min-h-11 w-full items-center gap-2.5 border-b border-gray-100 px-2 text-left hover:bg-gray-50 dark:border-gray-800 dark:hover:bg-gray-850"
+					on:click={() => dispatch('openWorkspace', row.scope)}>
+					<FileTypeIcon directory />
+					<span class="min-w-0 flex-1 truncate" title={row.path ?? row.name}>{row.path ?? row.name}</span>
+					{#if row.key === 'personal' && overview}<span class="text-xs tabular-nums text-gray-500">{formatFileSize(overview.personal_bytes)}</span>
+					{:else if workspaceUsage.has(row.key)}<span class="text-xs tabular-nums text-gray-500">{formatFileSize(workspaceUsage.get(row.key)!)}</span>{/if}
+					<ChevronRight className="size-4 shrink-0 text-gray-400" />
+				</button>
+			{:else}
+				<p class="p-4 text-center text-gray-500">{$i18n.t('No results found')}</p>
+			{/each}
+		</div>
+	{:else}
 	<div class="file-list" role="tabpanel">
 		<table class="w-full table-fixed border-separate border-spacing-0">
 			<thead class="sticky top-0 z-10 bg-white dark:bg-gray-900">
@@ -1108,6 +1151,9 @@
 							>
 								<FileThumbnail fileId={entry.file_id ?? entry.source_file_id} name={entry.name} directory={entry.type === 'directory'} available={entry.content_available !== false && tab !== 'trash'} />
 								<span class="min-w-0"><span class="block truncate">{displayName(entry)}</span>
+									{#if allWorkspaces && tab === 'trash'}
+										<span class="block truncate text-[11px] text-gray-500" title={entry.path}>{entry.workspace_name ?? $i18n.t('Conversation files')}{entry.path.includes('/') ? ` / ${entry.path.slice(0, entry.path.lastIndexOf('/'))}` : ''}</span>
+									{/if}
 									{#if entry.content_available === false}<span class="block text-[11px] {entry.text_available ? 'text-amber-700 dark:text-amber-400' : 'text-gray-400'}">{$i18n.t(entry.text_available ? 'Extracted text only' : 'File unavailable')}</span>{/if}
 								</span>
 							</button>
@@ -1179,6 +1225,7 @@
 			</div>
 		{/if}
 	</div>
+	{/if}
 	<WorkspaceUploads
 		bind:this={uploadQueue}
 		on:complete={(event) => {
@@ -1191,7 +1238,7 @@
 	<footer
 		class="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-x-3 border-t border-gray-100 text-xs text-gray-500 dark:border-gray-800"
 	>
-		<span class="shrink-0">{$i18n.t('{{count}} items', { count: filtered.length })}</span>
+		<span class="shrink-0">{$i18n.t('{{count}} items', { count: allWorkspaces && tab === 'files' ? workspaceRows.length : filtered.length })}</span>
 		{#if filtered.length > 50}<Pagination
 				bind:page
 				count={filtered.length}

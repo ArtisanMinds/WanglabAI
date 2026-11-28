@@ -36,6 +36,7 @@ from open_webui.utils.agent_terminal import get_agent_terminal_connection, mint_
 from open_webui.utils.agent_workspace import (
     AGENT_WORKSPACE_ATTACHMENTS_DIRECTORY,
     AGENT_WORKSPACE_ROOT,
+    AGENT_WORKSPACE_PROJECTS_DIRECTORY,
     AGENT_CONVERSATION_WORKSPACE_DIRECTORY,
     general_workspace_path,
     conversation_execution_root,
@@ -194,7 +195,7 @@ def _location_state(row) -> dict:
 def folder_conversation_private_roots(user_id: str, folder_id: str) -> dict[str, str]:
     """Map each chat in a folder to its own private directory (legacy trash only)."""
     with get_db() as db:
-        rows = db.query(Chat.id, *_session_location_columns()).join(
+        rows = db.query(Chat.id, *_session_location_columns()).outerjoin(
             AgentSession, and_(AgentSession.chat_id == Chat.id, AgentSession.user_id == user_id),
         ).filter(Chat.user_id == user_id, Chat.folder_id == folder_id).all()
     roots = {}
@@ -821,7 +822,7 @@ async def workspace_overview(request: Request, user=Depends(get_verified_user)):
         "personal_bytes": native["stored_bytes"] + sum(scopes[root]["used_bytes"] for root in personal_roots),
         "personal_deleted_bytes": sum(scopes[root]["deleted_bytes"] for root in personal_roots),
         "personal_files": native,
-        "workspaces": [{"key": item["key"], **scopes[item["root"]]} for item in workspaces],
+        "workspaces": [{"key": item["key"], "name": item["name"], **scopes[item["root"]]} for item in workspaces],
     }
 
 
@@ -914,10 +915,92 @@ async def workspace_source_chats(
     return related
 
 
+def _personal_trash_sources(user_id: str) -> dict[PurePosixPath, dict]:
+    root = PurePosixPath(AGENT_WORKSPACE_ROOT)
+    chats_root = root / AGENT_CONVERSATION_WORKSPACE_DIRECTORY
+    projects = {project.id: project for project in Projects.get_projects_by_user_id(user_id)}
+    folders = Folders.get_folders_by_user_id(user_id)
+    bindings = folder_workspace_bindings(folders)
+    sources = {PurePosixPath(general_workspace_path(user_id)): {}}
+    for project in projects.values():
+        sources[PurePosixPath(project_workspace_path(project.id))] = {
+            "project_id": project.id, "workspace_name": project.name,
+        }
+    folder_sources = {}
+    for folder in folders:
+        binding = bindings[folder.id]
+        if binding.project_id is not None and binding.project_id not in projects:
+            continue
+        folder_sources[folder.id] = {"folder_id": folder.id, "workspace_name": folder.name}
+        sources[PurePosixPath(binding.root)] = folder_sources[folder.id]
+
+    with get_db() as db:
+        rows = db.query(Chat.id, Chat.folder_id, Chat.project_id, *_session_location_columns()).outerjoin(
+            AgentSession, and_(AgentSession.chat_id == Chat.id, AgentSession.user_id == user_id),
+        ).filter(Chat.user_id == user_id).all()
+    for row in rows:
+        state = _location_state(row)
+        try:
+            if row.folder_id is None:
+                if row.project_id is not None and not (
+                    state.get("workspace_folder_selected") is True and not state.get("workspace_folder_id")
+                ):
+                    continue
+                chat_root = conversation_execution_root(None, user_id, row.id, state)
+                source = {"chat_id": row.id}
+            elif row.folder_id in folder_sources:
+                chat_root = conversation_private_workspace_root(user_id, row.id, state)
+                source = {**folder_sources[row.folder_id], "source_chat_id": row.id}
+            else:
+                continue
+        except ValueError:
+            # Historical route records can refer to an invalid retired path.
+            continue
+        path = PurePosixPath(chat_root)
+        if chats_root in path.parents:
+            sources.setdefault(path, source)
+    return sources
+
+
+async def _list_all_workspace_trash(request: Request, user) -> dict:
+    sources = await asyncio.to_thread(_personal_trash_sources, str(user.id))
+    workspace = PurePosixPath(AGENT_WORKSPACE_ROOT)
+    catalog_roots = (
+        workspace / AGENT_CONVERSATION_WORKSPACE_DIRECTORY,
+        workspace / AGENT_WORKSPACE_PROJECTS_DIRECTORY,
+        workspace / ".folders",
+    )
+    roots = {
+        next((root for root in catalog_roots if source.is_relative_to(root)), source)
+        for source in sources
+    }
+
+    async def list_trash(root: PurePosixPath) -> list[dict]:
+        proxied = _request_with(request, method="GET", query={"root": str(root)})
+        storage, _ = await _proxy_json(proxied, user, "workspace/storage")
+        entries = []
+        for item in storage["trash"]:
+            original = root / _relative_path(item["path"])
+            source = next((parent for parent in original.parents if parent in sources), None)
+            if source is not None:
+                entries.append({
+                    **item, **sources[source], "path": original.relative_to(source).as_posix(),
+                })
+        return entries
+
+    # Catalog roots cover their descendants, including nested folders.
+    results = await asyncio.gather(*(list_trash(root) for root in sorted(roots)
+        if not any(parent in roots for parent in root.parents)))
+    return {"entries": [entry for result in results for entry in result], "unavailable_directories": 0}
+
+
 @router.get("/files")
 async def list_personal_files(
     request: Request, trash: bool = False, user=Depends(get_verified_user),
+    all_workspaces: bool = False,
 ):
+    if trash and all_workspaces:
+        return await _list_all_workspace_trash(request, user)
     entries, roots = await asyncio.to_thread(_personal_file_sources, str(user.id))
     library_sources = {}
     for entry in entries:
@@ -1271,6 +1354,7 @@ async def download_workspace_file(
     trash_id: str | None = Query(default=None, pattern=r"^[0-9a-f]{32}$"),
     archive: bool = False,
     archive_name: str | None = Query(default=None, max_length=255),
+    source_chat_id: str | None = None,
 ):
     scope = _workspace_scope(user, project_id, chat_id=chat_id, folder_id=folder_id)
     path = _relative_path(path, allow_root=True)
@@ -1283,6 +1367,7 @@ async def download_workspace_file(
             request, user, scope, path, archive_name=archive_name,
         )
     if trash_id is not None:
+        scope = _trash_source_scope(scope, {"source_chat_id": source_chat_id})
         proxied = _request_with(request, query={"trash_id": trash_id, "workspace_root": scope.root})
         return await _proxy(proxied, user, "files/trash/download")
     proxied = _request_with(

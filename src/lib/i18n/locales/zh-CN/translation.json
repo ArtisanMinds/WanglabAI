@@ -2450,6 +2450,7 @@
 	"Default workspace": "默认工作区",
 	"Excluded from workspace quota": "不计入工作区配额",
 	"Conversation files": "对话文件",
+	"All workspaces": "全部工作区",
 	"Default files": "默认文件",
 	"Move to Trash": "移入回收站",
 	"Move {{name}} to Trash?": "将 {{name}} 移入回收站？",
