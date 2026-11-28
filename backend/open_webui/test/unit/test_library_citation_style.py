@@ -66,6 +66,20 @@ def test_author_year_citations_keep_latin_diacritics_and_publisher_punctuation()
     ) == (("author-year", "(żuketal.,2021;guoetal.,2000)"), ("author-year", "nieuwdorpetal.,(2008)"))
 
 
+def test_parenthesized_citations_after_et_al_pass_translation_check(tmp_path):
+    source = "Previous studies agreed (27). Wang et al. (28) applied imaging."
+    translated = "既有研究结论一致（27）。Wang 等（28）使用了成像。"
+    styles = ("parenthesized",)
+    path = _recovery_pdf(tmp_path, [source])
+    region = {"kind": "paragraph", "region_id": "example", "text": source, "translation": translated}
+
+    assert citation_sequence(source, styles) == (("parenthesized", "27"), ("parenthesized", "28"))
+    assert recover_printed_citations(path, 0, source, translated, styles) == (source, translated)
+    checked, quality = guide.check_page_citations([region], styles)
+    assert checked == [region]
+    assert quality["citation_issues"] == []
+
+
 @pytest.mark.parametrize("text", [
     "Substituting Eqn (9) into Eqns (4) and (5) yields the result.",
     "The transform acts on Eqs. (17), (18), and (19).",

@@ -18,6 +18,7 @@ _YEAR_ENTRY = rf"{_SURNAME}{_COAUTHORS}?(?:\s*,\s*|\s+){_PUBLICATION_YEAR}"
 _YEAR = re.compile(rf"\(\s*{_YEAR_ENTRY}(?:\s*;\s*{_YEAR_ENTRY})*\s*\)"
                    rf"|(?<![^\W\d_]){_SURNAME}{_COAUTHORS}\s*,?\s*\(\s*{_PUBLICATION_YEAR}\s*\)")
 _LOCAL = re.compile(r"\b(?:eqs?|equations?|figs?|figures?|tables?|steps?|points?|cases?|theorems?|algorithms?|sections?)\.?\s*$", re.I)
+_ET_AL_END = re.compile(r"\bet\s+al\.$", re.I)
 _BIB_ENTRY = re.compile(r"^\s*(?:\[\d+\]|\d+\.)\s+[A-Z]")
 _WORDS = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
 _PERSON = re.compile(r"[\s,*†‡]*(?:[A-ZÀ-Þ][^\W\d_]+[ -]+){1,3}[A-ZÀ-Þ][^\W\d_]+")
@@ -106,7 +107,8 @@ def _usable_marker(prefix, suffix, style):
     if style == "parenthesized" and _EQUATION_REFERENCE.search(prefix):
         return False
     return (prefix and not (_LOCAL.search(prefix) or _STRUCTURAL.search(prefix) or _UNIT.search(prefix))
-            and re.search(r"(?:[^\W\d_]\w+|[\u3400-\u9fff]|[)\]”’$⟫])$", prefix)
+            and (re.search(r"(?:[^\W\d_]\w+|[\u3400-\u9fff]|[)\]”’$⟫])$", prefix)
+                 or style == "parenthesized" and _ET_AL_END.search(prefix))
             and not re.match(r"^(?:[+*/=<>]|(?:mm|cm|kg|Hz|kPa)\b)", suffix))
 
 
