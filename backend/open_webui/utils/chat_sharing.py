@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import errno
 import hashlib
 import io
 import json
@@ -213,12 +214,14 @@ def _upload_attachment_copy(spool, file_id, tags, size):
                 raise HTTPException(409, "A shared attachment changed while it was being copied")
             _, stored_path = Storage.upload_file(io.BytesIO(data), file_id, tags)
         return stored_path
-    except BaseException:
+    except BaseException as error:
         if stored_path is not None:
             Storage.delete_file(stored_path)
         # Storage adapters may create the local upload before a remote write fails.
         elif not isinstance(Storage, LocalStorageProvider) and local_path.is_file():
             LocalStorageProvider.delete_file(str(local_path))
+        if isinstance(error, OSError) and error.errno in {errno.ENOSPC, errno.EDQUOT}:
+            raise HTTPException(507, "Insufficient storage space") from error
         raise
 
 
@@ -451,7 +454,7 @@ async def clone_shared_snapshot(request, user, shared, source, session, folder_i
             with open(path, "rb") as stream:
                 return stage(stream, asset["size"], asset["name"], asset["media_type"],
                              (record.data or {}).get("content"))
-        except OSError as error:
+        except (FileNotFoundError, IsADirectoryError) as error:
             raise HTTPException(404, "A shared attachment is unavailable") from error
 
     def rewrite(value):

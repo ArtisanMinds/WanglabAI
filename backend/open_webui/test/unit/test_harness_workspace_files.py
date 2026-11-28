@@ -22,6 +22,7 @@ from open_webui.models.agents import AgentSession, AgentWorkspace
 from open_webui.models.chats import Chat
 from open_webui.models.folders import Folder
 from open_webui.models.projects import Project
+from open_webui.routers.terminals import ALLOWED_WORKSPACE_PATHS
 from open_webui.utils import agent_workspace, harness_runtime
 
 
@@ -538,6 +539,19 @@ async def test_all_workspace_trash_lists_owned_sources_and_preserves_mutation_sc
     assert entries["many-119"]["path"] == "119.md"
     assert len(set(calls)) == len(calls) == 4
 
+    async def download(request, owner, endpoint):
+        assert endpoint in ALLOWED_WORKSPACE_PATHS
+        assert endpoint == "files/trash/download" and owner is user
+        assert request.query_params["workspace_root"] == chat("owner", "filed-chat")
+        assert request.query_params["trash_id"] == "a" * 32
+        return Response(b"retained original")
+
+    monkeypatch.setattr(agent_files, "_proxy", download)
+    response = await agent_files.download_workspace_file(
+        _request("GET"), path="same.md", project_id=None, folder_id="work",
+        trash_id="a" * 32, source_chat_id="filed-chat", user=user,
+    )
+    assert response.body == b"retained original"
     restored = await agent_files.restore_workspace_entry(
         _request("POST", {"trash_id": "nested"}), project_id=None, folder_id="nested", user=user,
     )

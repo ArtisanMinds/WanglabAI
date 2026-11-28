@@ -73,6 +73,7 @@ ALLOWED_WORKSPACE_PATHS = frozenset(
         "files/move",
         "files/read",
         "files/trash",
+        "files/trash/download",
         "files/trash/purge",
         "files/trash/restore",
         "files/upload",

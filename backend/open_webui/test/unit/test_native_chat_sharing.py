@@ -1,6 +1,8 @@
 """Exercise sharing against isolated persisted chats; never production data."""
 
+import asyncio
 import base64
+import errno
 import hashlib
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -526,6 +528,46 @@ def test_shared_clone_detaches_private_snapshot_metadata(sharing):
     assert "harness_session_id" not in result.json()["chat"]
 
 
+def test_shared_clone_uses_personal_file_storage_without_exporting_to_workspace(sharing, monkeypatch):
+    from open_webui.routers import agent_files
+    from open_webui.utils.agent_workspace import general_workspace_path
+
+    original = sharing.path / "quota-fixture"
+    content = b"Attached presentation"
+    original.write_bytes(content)
+    with sharing.database() as db:
+        db.add(File(id=original.name, user_id="owner", filename="slides.pptx",
+                    path=str(original), meta={}))
+        db.commit()
+    sharing.rpc.return_value = {
+        "events": text_history(f"[Slides](/api/v1/files/{original.name}/content)"),
+        "hasMore": False,
+    }
+    saved = share(sharing)
+    sharing.user.id = "viewer"
+    assert sharing.client.post(f"/api/v1/chats/{saved['id']}/clone/shared").status_code == 200
+
+    general = general_workspace_path("viewer")
+    existing_roots = AsyncMock(return_value=set())
+    quota_storage = AsyncMock(return_value={
+        "quota_bytes": 100, "quota_used_bytes": 90,
+        "scopes": {general: {"used_bytes": 4, "deleted_bytes": 0}},
+    })
+    monkeypatch.setattr(agent_files, "get_db", sharing.database)
+    monkeypatch.setattr(agent_files, "Storage", provider.Storage)
+    monkeypatch.setattr(agent_files.Folders, "get_folders_by_user_id", lambda _: [])
+    monkeypatch.setattr(agent_files.Projects, "get_projects_by_user_id", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(agent_files, "_existing_chat_roots", existing_roots)
+    monkeypatch.setattr(agent_files, "workspace_writing_bytes", lambda _: 10)
+    monkeypatch.setattr(agent_files, "workspace_storage_batch", quota_storage)
+    overview = asyncio.run(agent_files.workspace_overview(None, sharing.user))
+    quota_storage.assert_awaited_once_with(None, sharing.user, [general])
+    assert overview["personal_files"]["stored_bytes"] == len(content)
+    assert overview["personal_bytes"] == len(content) + 4
+    assert overview["quota_used_bytes"] == 100
+    assert overview["available_bytes"] == 0
+
+
 @pytest.mark.parametrize("operation", ["revoke", "delete_source", "delete_clone"])
 def test_shared_clone_has_private_attachment_bytes_and_independent_lifetimes(
     sharing, monkeypatch, operation,
@@ -647,7 +689,7 @@ def test_shared_clone_has_private_attachment_bytes_and_independent_lifetimes(
         assert sharing.client.get(urls["image.png"]).content == image_bytes
 
 
-@pytest.mark.parametrize("failure", ["revoked", "size_limit", "missing_asset"])
+@pytest.mark.parametrize("failure", ["revoked", "size_limit", "missing_asset", "disk_quota"])
 def test_clone_discards_staged_files_after_failure(sharing, monkeypatch, failure):
     path = sharing.path / "intact"
     second = sharing.path / "second"
@@ -676,6 +718,20 @@ def test_clone_discards_staged_files_after_failure(sharing, monkeypatch, failure
     elif failure == "size_limit":
         monkeypatch.setattr(chat_sharing, "MAX_SHARED_ASSET_BYTES", len(original_bytes))
         expected = 413
+    elif failure == "disk_quota":
+        open_file = chat_sharing.os.open
+        copy_count = 0
+
+        def disk_quota(path, flags, *args):
+            nonlocal copy_count
+            if getattr(path, "parent", None) == sharing.path and flags & chat_sharing.os.O_EXCL:
+                copy_count += 1
+                if copy_count == 2:
+                    raise OSError(errno.EDQUOT, "Disk quota exceeded")
+            return open_file(path, flags, *args)
+
+        monkeypatch.setattr(chat_sharing.os, "open", disk_quota)
+        expected = 507
     else:
         second.unlink()
         expected = 404
