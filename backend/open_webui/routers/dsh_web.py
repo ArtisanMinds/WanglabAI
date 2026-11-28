@@ -165,7 +165,7 @@ BYPASS_ADMIN_ACCESS_CONTROL = (
 )
 
 from open_webui.utils.dsh_wire import remote_request
-from open_webui.utils.dsh_scope_wire import internal_request, session_address_allowed, workspace_path_allowed, scoped_access_baseline, ScopedStreams
+from open_webui.utils.dsh_scope_wire import internal_request, session_address_allowed, subagent_public_record, workspace_path_allowed, scoped_access_baseline, ScopedStreams
 from open_webui.utils.dsh_wire_compat import (
     DSH_WIRE_HEADER, DSH_WIRE_QUERY, DSH_WIRE_VERSION, LEGACY_DSH_WIRE,
     browser_wire_version, adapt_browser_stream_open, adapt_browser_stream_item,
@@ -319,6 +319,7 @@ _DSH_SCOPE_SESSION_LIMIT = 512
 # a reconnect repopulates it from session.list/subagent.list.  It is never a
 # transcript or usage cache and is safe to discard on process restart.
 _dsh_scope_sessions: dict[tuple[str, str], set[str]] = {}
+_dsh_scope_subagents: dict[tuple[str, str, str], dict[str, tuple[str, str]]] = {}
 # Workspace ids are opaque DSH registry identifiers.  Keep only ids observed
 # in this chat's filtered workspace baseline so mutation RPCs cannot target a
 # different project even when a client fabricates a valid-looking id.
@@ -4248,35 +4249,55 @@ def _remember_dsh_session(context: DshChatContext, session_id: object) -> None:
                 known.remove(stale)
 
 
-def _remember_dsh_lineage(
-    context: DshChatContext,
-    items: object,
-    *,
-    child_key: str = "sessionId",
-    parent_key: str = "parentSessionId",
-) -> None:
-    """Remember only rows whose parent is already inside this chat scope."""
-
-    if not isinstance(items, list):
-        return
-    known = _dsh_allowed_session_ids(context)
-    pending = [item for item in items if isinstance(item, dict)]
-    changed = True
-    while changed:
-        changed = False
-        for item in pending:
-            child = str(item.get(child_key) or item.get("id") or "").strip()
-            parent = str(item.get(parent_key) or "").strip()
-            if not child or child in known:
-                continue
-            if parent and parent in known:
-                known.add(child)
-                changed = True
-
-
 def _scoped_session_allowed(context: DshChatContext, value: object) -> bool:
     candidate = str(value or "").strip()
     return bool(candidate) and candidate in _dsh_allowed_session_ids(context)
+
+
+def _dsh_subagent_addresses(context: DshChatContext) -> dict[str, tuple[str, str]]:
+    return _dsh_scope_subagents.setdefault((*_dsh_scope_key(context), context.harness_session_id), {})
+
+
+def _scoped_read_session_allowed(context: DshChatContext, session_id: object) -> bool:
+    return _scoped_session_allowed(context, session_id) or (
+        isinstance(session_id, str) and session_id in _dsh_subagent_addresses(context)
+    )
+
+
+def _scoped_subagent_address_allowed(
+    context: DshChatContext, parent_id: str, child_id: str, mode: str,
+) -> bool:
+    address = _dsh_subagent_addresses(context).get(child_id)
+    return address is not None and address[0] == parent_id and (mode == address[1] or mode == "unknown")
+
+
+def _remember_dsh_subagent_catalog(context: DshChatContext, parent_id: str, entries: object) -> tuple[str, ...]:
+    """Index local children from an owned Worker's durable parent projection."""
+    if not isinstance(entries, list) or not _scoped_read_session_allowed(context, parent_id):
+        return ()
+    addresses = _dsh_subagent_addresses(context)
+    children = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        child_id, mode = entry.get("id"), entry.get("mode")
+        if (isinstance(child_id, str) and child_id and child_id != parent_id
+            and mode in ("one-shot", "continuable", "unknown")
+            and child_id != context.harness_session_id):
+            address = addresses.setdefault(child_id, (parent_id, mode))
+            if address[0] == parent_id and (address[1] == mode or "unknown" in (address[1], mode)):
+                if address[1] == "unknown":
+                    addresses[child_id] = (parent_id, mode)
+                children.append(child_id)
+    return tuple(children)
+
+
+def _remember_dsh_subagent_summary(context: DshChatContext, summary: dict) -> None:
+    """Use the Worker's immutable parent header before the live catalog event arrives."""
+    if summary.get("origin") == "subagent" and isinstance(summary.get("parentSessionId"), str):
+        _remember_dsh_subagent_catalog(context, summary["parentSessionId"], [
+            {"id": summary.get("sessionId"), "mode": "unknown"},
+        ])
 
 
 def _workspace_path_is_scoped(context: DshChatContext, value: object) -> bool:
@@ -4327,11 +4348,15 @@ def _validate_scoped_rpc_envelope(
     payload = envelope.get("payload")
     if method in {"session.history", "session.page", "session.follow"}:
         address = payload.get("address") if isinstance(payload, dict) else None
-        if not session_address_allowed(address, lambda item: _scoped_session_allowed(context, item)):
+        if not session_address_allowed(address, lambda item: _scoped_session_allowed(context, item),
+            lambda parent, child, mode: _scoped_subagent_address_allowed(context, parent, child, mode)):
             return _scope_rpc_error(envelope, code="session-not-found", message="the requested DSH address is not bound to this chat")
         return None
     if method.startswith(("workspaceFiles.", "terminal.", "job.", "officeToPdf.render")) or method == "userQuestions.answer":
-        if not isinstance(payload, dict) or not _scoped_session_allowed(context, payload.get("sessionId")):
+        allowed = (_scoped_read_session_allowed if method in {
+            "workspaceFiles.list", "workspaceFiles.read", "workspaceFiles.readBytes", "workspaceFiles.stat", "officeToPdf.render",
+        } else _scoped_session_allowed)
+        if not isinstance(payload, dict) or not allowed(context, payload.get("sessionId")):
             return _scope_rpc_error(envelope, code="session-not-found", message="the requested DSH resource is not bound to this chat")
         if method.startswith(("workspaceFiles.", "officeToPdf.render")) and not defer_file_scope:
             options = payload.get("options")
@@ -4433,7 +4458,9 @@ def _validate_scoped_rpc_envelope(
                 message="DSH RPC sessionId is required in a chat-scoped surface",
                 details={"issues": []},
             )
-        if not _scoped_session_allowed(context, requested):
+        allowed = (_scoped_read_session_allowed if method in {"session.projections", "session.attachment"}
+            else _scoped_session_allowed)
+        if not allowed(context, requested):
             return _scope_rpc_error(
                 envelope,
                 code="session-not-found",
@@ -4545,9 +4572,12 @@ def _normalize_scoped_rpc_envelope(
         return envelope
     method = envelope.get("method")
     if method in {"session.list", "session.search"}:
+        allowed = _dsh_allowed_session_ids(context)
+        if method == "session.list":
+            allowed = allowed | _dsh_subagent_addresses(context).keys()
         return {
             **envelope,
-            "payload": {**payload, "sessionIds": sorted(_dsh_allowed_session_ids(context))},
+            "payload": {**payload, "sessionIds": sorted(allowed)},
         }
     if method not in {
         "session.create",
@@ -4628,16 +4658,16 @@ def _filter_scoped_json_response(
     if normalized in {"api/session.list", "api/session.search"}:
         items = value.get("items")
         if isinstance(items, list):
-            # Learn DSH's descendant lineage before filtering.  The browser
-            # may fork a root and immediately request child history; both are
-            # still part of this chat surface, while unrelated roots remain
-            # invisible.
-            _remember_dsh_lineage(context, items)
-            allowed = _dsh_allowed_session_ids(context)
+            if normalized == "api/session.list":
+                for item in items:
+                    if not isinstance(item, dict) or not _scoped_read_session_allowed(context, item.get("sessionId")):
+                        continue
+                    block = item.get("projections", {})
+                    _remember_dsh_subagent_catalog(context, item["sessionId"],
+                        block.get("values", {}).get("subagentCatalog"))
+            allowed = _scoped_read_session_allowed if normalized == "api/session.list" else _scoped_session_allowed
             value["items"] = [
-                item
-                for item in items
-                if isinstance(item, dict) and str(item.get("sessionId")) in allowed
+                item for item in items if isinstance(item, dict) and allowed(context, item.get("sessionId"))
             ]
     else:
         allowed = _dsh_allowed_session_ids(context)
@@ -4692,14 +4722,6 @@ def _remember_scoped_rpc_response(
         return
     if normalized == "api/session.fork" and isinstance(value, dict):
         _remember_dsh_session(context, value.get("sessionId"))
-    elif normalized == "api/subagent.list" and isinstance(value, dict):
-        entries = value.get("entries")
-        if isinstance(entries, list):
-            # subagent.list is always addressed to the validated parent; all
-            # returned child ids therefore belong to this chat scope.
-            for entry in entries:
-                if isinstance(entry, dict):
-                    _remember_dsh_session(context, entry.get("id"))
 
 
 async def _copy_branch_workspace(
@@ -8716,7 +8738,7 @@ async def _proxy_http_request(
 
     if (
         context is not None
-        and path.strip("/") in {"api/session.fork", "api/subagent.list"}
+        and path.strip("/") == "api/session.fork"
         and content_type.split(";", 1)[0].strip().lower() == "application/json"
     ):
         body = await upstream.read()
@@ -8785,6 +8807,22 @@ async def _proxy_http_request(
             if _may_carry_model_selection(body):
                 await asyncio.to_thread(_project_native_model_wire, decoded, request, user, context)
             _project_public_agent_preset_fields(decoded, context)
+            method = path.strip("/")
+            result = decoded.get("result") if isinstance(decoded, dict) else None
+            value = result.get("value") if isinstance(result, dict) and result.get("ok") is True else None
+            if method == "api/session.projections" and isinstance(value, dict):
+                _remember_dsh_subagent_catalog(context, envelope["payload"]["sessionId"],
+                    value.get("values", {}).get("subagentCatalog"))
+            if method in {"api/session.history", "api/session.page"} and isinstance(value, dict):
+                address = envelope["payload"]["address"]
+                is_subagent = address["kind"] == "subagent"
+                if method == "api/session.history":
+                    session_id = address["childSessionId"] if is_subagent else address["sessionId"]
+                    _remember_dsh_subagent_catalog(context, session_id,
+                        value.get("projections", {}).get("values", {}).get("subagentCatalog"))
+                if is_subagent:
+                    key = "events" if method == "api/session.history" else "records"
+                    value[key] = [subagent_public_record(record) for record in value[key]]
             if path.strip("/") == "api/session.projections" and wire_version == LEGACY_DSH_WIRE:
                 result = decoded.get("result") if isinstance(decoded, dict) else None
                 if isinstance(result, dict) and result.get("ok") is True:
@@ -9075,11 +9113,16 @@ async def _read_scoped_browser_attachment(request, user, context, envelope, wire
     target = await _resolve_target(request, user, context_id=context.terminal_context_id,
         affinity_key=context.harness_session_id, agent_session=context.session)
     session_id = payload["sessionId"]
+    subagent = _dsh_subagent_addresses(context).get(session_id)
+    address = {"kind": "session", "sessionId": session_id}
+    if subagent is not None:
+        parent_id, mode = subagent
+        address = {"kind": "subagent", "parentSessionId": parent_id, "childSessionId": session_id, "mode": mode}
     before_seq = None
     reference = None
     while reference is None:
         page = await _target_rpc(target, "session.history", {
-            "sessionId": session_id, "maxMessages": 500,
+            "address": address, "maxMessages": 500,
             **({"beforeSeq": before_seq} if before_seq is not None else {}),
         }, rpc_id=f"browser-image-history:{uuid.uuid4().hex}")
         entries = page.get("events", [])
@@ -9090,6 +9133,8 @@ async def _read_scoped_browser_attachment(request, user, context, envelope, wire
                 continue
             if type(event.get("seq")) is int:
                 sequences.append(event["seq"])
+            if subagent is not None:
+                event = subagent_public_record(entry)["event"]
             pending = [event.get("data")]
             while pending:
                 part = pending.pop()
@@ -11231,6 +11276,10 @@ async def _proxy_websocket(
         streams = ScopedStreams(
             lambda item: _scoped_session_allowed(context, item), context.workspace_root,
             access_snapshot=lambda: scoped_access_baseline(_dsh_allowed_session_ids(context)),
+            subagent_allowed=lambda parent, child, mode: _scoped_subagent_address_allowed(context, parent, child, mode),
+            readable=lambda item: _scoped_read_session_allowed(context, item),
+            remember_catalog=lambda parent, entries: _remember_dsh_subagent_catalog(context, parent, entries),
+            remember_summary=lambda summary: _remember_dsh_subagent_summary(context, summary),
         )
     if target is None:
         target = await _resolve_target(

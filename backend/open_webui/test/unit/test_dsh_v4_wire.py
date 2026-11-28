@@ -47,6 +47,7 @@ def test_history_reads_validate_native_addresses_without_a_second_session_id(met
     address = ({'kind': 'session', 'sessionId': 'mine'} if kind == 'session' else {
         'kind': 'subagent', 'parentSessionId': 'mine', 'childSessionId': 'child', 'mode': 'continuable',
     })
+    dsh_web._remember_dsh_subagent_catalog(context, 'mine', [{'id': 'child', 'mode': 'continuable'}])
     request = remote_request(method, {'address': address}, 'read-id')
     assert dsh_web._validate_scoped_rpc_envelope(context, internal_request(request), SimpleNamespace(id='owner')) is None
     owner_key = 'sessionId' if kind == 'session' else 'parentSessionId'
@@ -174,13 +175,198 @@ async def test_scoped_downlink_preserves_unicode_and_continues_after_old_preview
 
 
 def test_carrier_rejects_cross_account_scopes_and_duplicate_stream_ids():
-    guard = ScopedStreams(lambda value: value == 'mine', '/workspace/mine')
+    guard = ScopedStreams(lambda value: value == 'mine', '/workspace/mine',
+        subagent_allowed=lambda *edge: edge == ('mine', 'child', 'one-shot'))
     assert not guard.admit(open_frame('a', 'session/follow', {'request': {'address': {'kind': 'session', 'sessionId': 'other'}}}))
     assert not guard.admit(open_frame('b', 'workspaceFiles/changes', {'workspaceFileScopeId': 'other', 'path': '/workspace/other'}))
     assert not guard.admit(open_frame('c', 'job/list', {'request': {}}))
     assert guard.admit(open_frame('a', 'session/follow', {'request': {'address': {'kind': 'subagent', 'parentSessionId': 'mine', 'childSessionId': 'child', 'mode': 'one-shot'}}}))
     assert not guard.admit(open_frame('a', '$events', {}))
     assert not guard.admit({'type': 'cancel', 'streamId': 'unknown'})
+
+
+def test_worker_catalog_scopes_nested_projection_and_follow(monkeypatch):
+    monkeypatch.setattr(dsh_web, '_dsh_scope_subagents', {})
+    context = dsh_web.DshChatContext(chat_id='test-scope', chat={},
+        session={'harness_session_id': 'mine', 'user_id': 'owner'})
+    other_account = dsh_web.DshChatContext(chat_id='test-scope', chat={},
+        session={'harness_session_id': 'mine', 'user_id': 'other'})
+    other_root = dsh_web.DshChatContext(chat_id='test-scope', chat={},
+        session={'harness_session_id': 'different-root', 'user_id': 'owner'})
+    guard = ScopedStreams(lambda value: dsh_web._scoped_session_allowed(context, value), '/workspace',
+        readable=lambda value: dsh_web._scoped_read_session_allowed(context, value),
+        subagent_allowed=lambda *edge: dsh_web._scoped_subagent_address_allowed(context, *edge),
+        remember_catalog=lambda *edge: dsh_web._remember_dsh_subagent_catalog(context, *edge))
+
+    def follow(stream_id, parent, child, mode='continuable'):
+        return open_frame(stream_id, 'session/follow', {'request': {'address': {
+            'kind': 'subagent', 'parentSessionId': parent, 'childSessionId': child, 'mode': mode,
+        }}})
+
+    def block(*entries):
+        return {'asOfSeq': 1, 'values': {'subagentCatalog': [dict(id=id, mode=mode) for id, mode in entries]}}
+
+    assert not guard.admit(follow('child', 'mine', 'child'))
+    assert guard.admit(open_frame('control', 'session/control', {}))
+    control = guard.filter({'type': 'item', 'streamId': 'control', 'value': {'type': 'baseline',
+        'value': {'projections': {
+            'foreign': block(('foreign-child', 'continuable')),
+            'child': block(('nested', 'continuable')),
+            'mine': block(('child', 'continuable'), ('external-work', 'external')),
+        }}}})
+    assert set(control['value']['value']['projections']) == {'mine', 'child'}
+    assert guard.admit(follow('child', 'mine', 'child'))
+    assert guard.admit(follow('nested', 'child', 'nested'))
+    assert not guard.admit(follow('wrong-parent', 'mine', 'nested'))
+    assert not guard.admit(follow('wrong-mode', 'mine', 'child', 'one-shot'))
+    assert not guard.admit(follow('foreign', 'foreign', 'foreign-child'))
+    assert not guard.admit(follow('external', 'mine', 'external-work'))
+
+    def validated(method, payload, current=context):
+        request = remote_request(method, payload, 'id')
+        return dsh_web._validate_scoped_rpc_envelope(current, internal_request(request), SimpleNamespace(id='owner'))
+
+    assert validated('session.projections', {'sessionId': 'nested'}) is None
+    assert validated('session.rename', {'sessionId': 'nested'}) is not None
+    assert validated('session.projections', {'sessionId': 'nested'}, other_account) is not None
+    assert validated('session.projections', {'sessionId': 'nested'}, other_root) is not None
+    assert validated('session.page', {'address': follow('nested', 'child', 'nested')['payload']['args']['request']['address']}) is None
+
+    private = {'type': 'event', 'event': {'type': 'system/message', 'seq': 3, 'time': 10,
+        'data': {'message': 'private instructions'}, 'surfaceOp': 'append'}}
+    tool = {'type': 'event', 'event': {'type': 'tool/result', 'seq': 4, 'time': 11, 'data': {'message': 'tool output'}}}
+    snapshot = {'type': 'item', 'streamId': 'nested', 'value': {'type': 'snapshot', 'cursor': 4,
+        'records': [private, tool], 'projections': block(('new-child', 'one-shot'))}}
+    public_snapshot = guard.filter(snapshot)['value']
+    assert public_snapshot['records'] == [{'type': 'event', 'event': {
+        'type': 'wangh/private-event', 'seq': 3, 'time': 10, 'data': {}, 'ignorable': True}}, tool]
+    assert public_snapshot['cursor'] == 4
+    assert guard.admit(follow('new-child', 'nested', 'new-child', 'one-shot'))
+    assert guard.filter({'type': 'item', 'streamId': 'child', 'value': private})['value'] == public_snapshot['records'][0]
+    assert guard.filter({'type': 'item', 'streamId': 'child', 'value': tool})['value'] == tool
+
+    changed_catalog = {'type': 'item', 'streamId': 'control', 'value': {'type': 'projection',
+        'sessionId': 'nested', 'seq': 5, 'changes': [{'key': 'subagentCatalog', 'val': [{'id': 'live-child', 'mode': 'one-shot'}]}]}}
+    assert guard.filter(changed_catalog) == changed_catalog
+    assert guard.admit(follow('live-child', 'nested', 'live-child', 'one-shot'))
+
+
+def test_subagent_list_and_status_never_grant_session_mutations(monkeypatch):
+    monkeypatch.setattr(dsh_web, '_dsh_scope_subagents', {})
+    context = dsh_web.DshChatContext(chat_id='catalog-readonly', chat={},
+        session={'harness_session_id': 'mine', 'user_id': 'owner'})
+    user = SimpleNamespace(id='owner')
+    guard = ScopedStreams(lambda value: dsh_web._scoped_session_allowed(context, value), '/workspace',
+        readable=lambda value: dsh_web._scoped_read_session_allowed(context, value),
+        remember_summary=lambda summary: dsh_web._remember_dsh_subagent_summary(context, summary))
+    assert guard.admit(open_frame('events', '$events', {}))
+    summaries = [
+        {'sessionId': 'child', 'parentSessionId': 'mine', 'origin': 'subagent', 'running': True},
+        {'sessionId': 'nested', 'parentSessionId': 'child', 'origin': 'subagent', 'running': True},
+        {'sessionId': 'private', 'parentSessionId': 'other', 'origin': 'subagent', 'running': True},
+    ]
+
+    def notification(event, args):
+        return {'type': 'item', 'streamId': 'events', 'value': {'type': 'emit', 'event': event, 'args': args}}
+
+    for summary in summaries[:2]:
+        added = notification('api-session/added', [summary])
+        assert guard.filter(added) == added
+        status = notification('api-session/status', [summary['sessionId'], True])
+        assert guard.filter(status) == status
+    assert guard.filter(notification('api-session/added', [summaries[-1]])) is None
+    body = json.dumps({'result': {'ok': True, 'value': {'items': summaries}}}).encode()
+    listed = dsh_web._filter_scoped_json_response('api/session.list', body, context)
+    searched = dsh_web._filter_scoped_json_response('api/session.search', body, context)
+    assert listed['result']['value']['items'] == summaries[:2]
+    assert searched['result']['value']['items'] == []
+    assert dsh_web._normalize_scoped_rpc_envelope(context, {'method': 'session.list', 'payload': {}}, user)[
+        'payload']['sessionIds'] == ['child', 'mine', 'nested']
+    for identity in ('child', 'nested'):
+        for method in ('session.rename', 'session.prompt', 'session.fork', 'session.cancel'):
+            request = remote_request(method, {'sessionId': identity}, 'read-only')
+            assert dsh_web._validate_scoped_rpc_envelope(context, internal_request(request), user) is not None
+    assert dsh_web._dsh_allowed_session_ids(context) == {'mine'}
+    assert dsh_web._remember_dsh_subagent_catalog(context, 'mine', [{'id': 'child', 'mode': 'one-shot'}]) == ('child',)
+    assert dsh_web._scoped_subagent_address_allowed(context, 'mine', 'child', 'one-shot')
+    assert guard.admit(open_frame('files', 'workspaceFiles/changes', {
+        'workspaceFileScopeId': 'nested', 'path': '/workspace/output',
+    }))
+    assert not guard.admit(open_frame('foreign-files', 'workspaceFiles/changes', {
+        'workspaceFileScopeId': 'private', 'path': '/workspace/output',
+    }))
+    assert not guard.admit(open_frame('outside-files', 'workspaceFiles/changes', {
+        'workspaceFileScopeId': 'nested', 'path': '/outside',
+    }))
+    for path in ('output', '../outside'):
+        request = remote_request('workspaceFiles.list', {
+            'args': {'workspaceFileScopeId': 'nested', 'path': path},
+        }, 'read-only')
+        response = dsh_web._validate_scoped_rpc_envelope(context, internal_request(request), user)
+        assert (response is None) == (path == 'output')
+
+
+@pytest.mark.asyncio
+async def test_subagent_projection_and_history_proxy(monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+    from fastapi import Request
+
+    monkeypatch.setattr(dsh_web, '_dsh_scope_subagents', {})
+    context = dsh_web.DshChatContext(chat_id='catalog-http', chat={},
+        session={'harness_session_id': 'parent', 'user_id': 'owner'})
+    user = SimpleNamespace(id='owner')
+    forwarded = []
+    tool = {'type': 'event', 'event': {'type': 'tool/result', 'seq': 1, 'time': 2, 'data': {}}}
+
+    async def worker(request):
+        envelope = await request.json()
+        method = envelope['method']
+        payload = envelope['payload']['args']['request']
+        forwarded.append((method, payload))
+        if method == 'session/projections':
+            child = {'parent': 'child', 'child': 'nested'}[payload['sessionId']]
+            value = {'kind': 'sequenced', 'asOfSeq': 1,
+                'values': {'subagentCatalog': [{'id': child, 'mode': 'continuable'}]}}
+        else:
+            value = {'cursor': 1, 'hasMore': False, 'records': [
+                {'type': 'event', 'event': {'type': 'developer/message', 'seq': 0,
+                    'time': 1, 'data': {'message': 'private worker instruction'}}}, tool,
+            ]}
+        return web.json_response({'rpcId': envelope['rpcId'], 'result': {'ok': True, 'value': value}})
+
+    async def call(method, payload):
+        envelope = remote_request(method, payload, 'inspect')
+        path = f"api/{envelope['method']}"
+
+        async def receive():
+            return {'type': 'http.request', 'body': json.dumps(envelope).encode(), 'more_body': False}
+
+        request = Request({'type': 'http', 'method': 'POST', 'path': f'/{path}',
+            'headers': [(b'content-type', b'application/json'), (b'x-wanglab-dsh-wire', b'rc1')],
+            'scheme': 'http', 'server': ('test', 80), 'query_string': b''}, receive)
+        response = await dsh_web._proxy_http(request, path, user, context=context)
+        return json.loads(response.body)['result']
+
+    app = web.Application()
+    app.router.add_post('/api/{domain}/{method}', worker)
+    async with TestServer(app) as server, dsh_web._new_proxy_session() as client:
+        monkeypatch.setattr(dsh_web, '_get_proxy_session', AsyncMock(return_value=client))
+        monkeypatch.setattr(dsh_web, '_resolve_target', AsyncMock(return_value=dsh_web.DshProxyTarget(
+            base_url=str(server.make_url('/')).rstrip('/'), headers={}, connection={},
+            policy_id='test', context_id='test', direct=False)))
+        nested = {'kind': 'subagent', 'parentSessionId': 'child', 'childSessionId': 'nested', 'mode': 'continuable'}
+        assert not (await call('session.projections', {'sessionId': 'child'}))['ok']
+        assert (await call('session.projections', {'sessionId': 'parent'}))['ok']
+        assert (await call('session.projections', {'sessionId': 'child'}))['ok']
+        assert not (await call('session.page', {'address': {**nested, 'parentSessionId': 'parent'}}))['ok']
+        page = (await call('session.page', {'address': nested}))['value']
+        assert page == {'cursor': 1, 'hasMore': False, 'records': [
+            {'type': 'event', 'event': {'type': 'wangh/private-event', 'seq': 0,
+                'time': 1, 'data': {}, 'ignorable': True}}, tool,
+        ]}
+    assert forwarded == [('session/projections', {'sessionId': 'parent'}),
+        ('session/projections', {'sessionId': 'child'}), ('session/page', {'address': nested})]
 
 
 def test_host_wide_baselines_and_events_are_filtered():

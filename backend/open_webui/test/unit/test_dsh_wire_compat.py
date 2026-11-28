@@ -115,6 +115,36 @@ async def test_browser_attachment_reads_authorized_history_reference_across_page
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('event_type', ['tool/result', 'system/message'])
+async def test_browser_attachment_checks_the_visible_subagent_history(monkeypatch, event_type):
+    monkeypatch.setattr(dsh_web, '_dsh_scope_subagents', {})
+    context = dsh_web.DshChatContext('chat-image', {}, {'harness_session_id': 'mine', 'user_id': 'owner'})
+    dsh_web._remember_dsh_subagent_catalog(context, 'mine', [{'id': 'child', 'mode': 'one-shot'}])
+    ref = {'attachmentId': 'sha256:' + 'a' * 64, 'mediaType': 'image/png',
+           'bytes': 18, 'width': 1, 'height': 1, 'name': 'fixture.png'}
+    payload = {'sessionId': 'child', 'attachment': ref}
+    rpc = AsyncMock(side_effect=[
+        {'events': [{'event': {'seq': 0, 'time': 1, 'type': event_type, 'data': {
+            'content': [{'type': 'image', 'attachment': ref}],
+        }}}], 'hasMore': False},
+        {'attachment': ref, 'data': 'fixture'},
+    ])
+    monkeypatch.setattr(dsh_web, '_resolve_target', AsyncMock(return_value=object()))
+    monkeypatch.setattr(dsh_web, '_target_rpc', rpc)
+    response = await dsh_web._proxy_http(request_for('session/attachment', payload, 'rc1'),
+        'api/session/attachment', SimpleNamespace(id='owner'), context=context)
+    history = rpc.await_args_list[0].args[2]
+    assert history['address'] == {'kind': 'subagent', 'parentSessionId': 'mine', 'childSessionId': 'child', 'mode': 'one-shot'}
+    result = json.loads(response.body)['result']
+    if event_type == 'tool/result':
+        assert result['value']['attachment'] == ref
+        assert rpc.await_args_list[1].args[2] == payload
+    else:
+        assert result['error']['code'] == 'session/attachment-invalid'
+        rpc.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('kind', ['sequenced', 'migration-required'])
 async def test_legacy_projection_read_never_fabricates_a_migration_cut(monkeypatch, kind):
     context = dsh_web.DshChatContext('chat', {}, {'harness_session_id': 'mine', 'user_id': 'owner'})

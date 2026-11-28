@@ -206,7 +206,7 @@ def internal_request(envelope: object) -> dict:
     return {**envelope, 'method': internal, 'payload': data}
 
 
-def session_address_allowed(address: object, allowed) -> bool:
+def session_address_allowed(address: object, allowed, subagent_allowed=None) -> bool:
     """Validate ordinary and direct-child addresses before DSH resolves them."""
     if not isinstance(address, dict):
         return False
@@ -214,19 +214,44 @@ def session_address_allowed(address: object, allowed) -> bool:
         return set(address) == {'kind', 'sessionId'} and allowed(address.get('sessionId'))
     if address.get('kind') == 'subagent':
         return (set(address) == {'kind', 'parentSessionId', 'childSessionId', 'mode'}
-            and allowed(address.get('parentSessionId'))
-            and address.get('mode') in {'one-shot', 'continuable', 'unknown'}
-            and isinstance(address.get('childSessionId'), str) and bool(address['childSessionId']))
+            and subagent_allowed is not None
+            and isinstance(address['parentSessionId'], str)
+            and isinstance(address['childSessionId'], str)
+            and isinstance(address['mode'], str)
+            and subagent_allowed(address['parentSessionId'], address['childSessionId'], address['mode']))
     return False
+
+
+_PRIVATE_SUBAGENT_EVENTS = frozenset({
+    'developer/message', 'system/message', 'request/header',
+    'session/chat-tags-llm-request', 'session/title-llm-request', 'web/hosted-search-request',
+})
+
+
+def subagent_public_record(record: dict) -> dict:
+    """Keep journal sequence positions while concealing internal model inputs."""
+    event = record['event']
+    if event['type'] not in _PRIVATE_SUBAGENT_EVENTS:
+        return record
+    return {**record, 'event': {'type': 'wangh/private-event', 'seq': event['seq'],
+        'time': event['time'], 'data': {}, 'ignorable': True}}
 
 
 class ScopedStreams:
     """Track only authorized logical streams and filter their Host-wide downlinks."""
-    def __init__(self, allowed, workspace_root: str, *, access_snapshot: Callable[[], dict] | None = None):
+    def __init__(self, allowed, workspace_root: str, *, access_snapshot: Callable[[], dict] | None = None,
+                 subagent_allowed=None,
+                 readable=None, remember_catalog=lambda _parent, _entries: (),
+                 remember_summary=lambda _summary: None):
         self.allowed = allowed
+        self.subagent_allowed = subagent_allowed
+        self.readable = readable if readable is not None else allowed
+        self.remember_catalog = remember_catalog
+        self.remember_summary = remember_summary
         self.workspace_root = workspace_root
         self.access_snapshot = access_snapshot or (lambda: scoped_access_baseline([]))
         self.streams: dict[str, str] = {}
+        self.follows: dict[str, dict] = {}
         self.event_clients: set[str] = set()
         self.pending: dict[str, str] = {}
         self.event_streams: dict[str, str] = {}
@@ -235,6 +260,7 @@ class ScopedStreams:
     def close_stream(self, stream_id: str) -> bool:
         """Release correlation state when a logical stream is cancelled or ended."""
         endpoint = self.streams.pop(stream_id, None)
+        self.follows.pop(stream_id, None)
         client_id = self.event_streams.pop(stream_id, None)
         if client_id is not None:
             self.event_clients.discard(client_id)
@@ -284,17 +310,19 @@ class ScopedStreams:
             valid = (set(args) == {'request'} and isinstance(request, dict)
                 and set(request) <= {'address', 'maxMessages', 'turnWindow', 'assistantStream', 'activate'}
                 and ('activate' not in request or isinstance(request['activate'], bool))
-                and session_address_allowed(request.get('address'), self.allowed))
+                and session_address_allowed(request.get('address'), self.allowed, self.subagent_allowed))
         elif endpoint in {'job/list', 'job/follow'}:
             valid = (set(args) == {'request'} and isinstance(request, dict)
                 and set(request) <= {'sessionId', 'jobId'} and self.allowed(request.get('sessionId')))
         elif endpoint == 'workspaceFiles/changes':
-            valid = (set(args) == {'workspaceFileScopeId', 'path'} and self.allowed(args.get('workspaceFileScopeId'))
+            valid = (set(args) == {'workspaceFileScopeId', 'path'} and self.readable(args.get('workspaceFileScopeId'))
                 and workspace_path_allowed(self.workspace_root, args.get('path')))
         else:
             valid = endpoint in _GLOBAL_STREAMS | {'$events'} and not args
         if valid:
             self.streams[stream_id] = endpoint
+            if endpoint == 'session/follow':
+                self.follows[stream_id] = request['address']
         return valid
 
     def filter(self, frame: object) -> dict | None:
@@ -307,7 +335,18 @@ class ScopedStreams:
             return None
         endpoint = self.streams[frame['streamId']]
         value = frame['value']
-        if endpoint == 'remoteAccess/follow':
+        if endpoint == 'session/follow':
+            address = self.follows[frame['streamId']]
+            is_subagent = address['kind'] == 'subagent'
+            if value.get('type') == 'snapshot':
+                session_id = address['childSessionId'] if is_subagent else address['sessionId']
+                values = value.get('projections', {}).get('values', {})
+                self.remember_catalog(session_id, values.get('subagentCatalog'))
+                if is_subagent:
+                    value = {**value, 'records': [subagent_public_record(record) for record in value['records']]}
+            elif is_subagent and value.get('type') == 'event':
+                value = subagent_public_record(value)
+        elif endpoint == 'remoteAccess/follow':
             if value.get('type') != 'baseline':
                 return None
             # The authenticated Worker sees its owner; the browser sees WangH's chat policy.
@@ -318,11 +357,22 @@ class ScopedStreams:
                 # A shared Host baseline can contain thousands of sessions.
                 # Filter before copying; downstream model projection mutates
                 # only the owned values and must not alter the source frame.
-                value = deepcopy({**value, 'value': {**baseline, 'projections': {
-                    key: item for key, item in baseline.get('projections', {}).items() if self.allowed(key)
-                }}})
-            elif value.get('type') != 'projection' or not self.allowed(value.get('sessionId')):
+                projections = baseline.get('projections', {})
+                owned = {key: item for key, item in projections.items() if self.readable(key)}
+                pending = list(owned)
+                for parent_id in pending:
+                    catalog = owned[parent_id].get('values', {}).get('subagentCatalog')
+                    for child_id in self.remember_catalog(parent_id, catalog):
+                        if child_id in projections and child_id not in owned:
+                            owned[child_id] = projections[child_id]
+                            pending.append(child_id)
+                value = deepcopy({**value, 'value': {**baseline, 'projections': owned}})
+            elif value.get('type') != 'projection' or not self.readable(value.get('sessionId')):
                 return None
+            else:
+                for change in value.get('changes', ()):
+                    if change.get('key') == 'subagentCatalog':
+                        self.remember_catalog(value['sessionId'], change.get('val'))
         elif endpoint == 'workspace/follow':
             # Embedded WangH owns grouping; publish no shared Host workspace names or paths.
             if value.get('type') == 'baseline':
@@ -357,7 +407,10 @@ class ScopedStreams:
                     return None
                 event = value.get('event')
                 if event == 'api-session/added':
-                    if not args or not isinstance(args[0], dict) or not self.allowed(args[0].get('sessionId')):
+                    if not args or not isinstance(args[0], dict):
+                        return None
+                    self.remember_summary(args[0])
+                    if not self.readable(args[0].get('sessionId')):
                         return None
                 elif event == 'agent-preset/selected':
                     # Native command and capability caches follow this committed
@@ -367,7 +420,7 @@ class ScopedStreams:
                         or not isinstance(args[1], str) or not args[1]):
                         return None
                 elif event in {'api-session/activity', 'api-session/error', 'api-session/removed', 'api-session/status'}:
-                    if not args or not self.allowed(args[0]):
+                    if not args or not self.readable(args[0]):
                         return None
                 elif event not in {'permission-presets/catalog-changed', 'llm/adapters-updated'}:
                     return None
