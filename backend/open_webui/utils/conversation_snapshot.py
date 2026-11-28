@@ -17,6 +17,7 @@ def native_conversation_messages(
     messages = []
     steps = {}
     original_responses = {}
+    deliveries = {}
     completed_steps = {
         (entry["event"]["data"].get("turn"), entry["event"]["data"].get("step"))
         for entry in entries
@@ -164,6 +165,14 @@ def native_conversation_messages(
                 block.get("isError") for block in message["content"]
             )
             tool.update({**result, "status": "error" if failed else "completed"})
+        elif kind == "deliverables/presented" and include_file_references:
+            turn, call_id, files = (data.get(key) for key in ("turn", "callId", "files"))
+            if type(turn) is not int or turn < 1 or not isinstance(call_id, str) or not call_id or not isinstance(files, list):
+                continue
+            for file in files:
+                path = file.get("path") if isinstance(file, dict) else None
+                if isinstance(path, str) and path.strip():
+                    deliveries.setdefault(turn, {})[path] = {"type": "workspace_file", "path": path}
         elif kind == "turn/end":
             reason = data.get("reason", {})
             turn_steps = [
@@ -200,6 +209,14 @@ def native_conversation_messages(
                     ]
                 )
             )
+
+    if deliveries:
+        closing = {}
+        for (turn, _), (item, _) in steps.items():
+            closing[turn] = item
+        for turn, files in deliveries.items():
+            if turn in closing:
+                closing[turn].setdefault("files", []).extend(files.values())
 
     return [
         item

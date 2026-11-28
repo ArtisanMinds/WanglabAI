@@ -8,6 +8,7 @@
 
 	import FileItemModal from './FileItemModal.svelte';
 	import Tooltip from './Tooltip.svelte';
+	import ArrowDownTray from '$lib/components/icons/ArrowDownTray.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 
 	const i18n = getContext('i18n');
@@ -17,6 +18,7 @@
 	export let colorClassName =
 		'bg-white dark:bg-gray-850 border border-gray-50/30 dark:border-gray-800/30';
 	export let url: string | null = null;
+	export let downloadUrl: string | null = null;
 
 	export let dismissible = false;
 	export let modal = false;
@@ -94,9 +96,9 @@
 	<FileItemModal bind:show={showModal} bind:item {edit} />
 {/if}
 
-<div class="relative group {className}">
+<div class="relative group {className}" class:flex={downloadUrl !== null}>
 	<button
-		class="p-1.5 w-full flex items-center gap-1 {colorClassName} {small
+		class="p-1.5 min-w-0 flex items-center gap-1 {downloadUrl ? 'flex-1' : 'w-full'} {colorClassName} {small
 			? 'rounded-xl p-2'
 			: 'rounded-2xl'} text-left"
 		type="button"
@@ -281,6 +283,19 @@
 			</Tooltip>
 		{/if}
 	</button>
+
+	{#if downloadUrl}
+		<Tooltip content={$i18n.t('Download')} className="flex shrink-0">
+			<a
+				href={downloadUrl}
+				download={decodeString(name)}
+				aria-label={$i18n.t('Download {{name}}', { name: decodeString(name) })}
+				class="ml-1 flex w-10 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white"
+			>
+				<ArrowDownTray className="size-4" />
+			</a>
+		</Tooltip>
+	{/if}
 
 	{#if dismissible}
 		<div class=" absolute -top-1 -right-1">

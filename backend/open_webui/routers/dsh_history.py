@@ -100,9 +100,16 @@ def _message_images(message: dict):
         if isinstance(part.get("text"), str):
             for match in _MARKDOWN_IMAGE.finditer(part["text"]):
                 yield match[2], match[1]
-    for file in message.get("files") or []:
+    for file in _message_files(message):
         if isinstance(file, dict) and isinstance(file.get("url"), str):
             yield file["url"], str(file.get("name") or file.get("filename") or "")
+
+
+def _message_files(message: dict):
+    yield from message.get("files") or []
+    for tool in message.get("tools") or []:
+        if isinstance(tool, dict):
+            yield from tool.get("files") or []
 
 
 def _file_id(value: object) -> str | None:
@@ -126,7 +133,7 @@ def _referenced_files(messages: list[dict]) -> dict[str, str]:
     references = {}
     for message in messages:
         message_id = str(message.get("id") or "")
-        for file in message.get("files") or []:
+        for file in _message_files(message):
             if isinstance(file, dict):
                 file_id, _, _ = _file_reference(file)
                 if file_id:
@@ -311,8 +318,8 @@ def _message_content(
 ) -> list[dict]:
     parts = _content_parts(message)
     blocks = []
-    if message.get("reasoning_content"):
-        blocks.append({"type": "reasoning", "text": str(message["reasoning_content"])})
+    if reasoning := message.get("reasoning_content") or message.get("reasoning"):
+        blocks.append({"type": "reasoning", "text": str(reasoning)})
     for part in parts:
         if not isinstance(part, dict):
             raise HTTPException(
@@ -342,7 +349,8 @@ def _message_content(
     text = "\n\n".join(block.get("text", "") for block in blocks)
     image_ids = {block["attachment"]["attachmentId"] for block in blocks if block["type"] == "image"}
     attachments = []
-    for file in message.get("files") or []:
+    linked_urls = set()
+    for file in _message_files(message):
         if not isinstance(file, dict):
             raise HTTPException(
                 status_code=422, detail="Unsupported attachment reference"
@@ -363,8 +371,9 @@ def _message_content(
             if name:
                 blocks.append({"type": "text", "text": name})
             continue
-        if url in text:
+        if url in linked_urls or url in text:
             continue
+        linked_urls.add(url)
         if file_id and message.get("role") == "user":
             attachments.append(f'@"{url}/{quote(name, safe="")}"\n')
         else:

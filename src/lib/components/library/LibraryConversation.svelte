@@ -21,6 +21,7 @@
 	import { openPaperConversation, paperConversations, type LibraryConversationItem } from '$lib/apis/library';
 	import { deleteChatById, getChatList } from '$lib/apis/chats';
 	import { chats, currentChatPage, settings, config } from '$lib/stores';
+	import { chatListRequest } from '$lib/utils/chatActions';
 	import type { LibraryPassage } from '$lib/utils/libraryConversation';
 
 	export let paperId = '';
@@ -44,9 +45,12 @@ let Surface: typeof DshSurface | null = null;
 
 	const preferredModel = () => $settings?.models?.[0] || $config?.default_models?.split(',')[0];
 	const refreshSidebar = () => {
-		getChatList(localStorage.token, 1).then((list) => {
-			if (!disposed) { currentChatPage.set(1); chats.set(list); }
-		}).catch(() => {});
+		const request = chatListRequest();
+		getChatList(request.token, 1).then((list) => {
+			if (!request.isCurrent()) return;
+			currentChatPage.set(1);
+			chats.set(request.filter(list));
+		}).catch(error => console.error('Could not refresh conversations', error));
 	};
 	function show(fresh = false) {
 		loading = true; error = '';

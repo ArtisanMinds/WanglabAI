@@ -34,7 +34,6 @@ from open_webui.internal.db import get_session
 from open_webui.config import ENABLE_ADMIN_CHAT_ACCESS, ENABLE_ADMIN_EXPORT
 from open_webui.constants import ERROR_MESSAGES
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, status
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 
@@ -402,7 +401,7 @@ def get_session_user_chat_list(
     user=Depends(get_verified_user),
     page: Optional[int] = None,
     include_pinned: Optional[bool] = False,
-    include_folders: Optional[bool] = False,
+    include_folders: bool = True,
     db: Session = Depends(get_session),
 ):
     try:
@@ -1593,26 +1592,16 @@ async def get_shared_chat_asset(
         return response
     if asset.get("kind") != "stored_file":
         raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
-    from open_webui.models.files import Files
     from open_webui.storage.provider import Storage
+    from open_webui.utils.chat_sharing import shared_file_response, shared_stored_file
 
-    file = await asyncio.to_thread(Files.get_file_by_id, asset.get("file_id"))
-    copied = file is not None and file.user_id == shared.user_id and (file.data or {}).get("owning_share_id") == share_id
-    if file is None or (file.user_id != source.user_id and not copied) or not file.path:
-        raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
+    file = await asyncio.to_thread(shared_stored_file, shared, source, asset)
     path = Path(await asyncio.to_thread(Storage.get_file, file.path))
     if not await asyncio.to_thread(path.is_file):
         raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
-    media_type = asset.get("media_type") or "application/octet-stream"
-    inline_types = {"image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"}
-    inline = not attachment and media_type in inline_types
-    if media_type not in inline_types:
-        media_type = "application/octet-stream"
-    return FileResponse(path, media_type=media_type, headers={
-        "Content-Disposition": f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{quote(asset.get('name') or file.filename, safe='')}",
-        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "sandbox",
-    })
+    return shared_file_response(
+        path, asset.get("name") or file.filename, asset.get("media_type"), attachment=attachment,
+    )
 
 
 ############################
@@ -2141,7 +2130,8 @@ async def clone_chat_by_id(
 
 @router.post("/{id}/clone/shared", response_model=Optional[ChatResponse])
 async def clone_shared_chat_by_id(
-    id: str, user=Depends(get_verified_user), db: Session = Depends(get_session)
+    id: str, user=Depends(get_verified_user), db: Session = Depends(get_session),
+    request: Request = None,
 ):
 
     # Share id first; only an admin with ENABLE_ADMIN_CHAT_ACCESS may clone an
@@ -2157,16 +2147,29 @@ async def clone_shared_chat_by_id(
             user_id=getattr(chat, "user_id", None),
             db=db,
         )
+        folder_id = chat.folder_id if chat.folder_id and Folders.get_folder_by_id_and_user_id(
+            chat.folder_id, user.id, db=db
+        ) is not None else None
+        if chat.user_id.startswith("shared-"):
+            from open_webui.utils.chat_sharing import clone_shared_snapshot
+
+            source_id = chat.user_id.removeprefix("shared-")
+            owner_id = await asyncio.to_thread(Chats.get_chat_owner_id, source_id)
+            if not owner_id:
+                raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
+            source, session = await asyncio.to_thread(_owned_chat_context, source_id, owner_id)
+            if source.share_id != id:
+                raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
+            cloned = await clone_shared_snapshot(request, user, chat, source, session, folder_id)
+            return ChatResponse(**cloned.model_dump())
+
         updated_chat = {
             **chat.chat,
             "originalChatId": chat.id,
             "branchPointMessageId": chat.chat["history"]["currentId"],
             "title": f"Clone of {chat.title}",
         }
-        if (chat.meta or {}).get("shared_snapshot"):
-            updated_chat.pop("shared_snapshot", None)
-        else:
-            updated_chat = _normalize_chat_payload(updated_chat)
+        updated_chat = _normalize_chat_payload(updated_chat)
 
         chats = Chats.import_chats(
             user.id,
@@ -2174,12 +2177,9 @@ async def clone_shared_chat_by_id(
                 ChatImportForm(
                     **{
                         "chat": updated_chat,
-                        "meta": {} if (chat.meta or {}).get("shared_snapshot") else chat.meta,
+                        "meta": chat.meta,
                         "pinned": chat.pinned,
-                        # A share carries the owner's folder id; filing the
-                        # copy there would hide it from the viewer's sidebar.
-                        "folder_id": chat.folder_id if chat.folder_id and Folders.get_folder_by_id_and_user_id(
-                            chat.folder_id, user.id, db=db) is not None else None,
+                        "folder_id": folder_id,
                     }
                 )
             ],
@@ -2238,7 +2238,6 @@ async def share_chat_by_id(
     request: Request,
     id: str,
     user=Depends(get_verified_user),
-    db: Session = Depends(get_session),
 ):
     if (user.role != "admin") and (
         not has_permission(
@@ -2252,47 +2251,43 @@ async def share_chat_by_id(
 
     chat, session = await asyncio.to_thread(_owned_chat_context, id, str(user.id))
 
-    if chat:
-        if _is_dsh_native_chat(chat) or getattr(session, "harness_session_id", None):
-            from open_webui.utils.chat_sharing import prepare_shared_snapshot, cleanup_shared_snapshot_assets
+    from open_webui.utils.chat_sharing import (
+        MAX_SHARED_PAYLOAD_BYTES,
+        cleanup_shared_snapshot_assets,
+        legacy_shared_messages,
+        prepare_shared_snapshot,
+    )
 
-            share_id = chat.share_id or str(uuid.uuid4())
-            metadata = None
+    native = _is_dsh_native_chat(chat) or bool(getattr(session, "harness_session_id", None))
+    share_id = chat.share_id or str(uuid.uuid4())
+    metadata = None
+    try:
+        if native:
+            messages = await _complete_conversation_messages(chat, session, request, include_file_references=True)
+        else:
             try:
-                messages = await _complete_conversation_messages(chat, session, request, include_file_references=True)
-                payload, metadata = await prepare_shared_snapshot(request, user, chat, session, messages, share_id)
-                saved = await asyncio.to_thread(
-                    Chats.save_shared_chat_snapshot, chat.id, str(user.id), share_id, chat.share_id, payload, metadata,
+                saved_chat = await asyncio.to_thread(
+                    Chats.get_chat_by_id_and_user_id, chat.id, chat.user_id,
+                    max_payload_chars=MAX_SHARED_PAYLOAD_BYTES,
                 )
-                if saved is None:
-                    raise HTTPException(status_code=409, detail="Share changed; please try again")
-                shared_chat, replaced_metadata = saved
-            except BaseException:
-                if metadata is not None:
-                    await cleanup_shared_snapshot_assets(metadata)
-                raise
-            await cleanup_shared_snapshot_assets(replaced_metadata)
-            return _shared_chat_response(shared_chat)
-
-        chat = Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
-        if chat.share_id:
-            shared_chat = Chats.update_shared_chat_by_chat_id(chat.id, db=db)
-            if shared_chat:
-                return _shared_chat_response(shared_chat)
-
-        shared_chat = Chats.insert_shared_chat_by_chat_id(chat.id, db=db)
-        if not shared_chat:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=ERROR_MESSAGES.DEFAULT(),
-            )
-        return _shared_chat_response(shared_chat)
-
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
+            except ValueError as error:
+                raise HTTPException(status_code=413, detail="Conversation is too large to share") from error
+            if saved_chat is None:
+                raise HTTPException(status_code=404, detail="Conversation not found")
+            messages = await asyncio.to_thread(legacy_shared_messages, saved_chat.chat)
+        payload, metadata = await prepare_shared_snapshot(request, user, chat, session, messages, share_id)
+        saved = await asyncio.to_thread(
+            Chats.save_shared_chat_snapshot, chat.id, str(user.id), share_id, chat.share_id, payload, metadata,
         )
+        if saved is None:
+            raise HTTPException(status_code=409, detail="Share changed; please try again")
+        shared_chat, replaced_metadata = saved
+    except BaseException:
+        if metadata is not None:
+            await cleanup_shared_snapshot_assets(metadata)
+        raise
+    await cleanup_shared_snapshot_assets(replaced_metadata)
+    return _shared_chat_response(shared_chat)
 
 
 ############################

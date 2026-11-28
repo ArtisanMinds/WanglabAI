@@ -11,7 +11,7 @@ from open_webui.internal.db import Base, JSONField, get_db, get_db_context
 from open_webui.models.tags import TagModel, Tag, Tags
 from open_webui.models.folders import Folders
 from open_webui.models.chat_messages import ChatMessage, ChatMessages
-from open_webui.models.files import File as FileRecord
+from open_webui.models.files import File as FileRecord, FileForm
 from open_webui.models.agents import AgentSession
 from open_webui.utils.misc import sanitize_data_for_db, sanitize_text_for_db
 from open_webui.utils.chat_ownership import has_explicit_dsh_binding
@@ -1010,46 +1010,6 @@ class ChatTable:
             .get("files", [])
         )
 
-    def insert_shared_chat_by_chat_id(
-        self, chat_id: str, db: Optional[Session] = None
-    ) -> Optional[ChatModel]:
-        with get_db_context(db) as db:
-            # Get the existing chat to share
-            chat = db.get(Chat, chat_id)
-            # Check if chat exists
-            if not chat:
-                return None
-            # Check if the chat is already shared
-            if chat.share_id:
-                return self.get_chat_by_share_id(chat.share_id, db=db)
-            # Create a new chat with the same data, but with a new ID
-            shared_chat = ChatModel(
-                **{
-                    "id": str(uuid.uuid4()),
-                    "user_id": f"shared-{chat_id}",
-                    "title": chat.title,
-                    "chat": chat.chat,
-                    "meta": chat.meta,
-                    "pinned": chat.pinned,
-                    "folder_id": chat.folder_id,
-                    "created_at": chat.created_at,
-                    "updated_at": int(time.time()),
-                }
-            )
-            shared_result = Chat(**shared_chat.model_dump())
-            db.add(shared_result)
-            db.commit()
-            db.refresh(shared_result)
-
-            # Update the original chat with the share_id
-            result = (
-                db.query(Chat)
-                .filter_by(id=chat_id)
-                .update({"share_id": shared_chat.id})
-            )
-            db.commit()
-            return shared_chat if (shared_result and result) else None
-
     def save_shared_chat_snapshot(
         self, chat_id: str, user_id: str, share_id: str, expected_share_id: Optional[str],
         payload: dict, metadata: dict, db: Optional[Session] = None,
@@ -1093,31 +1053,43 @@ class ChatTable:
             db.refresh(shared)
             return ChatModel.model_validate(shared), replaced_metadata
 
-    def update_shared_chat_by_chat_id(
-        self, chat_id: str, db: Optional[Session] = None
+    def save_shared_chat_clone(
+        self, shared: ChatModel, source_id: str, user_id: str, form: ChatImportForm,
+        attachments: list[FileForm], db: Optional[Session] = None,
     ) -> Optional[ChatModel]:
-        try:
-            with get_db_context(db) as db:
-                chat = db.get(Chat, chat_id)
-                shared_chat = (
-                    db.query(Chat).filter_by(user_id=f"shared-{chat_id}").first()
-                )
+        from open_webui.utils.chat_file_references import chat_file_references
 
-                if shared_chat is None:
-                    return self.insert_shared_chat_by_chat_id(chat_id, db=db)
+        with get_db_context(db) as db:
+            _begin_sqlite_write(db)
+            source = db.query(Chat.share_id).filter_by(id=source_id).with_for_update().first()
+            if source is None or source.share_id != shared.id:
+                return None
+            current = db.query(Chat).filter_by(id=shared.id, user_id=shared.user_id).populate_existing().first()
+            if current is None or current.meta != shared.meta or current.chat != shared.chat:
+                return None
 
-                shared_chat.title = chat.title
-                shared_chat.chat = chat.chat
-                shared_chat.meta = chat.meta
-                shared_chat.pinned = chat.pinned
-                shared_chat.folder_id = chat.folder_id
-                shared_chat.updated_at = int(time.time())
-                db.commit()
-                db.refresh(shared_chat)
-
-                return ChatModel.model_validate(shared_chat)
-        except Exception:
-            return None
+            result = self._chat_import_form_to_chat_model(user_id, form)
+            chat = Chat(**result.model_dump())
+            db.add(chat)
+            db.flush()
+            references = chat_file_references(chat.chat)
+            for attachment in attachments:
+                data = attachment.model_dump()
+                data["meta"]["data"] = {"chat_id": chat.id, "shared_chat_copy": True}
+                db.add(FileRecord(
+                    **data, user_id=user_id, created_at=chat.created_at, updated_at=chat.updated_at,
+                ))
+            db.flush()
+            db.add_all([ChatFile(
+                id=str(uuid.uuid4()), user_id=user_id, chat_id=chat.id,
+                message_id=references.get(attachment.id), file_id=attachment.id,
+                created_at=chat.created_at, updated_at=chat.updated_at,
+            ) for attachment in attachments])
+            ChatMessages.upsert_messages(
+                chat.id, user_id, chat.chat["history"]["messages"], db=db, commit=False,
+            )
+            db.commit()
+            return result
 
     def delete_shared_chat_by_chat_id(
         self, chat_id: str, db: Optional[Session] = None
@@ -1491,7 +1463,7 @@ class ChatTable:
         self,
         user_id: str,
         include_archived: bool = False,
-        include_folders: bool = False,
+        include_folders: bool = True,
         include_pinned: bool = False,
         skip: Optional[int] = None,
         limit: Optional[int] = None,

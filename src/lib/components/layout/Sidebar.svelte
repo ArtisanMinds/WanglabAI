@@ -91,13 +91,15 @@
 	let locatingChat = false;
 	let locationRequest: AbortController | null = null;
 	let historyElement: HTMLDivElement;
+	let chatListElement: HTMLDivElement;
+	let pinnedListElement: HTMLDivElement;
 	let showChats = true;
 	let showPinned = true;
 	let pausePagination = false;
 	$: selectedChatId = $chatId || null;
 	$: if (locatedChat && (locatedChat.id !== $chatId || $pendingChatActions.has(locatedChat.id) || $confirmedChatDeletions.has(locatedChat.id))) locatedChat = null;
 	$: hiddenChatIds = new Set([...$pendingChatActions, ...$confirmedChatDeletions]);
-	$: visibleChats = withChatRecency(withLocatedChat($chats ?? [], locatedChat && !locatedChat.archived && !locatedChat.pinned && !locatedChat.folder_id ? locatedChat : null).filter(chat => !hiddenChatIds.has(chat.id)), $chatUpdatedAtUpdates, activityNow);
+	$: visibleChats = withChatRecency(withLocatedChat($chats ?? [], locatedChat && inChatList(locatedChat) ? locatedChat : null).filter(chat => !hiddenChatIds.has(chat.id)), $chatUpdatedAtUpdates, activityNow);
 	$: visiblePinnedChats = withChatRecency(withLocatedChat($pinnedChats, locatedChat?.pinned && !locatedChat.archived ? locatedChat : null).filter(chat => !hiddenChatIds.has(chat.id)), $chatUpdatedAtUpdates, activityNow);
 
 	// Pagination variables
@@ -135,7 +137,7 @@
 	let folderLoadGeneration = 0;
 	let folderMoveRevision = 0;
 	const confirmedFolderMoves = new Map<string, { revision: number; chat: ChatLocation }>();
-	const inChatList = (chat: ChatLocation) => !chat.folder_id && !chat.pinned && !chat.archived;
+	const inChatList = (chat: ChatLocation) => !chat.pinned && !chat.archived;
 	const inPinnedList = (chat: ChatLocation) => chat.pinned && !chat.archived;
 	const withConfirmedFolderMoves = (items: ChatLocation[], revision: number, includes: (chat: ChatLocation) => boolean) => {
 		for (const move of confirmedFolderMoves.values()) {
@@ -284,35 +286,20 @@
 		try {
 			const location = await getChatLocation(localStorage.token, id, controller.signal);
 			if (!stillCurrent()) return;
-			locatedChat = location;
-			pausePagination = !location.archived && !location.pinned && !location.folder_id && !($chats ?? []).some(chat => chat.id === id);
 			showSearch.set(false);
 			showSidebar.set(true);
-			await tick();
-			if (location.archived) showChats = true;
-			else if (location.pinned) showPinned = true;
-			else if (location.folder_id) {
-				if (!folders[location.folder_id]) await initFolders();
-				if (!stillCurrent()) return;
-				const ancestors: string[] = [];
-				let folderId = location.folder_id;
-				while (folderId && folders[folderId] && !ancestors.includes(folderId)) {
-					ancestors.unshift(folderId);
-					folderId = folders[folderId].parent_id;
-				}
-				showFolders = true;
-				await tick();
-				for (const ancestor of ancestors) {
-					await folderRegistry[ancestor]?.reveal?.();
-					if (!stillCurrent()) return;
-				}
-			} else showChats = true;
+			locatedChat = location;
+			pausePagination = inChatList(location) && !($chats ?? []).some(chat => chat.id === id);
+			const pinned = inPinnedList(location);
+			if (pinned) showPinned = true;
+			else showChats = true;
 			await tick();
 			const opening = historyElement.getAnimations({ subtree: true }).filter(animation =>
 				animation.effect?.getTiming().iterations !== Infinity);
 			await Promise.allSettled(opening.map(animation => animation.finished));
 			if (!stillCurrent()) return;
-			const row = historyElement.querySelector<HTMLElement>(`[data-chat-id="${CSS.escape(id)}"]`);
+			const listElement = pinned ? pinnedListElement : chatListElement;
+			const row = listElement.querySelector<HTMLElement>(`[data-chat-id="${CSS.escape(id)}"]`);
 			if (!row) throw new Error('Sidebar entry unavailable');
 			const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 			row.scrollIntoView({ block: 'center', behavior: reduceMotion ? 'instant' : 'smooth' });
@@ -1061,7 +1048,7 @@
 						}}
 						name={$i18n.t('Pinned')}
 					>
-						<div class="flex flex-col text-gray-900 dark:text-gray-200">
+						<div bind:this={pinnedListElement} class="flex flex-col text-gray-900 dark:text-gray-200">
 							{#each visiblePinnedChats as chat, idx (`pinned-chat-${chat?.id ?? idx}`)}
 								<ChatItem
 									className=""
@@ -1175,7 +1162,7 @@
 						}
 					}}
 				>
-					<div class="flex flex-col">
+					<div bind:this={chatListElement} class="flex flex-col">
 						{#if locatedChat?.archived}
 							<div class="px-2.5 pb-1.5 pt-2 text-xs text-gray-500">{$i18n.t('Archived Chats')}</div>
 							<ChatItem id={locatedChat.id} title={locatedChat.title} createdAt={locatedChat.created_at} updatedAt={locatedChat.updated_at} now={activityNow} {shiftKey} selected={true} on:change={initChatList} />

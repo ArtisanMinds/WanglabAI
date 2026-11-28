@@ -126,9 +126,12 @@
 	$: isHTML = /\.html?$/i.test(item?.name ?? '');
 
 	const readContent = async (url: string, signal: AbortSignal) => {
+		const origin = new URL(url, location.href).origin;
+		const apiOrigin = new URL(WEBUI_API_BASE_URL, location.href).origin;
+		const token = origin === location.origin || origin === apiOrigin ? localStorage.token : null;
 		const response = await fetch(url, {
 			signal,
-			headers: { Authorization: `Bearer ${localStorage.token}` }
+			headers: token ? { Authorization: `Bearer ${token}` } : undefined
 		});
 		if (!response.ok) throw new Error($i18n.t('Failed to load file'));
 		return response.arrayBuffer();

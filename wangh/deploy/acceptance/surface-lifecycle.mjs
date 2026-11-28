@@ -433,18 +433,21 @@ try {
   stores.user.set({id:'test-user',role:'admin'});
   stores.config.set({default_models:'test-model',features:{enable_folders:true}});
   stores.folders.set([{id:'folder-a',name:'A',parent_id:null,is_expanded:true,chat_count:1,updated_at:1},{id:'folder-b',name:'B',parent_id:null,is_expanded:true,chat_count:1,updated_at:1}]);
-  window.chatListFixture=()=>[normal];window.pinnedListFixture=()=>[pinned];
+  const library={...chat,id:'library-chat',title:'Saved Library conversation',folder_id:'hidden-library'};
+  window.chatListFixture=()=>[chat,normal,library];window.pinnedListFixture=()=>[pinned];
   window.folderListFixture=id=>id==='folder-a'?{chats:[chat],has_more:false}:new Promise(resolve=>{window.resolveFolderB=()=>resolve({chats:[],has_more:false});});
   localStorage.token='test-token';localStorage.sidebar='true';window.chatListRequests=0;window.folderListRequests=0;
   const component=new Sidebar({target:document.body,context:new Map([['i18n',writable({t:x=>x,language:'en'})]])});await settle();
+  const entry=(folderId,id)=>document.querySelector(`[data-sidebar-directory="${folderId}"] [data-chat-id="${id}"]`);
+  const historyRow=id=>document.querySelector(`[data-folder-name="Chats"] [data-chat-id="${id}"]`);
+  const initiallyVisibleInHistory=!!historyRow(chat.id)&&!!historyRow(library.id)&&!historyRow(pinned.id);
   const initialChats=window.chatListRequests,initialFolders=window.folderListRequests;
   const move=(item,folderId)=>window.dispatchEvent(new CustomEvent('wangh:chat-folder-moved',{detail:{chat:{...item,folder_id:folderId,pinned:false}}}));
   move(chat,'folder-b');move(chat,'folder-a');move(chat,'folder-b');await settle();
   window.resolveFolderB();await settle();
-  const entry=(folderId,id)=>document.querySelector(`[data-sidebar-directory="${folderId}"] [data-chat-id="${id}"]`);
-  const latestFolderOnly=!entry('folder-a',chat.id)&&!!entry('folder-b',chat.id)&&document.querySelectorAll(`[data-chat-id="${chat.id}"]`).length===1;
+  const latestFolderAndHistory=!entry('folder-a',chat.id)&&!!entry('folder-b',chat.id)&&!!historyRow(chat.id)&&document.querySelectorAll(`[data-chat-id="${chat.id}"]`).length===2;
   const cachedNoReload=window.chatListRequests===initialChats&&window.folderListRequests===initialFolders;
-  window.chatListFixture=()=>new Promise(resolve=>{window.resolveNormalList=()=>resolve([normal]);});
+  window.chatListFixture=()=>new Promise(resolve=>{window.resolveNormalList=()=>resolve([chat,normal,library]);});
   window.pinnedListFixture=()=>new Promise(resolve=>{window.resolvePinnedList=()=>resolve([pinned]);});
   stores.showSidebar.set(false);await settle();stores.showSidebar.set(true);await settle();
   const freshReopenNoReload=window.chatListRequests===initialChats;
@@ -454,16 +457,16 @@ try {
   const beforeMoves=window.chatListRequests;
   move(chat,null);move(pinned,'folder-b');await settle();
   window.resolveNormalList();window.resolvePinnedList();await settle();
-  const movedOutSurvivesOldList=get(stores.chats).filter(item=>item.id===chat.id).length===1&&!entry('folder-b',chat.id);
-  const unpinnedSurvivesOldList=get(stores.pinnedChats).length===0&&!!entry('folder-b',pinned.id);
+  const movedOutSurvivesOldList=get(stores.chats).filter(item=>item.id===chat.id&&item.folder_id===null).length===1&&!entry('folder-b',chat.id)&&!!historyRow(chat.id);
+  const unpinnedSurvivesOldList=get(stores.pinnedChats).length===0&&!!entry('folder-b',pinned.id)&&!!historyRow(pinned.id);
   const noExtraLists=window.chatListRequests===beforeMoves&&window.folderListRequests===initialFolders;
   component.$destroy();stores.showSidebar.set(false);localStorage.sidebar='false';
   delete window.chatListFixture;delete window.pinnedListFixture;delete window.folderListFixture;
-  return {latestFolderOnly,cachedNoReload,freshReopenNoReload,movedOutSurvivesOldList,unpinnedSurvivesOldList,noExtraLists};
+  return {initiallyVisibleInHistory,latestFolderAndHistory,cachedNoReload,freshReopenNoReload,movedOutSurvivesOldList,unpinnedSurvivesOldList,noExtraLists};
  });
  for(const [scenario,passed] of Object.entries(sidebarMove))assert.equal(passed,true,`sidebar move lifecycle: ${scenario}`);
  assert.deepEqual(errors,[]);
- console.log('PASS: real Sidebar/Folder caches, same-tick latest target, pending folder/normal/pinned responses, no duplicate list reload');
+ console.log('PASS: saved folder and Library conversations in history, latest folder moves, pending list responses, no repeated list fetch');
 
  const deletionContext=await browser.newContext();
  try {

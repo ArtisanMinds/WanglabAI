@@ -79,6 +79,7 @@ def context(monkeypatch, tmp_path):
         sys.modules,
         "open_webui.routers.dsh_web",
         SimpleNamespace(
+            _scoped_base_path=lambda chat_id: f"/api/v1/wanglab/dsh/chats/{chat_id}",
             download_dsh_chat_workspace_file=download,
         ),
     )
@@ -245,6 +246,18 @@ def test_cross_owner_image_fails_without_changing_original(context):
         )
     assert error.value.status_code == 404
     assert context.records["image"] is original
+
+
+def test_uploaded_draft_receipt_is_private_until_committed_to_chat(context):
+    original = context.original()
+    original.meta["data"] = {"wangh_draft_attachment": True, "native_receipt_id": "pending"}
+    message = {"role": "user", "files": [{"type": "image", "url": "/api/v1/files/image/content"}]}
+    with pytest.raises(HTTPException) as error:
+        prepare(context, [message])
+    assert error.value.status_code == 404
+    original.meta["data"]["chat_id"] = "chat"
+    payload, _ = prepare(context, [message])
+    assert next(iter(payload["history"]["messages"].values()))["files"][0]["type"] == "image"
 
 
 def test_workspace_assets_copy_once_and_ignore_original_range(context):

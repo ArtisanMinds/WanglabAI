@@ -18,12 +18,16 @@
 	let title = '';
 	let messages = [];
 	let loaded = false;
-	let cloning = false;
+	let loadFailed = false;
+	let copying = false;
 	let loadGeneration = 0;
 
 	const loadSharedChat = async (id: string) => {
 		const generation = ++loadGeneration;
 		loaded = false;
+		loadFailed = false;
+		copying = false;
+		title = '';
 		try {
 			const result = await getChatByShareId(localStorage.token, id);
 			if (generation !== loadGeneration) return;
@@ -34,21 +38,24 @@
 			loaded = true;
 		} catch (error) {
 			if (generation !== loadGeneration) return;
-			toast.error(String(error));
-			await goto('/');
+			loadFailed = true;
 		}
 	};
 
-	const cloneSharedChat = async () => {
-		if (!chat || cloning) return;
-		cloning = true;
+	const copySharedChat = async () => {
+		if (!loaded || copying) return;
+		const generation = loadGeneration;
+		const token = localStorage.token;
+		const shareId = chat.id;
+		const isCurrent = () => generation === loadGeneration && token === localStorage.token;
+		copying = true;
 		try {
-			const result = await cloneSharedChatById(localStorage.token, chat.id);
-			await goto(`/c/${result.id}`);
+			const result = await cloneSharedChatById(token, shareId);
+			if (isCurrent()) await goto(`/c/${encodeURIComponent(result.id)}`);
 		} catch (error) {
-			toast.error(String(error));
+			if (isCurrent()) toast.error($i18n.t('Failed to copy conversation'));
 		} finally {
-			cloning = false;
+			if (generation === loadGeneration) copying = false;
 		}
 	};
 
@@ -81,20 +88,33 @@
 					{dayjs(chat.created_at * 1000).format('LLL')}
 				</time>
 			</header>
-			<ConversationSnapshot snapshotId={chat.id} {messages} allowInteractiveEmbeds={false} />
+			<ConversationSnapshot snapshotId={chat.id} {messages} allowInteractiveEmbeds={false} shared />
 		</main>
 		<footer
 			class="flex shrink-0 justify-center border-t border-gray-100 px-4 py-3 dark:border-gray-800"
 		>
 			<button
 				type="button"
-				class="rounded-lg bg-black px-3.5 py-2 text-sm font-medium text-white transition hover:bg-gray-800 disabled:opacity-50 dark:bg-white dark:text-black dark:hover:bg-gray-200"
-				disabled={cloning}
-				on:click={cloneSharedChat}
+				class="flex items-center gap-2 rounded-lg bg-black px-3.5 py-2 text-sm font-medium text-white transition hover:bg-gray-800 disabled:opacity-50 dark:bg-white dark:text-black dark:hover:bg-gray-200"
+				disabled={copying}
+				aria-busy={copying}
+				on:click={copySharedChat}
 			>
-				{$i18n.t('Clone Chat')}
+				{#if copying}<Spinner className="size-4" />{/if}
+				{$i18n.t('Copy to my chats')}
 			</button>
 		</footer>
+	{:else if loadFailed}
+		<main class="flex flex-1 flex-col items-center justify-center gap-3 px-5 text-center text-sm">
+			<p role="alert">{$i18n.t('Could not open shared conversation')}</p>
+			<button
+				type="button"
+				class="rounded-lg border border-gray-200 px-3 py-1.5 hover:bg-gray-100 dark:border-gray-700 dark:hover:bg-gray-800"
+				on:click={() => loadSharedChat($page.params.id)}
+			>
+				{$i18n.t('Retry')}
+			</button>
+		</main>
 	{:else}
 		<div
 			class="flex flex-1 items-center justify-center"

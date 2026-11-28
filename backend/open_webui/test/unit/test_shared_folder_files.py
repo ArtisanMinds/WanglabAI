@@ -303,23 +303,31 @@ def test_project_chat_moved_out_of_its_folder_shows_the_directory_it_runs_in(fol
 @pytest.mark.asyncio
 async def test_cloning_a_shared_chat_never_files_it_in_the_owners_folder(monkeypatch):
     from open_webui.routers import chats as chat_routes
+    from open_webui.utils import chat_sharing
 
     shared = SimpleNamespace(id="shared-id", user_id="shared-old", title="Notes", folder_id="owner-folder",
         pinned=False, meta={}, chat={"history": {"currentId": "m1", "messages": {}}})
     imported = []
+    source = SimpleNamespace(id="old", user_id="owner", share_id=shared.id)
     monkeypatch.setattr(chat_routes.Chats, "get_chat_by_share_id", lambda *_args, **_kwargs: shared)
-    monkeypatch.setattr(chat_routes.Chats, "import_chats",
-        lambda owner, forms, **_kwargs: imported.extend(forms) or [SimpleNamespace(model_dump=lambda: {})])
+    monkeypatch.setattr(chat_routes.Chats, "get_chat_owner_id", lambda _: source.user_id)
+    monkeypatch.setattr(chat_routes, "_owned_chat_context", lambda *_args: (source, None))
+
+    async def clone(_request, _user, _share, _source, _session, folder_id):
+        imported.append(folder_id)
+        return SimpleNamespace(model_dump=lambda: {})
+
+    monkeypatch.setattr(chat_sharing, "clone_shared_snapshot", clone)
     monkeypatch.setattr(chat_routes, "ChatResponse", lambda **_kwargs: "clone")
     owned = {("viewer-folder", "viewer")}
     monkeypatch.setattr(chat_routes.Folders, "get_folder_by_id_and_user_id",
         lambda folder_id, owner, **_kwargs: object() if (folder_id, owner) in owned else None)
     viewer = SimpleNamespace(id="viewer", role="user")
-    assert await chat_routes.clone_shared_chat_by_id("share", viewer, None) == "clone"
-    assert imported[-1].folder_id is None
+    assert await chat_routes.clone_shared_chat_by_id(shared.id, viewer, None) == "clone"
+    assert imported[-1] is None
     shared.folder_id = "viewer-folder"
-    await chat_routes.clone_shared_chat_by_id("share", viewer, None)
-    assert imported[-1].folder_id == "viewer-folder"
+    await chat_routes.clone_shared_chat_by_id(shared.id, viewer, None)
+    assert imported[-1] == "viewer-folder"
 
 
 @pytest.mark.asyncio

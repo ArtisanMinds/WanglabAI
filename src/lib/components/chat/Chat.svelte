@@ -128,7 +128,7 @@
 			const id = target.id;
 			applyChatUpdatedAt(id, Math.floor(Date.now() / 1000));
 			watchChatState(id, $chatTitleUpdates[id] ?? $chatTitle);
-			if ($chatId && !target.folderId &&
+			if ($chatId &&
 				!($chats ?? []).some(chat => chat.id === id) &&
 				!$pinnedChats.some(chat => chat.id === id)) {
 				void refreshSidebar();

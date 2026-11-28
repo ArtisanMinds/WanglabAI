@@ -40,6 +40,7 @@ from open_webui.storage.provider import LocalStorageProvider, Storage
 
 
 from open_webui.utils.auth import get_verified_user
+from open_webui.utils.chat_sharing import shared_file_response
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +53,10 @@ from open_webui.utils.access_control.files import has_access_to_file
 def _is_image_upload(file: UploadFile) -> bool:
     content_type = str(file.content_type or "").split(";", 1)[0].strip().lower()
     return content_type.startswith("image/")
+
+
+def _is_shared_chat_copy(file: FileModel) -> bool:
+    return ((file.meta or {}).get("data") or {}).get("shared_chat_copy") is True
 
 ############################
 # Upload File
@@ -271,6 +276,8 @@ async def get_file_content_by_id(
 
                 content_type = file.meta.get("content_type")
                 filename = file.meta.get("name", file.filename)
+                if _is_shared_chat_copy(file):
+                    return shared_file_response(file_path, filename, content_type, attachment=attachment)
                 encoded_filename = quote(filename)
                 headers = {}
 
@@ -320,7 +327,7 @@ async def get_html_file_content_by_id(
 ):
     file = Files.get_file_by_id(id, db=db)
 
-    if not file:
+    if not file or _is_shared_chat_copy(file):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=ERROR_MESSAGES.NOT_FOUND,
@@ -399,6 +406,8 @@ async def get_file_content_by_id(
 
             # Check if the file already exists in the cache
             if file_path.is_file():
+                if _is_shared_chat_copy(file):
+                    return shared_file_response(file_path, filename, file.meta.get("content_type"), attachment=True)
                 return FileResponse(file_path, headers=headers)
             else:
                 raise HTTPException(

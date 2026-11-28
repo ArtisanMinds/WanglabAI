@@ -3,18 +3,22 @@
 import asyncio
 import base64
 import hashlib
+import io
 import json
 import logging
 import mimetypes
 import os
 import re
-import shutil
 import tempfile
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 from fastapi import HTTPException, Request
+from fastapi.responses import FileResponse
+from markdown_it import MarkdownIt
+from markdown_it.helpers import parseLinkDestination
 
 from open_webui.config import UPLOAD_DIR
 from open_webui.models.files import FileForm, Files
@@ -29,8 +33,17 @@ log = logging.getLogger(__name__)
 MAX_SHARED_ASSET_BYTES = 512 * 1024 * 1024
 MAX_SHARED_PAYLOAD_BYTES = 32 * 1024 * 1024
 _IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+_INLINE_TYPES = _IMAGE_TYPES | {"application/pdf"}
 _NATIVE_ID = re.compile(r"sha256:[0-9a-f]{64}\Z")
-_FILE_PATH = re.compile(r"/api/v1/files/([A-Za-z0-9_-]+)/content\Z")
+_OPENWEBUI_IMAGE = re.compile(r"openwebui:([^:]+):([A-Za-z0-9_-]+)\Z")
+_INLINE_IMAGE = re.compile(r"data:(image/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})")
+_FILE_PATH = re.compile(r"/api/v1/files/([A-Za-z0-9_-]+)/content(?:/[^/]+)?/?\Z")
+_FILE_ID = re.compile(r"[A-Za-z0-9_-]+\Z")
+_WORKSPACE_DOWNLOAD = re.compile(r"/api/v1/(?:wanglab/)?dsh/chats/([^/]+)/_wangh/workspace/download\Z")
+_MARKDOWN_DESTINATION = re.compile(
+    r"(?:\]\([ \t\r\n]*|^[ \t]{0,3}\[[^\n]+?\]:[ \t]*)", re.MULTILINE
+)
+_MARKDOWN = MarkdownIt()
 _URL = re.compile(
     r"""(?<![\w/:])(?:https?://[^\s<>"'()\[\]`]+|/api/v1/[^\s<>"'()\[\]`]+)"""
 )
@@ -41,6 +54,82 @@ _WORKSPACE_CONTEXT = re.compile(
 _REFERENCED_CONVERSATION = re.compile(
     r"(?:\n)?<wangh-referenced-conversation>.*?</wangh-referenced-conversation>(?:\n)?", re.DOTALL
 )
+
+
+def legacy_shared_messages(payload):
+    """Keep attachment cards when projecting the saved active branch."""
+    from open_webui.routers.dsh_history import _active_messages, _content_parts, _part_image_url
+
+    result = []
+    for message in _active_messages(payload):
+        if message.get("role") not in {"user", "assistant"}:
+            continue
+        text = []
+        explanation = message.get("reasoning") or message.get("reasoning_content")
+        reasoning = [explanation] if isinstance(explanation, str) and explanation else []
+        files = list(message.get("files") or [])
+        for part in _content_parts(message):
+            kind = part.get("type")
+            if kind in {"text", "input_text", "output_text"} and isinstance(part.get("text"), str):
+                text.append(part["text"])
+            elif kind in {"reasoning", "thinking"}:
+                reasoning.append(str(part.get("text") or part.get("thinking") or ""))
+            elif kind in {"image", "image_url", "input_image", "output_image"}:
+                if url := _part_image_url(part):
+                    files.append({"type": "image", "url": url})
+        result.append({
+            **message, "content": "\n\n".join(text),
+            "reasoning": "\n\n".join(reasoning), "files": files,
+        })
+    return result
+
+
+def _markdown_workspace_paths(text):
+    """Locate rendered destinations while preserving the rest of the saved Markdown."""
+    candidates, parts, offset = {}, [], 0
+    marker = f"/__share_asset_{uuid.uuid4().hex}/"
+    for match in _MARKDOWN_DESTINATION.finditer(text):
+        start = match.end()
+        if start < offset or start >= len(text):
+            continue
+        link = parseLinkDestination(text, start, len(text))
+        if not link.ok:
+            continue
+        raw, end = link.str, link.pos
+        if text[start] == "<":
+            start += 1
+            end -= 1
+        destination, _, _ = raw.partition("#")
+        if (
+            not destination or destination.startswith(("//", "/api/", "/library/"))
+            or "?" in destination or re.search(r"%(?![0-9a-fA-F]{2})", destination)
+        ):
+            continue
+        if "#" not in raw:
+            destination = re.sub(r":\d+(?::\d+|-\d+)?\Z", "", destination)
+        try:
+            path = unquote(destination, errors="strict")
+        except UnicodeError:
+            continue
+        if (
+            not path or path.startswith(("//", "/api/", "/library/"))
+            or re.search(r"[\x00-\x1f\x7f\\]", path)
+            or re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*:", path)
+        ):
+            continue
+        placeholder = marker + str(start)
+        candidates[placeholder] = (start, end, path)
+        parts.extend((text[offset:start], placeholder))
+        offset = end
+    if not candidates:
+        return []
+    parts.append(text[offset:])
+    rendered = set()
+    for block in _MARKDOWN.parse("".join(parts)):
+        for token in block.children or []:
+            if token.type in {"link_open", "image"}:
+                rendered.add(token.attrGet("href" if token.type == "link_open" else "src"))
+    return [candidate for placeholder, candidate in candidates.items() if placeholder in rendered]
 
 
 def _file_details(record):
@@ -67,7 +156,7 @@ def _file_details(record):
     }
 
 
-async def _native_image_details(chat, session, attachment_id):
+async def _read_native_image(chat, session, attachment_id):
     from open_webui.routers.chats import _conversation_attachment_data
 
     if not _NATIVE_ID.fullmatch(attachment_id):
@@ -97,33 +186,49 @@ async def _native_image_details(chat, session, attachment_id):
         "name": image.get("name") or "",
         "media_type": media_type,
         "size": len(data),
-    }
+    }, data
 
 
-def _store_workspace_copy(spool, chat_id, share_id, name, media_type, size):
-    file_id = str(uuid.uuid4())
+def _upload_attachment_copy(spool, file_id, tags, size):
     local_path = Path(UPLOAD_DIR) / file_id
     stored_path = None
     try:
-        spool.seek(0)
         if isinstance(Storage, LocalStorageProvider):
             descriptor = os.open(
                 local_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
             )
             stored_path = str(local_path)
             with os.fdopen(descriptor, "wb") as destination:
-                shutil.copyfileobj(spool, destination, length=64 * 1024)
+                remaining = size
+                while remaining and (chunk := spool.read(min(remaining, 64 * 1024))):
+                    destination.write(chunk)
+                    remaining -= len(chunk)
+                if remaining or spool.read(1):
+                    raise HTTPException(409, "A shared attachment changed while it was being copied")
         else:
             if local_path.exists():
                 raise HTTPException(500, "Shared attachment storage is unavailable")
-            _, stored_path = Storage.upload_file(
-                spool,
-                file_id,
-                {
-                    "user_id": f"shared-{chat_id}",
-                    "shared_snapshot": "true",
-                },
-            )
+            data = spool.read(size + 1)
+            if len(data) != size:
+                raise HTTPException(409, "A shared attachment changed while it was being copied")
+            _, stored_path = Storage.upload_file(io.BytesIO(data), file_id, tags)
+        return stored_path
+    except BaseException:
+        if stored_path is not None:
+            Storage.delete_file(stored_path)
+        # Storage adapters may create the local upload before a remote write fails.
+        elif not isinstance(Storage, LocalStorageProvider) and local_path.is_file():
+            LocalStorageProvider.delete_file(str(local_path))
+        raise
+
+
+def _store_workspace_copy(spool, chat_id, share_id, name, media_type, size):
+    file_id = str(uuid.uuid4())
+    spool.seek(0)
+    stored_path = _upload_attachment_copy(spool, file_id, {
+        "user_id": f"shared-{chat_id}", "shared_snapshot": "true",
+    }, size)
+    try:
         record = Files.insert_new_file(
             f"shared-{chat_id}",
             FileForm(
@@ -150,22 +255,18 @@ def _store_workspace_copy(spool, chat_id, share_id, name, media_type, size):
             "owned_copy": True,
         }
     except BaseException:
-        if stored_path is not None:
-            Storage.delete_file(stored_path)
-        # Storage adapters may create the local upload before a remote write fails.
-        elif not isinstance(Storage, LocalStorageProvider) and local_path.is_file():
-            LocalStorageProvider.delete_file(str(local_path))
+        Storage.delete_file(stored_path)
         raise
 
 
 async def _workspace_copy(request, user, chat, share_id, path, available):
-    from open_webui.routers.dsh_web import download_dsh_chat_workspace_file
+    from open_webui.routers.dsh_web import _scoped_base_path, download_dsh_chat_workspace_file
 
     scope = {
         **request.scope,
         "method": "GET",
         "query_string": urlencode({"path": path}).encode(),
-        "path": f"/api/v1/dsh/chats/{quote(chat.id, safe='')}/_wangh/workspace/download",
+        "path": f"{_scoped_base_path(chat.id)}/_wangh/workspace/download",
         "headers": [
             (key, value)
             for key, value in request.scope.get("headers", [])
@@ -181,6 +282,8 @@ async def _workspace_copy(request, user, chat, share_id, path, available):
         media_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
     try:
         if original.status_code != 200:
+            if original.status_code in {400, 403, 404, 422}:
+                raise HTTPException(original.status_code, "A shared attachment is unavailable")
             raise HTTPException(502, "A shared attachment could not be read")
         declared = original.headers.get("content-length")
         if declared is not None:
@@ -282,9 +385,165 @@ async def cleanup_shared_snapshot_assets(metadata):
             log.exception("Could not remove a discarded shared snapshot attachment")
 
 
-async def prepare_shared_snapshot(request, user, chat, session, messages, share_id):
+def shared_stored_file(shared, source, asset):
+    record = Files.get_file_by_id(asset.get("file_id"))
+    if record is None or not record.path:
+        raise HTTPException(404, "A shared attachment is unavailable")
+    if record.user_id == source.user_id:
+        return record
+    if record.user_id == shared.user_id and (record.data or {}).get("owning_share_id") == shared.id:
+        return record
+    raise HTTPException(404, "A shared attachment is unavailable")
+
+
+def shared_file_response(path, name, media_type, *, attachment=False):
+    inline = not attachment and media_type in _INLINE_TYPES
+    return FileResponse(path, media_type=media_type if media_type in _INLINE_TYPES else "application/octet-stream", headers={
+        "Content-Disposition": f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{quote(name, safe='')}",
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox",
+    })
+
+
+async def clone_shared_snapshot(request, user, shared, source, session, folder_id):
+    from open_webui.models.chats import ChatImportForm, Chats
+
+    metadata = (shared.meta or {}).get("shared_snapshot")
+    payload = shared.chat
+    if not metadata:
+        messages = await asyncio.to_thread(legacy_shared_messages, payload)
+        payload, projected = await prepare_shared_snapshot(
+            request, SimpleNamespace(id=source.user_id), source, None, messages,
+            shared.id, capture_workspace=False,
+        )
+        metadata = projected["shared_snapshot"]
+
+    owner_id = str(user.id)
+    staged, replacements, file_ids, inline_images = [], {}, {}, {}
+    assets = metadata["assets"]
+    url_prefix = f"/api/v1/chats/share/{quote(shared.id, safe='')}/assets/"
+    shared_url = re.compile(r"(?<![\w/:])" + re.escape(url_prefix) + r"([A-Za-z0-9_-]+)")
+    remaining = MAX_SHARED_ASSET_BYTES
+    saved = None
+
+    def stage(stream, size, name, media_type, content=None):
+        nonlocal remaining
+        if type(size) is not int or size < 0 or size > remaining:
+            raise HTTPException(413, "Shared attachments exceed the 512 MB limit")
+        file_id = str(uuid.uuid4())
+        path = _upload_attachment_copy(stream, file_id, {
+            "OpenWebUI-User-Id": owner_id, "OpenWebUI-File-Id": file_id,
+        }, size)
+        staged.append(FileForm(
+            id=file_id, filename=name, path=path,
+            data={"content": content} if isinstance(content, str) else {},
+            meta={"name": name, "content_type": media_type, "size": size},
+        ))
+        remaining -= size
+        url = f"/api/v1/files/{file_id}/content"
+        file_ids[url] = file_id
+        return url
+
+    def stage_stored(asset):
+        record = shared_stored_file(shared, source, asset)
+        try:
+            path = Storage.get_file(record.path)
+            with open(path, "rb") as stream:
+                return stage(stream, asset["size"], asset["name"], asset["media_type"],
+                             (record.data or {}).get("content"))
+        except OSError as error:
+            raise HTTPException(404, "A shared attachment is unavailable") from error
+
+    def rewrite(value):
+        if isinstance(value, dict):
+            result = {key: rewrite(child) for key, child in value.items()}
+            if isinstance(result.get("url"), str) and result.get("type") in {"image", "workspace_file"}:
+                path = urlsplit(result["url"]).path
+                if path in file_ids:
+                    result["id"] = file_ids[path]
+            return result
+        if isinstance(value, list):
+            return [rewrite(child) for child in value]
+        if not isinstance(value, str):
+            return value
+
+        def replace_shared(match):
+            if match[1] not in replacements:
+                raise HTTPException(404, "A shared attachment is unavailable")
+            return replacements[match[1]]
+
+        def replace_inline(match):
+            url = match[0]
+            if url not in inline_images:
+                try:
+                    data = base64.b64decode(match[2], validate=True)
+                except ValueError as error:
+                    raise HTTPException(422, "Invalid shared image") from error
+                extension = match[1].partition("/")[2]
+                inline_images[url] = stage(io.BytesIO(data), len(data), f"image.{extension}", match[1])
+            return inline_images[url]
+
+        return _INLINE_IMAGE.sub(replace_inline, shared_url.sub(replace_shared, value))
+
+    def persist():
+        updated = rewrite(payload)
+        updated.pop("shared_snapshot", None)
+        updated.update(
+            title=f"Clone of {shared.title}", originalChatId=shared.id,
+            branchPointMessageId=updated["history"]["currentId"],
+        )
+        result = Chats.save_shared_chat_clone(
+            shared, source.id, owner_id,
+            ChatImportForm(chat=updated, pinned=shared.pinned, folder_id=folder_id), staged,
+        )
+        if result is None:
+            raise HTTPException(409, "Share changed; please try again")
+        return result
+
+    async def finish_thread(function, *args):
+        task = asyncio.create_task(asyncio.to_thread(function, *args))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # Wait for storage writes before the enclosing cleanup uses their paths.
+            await task
+            raise
+
+    def save():
+        nonlocal saved
+        saved = persist()
+
+    try:
+        for key, asset in assets.items():
+            if asset.get("kind") == "stored_file":
+                replacements[key] = await finish_thread(stage_stored, asset)
+            elif asset.get("kind") == "native_image":
+                details, data = await _read_native_image(source, session, asset["attachment_id"])
+                if details["size"] != asset["size"] or details["media_type"] != asset["media_type"]:
+                    raise HTTPException(409, "A shared image changed while it was being copied")
+                name = asset["name"] or f"image.{details['media_type'].partition('/')[2]}"
+                replacements[key] = await finish_thread(
+                    stage, io.BytesIO(data), details["size"], name, details["media_type"],
+                )
+            else:
+                raise HTTPException(404, "A shared attachment is unavailable")
+        await finish_thread(save)
+        return saved
+    finally:
+        if saved is None:
+            for attachment in staged:
+                try:
+                    await asyncio.to_thread(Storage.delete_file, attachment.path)
+                except Exception:
+                    log.exception("Could not remove a discarded private attachment copy")
+
+
+async def prepare_shared_snapshot(
+    request, user, chat, session, messages, share_id, *, capture_workspace=True,
+):
     """Return a detached legacy-compatible snapshot and its private asset manifest."""
     assets, identities, embedded_images = {}, {}, set()
+    unavailable_workspace_paths = set()
     metadata = {
         "shared_snapshot": {
             "version": 1,
@@ -295,6 +554,7 @@ async def prepare_shared_snapshot(request, user, chat, session, messages, share_
     }
     total_bytes = 0
     origin = urlsplit(str(request.base_url))
+    native = bool(getattr(session, "harness_session_id", None))
 
     def register(identity, asset):
         nonlocal total_bytes
@@ -318,6 +578,9 @@ async def prepare_shared_snapshot(request, user, chat, session, messages, share_
     async def stored_file(record, *, expected_size=None):
         if record is None or record.user_id != str(user.id):
             raise HTTPException(404, "A shared attachment is unavailable")
+        data = (record.meta or {}).get("data")
+        if isinstance(data, dict) and data.get("wangh_draft_attachment") and not data.get("chat_id"):
+            raise HTTPException(404, "A shared attachment is unavailable")
         identity = ("stored_file", record.id)
         if identity not in identities:
             details = await asyncio.to_thread(_file_details, record)
@@ -327,15 +590,40 @@ async def prepare_shared_snapshot(request, user, chat, session, messages, share_
         return identities[identity]
 
     async def native_image(attachment_id):
+        if historical := _OPENWEBUI_IMAGE.fullmatch(attachment_id):
+            if historical[1] != str(user.id):
+                raise HTTPException(404, "A shared image is unavailable")
+            return await stored_file(await asyncio.to_thread(Files.get_file_by_id, historical[2]))
         identity = ("native_image", attachment_id)
         if identity not in identities:
-            return register(
-                identity, await _native_image_details(chat, session, attachment_id)
-            )
+            details, _ = await _read_native_image(chat, session, attachment_id)
+            return register(identity, details)
         return identities[identity]
 
+    async def workspace_file(path):
+        identity = ("workspace_file", os.path.normpath(path))
+        if identity in identities:
+            return identities[identity]
+        copied = await _workspace_copy(
+            request, user, chat, share_id, path, MAX_SHARED_ASSET_BYTES - total_bytes,
+        )
+        return register(identity, copied)
+
+    async def optional_workspace_file(path):
+        if path not in unavailable_workspace_paths:
+            try:
+                return await workspace_file(path)
+            except HTTPException as error:
+                if error.status_code not in {400, 403, 404, 422}:
+                    raise
+                unavailable_workspace_paths.add(path)
+        return None
+
     async def rewrite_url(url):
-        parsed = urlsplit(url)
+        try:
+            parsed = urlsplit(url)
+        except ValueError as error:
+            raise HTTPException(400, "Invalid shared attachment URL") from error
         if parsed.scheme or parsed.netloc:
             if parsed.scheme not in {"http", "https"} or (
                 parsed.scheme,
@@ -345,24 +633,32 @@ async def prepare_shared_snapshot(request, user, chat, session, messages, share_
         file_match = _FILE_PATH.fullmatch(parsed.path)
         if file_match:
             query = parse_qs(parsed.query, keep_blank_values=True)
-            if parsed.fragment or query not in ({}, {"attachment": ["true"]}):
+            if (
+                query not in ({}, {"attachment": ["true"]}, {"attachment": ["false"]}, {"download": ["true"]})
+                or (parsed.fragment and not re.fullmatch(r"page=[1-9]\d*", parsed.fragment))
+            ):
                 raise HTTPException(400, "Invalid shared attachment URL")
             record = await asyncio.to_thread(Files.get_file_by_id, file_match[1])
             rewritten, asset = await stored_file(record)
-            return rewritten + ("?attachment=true" if query else ""), asset
+            if ["true"] in query.values() or "/content/" in parsed.path.rstrip("/"):
+                rewritten += "?attachment=true"
+            if parsed.fragment:
+                rewritten += "#" + parsed.fragment
+            return rewritten, asset
         image_prefix = f"/api/v1/chats/{quote(chat.id, safe='')}/preview/attachments/"
         if parsed.path.startswith(image_prefix):
             if parsed.query or parsed.fragment:
                 raise HTTPException(400, "Invalid shared image URL")
             return await native_image(unquote(parsed.path[len(image_prefix) :]))
-        workspace_path = (
-            f"/api/v1/dsh/chats/{quote(chat.id, safe='')}/_wangh/workspace/download"
-        )
-        if parsed.path == workspace_path:
+        workspace_match = _WORKSPACE_DOWNLOAD.fullmatch(parsed.path)
+        if workspace_match:
+            if not capture_workspace:
+                raise HTTPException(404, "A shared attachment is unavailable")
             query = parse_qs(parsed.query, keep_blank_values=True)
             paths = query.get("path", [])
             if (
-                parsed.fragment
+                unquote(workspace_match[1]) != chat.id
+                or parsed.fragment
                 or len(paths) != 1
                 or not paths[0]
                 or set(query) - {"path", "preview"}
@@ -371,23 +667,12 @@ async def prepare_shared_snapshot(request, user, chat, session, messages, share_
                 )
             ):
                 raise HTTPException(400, "Invalid shared attachment URL")
-            identity = ("workspace_file", paths[0])
-            if identity not in identities:
-                copied = await _workspace_copy(
-                    request,
-                    user,
-                    chat,
-                    share_id,
-                    paths[0],
-                    MAX_SHARED_ASSET_BYTES - total_bytes,
-                )
-                return register(identity, copied)
-            return identities[identity]
+            return await workspace_file(paths[0])
         if (
             (parsed.path.startswith("/api/v1/files/") and "/content" in parsed.path)
             or "/preview/attachments/" in parsed.path
             or (
-                parsed.path.startswith("/api/v1/dsh/chats/")
+                parsed.path.startswith(("/api/v1/dsh/chats/", "/api/v1/wanglab/dsh/chats/"))
                 and "/workspace/download" in parsed.path
             )
         ):
@@ -398,6 +683,14 @@ async def prepare_shared_snapshot(request, user, chat, session, messages, share_
         if not isinstance(value, str):
             return ""
         value = _REFERENCED_CONVERSATION.sub("", _WORKSPACE_CONTEXT.sub("", value))
+        if native and ("](" in value or "]:" in value):
+            parts, offset = [], 0
+            for start, end, path in await asyncio.to_thread(_markdown_workspace_paths, value):
+                if resolved := await optional_workspace_file(path):
+                    parts.extend((value[offset:start], resolved[0]))
+                    offset = end
+            parts.append(value[offset:])
+            value = "".join(parts)
         parts, offset = [], 0
         for match in _URL.finditer(value):
             rewritten, _ = await rewrite_url(match[0])
@@ -408,9 +701,12 @@ async def prepare_shared_snapshot(request, user, chat, session, messages, share_
 
     async def projected_file(file):
         nonlocal total_bytes
-        if not isinstance(file, dict):
-            raise HTTPException(400, "Invalid shared attachment")
+        if not isinstance(file, dict) or file.get("type") in {"collection", "web", "chat"}:
+            return None
+        if file.get("status") in {"uploading", "error"}:
+            return None
         native_ref = native_file_reference(file.get("native_file_ref"))
+        asset = None
         if native_ref is not None:
             found = await asyncio.to_thread(
                 lookup_owned_native_attachment_refs, str(user.id), [native_ref]
@@ -420,10 +716,20 @@ async def prepare_shared_snapshot(request, user, chat, session, messages, share_
             url, asset = await stored_file(
                 found[0][0], expected_size=native_ref["bytes"]
             )
+        elif file.get("type") == "workspace_file" and isinstance(file.get("path"), str):
+            if not capture_workspace or not (resolved := await optional_workspace_file(file["path"])):
+                return None
+            url, asset = resolved
         else:
             url = file.get("url")
+            embedded_file = file.get("file") if isinstance(file.get("file"), dict) else {}
+            file_id = file.get("id") or embedded_file.get("id")
+            if isinstance(url, str) and _FILE_ID.fullmatch(url):
+                file_id = url
+            if (not url or url == file_id) and isinstance(file_id, str) and _FILE_ID.fullmatch(file_id):
+                url = f"/api/v1/files/{file_id}/content"
             if not isinstance(url, str) or not url:
-                raise HTTPException(400, "Invalid shared attachment")
+                return None
             parsed = urlsplit(url)
             if parsed.scheme == "data":
                 header, _, encoded = url.partition(",")
@@ -453,12 +759,19 @@ async def prepare_shared_snapshot(request, user, chat, session, messages, share_
             "name": file.get("name") or (asset or {}).get("name") or "",
             "size": (asset or {}).get("size", file.get("size", 0)),
         }
-        media_type = (asset or {}).get("media_type") or (file.get("meta") or {}).get(
-            "content_type"
-        )
+        details = file.get("meta") if isinstance(file.get("meta"), dict) else {}
+        media_type = (asset or {}).get("media_type") or details.get("content_type") or file.get("content_type")
         if isinstance(media_type, str):
             result["meta"] = {"content_type": media_type}
         return result
+
+    async def projected_files(files):
+        projected = {}
+        for file in files or []:
+            if item := await projected_file(file):
+                key = item["url"].removesuffix("?attachment=true")
+                projected.setdefault(key, item)
+        return list(projected.values())
 
     try:
         cleaned, used_ids, models = [], set(), []
@@ -497,10 +810,8 @@ async def prepare_shared_snapshot(request, user, chat, session, messages, share_
                 models.append(message["model"])
             if original.get("reasoning"):
                 message["reasoning"] = await rewrite_text(original["reasoning"])
-            if original.get("files"):
-                message["files"] = [
-                    await projected_file(file) for file in original["files"]
-                ]
+            if files := await projected_files(original.get("files")):
+                message["files"] = files
             if original.get("error"):
                 error = original["error"]
                 message["error"] = {
@@ -524,10 +835,8 @@ async def prepare_shared_snapshot(request, user, chat, session, messages, share_
                     clean_tool["content"] = await rewrite_text(tool.get("content"))
                     if tool.get("reasoning"):
                         clean_tool["reasoning"] = await rewrite_text(tool["reasoning"])
-                    if tool.get("files"):
-                        clean_tool["files"] = [
-                            await projected_file(file) for file in tool["files"]
-                        ]
+                    if files := await projected_files(tool.get("files")):
+                        clean_tool["files"] = files
                     tools.append(clean_tool)
                 message["tools"] = tools
             cleaned.append(message)

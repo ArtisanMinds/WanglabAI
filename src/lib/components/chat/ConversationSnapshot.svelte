@@ -23,6 +23,7 @@
 	export let messages = [];
 	export let paginateLocally = true;
 	export let allowInteractiveEmbeds = true;
+	export let shared = false;
 	let citationViews = {};
 	let visibleCount = 30;
 	$: if (snapshotId) visibleCount = 30;
@@ -49,6 +50,13 @@
 		return url.startsWith('data:') || url.startsWith('http') || url.startsWith('/')
 			? url
 			: `${WEBUI_API_BASE_URL}/files/${encodeURIComponent(url)}/content`;
+	};
+
+	const sharedDownloadUrl = (url: string | undefined, shareId: string) => {
+		const prefix = `/api/v1/chats/share/${encodeURIComponent(shareId)}/assets/`;
+		if (!url?.startsWith(prefix)) return null;
+		const key = url.slice(prefix.length).split('?')[0];
+		return /^[a-f0-9]{32}$/.test(key) ? `${prefix}${key}?attachment=true` : null;
 	};
 
 	const copyMessage = async (content: string) => {
@@ -91,6 +99,7 @@
 								item={file}
 								modal={file.type === 'workspace_file'}
 								url={file.url}
+								downloadUrl={shared ? sharedDownloadUrl(file.url, snapshotId) : null}
 								name={file.name}
 								type={file.type}
 								size={file.size}
@@ -166,6 +175,7 @@
 								item={file}
 								modal={file.type === 'workspace_file'}
 								url={file.url}
+								downloadUrl={shared ? sharedDownloadUrl(file.url, snapshotId) : null}
 								name={file.name}
 								type={file.type}
 								size={file.size}

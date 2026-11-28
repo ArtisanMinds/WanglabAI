@@ -147,18 +147,13 @@ export const importChats = async (token: string, chats: object[]) => {
 export const getChatList = async (
 	token: string = '',
 	page: number | null = null,
-	include_pinned: boolean = false,
-	include_folders: boolean = false
+	include_pinned: boolean = false
 ) => {
 	let error = null;
 	const searchParams = new URLSearchParams();
 
 	if (page !== null) {
 		searchParams.append('page', `${page}`);
-	}
-
-	if (include_folders) {
-		searchParams.append('include_folders', 'true');
 	}
 
 	if (include_pinned) {
@@ -843,42 +838,19 @@ export const cloneChatById = async (token: string, id: string, title?: string) =
 	return res;
 };
 
-export const cloneSharedChatById = async (token: string, id: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}/clone/shared`, {
+export const cloneSharedChatById = async (token: string, id: string): Promise<{ id: string }> => {
+	const response = await fetch(`${WEBUI_API_BASE_URL}/chats/${requireChatPathId(id)}/clone/shared`, {
 		method: 'POST',
 		headers: {
 			Accept: 'application/json',
-			'Content-Type': 'application/json',
 			...(token && { authorization: `Bearer ${token}` })
 		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.then((json) => {
-			return json;
-		})
-		.catch((err) => {
-			error = err;
-
-			if ('detail' in err) {
-				error = err.detail;
-			} else {
-				error = err;
-			}
-
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
+	});
+	if (!response.ok) {
+		const body = await response.json().catch(() => null);
+		throw new Error(readChatErrorMessage(body, 'Failed to copy conversation'));
 	}
-
-	return res;
+	return response.json();
 };
 
 export const shareChatById = async (token: string, id: string) => {

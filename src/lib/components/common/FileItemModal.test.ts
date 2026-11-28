@@ -45,6 +45,7 @@ let bytes = '';
 const item = (name = 'notes.md', url = '/workspace/owned/notes.md') => ({ type: 'workspace_file', name, url });
 beforeEach(() => {
 	vi.stubGlobal('localStorage', { token: 'owner-token' });
+	vi.stubGlobal('location', new URL('https://webui.example.test/'));
 	vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => new TextEncoder().encode(bytes).buffer })));
 	modal = createInstance({ getContext: vi.fn(), onDestroy: vi.fn(), WEBUI_API_BASE_URL: '/api',
 		getFileById: vi.fn(async () => ({ filename: 'notes.md', meta: {}, data: {} })),
@@ -103,5 +104,18 @@ describe('workspace original source editing', () => {
 		expect(modal.state().canEdit).toBe(false);
 		bytes = 'binary\0data'; modal.open(item('data.txt'), vi.fn()); await flush();
 		expect(modal.state().canEdit).toBe(false);
+	});
+
+	it('sends the preview credential only to the WebUI', async () => {
+		bytes = 'Read-only attachment';
+		modal.open(item('notes.txt', '/api/v1/chats/share/snapshot/assets/notes'));
+		await flush();
+		expect(fetch).toHaveBeenLastCalledWith('/api/v1/chats/share/snapshot/assets/notes', expect.objectContaining({
+			headers: { Authorization: 'Bearer owner-token' }
+		}));
+
+		modal.open(item('notes.txt', 'https://files.example.test/notes.txt'));
+		await flush();
+		expect(fetch).toHaveBeenLastCalledWith('https://files.example.test/notes.txt', expect.objectContaining({ headers: undefined }));
 	});
 });

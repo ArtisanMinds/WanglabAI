@@ -83,6 +83,7 @@
 
 	let showShareChatModal = false;
 	let confirmEdit = false;
+	let titleInput: HTMLInputElement;
 
 	let chatTitle = title;
 	let originalTitle = '';
@@ -119,7 +120,7 @@
 		} catch (error) {
 			toast.error(`${error}`);
 			await tick();
-			document.getElementById(`chat-title-input-${id}`)?.focus();
+			titleInput?.focus();
 		} finally {
 			savingTitle = false;
 		}
@@ -154,7 +155,6 @@
 		queueChatAction(id, 'archive', $i18n.t.bind($i18n), { title });
 	};
 
-	// folderId null moves the chat out of its folder back to the default list.
 	const moveChatHandler = async (chatId: string, folderId: string | null) => {
 		if (chatId) {
 			const res = await updateChatFolderIdById(localStorage.token, chatId, folderId).catch(
@@ -278,14 +278,8 @@
 		confirmEdit = true;
 
 		await tick();
-
-		setTimeout(() => {
-			const input = document.getElementById(`chat-title-input-${id}`);
-			if (input) {
-				input.focus();
-				input.select();
-			}
-		}, 0);
+		titleInput?.focus();
+		titleInput?.select();
 	};
 </script>
 
@@ -344,7 +338,7 @@
 					: 'group-hover:bg-gray-100 dark:group-hover:bg-gray-950'}  whitespace-nowrap text-ellipsis relative"
 		>
 			<input
-				id="chat-title-input-{id}"
+				bind:this={titleInput}
 				bind:value={chatTitle}
 				disabled={savingTitle}
 				class=" bg-transparent w-full outline-hidden mr-10"

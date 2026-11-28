@@ -195,7 +195,7 @@
 				{:else}
 					<div class="text-sm text-gray-500 dark:text-gray-400">
 						{$i18n.t(
-							"Messages you send after creating your link won't be shared. Users with the URL will be able to view the shared chat."
+							'Signed-in users with the link can view the current messages, sent attachments, and delivered files. Update the share to include later messages.'
 						)}
 					</div>
 				{/if}
