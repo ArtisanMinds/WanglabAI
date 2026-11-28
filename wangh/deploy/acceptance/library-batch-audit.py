@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from open_webui.utils.library import guide
 from open_webui.utils.library.embedding_profiles import EMBEDDING_PROFILES, validate_vector
 from open_webui.utils.library.graph_index import normalize_term
+from open_webui.utils.library.storage import get_document_path
 from open_webui.utils.library.translation_source import TRANSLATION_WHITESPACE, matches_printed_source, saved_source
 
 ARTIFACTS = ("materials", "references", "printed_references", "graph", "guide_paper", "translation")
@@ -133,13 +134,16 @@ def audit_paper(db, tables, share, profile):
         return [{field: item.get(field) for field in ("label", "region_id", "page_index")} for item in items]
 
     unlocated, unverified_locations = (locations(items) for items in guide.material_locations(materials, required_pages))
-    missing_materials = guide.unmatched_material_captions(materials, pages.values())
+    missing_materials = guide.unmatched_material_captions(materials, pages.values(), path=get_document_path(source))
     material_receipt = receipt("materials")
+    inventory_confirmed = (material_receipt.get("status") == "ready" or
+        bool(count and covered == required_pages and "materials" in outputs
+             and material_receipt.get("items") == len(materials) and "missing_materials" in material_receipt))
     stages["materials"] = stage(material_receipt, (["materials_without_crop"] if unlocated else []) +
         (["caption_without_material"] if missing_materials else []),
         (["materials_artifact_unverified"] if "materials" not in outputs else []) +
         (["material_locations_unverified"] if unverified_locations else []) +
-        (["material_inventory_unverified"] if material_receipt.get("status") != "ready" else []),
+        (["material_inventory_unverified"] if not inventory_confirmed else []),
         items=len(materials), unlocated=unlocated, unverified_locations=unverified_locations, missing_materials=missing_materials)
 
     references = outputs.get("references", {}).get("items", [])

@@ -420,6 +420,42 @@ def test_material_stage_pairs_caption_inventory_and_requires_verified_crops():
     assert guide.material_stage([*items, table], range(2), covered=True, pages=pages)["status"] == "ready"
 
 
+def test_material_inventory_checks_printed_supplement_directory_numbers(tmp_path, monkeypatch):
+    import pymupdf
+
+    original = tmp_path / "source.pdf"
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((50, 50), "Supplemental Information includes:\nFigure S1. Image\n"
+            "Figure S2-S4. Plots\nTable S1. Results\nFigure S6. Duplicate\nFigure S8. Missing")
+        pdf.new_page().insert_text((50, 50), "Figure S8. Actual caption, without a local figure")
+        for _ in range(5):
+            pdf.new_page()
+        pdf.save(original)
+    entries = ("Figure S1", "Figure S2-S4", "Table S1", "Figure S6", "Figure S8", "Figure S9")
+    regions = [{"kind": "caption", "label": label, "region_id": str(index)} for index, label in enumerate(entries)]
+    pages = [{"page_index": 0, "regions": regions}, {"page_index": 1, "regions": [
+        {"kind": "caption", "label": "Figure S8", "region_id": "real-caption"}]}]
+    items = [{"label": label, "page_index": index} for label, index in (
+        ("Fig. S1", 4), ("Fig. S2", 1), ("Fig. S3", 4), ("Table S1", 4), ("Fig. S6", 4), ("Fig. S6", 5),
+        ("Fig. S9", 5), ("Fig. 8", 3), ("Extended Data Fig. S8", 4))]
+    items[1]["caption_region_id"] = "1"
+    original_open = pymupdf.open
+    opened = []
+
+    def open_source(path):
+        opened.append(path)
+        return original_open(path)
+
+    monkeypatch.setattr(pymupdf, "open", open_source)
+    result = guide.unmatched_material_captions(items, pages, path=original)
+    assert opened == [original]
+    assert [item["region_id"] for item in result] == ["1", "3", "4", "5", "real-caption"]
+    assert result[0]["label"] == "Figure S2-S4"
+    items.append({"label": "Fig. S4", "page_index": 6})
+    assert [item["region_id"] for item in guide.unmatched_material_captions(items, pages, path=original)] == [
+        "3", "4", "5", "real-caption"]
+
+
 def test_guide_sections_are_not_repeated_and_author_year_labels_are_not_numbers():
     record = guide.paper_record({"guide": [
         {"title": "实验与结果", "content": "在三个系统上检验。"},

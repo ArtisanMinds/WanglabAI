@@ -11,6 +11,7 @@ import json
 import math
 import re
 from collections import Counter
+from contextlib import ExitStack
 from pathlib import Path
 from unicodedata import normalize
 
@@ -355,6 +356,10 @@ def _label_key(label: str) -> str:
 
 
 _MATERIAL_LABEL = re.compile(r"^(?:(?:Extended Data|Supplementary)\s+)?(?:Fig(?:ure)?\.?|Tab\.|Table|Algorithm)\s*(?:[A-Z]?\d+[a-z]?|[IVXLCDM]+)\b", re.I)
+_SUPPLEMENT_DIRECTORY = re.compile(r"^supplement(?:al|ary)\s+(?:information|materials?)\s+(?:includes?|contents?)\s*:?$", re.I)
+_SUPPLEMENT_LIST_ENTRY = re.compile(
+    r"^(?P<kind>Fig(?:ure)?\.?|Tab\.|Table|Algorithm)\s*S(?P<first>\d{1,4})"
+    r"(?:\s*[-\u2013\u2014]\s*S?(?P<last>\d{1,4}))?\b", re.I)
 
 
 def _anchor_regions(regions: list[dict], page_index: int) -> list[dict]:
@@ -445,24 +450,71 @@ def material_locations(items, page_indices):
     return unlocated, unverified
 
 
-def unmatched_material_captions(items, pages):
+def _supplement_directory_labels(document, page_index):
+    """Read the printed contents heading and entries on this specific source page."""
+    if not 0 <= page_index < document.page_count:
+        return set()
+    try:
+        lines = document[page_index].get_text().splitlines()
+    except (OSError, RuntimeError, ValueError):
+        return set()
+    heading = next((i for i, line in enumerate(lines) if _SUPPLEMENT_DIRECTORY.fullmatch(" ".join(line.split()))), None)
+    if heading is None:
+        return set()
+    return {_label_key(match.group(0)) for line in lines[heading + 1:]
+            if (match := _SUPPLEMENT_LIST_ENTRY.match(line.strip()))}
+
+
+def unmatched_material_captions(items, pages, *, path=None):
+    import pymupdf
+
     anchored = {item["caption_region_id"] for item in items if item.get("caption_region_id")}
-    labels = {(_label_key(item.get("label") or ""), item.get("page_index")) for item in items}
+    labels = {}
+    for item in items:
+        labels.setdefault(_label_key(item.get("label") or ""), []).append(item.get("page_index"))
     missing = []
-    for page in pages:
-        index = page["page_index"]
-        for region in page.get("regions") or []:
-            if region.get("kind") != "caption" or region.get("region_id") in anchored:
-                continue
-            printed = _MATERIAL_LABEL.match(region.get("label") or region.get("text") or "")
-            if printed and not any((_label_key(printed[0]), near) in labels for near in (index - 1, index, index + 1)):
-                missing.append({"page_index": index, "label": printed[0], "region_id": region.get("region_id")})
+    document = None
+    with ExitStack() as opened:
+        for page in pages:
+            index = page["page_index"]
+            candidates = []
+            for region in page.get("regions") or []:
+                if region.get("kind") != "caption":
+                    continue
+                text = region.get("label") or region.get("text") or ""
+                printed = _MATERIAL_LABEL.match(text)
+                if printed:
+                    candidates.append((region, printed[0], _SUPPLEMENT_LIST_ENTRY.match(text)))
+            native = set()
+            if any(entry for _, _, entry in candidates):
+                if path:
+                    try:
+                        document = opened.enter_context(pymupdf.open(path))
+                    except (OSError, RuntimeError, ValueError):
+                        pass
+                    path = None
+                if document is not None:
+                    native = _supplement_directory_labels(document, index)
+            for region, label, entry in candidates:
+                if entry and _label_key(entry[0]) in native:
+                    first = int(entry["first"])
+                    last = int(entry["last"] or first)
+                    if first <= last <= first + 100:
+                        pages_by_number = [labels.get(_label_key(f"{entry['kind']} S{number}"), ())
+                                           for number in range(first, last + 1)]
+                        if all(len(matches) == 1 and matches[0] != index for matches in pages_by_number):
+                            continue
+                    label = entry[0]
+                elif (region.get("region_id") in anchored or
+                      any(near in labels.get(_label_key(label), ()) for near in (index - 1, index, index + 1))):
+                    continue
+                missing.append({"page_index": index, "label": label, "region_id": region.get("region_id")})
     return missing
 
 
-def material_stage(items, page_indices, *, covered, pages=()):
+def material_stage(items, page_indices, *, covered, pages=(), path=None):
     unlocated, unverified = material_locations(items, page_indices)
-    missing = unmatched_material_captions(items, pages)
+    missing = unmatched_material_captions(items, pages, path=path)
     return {"status": "ready" if covered and not unlocated and not unverified and not missing else "partial",
             "items": len(items), "unlocated": len(unlocated), "unverified_locations": len(unverified),
             "missing_materials": missing}

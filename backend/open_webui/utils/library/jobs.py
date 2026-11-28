@@ -1059,7 +1059,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                         "total_pages": everything},
                     "metadata": {"status": "pending" if full_read else "partial"},
                     "materials": guide.material_stage(stored_lists["materials"], range(everything), covered=covered,
-                                                      pages=page_state.values()),
+                                                      pages=page_state.values(), path=path),
                     "references": reference_stage,
                     "translations": guide_translation_stage(db, paper, source, language, covered=covered,
                                                            citation_issues=citation_issues),
