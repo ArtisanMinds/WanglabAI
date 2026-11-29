@@ -452,7 +452,9 @@ def recover_printed_citations(path, page_index, source, translation, styles):
 def _restore_inline_math(source, native, alignment):
     from open_webui.utils.library.geometry import _key
 
-    formulas = [match for match in _MATH.finditer(source) if not _bare_superscript(match[0])]
+    # A numeric citation wrapped in LaTeX still takes its number from the PDF.
+    formulas = [match for match in _MATH.finditer(source)
+                if not (_bare_superscript(match[0]) or _SUPERSCRIPT_WRAPPER.fullmatch(match[0]))]
     if not formulas:
         return native
     native_offsets = [index for index, character in enumerate(native)

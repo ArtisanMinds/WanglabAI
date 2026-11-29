@@ -59,6 +59,23 @@ def test_verified_pdf_source_preserves_latex_and_a_recognized_equation_number(tm
     assert corrected == text.replace("t = 8", "$t = 8$")
 
 
+def test_verified_pdf_source_preserves_printed_citations_when_restoring_inline_math(tmp_path):
+    lines = [
+        "Figure 8. Deformation and transformation control of liquid metal-based machines.",
+        "The liquid metal robot manipulates droplets in narrow space and splits for cooperative",
+        "manipulation under magnetic guidance. Adapted with permission.[156] Copyright 2022.",
+        "A scalable conductor.[134] A leech-inspired conductor.[150] Magnetic navigation.[133]",
+        "A liquid metal-based machine for robotic applications.[112] Measured at t = 8.",
+    ]
+    path = _recovery_pdf(tmp_path, lines)
+    printed = " ".join(lines)
+    recognized = printed.replace("narrow space", "narrow spaces").replace("t = 8", "$t = 8$")
+    for number, ocr_number in [(156, 15), (134, 14), (150, 8), (133, 13), (112, 12)]:
+        recognized = recognized.replace(f"[{number}]", "$^{[" + str(ocr_number) + "]}$")
+    block = {**_native_paragraph(path, recognized), "kind": "caption"}
+    assert verified_pdf_source(path, block, ("bracketed",)) == printed.replace("t = 8", "$t = 8$")
+
+
 def test_author_year_citations_keep_latin_diacritics_and_publisher_punctuation():
     assert citation_sequence(
         "Prior work (Żuk et al., 2021; Guo et al., 2000). Nieuwdorp et al., (2008) agrees.",
