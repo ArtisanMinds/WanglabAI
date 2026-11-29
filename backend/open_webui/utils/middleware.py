@@ -1448,20 +1448,6 @@ def get_response_data(response):
     return response, response_data
 
 
-async def maybe_retry_agent_context_overflow(
-    request,
-    failure,
-    form_data: dict,
-    user,
-    metadata: dict,
-    model: dict,
-    provider_call,
-    *,
-    purpose: str = "chat",
-):
-    return None
-
-
 def merge_events_into_response(response_data, events):
     if events and isinstance(events, list):
         extra_response = {}
@@ -1511,10 +1497,12 @@ def _stored_agent_job_result(job) -> Optional[tuple[Any, list, list, Optional[st
 
 
 class ProviderStreamError(RuntimeError):
-    def __init__(self, failure: Any, *, retry_safe: bool = False):
-        self.failure = failure
-        self.retry_safe = retry_safe
-        super().__init__(context_overflow_error_message(failure))
+    def __init__(self, failure: Any):
+        super().__init__(
+            failure
+            if isinstance(failure, str)
+            else json.dumps(failure, ensure_ascii=False, default=str)
+        )
 
 
 def _inspect_provider_stream_event(
@@ -1529,14 +1517,7 @@ def _inspect_provider_stream_event(
         "response.incomplete",
     }:
         failure = failure or data
-        raise ProviderStreamError(
-            failure,
-            retry_safe=(
-                not has_provider_output
-                and not event_has_output
-                and is_context_overflow_error({"error": failure})
-            ),
-        )
+        raise ProviderStreamError(failure)
 
     completed = bool(
         data.get("done") is True
@@ -1907,27 +1888,15 @@ async def complete_non_streaming_tool_calls(
                 bypass_system_prompt=True,
             )
         except Exception as provider_error:
-            retried = await maybe_retry_agent_context_overflow(
-                request,
-                provider_error,
-                new_form_data,
-                user,
-                metadata,
-                model,
-                provider_call,
-                purpose="tool-followup",
-            )
-            if retried is None:
-                if provider_call:
-                    record_provider_failed(
-                        metadata,
-                        provider_call_id=provider_call[0],
-                        turn=provider_call[1],
-                        step=provider_call[2],
-                        error=str(provider_error),
-                    )
-                raise
-            next_response, new_form_data, provider_call = retried
+            if provider_call:
+                record_provider_failed(
+                    metadata,
+                    provider_call_id=provider_call[0],
+                    turn=provider_call[1],
+                    step=provider_call[2],
+                    error=str(provider_error),
+                )
+            raise
 
         if isinstance(next_response, StreamingResponse):
             error = RuntimeError("Non-streaming tool follow-up returned a stream")
@@ -1948,29 +1917,15 @@ async def complete_non_streaming_tool_calls(
                 if next_data
                 else "Provider returned an unsupported response"
             )
-            retried = await maybe_retry_agent_context_overflow(
-                request,
-                next_response if next_data is None else next_data,
-                new_form_data,
-                user,
-                metadata,
-                model,
-                provider_call,
-                purpose="tool-followup",
-            )
-            if retried is not None:
-                next_response, new_form_data, provider_call = retried
-                next_response, next_data = get_response_data(next_response)
-            if next_data is None or next_data.get("error"):
-                if provider_call:
-                    record_provider_failed(
-                        metadata,
-                        provider_call_id=provider_call[0],
-                        turn=provider_call[1],
-                        step=provider_call[2],
-                        error=error,
-                    )
-                raise RuntimeError(str(error))
+            if provider_call:
+                record_provider_failed(
+                    metadata,
+                    provider_call_id=provider_call[0],
+                    turn=provider_call[1],
+                    step=provider_call[2],
+                    error=error,
+                )
+            raise RuntimeError(str(error))
 
         metadata.pop("_agent_pending_provider_call", None)
         next_usage = normalize_usage(next_data.get("usage") or {})
@@ -3406,74 +3361,11 @@ async def streaming_chat_response_handler(response, ctx):
                     provider_response,
                     request_form_data: dict,
                     provider_call,
-                    *,
-                    purpose: str,
                 ):
                     try:
                         await stream_body_handler(
                             provider_response, request_form_data, provider_call
                         )
-                        return request_form_data, provider_call
-                    except ProviderStreamError as error:
-                        retried = None
-                        if error.retry_safe:
-                            retried = await maybe_retry_agent_context_overflow(
-                                request,
-                                {"error": error.failure},
-                                request_form_data,
-                                user,
-                                metadata,
-                                model,
-                                provider_call,
-                                purpose=purpose,
-                            )
-                        if retried is None:
-                            if provider_call:
-                                record_provider_failed(
-                                    metadata,
-                                    provider_call_id=provider_call[0],
-                                    turn=provider_call[1],
-                                    step=provider_call[2],
-                                    error=str(error),
-                                )
-                            raise
-
-                        retry_response, retry_form_data, retry_provider_call = retried
-                        metadata.pop("_agent_pending_provider_call", None)
-                        if not isinstance(retry_response, StreamingResponse):
-                            _, retry_data = get_response_data(retry_response)
-                            retry_error = ProviderStreamError(
-                                (
-                                    retry_data.get("error")
-                                    if retry_data and retry_data.get("error")
-                                    else "Context retry returned a non-streaming response"
-                                )
-                            )
-                            record_provider_failed(
-                                metadata,
-                                provider_call_id=retry_provider_call[0],
-                                turn=retry_provider_call[1],
-                                step=retry_provider_call[2],
-                                error=str(retry_error),
-                            )
-                            raise retry_error
-
-                        try:
-                            await stream_body_handler(
-                                retry_response,
-                                retry_form_data,
-                                retry_provider_call,
-                            )
-                        except BaseException as retry_error:
-                            record_provider_failed(
-                                metadata,
-                                provider_call_id=retry_provider_call[0],
-                                turn=retry_provider_call[1],
-                                step=retry_provider_call[2],
-                                error=str(retry_error),
-                            )
-                            raise
-                        return retry_form_data, retry_provider_call
                     except BaseException as error:
                         if provider_call:
                             record_provider_failed(
@@ -3492,11 +3384,8 @@ async def streaming_chat_response_handler(response, ctx):
                     initial_provider_call = next_provider_step(
                         metadata, purpose="chat", request_payload=form_data
                     )
-                form_data, initial_provider_call = await consume_provider_stream(
-                    response,
-                    form_data,
-                    initial_provider_call,
-                    purpose="chat",
+                await consume_provider_stream(
+                    response, form_data, initial_provider_call
                 )
 
                 tool_call_retries = 0
@@ -3846,49 +3735,16 @@ async def streaming_chat_response_handler(response, ctx):
                                 request_payload=new_form_data,
                                 resume_state={"output": copy.deepcopy(output)},
                             )
-                        try:
-                            res = await generate_chat_completion(
-                                request,
-                                new_form_data,
-                                user,
-                                bypass_system_prompt=True,
-                            )
-                        except Exception as provider_error:
-                            retried = await maybe_retry_agent_context_overflow(
-                                request,
-                                provider_error,
-                                new_form_data,
-                                user,
-                                metadata,
-                                model,
-                                retry_provider_call,
-                                purpose="tool-followup",
-                            )
-                            if retried is None:
-                                raise
-                        else:
-                            retried = await maybe_retry_agent_context_overflow(
-                                request,
-                                res,
-                                new_form_data,
-                                user,
-                                metadata,
-                                model,
-                                retry_provider_call,
-                                purpose="tool-followup",
-                            )
-                        if retried is not None:
-                            res, new_form_data, retry_provider_call = retried
-                            metadata.pop("_agent_pending_provider_call", None)
+                        res = await generate_chat_completion(
+                            request,
+                            new_form_data,
+                            user,
+                            bypass_system_prompt=True,
+                        )
 
                         if isinstance(res, StreamingResponse):
-                            new_form_data, retry_provider_call = (
-                                await consume_provider_stream(
-                                    res,
-                                    new_form_data,
-                                    retry_provider_call,
-                                    purpose="tool-followup",
-                                )
+                            await consume_provider_stream(
+                                res, new_form_data, retry_provider_call
                             )
                         else:
                             _, retry_data = get_response_data(res)

@@ -8,6 +8,7 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 from open_webui.internal.db import Base, JSONField, get_db, get_db_context
+from open_webui.models.storage import _begin_sqlite_write
 from open_webui.models.tags import TagModel, Tag, Tags
 from open_webui.models.folders import Folders
 from open_webui.models.chat_messages import ChatMessage, ChatMessages
@@ -158,16 +159,6 @@ def _retain_composer_images(db: Session, chat: "Chat") -> None:
         metadata["data"] = data
         file.meta = metadata
         file.updated_at = int(time.time())
-
-
-def _begin_sqlite_write(session: Session) -> None:
-    """Lock SQLite before a conditional read followed by a JSON update."""
-
-    if session.get_bind().dialect.name != "sqlite":
-        return
-    connection = session.connection()
-    if not getattr(connection.connection, "in_transaction", False):
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
 class Chat(Base):
@@ -1920,21 +1911,22 @@ class ChatTable:
         skip: int = 0,
         limit: int = 60,
         db: Optional[Session] = None,
-    ) -> list[ChatModel]:
+    ) -> list[ChatTitleIdResponse]:
         with get_db_context(db) as db:
             query = db.query(Chat).filter_by(folder_id=folder_id, user_id=user_id)
             query = query.filter(or_(Chat.pinned == False, Chat.pinned == None))
             query = query.filter_by(archived=False)
 
-            query = query.order_by(Chat.updated_at.desc(), Chat.id)
+            query = query.order_by(Chat.updated_at.desc(), Chat.id).with_entities(
+                Chat.id, Chat.title, Chat.updated_at, Chat.created_at
+            )
 
             if skip:
                 query = query.offset(skip)
             if limit:
                 query = query.limit(limit)
 
-            all_chats = query.all()
-            return [ChatModel.model_validate(chat) for chat in all_chats]
+            return [ChatTitleIdResponse.model_validate(chat._mapping) for chat in query.all()]
 
     def count_chats_by_folder_id(self, user_id: str, db: Optional[Session] = None) -> dict[str, int]:
         """Count each folder's sidebar conversations (same filter as the folder list)."""

@@ -1,7 +1,5 @@
 import { compactTokenCount } from '../../../wangh/dsh/packages/client/ui-primitives/src/token-count';
 
-export const DEFAULT_IMAGE_TOKEN_ESTIMATE = 765;
-
 export function getAttachmentContentType(file: any): string {
 	return (
 		file?.content_type ??
@@ -14,39 +12,6 @@ export function getAttachmentContentType(file: any): string {
 
 export function isImageAttachment(file: any): boolean {
 	return file?.type === 'image' || getAttachmentContentType(file).startsWith('image/');
-}
-
-export function estimateTokens(content: string | Array<Record<string, any>>): number {
-	if (!content) return 0;
-
-	if (Array.isArray(content)) {
-		let tokens = 0;
-		for (const part of content) {
-			if (part?.type === 'text' && typeof part.text === 'string') {
-				tokens += estimateStringTokens(part.text);
-			} else if (part?.type === 'image_url') {
-				tokens += DEFAULT_IMAGE_TOKEN_ESTIMATE;
-			}
-		}
-		return tokens;
-	}
-
-	if (typeof content !== 'string') return 0;
-	return estimateStringTokens(content);
-}
-
-function estimateStringTokens(text: string): number {
-	if (!text) return 0;
-	let tokens = 0;
-	for (const char of text) {
-		const code = char.codePointAt(0) || 0;
-		if (code > 0x2e80) {
-			tokens += 1.5;
-		} else {
-			tokens += 0.25;
-		}
-	}
-	return Math.ceil(tokens);
 }
 
 export function formatTokenCount(tokens: unknown): string {

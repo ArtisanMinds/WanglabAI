@@ -367,6 +367,17 @@ async def test_private_upload_deduplicates_and_reads_ranges_without_workspace(se
         full_page = (await client.get(record_path)).json()["metadata"]["pages"][0]
         reader_page = (await client.get(record_path, params={"reader": "true"})).json()["metadata"]["pages"][0]
         assert reader_page == {key: value for key, value in full_page.items() if key != "structure_regions"}
+        listed = (await client.get("/library/papers")).json()["items"][0]
+        assert listed["id"] == first["id"] and "pages" not in listed["metadata"]
+        with setup.db() as db:
+            paper = db.get(models.LibraryPaper, first["id"])
+            paper.metadata_json = {**paper.metadata_json, "guide": {
+                "status": "completed", "source_version": listed["source_version"], "sections": [{"title": "Aim"}]}}
+            db.get(models.LibraryJob, first["job"]["id"]).status = "completed"
+            db.commit()
+        listed = (await client.get("/library/papers")).json()["items"][0]
+        assert listed["processing"] == "done"
+        assert listed["metadata"]["guide"] == {"status": "completed", "source_version": listed["source_version"]}
         progress = {"page": 2, "scale": 1.25}
         saved = await client.patch(record_path, json={"read_progress": progress}, headers={"Prefer": "return=minimal"})
         assert saved.status_code == 204 and not saved.content

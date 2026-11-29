@@ -46,7 +46,7 @@
 	import { folderTree } from '$lib/utils/folderTree';
 	import { getFolders } from '$lib/apis/folders';
 	import { folders as sharedFolders, user } from '$lib/stores';
-	import { listLibraryJobs, citationFormats, exportCitations, type LibraryGroup as ResearchGroup } from '$lib/apis/library';
+	import { citationFormats, exportCitations, type LibraryGroup as ResearchGroup } from '$lib/apis/library';
 	import type { LibraryGuideStart, LibraryUploadCitationRepair } from '$lib/apis/library';
 	import { libraryPaperTags } from '$lib/utils/library';
 	import { listPapers, uploadPaper, isLibraryDuplicate, libraryDuplicate, type LibraryGroupCopy, updatePaper, deletePaper, searchLibrary, listLibraryFolders, listLibraryTags, createLibraryFolder, updateLibraryFolder, deleteLibraryFolder, type LibraryPaper, type LibrarySearchHit, type LibraryFolder } from '$lib/apis/library';
@@ -98,6 +98,7 @@
 	let confirmDelete = false;
 	let folders: LibraryFolder[] = [];
 	let rootId = '';
+	let storageRevision = 0;
 	let folderId: string | null = null;
 	let showFolderForm = false;
 	let editingFolder: LibraryFolder | null = null;
@@ -160,7 +161,8 @@
 	let groupTagOptions: { name: string; count: number }[] = [];
 	let groupPeople: { user_id: string; name: string; count: number }[] = [];
 	let activeTasks = 0;
-	async function updateActivity(jobs: LibraryWork, changed: boolean) {
+	async function updateActivity(jobs: LibraryWork, changed: boolean, tasks: number) {
+		activeTasks = tasks;
 		papers = papers.map(paper => paper.translation ? { ...paper, translation: { ...paper.translation, active_job: jobs[paper.id] ?? null } } : paper);
 		if (!changed || busy || groupId || disposed) return;
 		const previous = controller;
@@ -178,13 +180,7 @@
 		}
 		papers = pages;
 	}
-	let taskTimer: ReturnType<typeof setTimeout> | null = null;
-	async function loadTasks() {
-		if (taskTimer) clearTimeout(taskTimer);
-		if (disposed || groupId || !active) return;
-		activeTasks = await listLibraryJobs(localStorage.token, true).then((result) => result.items.length, () => activeTasks);
-		if (!disposed && !groupId && active && activeTasks) taskTimer = setTimeout(loadTasks, 5000);
-	}
+	let activity: LibraryActivity | undefined;
 	let sharing: LibraryPaper | null = null;
 	let showShare = false;
 	function paperShared(groupId: string) {
@@ -241,7 +237,7 @@
 	function startGuide(ids: string[]) { guideIds = ids; showGuideStart = true; }
 	function guideStarted() {
 		toast.success($i18n.t('AI guide requested for {{count}} papers', { count: guideIds.length }));
-		void loadTasks();
+		activity?.refreshNow();
 	}
 	$: canShare = researchGroups.some((group) => group.can_share === true);
 	$: rows = folderTree(folders.map((folder) => folder.is_default ? { ...folder, name: $i18n.t('Default bookshelf') } : folder), $i18n.language);
@@ -251,6 +247,8 @@
 	async function loadFolders(syncSidebar = false) {
 		const result = await listLibraryFolders(localStorage.token);
 		if (disposed) return;
+		// Storage loads beside the first folder list; later reloads follow uploads, moves and deletions.
+		if (rootId) storageRevision++;
 		folders = result.items; rootId = result.root_id;
 		if (folderId && !folders.some((folder) => folder.id === folderId)) folderId = null;
 		if (syncSidebar) sharedFolders.set(await getFolders(localStorage.token));
@@ -422,7 +420,7 @@
 		} finally { uploading = false; if (input) input.value = ''; }
 		if (disposed) return;
 		if (added) toast.success($i18n.t('Uploaded {{count}} papers', { count: added }));
-		if (added) { void loadTasks(); await loadFolders(); await Promise.all([load(true), loadTags()]); }
+		if (added) { activity?.refreshNow(); await loadFolders(); await Promise.all([load(true), loadTags()]); }
 	}
 	async function favorite(paper: LibraryPaper) {
 		try {
@@ -445,7 +443,6 @@
 		personalLoaded = true;
 		void Promise.all([loadFolders(), load(), loadTags()]).catch((reason) => { error = message(reason); });
 	}
-	$: if (mounted && active && !groupId) void loadTasks();
 	onMount(() => {
 		view = localStorage.getItem(`libraryView:${$user?.id ?? ''}`) === 'timeline' ? 'timeline' : 'list';
 		const savedSort = localStorage.getItem(`librarySort:${$user?.id ?? ''}`);
@@ -453,10 +450,10 @@
 		mounted = true;
 	});
 	const message = (reason: unknown) => $i18n.t(reason instanceof Error ? reason.message : String(reason));
-	onDestroy(() => { disposed = true; controller?.abort(); if (taskTimer) clearTimeout(taskTimer); finishDuplicateUpload(false); });
+	onDestroy(() => { disposed = true; controller?.abort(); finishDuplicateUpload(false); });
 </script>
 
-{#if active && !groupId}<LibraryActivity update={updateActivity} />{/if}
+{#if active && !groupId}<LibraryActivity bind:this={activity} update={updateActivity} />{/if}
 
 <style>
 	.catalog-pane { container-type: inline-size; scrollbar-gutter: stable; }
@@ -515,7 +512,7 @@
 	</form>
 </Modal>
 <div class="flex h-full min-h-0">
-	<LibraryFolders {active} {folders} {favoriteOnly} onFavorite={showFavorites} {tags} {selectedTags} onTags={selectTags} {activeTasks} onTasks={() => showTasks = true}
+	<LibraryFolders {active} {folders} foldersLoaded={Boolean(rootId)} {storageRevision} {favoriteOnly} onFavorite={showFavorites} {tags} {selectedTags} onTags={selectTags} {activeTasks} onTasks={() => showTasks = true}
 		{researchGroups} selectedGroup={groupId} {groupTab} {notes} onGroupTab={selectGroupTab}
 		groupTags={groupTagOptions} groupSelectedTags={groupTags} {groupPeople} {groupSharers} onGroupFilter={(next) => groupView?.filter(next)} selected={folderId} busy={mutating || uploading} bind:dropTarget dragging={Boolean(dragged)} onSelect={selectFolder} onCreate={() => createFolder(rootId)} onAction={folderAction} onDragStart={(event, folder) => dragStart(event, { kind: 'folder', id: folder.id })} onDragEnd={() => { dragged = null; dropTarget = null; }} onDrop={drop} />
 	{#if notes}

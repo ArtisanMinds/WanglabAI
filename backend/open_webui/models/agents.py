@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session, load_only
 from open_webui.env import AGENT_MAX_CONCURRENT_RUNS_PER_USER
 from open_webui.internal.db import Base, get_db_context
 from open_webui.models.projects import Project
+from open_webui.models.storage import _begin_sqlite_write
 from open_webui.utils.agent_workspace import conversation_workspace_path
 from open_webui.utils.new_api_billing import (
     authoritative_new_api_cost,
@@ -210,15 +211,6 @@ def _allocate_event_seq(
         .execution_options(synchronize_session=False)
     ).first()
     return int(row[0]) if row else None
-
-
-def _begin_sqlite_write(session: Session) -> None:
-    """Acquire SQLite's write lock before reads used by a write transaction."""
-    if session.get_bind().dialect.name != "sqlite":
-        return
-    connection = session.connection()
-    if not getattr(connection.connection, "in_transaction", False):
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
 class AgentWorkspace(Base):

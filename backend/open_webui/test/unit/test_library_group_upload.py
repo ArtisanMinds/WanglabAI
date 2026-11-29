@@ -291,11 +291,14 @@ async def test_member_processing_feed_separates_group_and_personal_queues(guided
             assert failure["retry_job"]["retry_graph"] is True
         personal = await http.post("/library/papers", files={"file":("personal.pdf", pdf_bytes("Private"), "application/pdf")})
         paper_id = personal.json()["id"]
-        assert paper_id in (await http.get("/library/processing")).json()["items"]
+        personal_feed = (await http.get("/library/processing")).json()
+        assert paper_id in personal_feed["items"]
+        assert personal_feed["active_tasks"] == len((await http.get("/library/jobs?active=true")).json()["items"])
+        assert "active_tasks" not in (await http.get(feed)).json()
         assert set((await http.get(feed)).json()["items"]) == {first, second}
         act(lab, "carol")
         assert (await http.get(feed)).status_code == 404
-        assert (await http.get("/library/processing")).json()["items"] == {}
+        assert (await http.get("/library/processing")).json() == {"revision": "0:0", "items": {}, "active_tasks": 0}
 
 
 @pytest.mark.asyncio

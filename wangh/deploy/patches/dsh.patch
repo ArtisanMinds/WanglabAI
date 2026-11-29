@@ -26393,10 +26393,10 @@ index d3a6df8b96..82ca3ddaeb 100644
    ctx.slots.inject('conversation.approval.detail', () =>
 diff --git a/packages/client/ui-chat/src/client/billing.ts b/packages/client/ui-chat/src/client/billing.ts
 new file mode 100644
-index 0000000000..f2050a3632
+index 0000000000..083c3235b6
 --- /dev/null
 +++ b/packages/client/ui-chat/src/client/billing.ts
-@@ -0,0 +1,290 @@
+@@ -0,0 +1,291 @@
 +/** New API receipt reader shared by one retained Session and all of its statistics. */
 +import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 +import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -26607,7 +26607,8 @@ index 0000000000..f2050a3632
 +    if (this.abort.signal.aborted) return () => {}
 +    const unsubscribe = this.store.subscribe(listener)
 +    this.subscribers += 1
-+    if (this.subscribers === 1 && ((globalThis as { __DSH_EMBEDDED__?: boolean }).__DSH_EMBEDDED__ === true
++    // A read in flight answers a returning viewer; events during it set `dirty` themselves.
++    if (this.subscribers === 1 && !this.inFlight && ((globalThis as { __DSH_EMBEDDED__?: boolean }).__DSH_EMBEDDED__ === true
 +      || this.dormant || this.dirty)) this.wake()
 +    let subscribed = true
 +    return () => {
@@ -31870,10 +31871,10 @@ index 8ee48b8f65..0ff2f85310 100644
 -const fileDrag = { prepare: vi.fn(async () => ({ start: () => true, release: () => {} })), reportFailure: vi.fn() }
 diff --git a/packages/client/ui-chat/tests/billing.client.spec.ts b/packages/client/ui-chat/tests/billing.client.spec.ts
 new file mode 100644
-index 0000000000..d0ef375a04
+index 0000000000..a04d546b1b
 --- /dev/null
 +++ b/packages/client/ui-chat/tests/billing.client.spec.ts
-@@ -0,0 +1,349 @@
+@@ -0,0 +1,364 @@
 +// @vitest-environment jsdom
 +import { afterEach, describe, expect, it, vi } from 'vitest'
 +import { MutableSessionEventSource, type SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -32067,6 +32068,21 @@ index 0000000000..d0ef375a04
 +      source.subscribe(() => {})
 +      await vi.advanceTimersByTimeAsync(60_000)
 +      expect(fetch).toHaveBeenCalledTimes(2)
++    } finally { source.dispose() }
++  })
++  it('answers a viewer that remounts during the first read with that read', async () => {
++    vi.useFakeTimers(); embedded()
++    const response = Promise.withResolvers<Response>()
++    const fetch = vi.fn(() => response.promise); vi.stubGlobal('fetch', fetch)
++    const source = new BillingSource(binding())
++    try {
++      source.subscribe(() => {})()
++      source.subscribe(() => {})
++      response.resolve(new Response(JSON.stringify({ ...receipt(), state: 'settled' })))
++      await vi.advanceTimersByTimeAsync(60_000)
++      expect(fetch).toHaveBeenCalledOnce()
++      expect(source.getSnapshot()).toMatchObject({ state: 'settled' })
++      expect(vi.getTimerCount()).toBe(0)
 +    } finally { source.dispose() }
 +  })
 +  it('backs off late receipts and prevents overlapping reads', async () => {

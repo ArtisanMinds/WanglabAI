@@ -248,7 +248,10 @@ async def parse_pdf_isolated(path, *, document_id, user_id, expected_sha256=None
         output, _ = await asyncio.wait_for(process.communicate(), 300)
         if process.returncode:
             raise PDFParseError("pdf_parse_failed")
-        return json.loads(output)
+        result = json.loads(output)
+        if "error" in result:
+            raise PDFParseError(result["error"])
+        return result
     finally:
         if process.returncode is None:
             process.kill()
@@ -263,7 +266,10 @@ if __name__ == "__main__":
     # PyMuPDF table discovery can print a package recommendation on first use.
     # Keep the process result channel JSON-only, retaining diagnostics on stderr.
     with redirect_stdout(sys.stderr):
-        result = parse_pdf(sys.argv[1], document_id=sys.argv[2], user_id=sys.argv[3],
-                           expected_sha256=sys.argv[4] or None,
-                           ocr_language=(sys.argv[5] or None) if len(sys.argv) > 5 else None)
+        try:
+            result = parse_pdf(sys.argv[1], document_id=sys.argv[2], user_id=sys.argv[3],
+                               expected_sha256=sys.argv[4] or None,
+                               ocr_language=(sys.argv[5] or None) if len(sys.argv) > 5 else None)
+        except PDFParseError as error:
+            result = {"error": str(error)}
     print(json.dumps(result, ensure_ascii=False))

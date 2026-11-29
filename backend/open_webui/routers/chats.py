@@ -44,6 +44,7 @@ from open_webui.utils.chat_titles import next_branch_title
 from open_webui.utils.chat_search import parse_chat_search, chat_search_snippet
 from open_webui.utils.chat_search_cache import load_search_snapshot, save_search_snapshot
 from open_webui.utils.harness_pool import HarnessPoolConfigurationError, assigned_harness_worker, select_harness_worker, harness_worker_headers
+from open_webui.utils.misc import get_message_list
 
 log = logging.getLogger(__name__)
 Projects = ProjectsTable()

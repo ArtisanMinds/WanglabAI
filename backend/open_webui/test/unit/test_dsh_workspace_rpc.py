@@ -1658,13 +1658,15 @@ def _watch_timeout_ticks(monkeypatch, streams, count):
 async def test_workspace_watch_file_reuses_stat_and_detects_type_and_absence_changes(monkeypatch):
     context = _context()
     streams, websocket, frame = _watch_fixture(context)
-    intervals = _watch_timeout_ticks(monkeypatch, streams, 6)
+    intervals = _watch_timeout_ticks(monkeypatch, streams, 8)
     outcomes = [
         ("list", None), ("stat", {"version": "v1"}),
         ("stat", {"version": "v2"}),
-        ("stat", None), ("list", {"entries": []}),
-        ("list", None), ("stat", None),
+        ("stat", None),
+        ("stat", None),
+        ("stat", "directory"), ("list", {"entries": []}),
         ("list", None), ("stat", {"version": "v3"}),
+        ("stat", {"version": "v3"}),
         ("stat", {"version": "v3"}),
     ]
     calls = []
@@ -1675,16 +1677,19 @@ async def test_workspace_watch_file_reuses_stat_and_detects_type_and_absence_cha
         assert envelope["method"] == "workspaceFiles." + method
         if value is None:
             return dsh_web._rpc_error("watch-a", code="workspace-file/not-found", message="gone")
+        if value == "directory":
+            return dsh_web._rpc_error("watch-a", code="workspace-file/not-regular-file", message="directory")
         return dsh_web._rpc_ok("watch-a", value)
 
     monkeypatch.setattr(dsh_web, "_proxy_workspace_resource", read)
     await dsh_web._watch_executor_workspace(websocket, _user(), context, streams, frame)
     assert len(calls) == len(outcomes)
-    assert intervals == [1.5] * 6
+    # A missing file is probed once per tick; unchanged files back off like directories.
+    assert intervals == [1.5, 1.5, 1.5, 3.0, 1.5, 1.5, 3.0, 6.0]
     values = [call.args[0]["value"] for call in websocket.send_json.call_args_list]
     assert [value["kind"] for value in values] == ["ready"] + ["change"] * 4
     assert values[1]["change"]["version"] == "v2"
-    assert values[3]["change"]["absent"] is True
+    assert values[2]["change"]["absent"] is True
     assert values[4]["change"]["version"] == "v3"
     assert not dsh_web._workspace_listing_cache.observers
 

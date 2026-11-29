@@ -290,6 +290,7 @@ def _save_parse(job, document, parsed, *, request=None, user=None):
                                         parse_version=parsed["parse_version"]).delete(synchronize_session=False)
         db.add_all([LibraryBlock(**block) for block in parsed["blocks"]])
         reanchor_annotations(db, paper, source, parsed["blocks"])
+        _supersede_embeddings(db, source, parsed["parse_version"])
         source.parse_version = parsed["parse_version"]
         source.page_count = parsed["page_count"]
         source.status = parsed["status"]
@@ -303,7 +304,7 @@ def _save_parse(job, document, parsed, *, request=None, user=None):
             from open_webui.utils.library.metadata import store_parsed_title
 
             store_parsed_title(db, paper, source, parsed["blocks"])
-        local_index = bool((job.get("options") or {}).get("local_index"))
+        local_index = bool(job["options"].get("local_index"))
         if local_index and parsed["blocks"]:
             from open_webui.utils.library import supplements
 
@@ -334,6 +335,21 @@ def _save_parse(job, document, parsed, *, request=None, user=None):
 
 
 ORPHANED_CORRECTIONS = 200
+
+
+def _supersede_embeddings(db, source, next_version):
+    """Queued embeddings of the replaced text can never publish; the new version queues its own."""
+    from open_webui.models.library import LibraryJob, LibraryPaper
+
+    if source.parse_version == next_version:
+        return
+    papers = db.query(LibraryPaper.id).filter(LibraryPaper.user_id == source.user_id,
+                                              LibraryPaper.document_id == source.id)
+    db.query(LibraryJob).filter(
+        LibraryJob.user_id == source.user_id, LibraryJob.paper_id.in_(papers), LibraryJob.kind == "embed",
+        LibraryJob.status == "queued", LibraryJob.options["_parse_version"].as_string() != next_version,
+    ).update({"status": "cancelled", "error": "document_parser_changed", "lease_until": 0,
+              "updated_at": int(time.time())}, synchronize_session=False)
 
 
 def _keep_manual_translations(db, job, source, next_version, merged, carried):
@@ -511,6 +527,7 @@ def _save_recognition(job, document, blocks, recognized):
         pages.update({page["page_index"]: page for page in recognized["pages"]})
         missing = [i for i, page in pages.items() if page.get("extraction") in {"needs_ocr", "failed"}]
         failures = [i for i, page in pages.items() if page.get("extraction") == "failed"]
+        _supersede_embeddings(db, source, version)
         source.parse_version = version
         if "page_count" in recognized:
             source.page_count = recognized["page_count"]
@@ -1458,7 +1475,7 @@ async def run_job(request, user, job_id: str) -> None:
             if result["status"] == "no_text":
                 raise ValueError("no_source_blocks")
             if result["status"] != "ready":
-                raise ValueError("semantic_unavailable")
+                raise ValueError(result.get("error") or "semantic_unavailable")
             await ensure_active()
             await asyncio.to_thread(service.finish_job, job_id, str(user.id), token, "completed", result)
             return
@@ -1611,10 +1628,6 @@ async def run_job(request, user, job_id: str) -> None:
                 language = str(job["options"].get("target_language") or "zh-CN")
                 glossary = job["options"].get("glossary") or {}
                 instructions = str(job["options"].get("instructions") or "")[:8000]
-                if not isinstance(glossary, dict) or len(glossary) > 600 or any(
-                        not isinstance(k, str) or not isinstance(v, str) or max(len(k), len(v)) > 500
-                        for k, v in glossary.items()):
-                    raise ValueError("invalid_glossary")
                 if job["options"].get("rerecognize_source") is True:
                     from open_webui.utils.library import translation_recovery
 
@@ -1651,7 +1664,7 @@ async def run_job(request, user, job_id: str) -> None:
                         if str(error) not in {"invalid_translation", "invalid_translation_table",
                                 "translation_table_changed", "translation_table_values_changed",
                                 "translation_formula_changed", "translation_citations_changed", "invalid_model_result",
-                                "model_output_truncated", "paragraph_too_large"}:
+                                "model_output_truncated"}:
                             raise
                         failures.append({"block_id": block["id"], "page_index": block["page_index"], "error": str(error)})
                         continue
@@ -1671,8 +1684,6 @@ async def run_job(request, user, job_id: str) -> None:
             elif job["kind"] == "index":
                 batches, batch, chars = [], [], 0
                 for block in blocks:
-                    if len(block["text"]) > 16000:
-                        raise ValueError("paragraph_too_large")
                     if batch and (len(batch) >= 8 or chars + len(block["text"]) > 16000):
                         batches.append(batch)
                         batch, chars = [], 0

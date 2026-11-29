@@ -185,33 +185,6 @@ def compile_staged(entry, root=Path("/sources"), output=Path("/output")):
     return {"pdf": True}
 
 
-def run_synctex(direction, args):
-    root = Path("/sources")
-    document = "/tmp/result.pdf"
-    Path(document).touch()
-    if direction == "view":
-        path, line = args
-        command = ["view", "-i", f"{line}:0:{path}", "-o", document]
-    else:
-        page, x, y = args
-        command = ["edit", "-o", f"{page}:{x}:{y}:{document}"]
-    process = subprocess.run(["synctex", *command, "-d", str(root)], cwd=root,
-                             capture_output=True, timeout=8, encoding="utf-8", errors="replace")
-    result = []
-    _, _, records = process.stdout.partition("SyncTeX result begin\n")
-    for row in records.split("Output:")[1:]:
-        fields = dict(line.split(":", 1) for line in row.splitlines() if ":" in line)
-        if direction == "view" and "Page" in fields:
-            result.append({"page": int(fields["Page"]), "x": float(fields["x"]), "y": float(fields["y"]),
-                           "left": float(fields["h"]), "bottom": float(fields["v"]),
-                           "width": float(fields["W"]), "height": float(fields["H"])})
-        if direction == "edit" and "Input" in fields and "Line" in fields:
-            source = (root / fields["Input"]).resolve()
-            if source.is_relative_to(root):
-                result.append({"path": str(source.relative_to(root)), "line": int(fields["Line"])})
-    return result
-
-
 def run(payload):
     root = Path("/tmp/project")
     root.mkdir()
@@ -238,9 +211,6 @@ def run(payload):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["sync"]:
-        Path("/output/result.json").write_text(json.dumps(run_synctex(sys.argv[2], sys.argv[3:])), encoding="ascii")
-        sys.exit(0)
     staged = sys.argv[1:2] == ["compile"]
     try:
         result = (compile_staged(sys.argv[2]) if staged

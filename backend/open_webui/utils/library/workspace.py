@@ -11,6 +11,7 @@ import httpx
 from fastapi import HTTPException, Request
 from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import load_only
 
 from open_webui.internal.db import get_db
 from open_webui.models.folders import Folder, folder_workspace_bindings
@@ -92,7 +93,8 @@ def list_folders(db, user_id: str):
     if not library_enabled(user_id, db):
         return {"root_id": library_folder_id(user_id), "items": []}
     root, by_id, included, bindings = library_tree(db, user_id)
-    for paper in db.query(LibraryPaper).filter_by(user_id=user_id, folder_id=None):
+    for paper in db.query(LibraryPaper).options(load_only(LibraryPaper.id, LibraryPaper.folder_id, LibraryPaper.metadata_json)).filter_by(
+            user_id=user_id, folder_id=None):
         if not (paper.metadata_json or {}).get("workspace"):
             paper.folder_id = root.id
     counts = dict(db.query(LibraryPaper.folder_id, func.count(LibraryPaper.id)).filter_by(
@@ -123,14 +125,19 @@ def workspace_scope(user_id: str, folder, bindings):
     return WorkspaceScope(user_id, binding.project_id, None, binding.root, folder.id)
 
 
-async def prepare_folder(request: Request, user, folder_id: str):
-    from open_webui.routers.agent_files import ensure_shared_folder_workspace
+def _folder_scope(user_id: str, folder_id: str):
     with get_db() as db:
-        _, by_id, included, bindings = library_tree(db, str(user.id))
+        _, by_id, included, bindings = library_tree(db, user_id)
         if folder_id not in included:
             raise HTTPException(404, "Library folder not found")
-        scope = workspace_scope(str(user.id), by_id[folder_id], bindings)
+        scope = workspace_scope(user_id, by_id[folder_id], bindings)
         db.commit()
+    return scope
+
+
+async def prepare_folder(request: Request, user, folder_id: str):
+    from open_webui.routers.agent_files import ensure_shared_folder_workspace
+    scope = await asyncio.to_thread(_folder_scope, str(user.id), folder_id)
     await ensure_shared_folder_workspace(request, user, scope)
     return scope
 

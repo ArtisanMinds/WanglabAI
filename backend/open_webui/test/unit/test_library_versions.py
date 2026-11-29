@@ -163,7 +163,7 @@ async def test_annotations_follow_text_still_at_the_same_place_and_others_stay_f
                                            (1, "Situation awareness", [.1, .6, .9, .7]))]
         with lab.db() as db:
             sha256 = db.get(models.LibraryDocument, new).sha256
-            jobs._save_parse({"id": replaced["job"]["id"], "user_id": "alice", "paper_id": paper["id"]}, {"id": new}, {
+            jobs._save_parse({"id": replaced["job"]["id"], "user_id": "alice", "paper_id": paper["id"], "options": {}}, {"id": new}, {
                 "revision_sha256": sha256, "parse_version": "v2", "blocks": blocks, "page_count": 2, "status": "ready",
                 "metadata": {}, "pages": [{"page_index": 0}, {"page_index": 1}], "outline": []})(db, SimpleNamespace())
             db.commit()

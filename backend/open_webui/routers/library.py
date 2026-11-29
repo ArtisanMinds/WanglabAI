@@ -391,7 +391,14 @@ def library_processing(group_id: str | None = Query(None, min_length=1, max_leng
             catalog = db.query(func.count(), func.max(LibraryPaper.created_at)).filter(
                 LibraryPaper.user_id == user_id, LibraryPaper.deleted_at.is_(None), *service.personal_papers())
         count, newest = catalog.one()
-        return {"revision": f"{count}:{newest or 0}", "items": groups.active_work(db, user_id=user_id, group_id=group_id)}
+        result = {"revision": f"{count}:{newest or 0}", "items": groups.active_work(db, user_id=user_id, group_id=group_id)}
+        if not group_id:
+            # The task badge counts every running or queued task, as the task list shows them.
+            result["active_tasks"] = db.query(func.count(LibraryJob.id)).join(
+                LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).filter(
+                LibraryJob.user_id == user_id, LibraryPaper.deleted_at.is_(None), LibraryJob.kind != "research",
+                LibraryJob.status.in_(("queued", "running"))).scalar()
+        return result
 
 
 def _list_papers(user_id, **filters):
@@ -399,18 +406,24 @@ def _list_papers(user_id, **filters):
 
     with get_db() as db:
         result = service.list_papers(db, user_id, **filters)
-        pairs = db.query(LibraryPaper, LibraryDocument).join(
-            LibraryDocument, LibraryDocument.id == LibraryPaper.document_id).filter(
-            LibraryPaper.id.in_([item["id"] for item in result["items"]])).all()
+        pairs = result["items"]
         progress = translation_progress(db, user_id, pairs,
                                         target_language=service.settings_dict(db, user_id)["target_language"])
-        shared = own_shared_groups(db, user_id, [item["document_id"] for item in result["items"]])
-        for item in result["items"]:
+        shared = own_shared_groups(db, user_id, [document.id for _, document in pairs])
+        result["items"] = []
+        for paper, document in pairs:
+            item = service.paper_dict(paper, document, catalog=True)
+            metadata = item["metadata"]
             item["translation"] = progress.get(item["id"])
-            item["processing"] = processing_state(item["metadata"].get("guide"), item["translation"], item["source_version"])
+            item["processing"] = processing_state(metadata.get("guide"), item["translation"], item["source_version"])
             item["shared_group_ids"] = shared.get(item["document_id"], [])
-            item["supplement_summary"] = supplements.composition(item["metadata"].pop("supplements", []))
-            item["metadata"].pop("supplement_sequences", None)
+            item["supplement_summary"] = supplements.composition(metadata.pop("supplements", []))
+            metadata.pop("supplement_sequences", None)
+            if isinstance(metadata.get("guide"), dict):
+                # Guide sections stay on the paper record; catalog rows carry only the guide state.
+                metadata["guide"] = {key: value for key, value in metadata["guide"].items()
+                                     if key in {"status", "complete", "source_version", "parse_version"}}
+            result["items"].append(item)
         return result
 
 
@@ -422,9 +435,13 @@ def list_library_tags(folder_id: str | None = Query(None, max_length=200), user=
 
 @router.get("/folders")
 async def list_library_folders(request: Request, user=Depends(get_verified_user)):
-    with get_db() as db:
-        result = workspace.list_folders(db, str(user.id))
-        db.commit()
+    def folders():
+        with get_db() as db:
+            result = workspace.list_folders(db, str(user.id))
+            db.commit()
+            return result
+
+    result = await asyncio.to_thread(folders)
     if result["items"]:
         await workspace.prepare_folder(request, user, result["root_id"])
     return result

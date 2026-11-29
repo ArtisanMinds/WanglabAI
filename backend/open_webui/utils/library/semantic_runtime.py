@@ -249,7 +249,8 @@ class RetrievalRuntime:
         model = self._load("rerank")
         try:
             query_tokens = model.tokenizer.encode(query, add_special_tokens=False)
-            if len(query_tokens) > 256:
+            # Each query and passage pair must fit the cross-encoder window.
+            if len(query_tokens) + 4 >= WINDOW_TOKENS:
                 raise ValueError("retrieval_query_too_long")
             windows, indices = token_windows(texts, model.tokenizer,
                 max_tokens=WINDOW_TOKENS - len(query_tokens) - 4)

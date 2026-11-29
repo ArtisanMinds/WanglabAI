@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import JSON, and_, case, column, func, or_, select, true, tuple_
+from sqlalchemy.orm import defer
 
 from open_webui.models.groups import Group, GroupMember, research_group_condition
 from open_webui.models.library import (
@@ -1722,14 +1723,16 @@ def list_shares(db, group_id: str, viewer_id: str, *, target_language: str, quer
     dated = timeline_at()
     ordering = (dated.asc() if sort == "oldest" else dated.desc()).nulls_last()
     bucket = service.shanghai_day_bucket(dated)
-    counts = list(rows.with_entities(bucket, func.count()).group_by(bucket))
+    # The catalogue filter re-reads each share's JSON per field; evaluate it once for the counts and the page.
+    matched = rows.with_entities(LibraryGroupShare.id, bucket).all()
     day_counts = {
         service.shanghai_day_key(day): count
-        for day, count in counts if day is not None
+        for day, count in Counter(day for _, day in matched).items() if day is not None
     }
-    shares = rows.order_by(ordering, LibraryGroupShare.id).offset(offset).limit(limit).all()
+    shares = db.query(LibraryGroupShare).filter(LibraryGroupShare.id.in_([identity for identity, _ in matched])).order_by(
+        ordering, LibraryGroupShare.id).offset(offset).limit(limit).all()
     pairs = db.query(LibraryPaper, LibraryDocument).join(LibraryDocument, LibraryDocument.id == LibraryPaper.document_id).filter(
-        LibraryPaper.id.in_([share.paper_id for share in shares])).all()
+        LibraryPaper.id.in_([share.paper_id for share in shares])).options(defer(LibraryDocument.meta)).all()
     progress = translation_progress(db, viewer_id, pairs, target_language=target_language, group_id=group_id)
     group_jobs = active_work(db, group_id=group_id, user_id=viewer_id,
                              paper_ids=[paper.id for paper, _ in pairs]) if pairs else {}
@@ -1749,7 +1752,8 @@ def list_shares(db, group_id: str, viewer_id: str, *, target_language: str, quer
                     for paper, document in db.query(LibraryPaper, LibraryDocument).join(
                         LibraryDocument, LibraryDocument.id == LibraryPaper.document_id).filter(
                         LibraryPaper.user_id == viewer_id, LibraryPaper.deleted_at.is_(None),
-                        LibraryPaper.metadata_json["group_share_id"].as_string().in_(identities))},
+                        LibraryPaper.metadata_json["group_share_id"].as_string().in_(identities)).options(
+                        defer(LibraryDocument.meta))},
         "personal": {sha for (sha,) in db.query(LibraryDocument.sha256).join(
             LibraryPaper, LibraryPaper.document_id == LibraryDocument.id).filter(
             LibraryPaper.user_id == viewer_id, LibraryPaper.deleted_at.is_(None),
@@ -1763,7 +1767,7 @@ def list_shares(db, group_id: str, viewer_id: str, *, target_language: str, quer
         "items": [{**share_dict(db, share, viewer_id=viewer_id, progress=progress.get(share.paper_id),
                                 work=group_jobs.get(share.id), context=context),
                    **({"supplement_hit": hits[share.id]} if share.id in hits else {})} for share in shares],
-        "total": sum(count for _, count in counts), "day_counts": day_counts,
+        "total": len(matched), "day_counts": day_counts,
     }
 
 
@@ -3358,7 +3362,8 @@ def effective_translation(db, user_id: str, paper_id: str | None = None, *, tabl
             guidance.append(values["translation_instructions"].strip())
     for term in conflicts:
         glossary.pop(term, None)
-    glossary.update(personal)
+    # Personal terms come first so the 600-term cap only drops group terms.
+    glossary = {**personal, **{term: value for term, value in glossary.items() if term not in personal}}
     if str(settings.get("translation_instructions") or "").strip():
         guidance.append(settings["translation_instructions"].strip())
     return {"glossary": dict(list(glossary.items())[:600]), "instructions": "\n\n".join(guidance)[:8000],

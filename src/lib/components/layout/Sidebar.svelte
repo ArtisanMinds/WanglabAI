@@ -24,7 +24,7 @@
 		sidebarWidth,
 		registerFolderRefreshHandler
 	} from '$lib/stores';
-	import { reconcileChatStates, withChatRecency, withLocatedChat } from '$lib/utils/chatState';
+	import { isLocatedPastLoaded, reconcileChatStates, withChatRecency, withLocatedChat } from '$lib/utils/chatState';
 	import { chatListRequest, confirmedChatDeletions, listenForChatDeletions, pendingChatActions, type ChatRemoval } from '$lib/utils/chatActions';
 	import type { FolderNode } from '$lib/utils/folderTree';
 	import { preloadSkillMarket } from '$lib/utils/load-skill-market';
@@ -61,6 +61,7 @@
 	import Folders from './Sidebar/Folders.svelte';
 	import PencilSquare from '../icons/PencilSquare.svelte';
 	import Search from '../icons/Search.svelte';
+	import ArrowUpCircle from '../icons/ArrowUpCircle.svelte';
 	import SearchModal from './SearchModal.svelte';
 	import FolderModal from './Sidebar/Folders/FolderModal.svelte';
 	import Sidebar from '../icons/Sidebar.svelte';
@@ -96,6 +97,8 @@
 	let showChats = true;
 	let showPinned = true;
 	let pausePagination = false;
+	let historyHeight = 0;
+	let historyTouchY = 0;
 	$: selectedChatId = $chatId || null;
 	$: if (locatedChat && (locatedChat.id !== $chatId || $pendingChatActions.has(locatedChat.id) || $confirmedChatDeletions.has(locatedChat.id))) locatedChat = null;
 	$: hiddenChatIds = new Set([...$pendingChatActions, ...$confirmedChatDeletions]);
@@ -106,6 +109,7 @@
 	let chatListLoading = false;
 	let allChatsLoaded = false;
 	let removedChatIds = new Set<string>();
+	$: locatedBeyond = isLocatedPastLoaded($chats ?? [], visibleChats, locatedChat?.id, allChatsLoaded);
 
 	let showCreateFolderModal = false;
 	const openCreateFolderModal = () => {
@@ -316,6 +320,16 @@
 				locatingChat = false;
 			}
 		}
+	};
+
+	const scrollToLatest = () => {
+		if (locatedBeyond) locatedChat = null;
+		const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+		historyElement?.scrollTo({ top: 0, behavior: reduceMotion ? 'instant' : 'smooth' });
+	};
+
+	const newChatStartedHandler = (event: Event) => {
+		if (!(event as CustomEvent<{ deletedChatId?: string } | null>).detail?.deletedChatId) scrollToLatest();
 	};
 
 	const chatRemovedHandler = (event: Event) => {
@@ -612,6 +626,7 @@
 		window.addEventListener('wangh:folders-changed', initFolders);
 		window.addEventListener('wangh:create-folder', openCreateFolderModal);
 		window.addEventListener('wangh:chat-removed', chatRemovedHandler);
+		window.addEventListener('wangh:new-chat', newChatStartedHandler);
 		const stopChatDeletionSync = listenForChatDeletions($i18n.t.bind($i18n));
 		window.addEventListener(CHAT_FOLDER_MOVED_EVENT, chatFolderMovedHandler);
 
@@ -651,6 +666,7 @@
 			window.removeEventListener('wangh:folders-changed', initFolders);
 			window.removeEventListener('wangh:create-folder', openCreateFolderModal);
 			window.removeEventListener('wangh:chat-removed', chatRemovedHandler);
+			window.removeEventListener('wangh:new-chat', newChatStartedHandler);
 			stopChatDeletionSync();
 			window.removeEventListener(CHAT_FOLDER_MOVED_EVENT, chatFolderMovedHandler);
 
@@ -1000,16 +1016,34 @@
 			<div
 				data-sidebar-history
 				bind:this={historyElement}
+				bind:clientHeight={historyHeight}
 				class="relative min-h-0 flex-1 overflow-y-auto scrollbar-hidden pb-3 [overflow-anchor:none]"
-				on:wheel={() => (pausePagination = false)}
-				on:touchmove={() => (pausePagination = false)}
+				on:wheel={(event) => {
+					if (event.deltaY > 0) pausePagination = false;
+				}}
+				on:touchstart={(event) => (historyTouchY = event.touches[0].clientY)}
+				on:touchmove={(event) => {
+					if (event.touches[0].clientY < historyTouchY) pausePagination = false;
+				}}
 				on:keydown={(event) => {
-					if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) pausePagination = false;
+					if (['ArrowDown', 'PageDown', 'End'].includes(event.key)) pausePagination = false;
 				}}
 				on:scroll={(e) => {
 					scrollTop = e.target.scrollTop;
 				}}
 			>
+				{#if scrollTop > historyHeight || locatedBeyond}
+					<div class="sticky top-0 z-10 flex h-0 justify-center">
+						<button
+							type="button"
+							class="mt-1.5 flex items-center gap-1.5 rounded-full border border-gray-100 bg-white px-2.5 py-1 text-xs text-gray-700 dark:border-none dark:bg-white/20 dark:text-gray-100"
+							on:click={scrollToLatest}
+						>
+							<ArrowUpCircle className="size-4" strokeWidth="2" />
+							{$i18n.t('Back to latest')}
+						</button>
+					</div>
+				{/if}
 				{#if visiblePinnedChats.length > 0}
 					<Folder
 						id="sidebar-pinned-chats"
@@ -1170,6 +1204,9 @@
 						<div class="pt-1.5">
 							{#if $chats}
 								{#each visibleChats as chat, idx (`chat-${chat?.id ?? idx}`)}
+									{#if locatedBeyond && chat.id === locatedChat?.id}
+										<hr class="mx-2.5 mt-3 border-dashed border-gray-200 dark:border-gray-800" />
+									{/if}
 									{#if idx === 0 || (idx > 0 && chat.time_range !== visibleChats[idx - 1].time_range)}
 										<div
 											class="w-full pl-2.5 text-xs text-gray-500 dark:text-gray-500 font-medium {idx ===
@@ -1225,20 +1262,23 @@
 								{/each}
 
 								{#if $scrollPaginationEnabled && !allChatsLoaded && !pausePagination}
-									<Loader
-										on:visible={() => {
-											if (!chatListLoading) {
-												loadMoreChats();
-											}
-										}}
-									>
-										<div
-											class="w-full flex justify-center py-1 text-xs animate-pulse items-center gap-2"
+									<!-- A fresh observer after each page: the loader moves with the list and must be reached again. -->
+									{#key $chats.length}
+										<Loader
+											on:visible={() => {
+												if (!chatListLoading) {
+													loadMoreChats();
+												}
+											}}
 										>
-											<Spinner className=" size-4" />
-											<div class=" ">{$i18n.t('Loading...')}</div>
-										</div>
-									</Loader>
+											<div
+												class="w-full flex justify-center py-1 text-xs animate-pulse items-center gap-2"
+											>
+												<Spinner className=" size-4" />
+												<div class=" ">{$i18n.t('Loading...')}</div>
+											</div>
+										</Loader>
+									{/key}
 								{/if}
 							{:else}
 								<div

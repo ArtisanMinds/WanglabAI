@@ -208,7 +208,8 @@ export class BillingSource implements ObservableSnapshot<BillingSummary | undefi
     if (this.abort.signal.aborted) return () => {}
     const unsubscribe = this.store.subscribe(listener)
     this.subscribers += 1
-    if (this.subscribers === 1 && ((globalThis as { __DSH_EMBEDDED__?: boolean }).__DSH_EMBEDDED__ === true
+    // A read in flight answers a returning viewer; events during it set `dirty` themselves.
+    if (this.subscribers === 1 && !this.inFlight && ((globalThis as { __DSH_EMBEDDED__?: boolean }).__DSH_EMBEDDED__ === true
       || this.dormant || this.dirty)) this.wake()
     let subscribed = true
     return () => {

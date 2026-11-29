@@ -218,7 +218,7 @@
 		const request = ++accessRequest;
 		const stillOpen = () => alive && current?.id === id && request === accessRequest;
 		try {
-			const project = await api.project(token(), id);
+			const project = await api.projectFiles(token(), id);
 			return stillOpen() ? project : undefined;
 		} catch (reason) {
 			if (!stillOpen()) return;
@@ -241,7 +241,12 @@
 			treeDialog = false;
 			confirmEntryDelete = false;
 		}
-		adopt(project, path);
+		// The snapshot carries no contents; keep the sources already read at the same revision.
+		const loaded = new Map(current.files.map(file => [file.path, file]));
+		adopt({ ...project, files: project.files.map(file => {
+			const old = loaded.get(file.path);
+			return old?.revision === file.revision && old.content !== null ? old : file;
+		}) }, path);
 		return true;
 	}
 	async function syncOpenAccess(id: string) {
@@ -758,10 +763,10 @@
 				return old;
 			return file;
 		});
+		if (size !== current.size_bytes) storageRevision++;
 		current = { ...current, files, figures: snapshot.figures, folders: snapshot.folders,
 			annotation_counts: snapshot.annotation_counts, size_bytes: size, updated_at: Math.max(current.updated_at, snapshot.updated_at) };
 		updateRow(current);
-		storageRevision++;
 		tabs = tabs.filter(survives);
 		const folderPaths = new Set<string>();
 		for (const filePath of [...latestPaths, ...figurePaths, ...(snapshot.folders ?? []).map(folder => folder + '/')]) {

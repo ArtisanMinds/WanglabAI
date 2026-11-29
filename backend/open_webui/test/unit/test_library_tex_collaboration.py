@@ -60,8 +60,10 @@ def insert(doc, index, value):
     return doc.get_update(state)
 
 
-def test_collaborators_merge_save_and_revoke(project):
+def test_collaborators_merge_save_and_revoke(project, monkeypatch):
     http, base = project
+    later, now = [0], library_writing.time.time
+    monkeypatch.setattr(library_writing.time, "time", lambda: now() + later[0])
     socket = base + "/collaboration?path=chapter.tex"
     with http.websocket_connect(socket) as alice, http.websocket_connect(socket) as bob:
         first, saved = open_doc(alice, "alice")
@@ -87,6 +89,8 @@ def test_collaborators_merge_save_and_revoke(project):
         second.apply_update(bob.receive_bytes())
         bob.send_bytes(update)
         first.apply_update(alice.receive_bytes())
+        # A later ten-minute bucket keeps this save's entry apart from the merged one before it.
+        later[0] = 600
         bob.send_json({"type": "save", "requestId": "save-alices-edit"})
         assert alice.receive_json() == bob.receive_json()
         assert alice.receive_json() == bob.receive_json()

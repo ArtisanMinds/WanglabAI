@@ -2,7 +2,8 @@
 	import { onMount } from 'svelte';
 	import { libraryProcessing, type LibraryWork } from '$lib/apis/library';
 	export let groupId = '';
-	export let update: (jobs: LibraryWork, catalogChanged: boolean) => void | Promise<void>;
+	/** `activeTasks`: the account's running or queued tasks, reported for the personal library. */
+	export let update: (jobs: LibraryWork, catalogChanged: boolean, activeTasks: number) => void | Promise<void>;
 	let refresh = () => {};
 	export function refreshNow() { refresh(); }
 	onMount(() => {
@@ -20,13 +21,13 @@
 				const changed = previous && (snapshot.revision !== previous.revision ||
 					Object.entries(previous.items).some(([id, job]) => !snapshot.items[id]
 						|| (job.status !== 'failed' && snapshot.items[id].status === 'failed')));
-				await update(snapshot.items, Boolean(changed));
+				await update(snapshot.items, Boolean(changed), snapshot.active_tasks ?? 0);
 				previous = snapshot;
 			} catch { /* Resume on the next visible poll. */ }
 			finally {
 				pending = false;
 				if (!document.hidden && !controller.signal.aborted)
-					timer = setTimeout(poll, previous && Object.values(previous.items).some(job => job.status !== 'failed') ? 4000 : 15000);
+					timer = setTimeout(poll, previous && (previous.active_tasks || Object.values(previous.items).some(job => job.status !== 'failed')) ? 4000 : 15000);
 			}
 		}
 		document.addEventListener('visibilitychange', poll);

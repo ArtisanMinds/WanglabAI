@@ -2,11 +2,13 @@
 import asyncio
 from contextlib import asynccontextmanager, suppress
 import errno
+import hashlib
 import json
 import logging
 import math
 import os
 from pathlib import Path
+import posixpath
 import pwd
 import re
 import shutil
@@ -30,6 +32,9 @@ AUX_CACHE_MAX_AGE = 7 * 24 * 60 * 60
 # for large figures, bibliographies and helper processes. /tmp counts against memory.
 TEX_MEMORY = 16 * 1024**3
 COMPILE_DEADLINE = 300
+SYNCTEX_DEADLINE = 8
+# The locator mounts the WebUI's retained maps here; synctex resolves their recorded inputs from it.
+SYNCTEX_ROOT = "/sources"
 
 
 def valid_entry(entry):
@@ -65,6 +70,8 @@ class Broker:
         self.removals = {}
         self.aux_cache = staging / "aux-cache"
         self.aux_cache.mkdir(mode=0o700, exist_ok=True)
+        self.locator = None
+        self.locator_lock = asyncio.Lock()
 
     def app_directory(self, path):
         path.mkdir(mode=0o700)
@@ -110,9 +117,8 @@ class Broker:
         image = await self.docker.images.inspect(self.image)
         return web.json_response({"image_id": image["Id"]})
 
-    @asynccontextmanager
-    async def container(self, **options):
-        config = {
+    def container_config(self, **options):
+        return {
             "Image": self.image, "User": f"{self.uid}:{self.gid}", "NetworkDisabled": True,
             "HostConfig": {
                 "NetworkMode": "none", "ReadonlyRootfs": True, "CapDrop": ["ALL"],
@@ -123,7 +129,10 @@ class Broker:
             },
             **options,
         }
-        creating = asyncio.create_task(self.docker.containers.create(config))
+
+    @asynccontextmanager
+    async def container(self, **options):
+        creating = asyncio.create_task(self.docker.containers.create(self.container_config(**options)))
         try:
             container = await asyncio.shield(creating)
         except asyncio.CancelledError:
@@ -235,25 +244,86 @@ class Broker:
             raise web.HTTPBadRequest(text="Invalid TeX tool data")
         return await self.start_job(payload.get("job_id"), ["compile", entry], cache)
 
+    async def locator_container(self):
+        """One idle sandbox runs every SyncTeX lookup, so a lookup costs an exec instead of a container."""
+        async with self.locator_lock:
+            if self.locator is None:
+                name = "wanglab-library-tex-locate-" + hashlib.sha256(str(self.staging).encode()).hexdigest()[:12]
+                try:
+                    # A killed broker or a removed locator leaves this name behind.
+                    await self.docker.containers.container(name).delete(force=True)
+                except DockerError as error:
+                    if error.status != 404:
+                        raise
+                mounts = [{"Type": "bind", "Source": str(self.staging / "previews"), "Target": SYNCTEX_ROOT,
+                           "ReadOnly": True}]
+                container = await self.docker.containers.create(
+                    self.container_config(Entrypoint=["sleep", "infinity"], host={"Mounts": mounts}), name=name)
+                await container.start()
+                self.locator = container
+            return self.locator
+
+    async def run_synctex(self, command):
+        locator = await self.locator_container()
+        try:
+            process = await locator.exec(["timeout", str(SYNCTEX_DEADLINE), "synctex", *command, "-d", SYNCTEX_ROOT],
+                                         stderr=False, workdir=SYNCTEX_ROOT)
+            output = bytearray()
+            async with process.start(detach=False) as stream:
+                while message := await stream.read_out():
+                    output += message.data
+            exit_code = (await process.inspect())["ExitCode"]
+        except DockerError:
+            # The locator was stopped or removed; the next lookup starts another.
+            if self.locator is locator:
+                self.locator = None
+            raise
+        if exit_code:
+            raise web.HTTPBadGateway(text="TeX tool failed")
+        return output.decode("utf-8", "replace")
+
     async def sync(self, request):
         payload = await request.json()
         if not isinstance(payload, dict):
             raise web.HTTPBadRequest(text="Invalid SyncTeX request")
-        job_id = payload.get("job_id")
+        key = payload.get("key")
+        if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key):
+            raise web.HTTPBadRequest(text="Invalid SyncTeX request")
+        # synctex reads {key}.synctex.gz beside this output name; the PDF itself is not needed.
+        document = f"{key}.pdf"
         direction = payload.get("direction")
         if direction == "view":
             path, line = payload.get("path"), payload.get("line")
             if not valid_entry(path) or type(line) is not int or not 0 < line < 2**31:
                 raise web.HTTPBadRequest(text="Invalid SyncTeX source position")
-            return await self.start_job(job_id, ["sync", "view", path, str(line)])
-        if direction == "edit":
-            page, x, y = (payload.get(key) for key in ("page", "x", "y"))
+            command = ["view", "-i", f"{line}:0:{path}", "-o", document]
+        elif direction == "edit":
+            page, x, y = (payload.get(field) for field in ("page", "x", "y"))
             if (type(page) is not int or not 0 < page < 2**31
                     or any(type(value) not in (int, float) or not math.isfinite(value) or abs(value) > 1_000_000
                            for value in (x, y))):
                 raise web.HTTPBadRequest(text="Invalid SyncTeX PDF position")
-            return await self.start_job(job_id, ["sync", "edit", str(page), str(x), str(y)])
-        raise web.HTTPBadRequest(text="Invalid SyncTeX direction")
+            command = ["edit", "-o", f"{page}:{x}:{y}:{document}"]
+        else:
+            raise web.HTTPBadRequest(text="Invalid SyncTeX direction")
+        return web.json_response({"matches": synctex_matches(direction, await self.run_synctex(command))})
+
+
+def synctex_matches(direction, output):
+    result = []
+    _, _, records = output.partition("SyncTeX result begin\n")
+    for row in records.split("Output:")[1:]:
+        fields = dict(line.split(":", 1) for line in row.splitlines() if ":" in line)
+        if direction == "view" and "Page" in fields:
+            result.append({"page": int(fields["Page"]), "x": float(fields["x"]), "y": float(fields["y"]),
+                           "left": float(fields["h"]), "bottom": float(fields["v"]),
+                           "width": float(fields["W"]), "height": float(fields["H"])})
+        if direction == "edit" and "Input" in fields and "Line" in fields:
+            source = posixpath.normpath(posixpath.join(SYNCTEX_ROOT, fields["Input"]))
+            if source.startswith(SYNCTEX_ROOT + "/"):
+                result.append({"path": source.removeprefix(SYNCTEX_ROOT + "/"), "line": int(fields["Line"])})
+    return result
+
 
 @web.middleware
 async def errors(request, handler):
@@ -290,6 +360,8 @@ async def application(staging, image, uid, gid, concurrency):
             app.router.add_post("/sync", broker.sync)
             yield
             await asyncio.gather(*(broker.cleanup_job(job_id) for job_id in tuple(broker.jobs | broker.removals)))
+            if broker.locator:
+                await broker.locator.delete(force=True)
 
     app.cleanup_ctx.append(docker_session)
     return app

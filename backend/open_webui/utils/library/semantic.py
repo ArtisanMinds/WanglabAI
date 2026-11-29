@@ -7,7 +7,7 @@ import os
 import threading
 import time
 from collections import OrderedDict
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from itertools import groupby
 from operator import itemgetter
 
@@ -198,9 +198,10 @@ async def _index_document(user_id: str, paper_id: str, *, source, document_id, s
                     db.commit()
             completed += len(batch)
         return {"status": "ready", "blocks": completed, "model_id": EMBED_MODEL, "revision": EMBED_REVISION}
-    except (httpx.HTTPError, ValueError, KeyError, TypeError):
-        # Successful lexical/graph indexing remains useful when the GPU is absent.
-        return {"status": "partial" if completed else "unavailable", "blocks": completed}
+    except (httpx.HTTPError, ValueError) as error:
+        # Saved batches stay published as partial coverage; the task keeps the actual failure.
+        code = str(error) if isinstance(error, ValueError) and str(error).replace("_", "").isalnum() else "semantic_unavailable"
+        return {"status": "partial" if completed else "unavailable", "blocks": completed, "error": code}
 
 
 async def index_document(user_id: str, paper_id: str, *, job_id=None, lease_token=None, block_ids=None,
@@ -476,25 +477,47 @@ def recall(db, user_id: str, query: str, *, paper_ids=None, limit=40):
 
 
 def recall_with_readiness(db, user_id: str, query: str, *, paper_ids=None):
+    ranked, state = start_recall(db, user_id, query, paper_ids=paper_ids)
+    return ranked(), state
+
+
+def start_recall(db, user_id: str, query: str, *, paper_ids=None):
+    """Read the scope's vectors and readiness, then embed the query while the caller continues.
+    The returned function waits for the embedding and ranks the vectors."""
     if not configured():
-        return [], readiness(db, user_id, paper_ids=paper_ids)
+        return lambda: [], readiness(db, user_id, paper_ids=paper_ids)
     matrices = _document_matrices(db, user_id, paper_ids)
     indexed = sum(len(ids) for _, ids, _ in matrices)
     state = readiness(db, user_id, paper_ids=paper_ids, indexed_blocks=indexed)
-    return _recall(db, user_id, query, paper_ids, matrices, 40), state
+    matrices = [(ids, matrix) for _, ids, matrix in matrices if ids]
+    if not matrices:
+        return lambda: [], state
+    embedding = _query_embedding(db, user_id, query, paper_ids)
+    return (lambda: _rank(matrices, embedding, 40)), state
+
+
+_query_embeddings = ThreadPoolExecutor(thread_name_prefix="library-query-embed")
+
+
+def _query_embedding(db, user_id, query, paper_ids) -> Future:
+    payload = {"texts": [query]}
+    options = {}
+    if QUERY_INSTRUCTION:
+        payload["instruction"] = QUERY_INSTRUCTION
+        options["scope"] = retrieval_scope(db, user_id, paper_ids)
+    return _query_embeddings.submit(_request, "embed", payload, **options)
 
 
 def _recall(db, user_id, query, paper_ids, matrices, limit):
+    matrices = [(ids, matrix) for _, ids, matrix in matrices if ids]
+    if not matrices:
+        return []
+    return _rank(matrices, _query_embedding(db, user_id, query, paper_ids), limit)
+
+
+def _rank(matrices, embedding: Future, limit):
     try:
-        matrices = [(ids, matrix) for _, ids, matrix in matrices if ids]
-        if not matrices:
-            return []
-        payload = {"texts": [query]}
-        options = {}
-        if QUERY_INSTRUCTION:
-            payload["instruction"] = QUERY_INSTRUCTION
-            options["scope"] = retrieval_scope(db, user_id, paper_ids)
-        query_vector = np.asarray(_vectors(_request("embed", payload, **options), 1)[0], dtype=np.float32)
+        query_vector = np.asarray(_vectors(embedding.result(), 1)[0], dtype=np.float32)
         ids = [identity for block_ids, _ in matrices for identity in block_ids]
         scores = np.concatenate([matrix @ query_vector for _, matrix in matrices])
         count = min(40, limit, len(ids))

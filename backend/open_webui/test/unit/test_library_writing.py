@@ -90,13 +90,11 @@ def compile_broker(monkeypatch, tmp_path):
         if (method, endpoint) == ("POST", "/compile"):
             return await broker.compile(staging / payload["job_id"], payload["entry"])
         if (method, endpoint) == ("POST", "/sync"):
-            job = staging / payload["job_id"]
-            assert (job / "sources" / "result.synctex.gz").read_bytes() == b"\x1f\x8b"
+            assert (staging / "previews" / f"{payload['key']}.synctex.gz").read_bytes() == b"\x1f\x8b"
             matches = [{"page": 1, "x": 135.5, "y": 165.2}] if payload["direction"] == "view" else [
                 {"path": "unavailable.tex", "line": 7}, {"path": "main.tex", "line": 3},
             ]
-            (job / "output" / "result.json").write_text(json.dumps(matches))
-            return {"image_id": broker.image_id}
+            return {"matches": matches}
         if (method, endpoint) == ("GET", "/image"):
             return {"image_id": broker.image_id}
         assert method == "DELETE" and endpoint.startswith("/jobs/")
@@ -960,7 +958,7 @@ async def test_writing_trash_and_history_share_content_until_permanent_deletion(
 
 
 @pytest.mark.asyncio
-async def test_project_history_groups_autosaves_but_retains_each_source_revision(writing, monkeypatch):
+async def test_project_history_merges_autosaves_and_keeps_restore_points(writing, monkeypatch):
     base = "/library/tex/projects"
     clock = [1_800_000_000]
     monkeypatch.setattr(library_writing.time, "time", lambda: clock[0])
@@ -976,23 +974,23 @@ async def test_project_history_groups_autosaves_but_retains_each_source_revision
             return [item["revision"] for item in (await http.get(url + "/history", params=params)).json()["items"]]
 
         assert await save("a", 1) == 2 and await save("ab", 2) == 3 and await save("abc", 3) == 4
-        assert await history() == [4, 3, 2, 1]
-        assert (await http.get(url + "/history/3", params=params)).json()["content"] == "ab"
+        assert await history() == [4, 1]
+        assert (await http.get(url + "/history/3", params=params)).status_code == 404
         clock[0] += 600
         assert await save("abcd", 4) == 5
         assert (await http.post(url + "/history/1/restore", json={**params, "revision": 5})).json()["revision"] == 6
         assert await save("restored edit", 6) == 7
-        assert await history() == [7, 6, 5, 4, 3, 2, 1]
+        assert await history() == [7, 6, 5, 4, 1]
         with writing.db() as db:
-            assert db.query(WritingBlob).count() == 6
-        assert (await http.get("/library/storage?group_id=lab")).json()["writing_bytes"] == project["size_bytes"] + len("aababcabcdrestored edit")
+            assert db.query(WritingBlob).count() == 4
+        assert (await http.get("/library/storage?group_id=lab")).json()["writing_bytes"] == project["size_bytes"] + len("abcabcdrestored edit")
         first = (await http.get(url + "/changes", params={"limit": 2})).json()
         assert [item["action"] for item in first["items"]] == ["edit", "restore"]
         assert first["items"][0]["actors"] == [{"id": "alice", "name": "Alice"}]
         second = (await http.get(url + "/changes", params={"limit": 2, "cursor": first["next_cursor"]})).json()
         assert [(item["action"], item["files"][0]["revision"]) for item in second["items"]] == [("edit", 5), ("edit", 4)]
-        group_id = second["items"][1]["id"]
-        change = (await http.get(url + "/changes/" + group_id, params=params)).json()["selected"]
+        merged = second["items"][1]["id"]
+        change = (await http.get(url + "/changes/" + merged, params=params)).json()["selected"]
         assert (change["before"], change["after"], change["restore_path"], change["revision"]) == (main["content"], "abc", main["path"], 4)
         assert change["diff"][-1] == "+abc"
         third = (await http.get(url + "/changes", params={"cursor": second["next_cursor"]})).json()
@@ -1001,17 +999,18 @@ async def test_project_history_groups_autosaves_but_retains_each_source_revision
 
         assert (await http.post(url + "/history/4/restore", json={**params, "revision": 7})).json()["revision"] == 8
         assert (await http.get(url + "/files", params=params)).json()["content"] == "abc"
-        assert (await http.put(url + "/history/3/tag", json={**params, "tag": "checkpoint"})).is_success
+        assert (await http.put(url + "/history/4/tag", json={**params, "tag": "checkpoint"})).is_success
         checkpoints = (await http.get(url + "/changes")).json()["items"]
         assert [(item["files"][0]["revision"], item["files"][0]["tag"]) for item in checkpoints if item["action"] == "edit"] == [
-            (7, None), (5, None), (4, None), (3, "checkpoint"), (2, None),
+            (7, None), (5, None), (4, "checkpoint"),
         ]
-        assert (await http.get(url + "/changes/" + group_id, params=params)).status_code == 404
+        assert (await http.get(url + "/changes/" + merged, params=params)).json()["selected"]["after"] == "abc"
 
 
 @pytest.mark.asyncio
 async def test_project_history_edit_groups_follow_author_file_and_time_boundaries(writing, monkeypatch):
-    clock = [1_800_000_000]
+    boundary = 1_800_000_000
+    clock = [boundary - 1000]
     monkeypatch.setattr(library_writing.time, "time", lambda: clock[0])
     base = "/library/tex/projects"
     async with client(writing) as http:
@@ -1023,39 +1022,44 @@ async def test_project_history_edit_groups_follow_author_file_and_time_boundarie
         act(writing, "alice")
         main, other = project["entry"], "notes.tex"
 
-        async def save(path, revision, seconds):
-            clock[0] += seconds
+        async def save(path, revision, at):
+            clock[0] = boundary + at
             saved = await http.put(url + "/files", json={"path": path, "revision": revision, "content": str(clock[0])})
             assert saved.is_success
 
-        await save(other, 0, 0)
-        for revision in range(1, 7):
-            await save(main, revision, 80)
-        await save(other, 1, 10)
-        await save(main, 7, 10)
+        # Autosaves on either side of a ten-minute boundary stay separate revisions and group in the timeline.
+        await save(main, 1, -60)
+        await save(main, 2, 30)
+        await save(other, 0, 700)
+        await save(main, 3, 710)
         act(writing, "bob")
-        await save(main, 8, 10)
-        await save(main, 9, 10)
+        await save(main, 4, 720)
 
         items = (await http.get(url + "/changes")).json()["items"]
         edits = [item for item in items if item["action"] == "edit"]
-        assert [(item["actors"][0]["id"], item["files"][0]["path"], item["files"][0]["revision"]) for item in edits] == [
-            ("bob", main, 10), ("alice", main, 8), ("alice", other, 2), ("alice", main, 7), ("alice", main, 3),
-        ]
-        group_ids = [item["id"] for item in edits if item["id"].startswith("edit-")]
-        assert len(group_ids) == 3
-        joined_across_events = f"edit-{group_ids[0].split('-')[1]}-{group_ids[-1].split('-')[-1]}"
+        assert [([actor["id"] for actor in item["actors"]], item["files"][0]["path"], item["files"][0]["revision"])
+                for item in edits] == [(["alice", "bob"], main, 5), (["alice"], main, 3)]
+        merged, grouped = edits
+        assert grouped["id"].startswith("edit-") and not merged["id"].startswith("edit-")
+        detail = (await http.get(f"{url}/changes/{grouped['id']}")).json()["selected"]
+        assert (detail["after"], detail["before"]) == (str(boundary + 30), next(file for file in project["files"] if file["path"] == main)["content"])
+        detail = (await http.get(f"{url}/changes/{merged['id']}")).json()["selected"]
+        assert (detail["before"], detail["after"]) == (str(boundary + 30), str(boundary + 720))
+        joined_across_events = f"edit-{merged['id']}-{grouped['id'].split('-')[-1]}"
         assert (await http.get(f"{url}/changes/{joined_across_events}")).status_code == 404
 
 
 @pytest.mark.asyncio
-async def test_revision_tags_and_comparison(writing):
+async def test_revision_tags_and_comparison(writing, monkeypatch):
     base = "/library/tex/projects"
+    clock = [1_800_000_000]
+    monkeypatch.setattr(library_writing.time, "time", lambda: clock[0])
     async with client(writing) as http:
         project = (await http.post(base, json={"title": "Draft", "group_id": "lab"})).json()
         url, main = f"{base}/{project['id']}", project["files"][0]
         params = {"path": main["path"]}
         for revision, content in ((1, "a"), (2, "ab"), (3, "abc")):
+            clock[0] += 600
             assert (await http.put(url + "/files", json={**main, "content": content, "revision": revision})).is_success
 
         tag = url + "/history/3/tag"
@@ -1275,16 +1279,21 @@ async def test_personal_project_artifacts_follow_reader_consent_and_revocation(w
                 http.post(url + "/tools/synctex/pdf", json={**form, "path": path, "line": 1}),
                 http.post(url + "/tools/synctex/source", json={**form, "page": 1, "x": 135, "y": 165}),
                 http.get(url + "/tools/compile"),
+                http.get(url, params={"contents": "false"}),
             )
 
         act(writing, "bob")
         assert all(result.status_code == 404 for result in await read_artifacts())
         await accept_writing_invitation(http, url)
-        assert (await http.get(url)).json()["editable"] is False
+        snapshot = (await http.get(url)).json()
+        assert snapshot["editable"] is False
         assert (await http.put(url + "/files", json={**source, "content": "Review edits"})).status_code == 403
         results = await read_artifacts()
-        assert [result.status_code for result in results] == [200, 200, 200, 200, 200, 200, 204, 200, 200, 200]
+        assert [result.status_code for result in results] == [200, 200, 200, 200, 200, 200, 204, 200, 200, 200, 200]
         assert results[4].content == PDF and results[5].content == compiled.content
+        files_only = results[10].json()
+        assert files_only == {**snapshot, "files": [{**file, "content": None} for file in snapshot["files"]]}
+        assert snapshot["files"][0]["content"] and files_only["entry"] == path
 
         act(writing, "alice")
         assert (await http.put(url + "/sharing", json={"user_ids": []})).is_success
@@ -1943,3 +1952,28 @@ async def test_writing_conversation_is_filed_in_the_library_and_keeps_history(wr
         act(writing, "carol")
         assert (await http.post(url + "/conversation", json={})).status_code == 404
         assert (await http.get(url + "/conversations")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_compile_stages_and_opens_every_source_from_one_blob_read(writing, compile_broker, monkeypatch):
+    from open_webui.models import library_writing as writing_models
+
+    monkeypatch.setattr(writing_models, "WRITING_BLOB_CHUNK_BYTES", 4)
+    base = "/library/tex/projects"
+    async with client(writing) as http:
+        project = (await http.post(base, json={"title": "Staging"})).json()
+        url = f"{base}/{project['id']}"
+        sources = {"chapters/a.tex": "shared text", "chapters/b.tex": "shared text", "empty.tex": "",
+                   "notes/long.tex": "more than one stored chunk"}
+        for path, content in sources.items():
+            saved = await http.put(url + "/files", json={"path": path, "revision": 0, "content": content})
+            assert saved.is_success, saved.text
+        opened = (await http.get(url)).json()
+        contents = {item["path"]: item["content"] for item in opened["files"]}
+        assert {path: contents[path] for path in sources} == sources
+        main = contents["main.tex"]
+        compiled = await http.post(url + "/tools/compile", json={
+            "entry": "main.tex", "revisions": {item["path"]: item["revision"] for item in opened["files"]}})
+        assert compiled.status_code == 200, compiled.text
+        assert compile_broker.staged == [("main.tex", {"main.tex": main.encode(),
+                                                      **{path: content.encode() for path, content in sources.items()}})]

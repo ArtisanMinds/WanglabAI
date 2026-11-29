@@ -103,6 +103,8 @@ export const projects = (token: string, group: string) =>
 		include_storage: 'false', ...(group ? {group_id: group} : {})
 	}));
 export const project = (token: string, id: string) => request<WritingProject>(token, endpoint(id));
+// Paths and revisions only; a changed source is read again when it is opened.
+export const projectFiles = (token: string, id: string) => request<WritingProject>(token, endpoint(id) + '?contents=false');
 export const cloneProject = (token: string, id: string) =>
 	request<ProjectRow>(token, endpoint(id) + '/clone', {method: 'POST'});
 export const source = (token: string, id: string, path: string) =>

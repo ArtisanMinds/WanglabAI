@@ -195,8 +195,6 @@ async def extract_graph(blocks: list[dict], *, model_id: str, complete: Complete
               and b.get("parse_version") == parse_version]
     if not scoped:
         raise ValueError("no_source_blocks")
-    if len(scoped) > 8 or sum(len(b["text"]) for b in scoped) > 16000:
-        raise ValueError("graph_batch_too_large")
     receipt = await complete(model_id, SYSTEM, json.dumps(
         [{"id": b["id"], "text": b["text"]} for b in scoped], ensure_ascii=False))
     graph = validate_graph(json_response(receipt["text"]), scoped, user_id=user_id,

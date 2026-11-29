@@ -13,7 +13,7 @@
 	import { toast } from 'svelte-sonner';
 
 	import { chatId, chatUpdatedAtUpdates, mobile, selectedFolder, showSidebar } from '$lib/stores';
-	import { withChatRecency, withLocatedChat } from '$lib/utils/chatState';
+	import { isLocatedPastLoaded, withChatRecency, withLocatedChat } from '$lib/utils/chatState';
 	import { chatListRequest, confirmedChatDeletions, pendingChatActions } from '$lib/utils/chatActions';
 
 	import {
@@ -69,6 +69,7 @@
 
 	let name = '';
 	$: visibleChats = withChatRecency(withLocatedChat(chats ?? [], locatedChat?.folder_id === folderId && !locatedChat.pinned && !locatedChat.archived ? locatedChat : null).filter(chat => !$pendingChatActions.has(chat.id) && !$confirmedChatDeletions.has(chat.id)), $chatUpdatedAtUpdates);
+	$: locatedBeyond = isLocatedPastLoaded(chats ?? [], visibleChats, locatedChat?.id, !hasMoreChats);
 
 	const selectFolder = async ({ newChat = false } = {}) => {
 		const folder = folders[folderId];
@@ -604,6 +605,9 @@
 					class="ml-6 pl-1 mt-[1px] min-w-0 flex flex-col border-s border-gray-200 dark:border-gray-850"
 				>
 					{#each visibleChats as chat (chat.id)}
+						{#if locatedBeyond && chat.id === locatedChat?.id}
+							<hr class="mx-1 my-1 border-dashed border-gray-200 dark:border-gray-800" />
+						{/if}
 						<ChatItem
 							id={chat.id}
 							title={chat.title}

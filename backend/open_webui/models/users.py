@@ -10,6 +10,7 @@ from open_webui.env import DATABASE_USER_ACTIVE_STATUS_UPDATE_INTERVAL
 from open_webui.models.chats import Chats
 from open_webui.models.groups import Groups, Group, GroupMember, permission_group_condition, permission_group_ids_for_user
 from open_webui.models.credits import Credit
+from open_webui.models.storage import _begin_sqlite_write
 
 from open_webui.utils.misc import throttle
 from open_webui.utils.validate import validate_profile_image_url
@@ -56,15 +57,6 @@ def _model_preference_pair(ui: dict) -> Optional[tuple[tuple[str, ...], tuple[st
         tuple(str(model_id) for model_id in pinned_models),
     )
 
-
-def _begin_sqlite_write(session: Session) -> None:
-    """Lock SQLite before reading JSON that this transaction will replace."""
-
-    if session.get_bind().dialect.name != "sqlite":
-        return
-    connection = session.connection()
-    if not getattr(connection.connection, "in_transaction", False):
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 ####################
 # User DB Schema

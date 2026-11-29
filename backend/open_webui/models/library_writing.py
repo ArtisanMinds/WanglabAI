@@ -150,6 +150,21 @@ def iter_writing_blob(db, digest: str):
         yield chunk
 
 
+def iter_writing_blobs(db, digests):
+    """(digest, chunk) for several blobs in one ordered query; a blob without chunks is empty."""
+    rows = db.query(WritingBlobChunk.blob_hash, WritingBlobChunk.data).filter(
+        WritingBlobChunk.blob_hash.in_(list(digests))).order_by(
+        WritingBlobChunk.blob_hash, WritingBlobChunk.position).yield_per(1)
+    yield from rows
+
+
+def writing_contents(db, digests) -> dict[str, str]:
+    parts = {digest: [] for digest in digests}
+    for digest, chunk in iter_writing_blobs(db, parts):
+        parts[digest].append(chunk)
+    return {digest: b"".join(chunks).decode() for digest, chunks in parts.items()}
+
+
 def writing_content(db, digest: str, figure: bool = False) -> str:
     from base64 import b64encode
 

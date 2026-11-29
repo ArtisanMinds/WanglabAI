@@ -1,21 +1,10 @@
-import type { MermaidConfig } from 'mermaid';
-
 export type HighlighterThemeOption = {
 	displayName: string;
 	id: string;
 	type?: 'light' | 'dark';
 };
 
-export type MermaidThemeOption = {
-	background?: string;
-	displayName: string;
-	id: MermaidThemeId;
-};
-
-export type MermaidThemeId = 'lobe-theme' | 'default' | 'base' | 'dark' | 'forest' | 'neutral';
-
 export const DEFAULT_HIGHLIGHTER_THEME = 'lobe-theme';
-export const DEFAULT_MERMAID_THEME: MermaidThemeId = 'lobe-theme';
 const LOBE_SHIKI_LIGHT_THEME_NAME = 'lobe-theme-light';
 const LOBE_SHIKI_DARK_THEME_NAME = 'lobe-theme-dark';
 
@@ -26,57 +15,17 @@ export const LOBE_HIGHLIGHTER_THEMES: HighlighterThemeOption[] = [
 	}
 ];
 
-export const LOBE_MERMAID_THEMES: MermaidThemeOption[] = [
-	{
-		displayName: 'Lobe Theme',
-		id: 'lobe-theme'
-	},
-	{
-		background: '#fbf9ff',
-		displayName: 'Mermaid Default',
-		id: 'default'
-	},
-	{
-		background: '#fffcf8',
-		displayName: 'Mermaid Base',
-		id: 'base'
-	},
-	{
-		background: '#000',
-		displayName: 'Mermaid Dark',
-		id: 'dark'
-	},
-	{
-		background: '#f9ffeb',
-		displayName: 'Mermaid Forest',
-		id: 'forest'
-	},
-	{
-		background: '#fff',
-		displayName: 'Mermaid Neutral',
-		id: 'neutral'
-	}
-];
-
 const HIGHLIGHTER_THEME_IDS = new Set(LOBE_HIGHLIGHTER_THEMES.map((item) => item.id));
-const MERMAID_THEME_IDS = new Set(LOBE_MERMAID_THEMES.map((item) => item.id));
 
 type Palette = {
 	background: string;
-	border: string;
 	comment: string;
 	error: string;
 	info: string;
-	infoBg: string;
-	infoBorder: string;
-	infoText: string;
 	primaryText: string;
 	purple: string;
 	secondaryText: string;
 	success: string;
-	successBg: string;
-	successBorder: string;
-	successText: string;
 	text: string;
 	warning: string;
 };
@@ -85,45 +34,29 @@ const getPalette = (isDark: boolean): Palette =>
 	isDark
 		? {
 				background: '#111827',
-				border: '#374151',
 				comment: '#6b7280',
 				error: '#f87171',
 				info: '#60a5fa',
-				infoBg: '#0f1f3a',
-				infoBorder: '#1d4ed8',
-				infoText: '#93c5fd',
 				primaryText: '#e5e7eb',
 				purple: '#c084fc',
 				secondaryText: '#9ca3af',
 				success: '#4ade80',
-				successBg: '#052e16',
-				successBorder: '#15803d',
-				successText: '#86efac',
 				text: '#e5e7eb',
 				warning: '#fbbf24'
 			}
 		: {
 				background: '#ffffff',
-				border: '#e5e7eb',
 				comment: '#9ca3af',
 				error: '#dc2626',
 				info: '#2563eb',
-				infoBg: '#eff6ff',
-				infoBorder: '#bfdbfe',
-				infoText: '#1d4ed8',
 				primaryText: '#111827',
 				purple: '#7c3aed',
 				secondaryText: '#4b5563',
 				success: '#16a34a',
-				successBg: '#ecfdf5',
-				successBorder: '#a7f3d0',
-				successText: '#047857',
 				text: '#111827',
 				warning: '#d97706'
 			};
 
-const FONT_FAMILY =
-	"'HarmonyOS Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Inter', ui-sans-serif, system-ui, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Noto Sans', 'Hiragino Sans GB', 'Microsoft YaHei', 'WenQuanYi Micro Hei', sans-serif";
 export const MONO_FONT_FAMILY =
 	"'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace";
 
@@ -256,11 +189,6 @@ const loadShikiModule = async () => {
 export const normalizeHighlighterTheme = (value: string | null | undefined) =>
 	value && HIGHLIGHTER_THEME_IDS.has(value) ? value : DEFAULT_HIGHLIGHTER_THEME;
 
-export const normalizeMermaidTheme = (value: string | null | undefined): MermaidThemeId =>
-	value && MERMAID_THEME_IDS.has(value as MermaidThemeId)
-		? (value as MermaidThemeId)
-		: DEFAULT_MERMAID_THEME;
-
 export const resolveShikiLanguage = async (input: string | null | undefined) => {
 	const shiki = await loadShikiModule();
 	const normalized = String(input ?? '').trim().toLowerCase();
@@ -323,48 +251,6 @@ export const renderCodeToHtml = async (params: {
 		lang: resolvedLanguage,
 		theme: resolvedThemeId
 	});
-};
-
-export const createMermaidConfig = (
-	themeId: MermaidThemeId,
-	isDark: boolean
-): MermaidConfig => {
-	const palette = getPalette(isDark);
-	const normalizedTheme = normalizeMermaidTheme(themeId);
-	const isLobeTheme = normalizedTheme === DEFAULT_MERMAID_THEME;
-
-	return {
-		fontFamily: FONT_FAMILY,
-		gantt: { useWidth: 1920 },
-		securityLevel: 'loose',
-		startOnLoad: false,
-		theme: isLobeTheme ? (isDark ? 'dark' : 'neutral') : normalizedTheme,
-		themeVariables: isLobeTheme
-			? {
-					errorBkgColor: palette.comment,
-					errorTextColor: palette.comment,
-					fontFamily: FONT_FAMILY,
-					lineColor: palette.secondaryText,
-					mainBkg: palette.background,
-					noteBkgColor: palette.infoBg,
-					noteTextColor: palette.infoText,
-					pie1: palette.info,
-					pie2: palette.warning,
-					pie3: palette.success,
-					pie4: palette.error,
-					primaryBorderColor: palette.border,
-					primaryColor: palette.background,
-					primaryTextColor: palette.text,
-					secondaryBorderColor: palette.infoBorder,
-					secondaryColor: palette.infoBg,
-					secondaryTextColor: palette.infoText,
-					tertiaryBorderColor: palette.successBorder,
-					tertiaryColor: palette.successBg,
-					tertiaryTextColor: palette.successText,
-					textColor: palette.text
-				}
-			: undefined
-	};
 };
 
 export const getEditorChromeTheme = async (themeId: string, isDark: boolean) => {

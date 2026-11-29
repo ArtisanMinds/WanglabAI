@@ -239,3 +239,10 @@ def test_estimated_scan_anchor_does_not_whitewash_partial_source_text(tmp_path):
         assert output[1].get_pixmap().samples == original[1].get_pixmap().samples
         assert 'Source page 2' in output[2].get_text()
         assert 'Recognized source: 18 of 20.' in output[2].get_text()
+
+
+def test_isolated_parser_reports_its_own_failure_code(tmp_path):
+    path = tmp_path / "paper.pdf"
+    mixed_pdf(path)
+    with pytest.raises(parse.PDFParseError, match="^document_revision_changed$"):
+        asyncio.run(parse.parse_pdf_isolated(path, document_id="d", user_id="u", expected_sha256="0" * 64))

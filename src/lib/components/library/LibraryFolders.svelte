@@ -22,6 +22,8 @@
 	type GroupTab = 'papers' | 'overview' | 'members' | 'terms' | 'requests';
 	type Facet = { name: string; count: number };
 	export let folders: LibraryFolder[] = [];
+	export let foldersLoaded = true;
+	export let storageRevision = 0;
 	export let selected: string | null = null;
 	export let busy = false;
 	export let dropTarget: string | null = null;
@@ -213,9 +215,9 @@
 			</button>
 		</div>
 	{/if}
-	{#if active && (selectedGroup || root)}
+	{#if active && (selectedGroup || root || !foldersLoaded)}
 		<div class="shrink-0">
-			<LibraryStorageFooter group={selectedGroup ?? ''} refresh={currentGroup ?? folders} />
+			<LibraryStorageFooter group={selectedGroup ?? ''} refresh={currentGroup ?? storageRevision} />
 		</div>
 	{/if}
 </nav>

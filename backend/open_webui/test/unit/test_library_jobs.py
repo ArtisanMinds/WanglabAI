@@ -1054,6 +1054,25 @@ def test_parse_completion_queues_guide_before_its_embeddings_can_claim(store, mo
     assert store.service.claim_job(embed.id, "owner") is None
 
 
+@pytest.mark.parametrize("saved_version, claimable", [("v1", True), (None, False), ("v0", False)])
+def test_embedding_of_the_source_a_running_guide_saved_runs_beside_the_guide(store, saved_version, claimable):
+    with store.db() as db:
+        guide = store.service.enqueue_job(db, "owner", "paper", "guide", "vision")
+        embed = store.service.enqueue_job(db, "owner", "paper", "embed", idempotency_key="recognize-embed")
+        db.commit()
+    assert store.service.claim_job(guide.id, "owner") is not None
+    with store.db() as db:
+        running = db.get(store.models.LibraryJob, guide.id)
+        if saved_version:
+            running.options = {**running.options, "_guide_saved_parse_version": saved_version}
+        db.commit()
+    assert (store.service.claim_job(embed.id, "owner") is not None) is claimable
+    with store.db() as db:
+        follow_up = store.service.enqueue_job(db, "owner", "paper", "translate", "text", {"target_language": "zh-CN"})
+        db.commit()
+    assert store.service.claim_job(follow_up.id, "owner") is None
+
+
 def test_a_run_stopped_by_an_empty_balance_reports_insufficient_credit(store, monkeypatch):
     from fastapi import HTTPException
     from open_webui.utils.credit.utils import DEFAULT_NO_CREDIT_MESSAGE_ZH
@@ -2950,6 +2969,41 @@ def test_embedding_job_rejects_a_different_revision_before_gpu_request(store, mo
         job = db.get(store.models.LibraryJob, task_id)
         assert (job.status, job.error) == ('failed', code)
         assert db.query(store.models.LibraryEmbedding).count() == 0
+
+
+def test_embedding_job_records_the_worker_failure_code(store, monkeypatch):
+    from open_webui.utils.library import semantic
+
+    monkeypatch.setattr(semantic, 'get_db', store.db)
+    monkeypatch.setattr(semantic, 'configured', lambda: True)
+    monkeypatch.setattr(semantic, '_request', lambda *_args, **_kwargs: {
+        'model_id': 'another-model', 'revision': semantic.EMBED_REVISION, 'dimension': semantic.DIMENSION, 'vectors': []})
+    with store.db() as db:
+        task_id = store.service.enqueue_job(db, 'owner', 'paper', 'embed').id
+        db.commit()
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id='owner'), task_id))
+    with store.db() as db:
+        job = db.get(store.models.LibraryJob, task_id)
+        assert (job.status, job.error) == ('failed', 'embedding_model_mismatch')
+
+
+def test_recognized_text_closes_queued_embeddings_of_the_replaced_version(store):
+    with store.db() as db:
+        stale = store.service.enqueue_job(db, 'owner', 'paper', 'embed', idempotency_key='parse-embed:parse').id
+        task = store.service.record_dict(store.service.enqueue_job(db, 'owner', 'paper', 'guide', 'model', {}))
+        document = store.service.record_dict(db.get(store.models.LibraryDocument, 'doc'))
+        blocks = [store.service.record_dict(row) for row in db.query(store.models.LibraryBlock)]
+        db.commit()
+    recognized = {'parse_version': 'vision', 'recognized_page_indices': [0], 'pages': [],
+                  'blocks': [{**block, 'text': block['text'] + ' (recognized)'} for block in blocks]}
+    with store.db() as db:
+        fresh = jobs._save_recognition(task, document, blocks, recognized)(db, SimpleNamespace())
+        db.commit()
+    with store.db() as db:
+        old, new = db.get(store.models.LibraryJob, stale), db.get(store.models.LibraryJob, fresh)
+        assert (old.status, old.error) == ('cancelled', 'document_parser_changed')
+        assert new.status == 'queued'
+        assert new.options['_parse_version'] == db.get(store.models.LibraryDocument, 'doc').parse_version != 'v1'
 
 
 def test_guide_without_paper_graph_never_claims_a_complete_pipeline(store, monkeypatch):

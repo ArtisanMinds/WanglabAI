@@ -9,10 +9,9 @@ Suggestions are deterministic rules; no model is called.
 from __future__ import annotations
 
 from contextlib import nullcontext
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Iterable, Optional
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import BigInteger, case, cast, func, or_, select
 
@@ -20,6 +19,8 @@ from open_webui.internal.db import get_db
 from open_webui.models.credits import CreditLog, billing_records
 from open_webui.utils.subscription_schedule import (
     DEFAULT_SUBSCRIPTION_TIMEZONE,
+    _to_epoch_seconds,
+    _to_tz_dt,
     get_balance_reset_info,
 )
 
@@ -34,21 +35,6 @@ ALTERNATIVE_MIN_REQUESTS = 3
 ALTERNATIVE_MAX_RATIO = Decimal("0.34")
 PACE_CHANGE_RATIO = Decimal("0.3")
 LOW_BALANCE_RATIO = Decimal("0.2")
-
-
-def _tz(name: Optional[str]) -> ZoneInfo:
-    try:
-        return ZoneInfo(name or DEFAULT_SUBSCRIPTION_TIMEZONE)
-    except Exception:
-        return ZoneInfo(DEFAULT_SUBSCRIPTION_TIMEZONE)
-
-
-def _local(epoch: int, tz_name: str) -> datetime:
-    return datetime.fromtimestamp(int(epoch), tz=timezone.utc).astimezone(_tz(tz_name))
-
-
-def _epoch(dt: datetime) -> int:
-    return int(dt.astimezone(timezone.utc).timestamp())
 
 
 def _month_start(dt: datetime) -> datetime:
@@ -92,14 +78,14 @@ def compute_usage_windows(subscription, now: int, basis: str = "subscription") -
         }
 
     tz_name = getattr(subscription, "timezone", None) or DEFAULT_SUBSCRIPTION_TIMEZONE
-    start = _month_start(_local(now, tz_name))
+    start = _month_start(_to_tz_dt(now, tz_name))
     previous_start = _month_start(start - timedelta(days=1))
     return {
         "basis": "calendar_month",
         "timezone": tz_name,
         "interval_days": None,
-        "current": (_epoch(start), _epoch(_next_month(start))),
-        "previous": (_epoch(previous_start), _epoch(start)),
+        "current": (_to_epoch_seconds(start), _to_epoch_seconds(_next_month(start))),
+        "previous": (_to_epoch_seconds(previous_start), _to_epoch_seconds(start)),
         "next_reset_at": None,
     }
 
@@ -109,8 +95,8 @@ def calendar_buckets(window: tuple[int, int], tz_name: str) -> list[tuple[int, i
     start, end = window
     buckets = []
     while start < end:
-        midnight = _local(start, tz_name).replace(hour=0, minute=0, second=0, microsecond=0)
-        boundary = min(end, _epoch(midnight + timedelta(days=1)))
+        midnight = _to_tz_dt(start, tz_name).replace(hour=0, minute=0, second=0, microsecond=0)
+        boundary = min(end, _to_epoch_seconds(midnight + timedelta(days=1)))
         buckets.append((start, boundary))
         start = boundary
     return buckets
@@ -388,7 +374,7 @@ def summarize_window(
             "token_request_tokens": 0,
         })
         by_day.append({
-            "date": _local(bucket_start, tz_name).strftime("%Y-%m-%d"),
+            "date": _to_tz_dt(bucket_start, tz_name).strftime("%Y-%m-%d"),
             "start": bucket_start,
             "end": bucket_end,
             "cost": _money(values["cost"]),
@@ -606,7 +592,7 @@ def build_suggestions(
             "This period's balance is used up until the next automatic update.",
         )
     elif early:
-        runout = _local(int(projection["runout_at"]), tz_name).strftime("%Y-%m-%d %H:%M")
+        runout = _to_tz_dt(int(projection["runout_at"]), tz_name).strftime("%Y-%m-%d %H:%M")
         days = int(projection["days_early"])
         add(
             "projected_early_exhaustion", "warning",

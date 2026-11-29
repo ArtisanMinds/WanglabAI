@@ -36,7 +36,7 @@
 	import '../app.css';
 	import 'tippy.js/dist/tippy.css';
 
-	import { getBackendConfig, getVersion } from '$lib/apis';
+	import { getBackendConfig, getModels, getVersion } from '$lib/apis';
 	import { getSessionUser, SessionUserRequestError, userSignOut } from '$lib/apis/auths';
 	import { getAllTags } from '$lib/apis/chats';
 
@@ -461,8 +461,10 @@
 		);
 		const sessionUserToken = localStorage.token;
 		const sessionUserRequest = sessionUserToken ? readSessionUser(sessionUserToken) : null;
-		// Settings gate the app shell; fetch them alongside authentication.
+		// Settings gate the app shell and a new chat's frame waits for the model
+		// catalog; fetch both alongside authentication.
 		if (sessionUserToken) void getUserSettings(sessionUserToken).catch(() => null);
+		if (sessionUserToken && $page.route.id?.startsWith('/(app)')) void getModels(sessionUserToken).catch(() => null);
 		let backendConfig = null;
 		try {
 			backendConfig = await getBackendConfig();

@@ -35,6 +35,7 @@ import {
 	applyChatUpdatedAt,
 	chatCompletionOutcome,
 	chatIndicator,
+	isLocatedPastLoaded,
 	markChatSeen,
 	reconcileChatStates,
 	resetChatState,
@@ -71,6 +72,19 @@ describe('conversation state synchronization', () => {
 		expect(loaded).toHaveLength(2);
 		expect(withLocatedChat(loaded, loaded[0])).toBe(loaded);
 		expect(withLocatedChat(loaded, { id: 'oldest', updated_at: 5 }).at(-1)?.id).toBe('oldest');
+	});
+
+	it('marks a located row after the loaded pages as a jump until its own page arrives', () => {
+		const loaded = [{ id: 'recent', updated_at: 30 }, { id: 'older', updated_at: 10 }];
+		const oldest = { id: 'oldest', updated_at: 5 };
+		expect(isLocatedPastLoaded(loaded, withLocatedChat(loaded, oldest), 'oldest', false)).toBe(true);
+		expect(isLocatedPastLoaded(loaded, withLocatedChat(loaded, oldest), 'oldest', true)).toBe(false);
+		expect(isLocatedPastLoaded(loaded, withLocatedChat(loaded, { id: 'current', updated_at: 20 }), 'current', false)).toBe(false);
+		const arrived = [...loaded, { id: 'between', updated_at: 8 }, oldest];
+		expect(isLocatedPastLoaded(arrived, withLocatedChat(arrived, oldest), 'oldest', false)).toBe(false);
+		const active = withChatRecency(withLocatedChat(loaded, oldest), { oldest: 40 });
+		expect(isLocatedPastLoaded(loaded, active, 'oldest', false)).toBe(false);
+		expect(isLocatedPastLoaded(loaded, loaded, undefined, false)).toBe(false);
 	});
 
 	it('repairs millisecond activity and stale bucket labels without requiring a newer response', () => {

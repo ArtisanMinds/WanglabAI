@@ -33,6 +33,7 @@ from open_webui.utils.new_api_billing import (
     settle_credit_deduct_from_new_api,
 )
 from open_webui.utils.headers import include_user_info_headers
+from open_webui.utils.openai_responses import _openai_error_chunk
 from open_webui.utils.provider_models import (
     connection_model_source,
     resolve_connection_model,
@@ -818,30 +819,6 @@ def _openai_chunk(
     }
     if usage:
         payload["usage"] = usage
-    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-
-
-def _openai_error_chunk(stream_id: str, model: str, error: Any) -> str:
-    if isinstance(error, dict):
-        message = (
-            error.get("message")
-            or error.get("code")
-            or error.get("type")
-            or json.dumps(error, ensure_ascii=False)
-        )
-        error_type = error.get("type") or "api_error"
-    else:
-        message = str(error or "Provider stream failed")
-        error_type = "api_error"
-
-    payload = {
-        "id": stream_id,
-        "object": "chat.completion.chunk",
-        "created": int(time.time()),
-        "model": model,
-        "choices": [],
-        "error": {"message": str(message), "type": str(error_type)},
-    }
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 

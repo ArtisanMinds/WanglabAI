@@ -1,4 +1,4 @@
-import type { LibraryAuthor, LibraryBib, LibraryPaper } from '$lib/apis/library';
+import type { LibraryAuthor, LibraryBib, LibraryJob, LibraryPaper } from '$lib/apis/library';
 
 export function libraryTaskError(code: string | null | undefined): string {
 	const messages: Record<string, string> = {
@@ -33,11 +33,26 @@ export function libraryTaskError(code: string | null | undefined): string {
 		guide_page_timeout: 'Page reading timed out. Completed pages are saved.',
 		guide_page_disconnected: 'The model connection was interrupted. Completed pages are saved.',
 		guide_translation_missing: 'The model omitted a translation on a page. Completed pages are saved.',
-		guide_page_unavailable: 'The model was temporarily unavailable. Completed pages are saved.'
+		guide_page_unavailable: 'The model was temporarily unavailable. Completed pages are saved.',
+		embedding_model_mismatch: 'The search service is running a different embedding model. Contact the site administrator.',
+		semantic_unavailable: 'The search service did not respond. Saved search data is kept. Try again later.',
+		password_required: 'This PDF is password-protected. Upload a copy without a password.',
+		invalid_pdf: 'This file could not be read as a PDF. Check the file or upload another copy.'
 	};
 	return messages[code ?? ''] ?? 'The task could not finish. Saved results are available.';
 }
 
+/** The note under a task: its failure, or why search preparation for an older recognized text stopped. */
+export function libraryJobNote(job: Pick<LibraryJob, 'kind' | 'status' | 'error'>): string | null {
+	if (job.kind === 'embed' && job.error === 'document_parser_changed') return 'Replaced by search preparation for the newer recognized text.';
+	return job.status === 'failed' && job.error ? libraryTaskError(job.error) : null;
+}
+
+
+/** Page and batch counts come from the task list. A new status or stage, or a newly saved source,
+ * is when a paper record changes and needs reading again. */
+export const libraryJobMilestones = (jobs: Pick<LibraryJob, 'id' | 'status' | 'result'>[]): string =>
+	JSON.stringify(jobs.map((job) => [job.id, job.status, job.result?.stage ?? null, job.result?.source_version ?? null]));
 
 export const paperBib = (paper: Pick<LibraryPaper, 'metadata'>): LibraryBib => (paper.metadata?.bib ?? {}) as LibraryBib;
 

@@ -45,7 +45,6 @@ PAPER_SECTION_REQUIRED = {
     "paper_graph": (("graph", dict),),
 }
 PAGE_CONCURRENCY = 6  # parallel mode; serial mode reads one page at a time with the previous page's end
-MAX_PAPER_CHARS = 160_000
 KINDS = {"paragraph", "heading", "caption", "table", "formula", "algorithm", "figure", "footnote", "reference", "header", "metadata"}
 MATERIAL_KINDS = ("figure", "table", "algorithm", "formula")
 NOTICE = re.compile(r"Authorized licensed use limited to|Downloaded on .{4,40} from IEEE Xplore|Restrictions apply\.?$", re.I)
@@ -162,7 +161,7 @@ def prompt(name: str, *, target_language: str, glossary: dict | None = None, ins
            vocabulary: list[str] | None = None) -> str:
     terms = ""
     if glossary:
-        pairs = "; ".join(f"{source} → {target}" for source, target in list(glossary.items())[:300])
+        pairs = "; ".join(f"{source} → {target}" for source, target in glossary.items())
         terms = f" Use these exact effective term translations where the source term appears; these specific entries take priority over broad style requirements: {pairs}."
     sections = skill()
     if name in {"paper", "paper_without_graph"}:
@@ -281,7 +280,7 @@ def page_regions(value: dict, crop, *, ordered: bool = True, require_translation
     if value.get("unreadable"):
         raise ValueError("recognition_page_unreadable")
     regions = value.get("regions")
-    if not isinstance(regions, list) or len(regions) > 400:
+    if not isinstance(regions, list):
         raise ValueError("invalid_recognition_region")
     result = []
     for region in regions:
@@ -293,8 +292,6 @@ def page_regions(value: dict, crop, *, ordered: bool = True, require_translation
             continue
         text = region.get("text")
         text = text.strip() if isinstance(text, str) else ""
-        if len(text) > 30000:
-            raise ValueError("invalid_recognition_text")
         position = _box(region.get("bbox"), crop)
         if not text and not (kind == "figure" and (position or str(region.get("label") or "").strip())):
             continue
@@ -974,7 +971,7 @@ def paper_text(pages: dict[int, dict], *, bounded: bool = False, bibliography: b
                 budget -= len(header) + len(text) + 2
             lines.append(header + text)
         parts.append(f"[Page {index + 1}]\n[page_index={index}]\n" + "\n\n".join(lines))
-    return "\n\n".join(parts)[:MAX_PAPER_CHARS]
+    return "\n\n".join(parts)
 
 
 def _strings(value, *, limit=50, length=500) -> list[str]:

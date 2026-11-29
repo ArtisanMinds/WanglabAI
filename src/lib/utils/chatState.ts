@@ -63,6 +63,11 @@ export function withLocatedChat<T extends { id: string; updated_at?: number }>(l
 	return merged;
 }
 
+/** The located row trails the loaded pages while the pages before it are still unloaded. */
+export function isLocatedPastLoaded(loaded: { id: string }[], visible: { id: string }[], locatedId: string | undefined, complete: boolean): boolean {
+	return !complete && !!locatedId && visible.at(-1)?.id === locatedId && !loaded.some(chat => chat.id === locatedId);
+}
+
 export function applyChatTitle(id: string, title: string) {
 	if (!id || typeof title !== 'string') return;
 	titleRevisions.set(id, ++revision);

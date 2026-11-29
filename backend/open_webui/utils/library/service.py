@@ -12,7 +12,7 @@ import uuid
 from fastapi import HTTPException
 from sqlalchemy import Text, and_, case, cast, func, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, defer
 
 from open_webui.internal.db import get_db
 from open_webui.models.library import (
@@ -217,9 +217,12 @@ def refresh_search(paper):
 
 def paper_tags(paper) -> list[str]:
     """One tag vocabulary, including legacy categories until the next explicit tag edit."""
-    categories = ((paper.metadata_json or {}).get("bib") or {}).get("categories") or []
-    return list(dict.fromkeys(value.strip() for value in [*(paper.tags or []), *categories]
-                              if isinstance(value, str) and value.strip()))
+    return _tag_vocabulary(paper.tags, ((paper.metadata_json or {}).get("bib") or {}).get("categories"))
+
+
+def _tag_vocabulary(tags, categories) -> list[str]:
+    values = [*(tags or []), *(categories or [])]
+    return list(dict.fromkeys(value.strip() for value in values if isinstance(value, str) and value.strip()))
 
 
 def replace_paper_tags(paper, tags: list[str]) -> None:
@@ -231,8 +234,9 @@ def replace_paper_tags(paper, tags: list[str]) -> None:
         "edited": list(dict.fromkeys([*(bib.get("edited") or []), "categories"]))}}
 
 
-def paper_dict(paper, document) -> dict:
-    metadata = {**(document.meta or {}), **(paper.metadata_json or {})}
+def paper_dict(paper, document, *, catalog=False) -> dict:
+    # Catalog rows leave out the PDF's per-page geometry and outline, often hundreds of KB per paper.
+    metadata = {**({} if catalog else document.meta or {}), **(paper.metadata_json or {})}
     if isinstance(metadata.get("bib"), dict):
         metadata["bib"] = with_metrics(normalize_type_and_month(metadata["bib"]))
     return {
@@ -594,9 +598,10 @@ def paper_filters(db, user_id: str, *, favorite=None, folder_id=None, tag=None, 
 
 def list_tags(db, user_id: str, *, folder_id=None):
     counts = Counter()
-    rows = db.query(LibraryPaper).filter(*paper_filters(db, user_id, folder_id=folder_id))
-    for paper in rows.yield_per(500):
-        counts.update(set(paper_tags(paper)))
+    rows = db.query(LibraryPaper.tags, LibraryPaper.metadata_json["bib"]["categories"]).filter(
+        *paper_filters(db, user_id, folder_id=folder_id))
+    for tags, categories in rows.yield_per(500):
+        counts.update(set(_tag_vocabulary(tags, categories)))
     return {"items": [{"name": name, "count": counts[name]} for name in sorted(counts, key=str.casefold)]}
 
 
@@ -669,9 +674,9 @@ def list_papers(db, user_id: str, *, page=1, page_size=30, query=None, favorite=
         total = sum(count for _, count in days)
     else:
         total = rows.count()
-    items = rows.order_by(*sort_order(sort)).offset((page - 1) * page_size).limit(page_size).all()
-    return {"items": [paper_dict(paper, document) for paper, document in items],
-            "total": total, "page": page, "page_size": page_size, **extra}
+    items = rows.options(defer(LibraryDocument.meta)).order_by(*sort_order(sort)).offset(
+        (page - 1) * page_size).limit(page_size).all()
+    return {"items": items, "total": total, "page": page, "page_size": page_size, **extra}
 
 
 def delete_paper(db, user_id: str, paper_id: str):
@@ -1135,8 +1140,14 @@ def eligible_job_slots(db, now):
         peer_paper.deleted_at.is_(None), peer.id != LibraryJob.id).correlate(LibraryJob, LibraryPaper)
     preparing = ("parse", "recognize")
     changes_source = (*preparing, "guide")
+    # A running guide has saved its recognized source; embedding that version may run while the guide
+    # continues. A later recognition supersedes it and the embedding's save checks the version.
+    embeds_saved_guide_source = case((and_(
+        LibraryJob.kind == "embed", peer.kind == "guide",
+        peer.options["_guide_saved_parse_version"].as_string() == LibraryJob.options["_parse_version"].as_string(),
+        peer.options["_source_revision"].as_string() == LibraryJob.options["_source_revision"].as_string()), 1), else_=0)
     conflicts = same_document.where(peer.status == "running", peer.lease_until >= now, or_(
-        peer.kind.in_(changes_source), LibraryJob.kind.in_(changes_source),
+        and_(peer.kind.in_(changes_source), embeds_saved_guide_source == 0), LibraryJob.kind.in_(changes_source),
         (peer.kind == "embed") == (LibraryJob.kind == "embed"))).exists()
     # Pending recognition precedes work on its output. A guide will enqueue
     # embeddings for the new revision, so give it the same precedence over embedding.
@@ -1421,7 +1432,10 @@ def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=N
              LibraryPaper.deleted_at.is_(None), LibraryDocument.status.in_(("ready", "partial"))]
     if paper_ids:
         scope.append(LibraryPaper.id.in_(paper_ids))
-    rows = db.query(LibraryBlock, LibraryPaper, LibraryDocument).join(
+    # The query embedding runs on the retrieval runtime while the lexical and graph legs read SQL.
+    vector_recall, semantic_index = semantic.start_recall(db, user_id, query, paper_ids=paper_ids)
+    # Candidate rows carry only identities; a paper's record and the PDF's page geometry are read once below.
+    rows = db.query(LibraryBlock, LibraryPaper.id, LibraryDocument.id).join(
         LibraryDocument, LibraryDocument.id == LibraryBlock.document_id,
     ).join(LibraryPaper, LibraryPaper.document_id == LibraryDocument.id).filter(
         *scope, LibraryBlock.user_id == user_id,
@@ -1441,12 +1455,12 @@ def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=N
     candidates = rows.filter(or_(*matches)).order_by(*([relevance.desc()] if any(frequencies) else []),
                                                      LibraryBlock.id).limit(1200).all()
     by_id = {block.id: block for block, _, _ in candidates}
-    doc_papers = {doc.id: paper for _, paper, doc in candidates}
+    doc_papers = {document_id: paper_id for _, paper_id, document_id in candidates}
     # Saved translations are a lexical route into the original evidence, never replacement evidence.
     translation_column = LibraryArtifact.data["translation"].as_string()
     translated_matches = [contains(translation_column, token) for token in tokens]
     translated_weight = sum(case((match, 1), else_=0) for match in translated_matches)
-    translated_rows = db.query(LibraryArtifact, LibraryBlock, LibraryPaper, LibraryDocument).join(
+    translated_rows = db.query(LibraryArtifact.data["translation"], LibraryBlock, LibraryPaper.id, LibraryDocument.id).join(
         LibraryBlock, LibraryBlock.id == LibraryArtifact.data["block_id"].as_string(),
     ).join(LibraryDocument, LibraryDocument.id == LibraryBlock.document_id).join(
         LibraryPaper, LibraryPaper.id == LibraryArtifact.paper_id,
@@ -1461,23 +1475,22 @@ def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=N
         or_(*translated_matches),
     ).order_by(translated_weight.desc(), LibraryArtifact.created_at.desc(), LibraryArtifact.id).limit(400).all()
     search_translations = {}
-    for artifact, block, paper, document in translated_rows:
-        text = (artifact.data or {}).get("translation")
+    for text, block, paper_id, document_id in translated_rows:
         if not isinstance(text, str) or not text.strip():
             continue
         by_id[block.id] = block
-        doc_papers[document.id] = paper
+        doc_papers[document_id] = paper_id
         variants = search_translations.setdefault(block.id, [])
         if text not in variants and len(variants) < 3:
             variants.append(text[:50_000])
 
-    vector_rank, semantic_index = semantic.recall_with_readiness(db, user_id, query, paper_ids=paper_ids)
+    vector_rank = vector_recall()
     semantic_index["retrieval"] = ("used" if vector_rank else "unavailable"
                                     if semantic_index["indexed_blocks"] else "not_used")
     if vector_rank:
-        for block, paper, document in rows.filter(LibraryBlock.id.in_([identity for identity, _ in vector_rank])).all():
+        for block, paper_id, document_id in rows.filter(LibraryBlock.id.in_([identity for identity, _ in vector_rank])).all():
             by_id[block.id] = block
-            doc_papers[document.id] = paper
+            doc_papers[document_id] = paper_id
 
     # Match entity names and aliases of every in-scope graph in Python (JSON text is escaped
     # and its keys match anything), then read the bounded set of graphs worth navigating.
@@ -1506,10 +1519,10 @@ def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=N
     graph_data = dict(db.query(LibraryArtifact.document_id, LibraryArtifact.data).filter(
         LibraryArtifact.id.in_([current[document_id][0] for document_id in selected])).all()) if selected else {}
     missing = [document_id for document_id in selected if document_id not in doc_papers]
-    for paper, document_id in (db.query(LibraryPaper, LibraryDocument.id).join(
+    for paper_id, document_id in (db.query(LibraryPaper.id, LibraryDocument.id).join(
             LibraryDocument, LibraryDocument.id == LibraryPaper.document_id).filter(
             *scope, LibraryDocument.id.in_(missing)).all() if missing else []):
-        doc_papers.setdefault(document_id, paper)
+        doc_papers.setdefault(document_id, paper_id)
     graphs, named_blocks, word_blocks = [], set(), set()
     for document_id in selected:
         if document_id not in graph_data or document_id not in doc_papers:
@@ -1529,11 +1542,13 @@ def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=N
         remaining = max(0, 2000 - len(by_id))
         named_blocks -= set(by_id) | {None}
         wanted = [*sorted(named_blocks), *sorted(word_blocks - named_blocks - set(by_id) - {None})][:remaining]
-        for block, paper, document in rows.filter(LibraryBlock.id.in_(wanted)).limit(remaining).all():
+        for block, paper_id, document_id in rows.filter(LibraryBlock.id.in_(wanted)).limit(remaining).all():
             by_id[block.id] = block
-            doc_papers[document.id] = paper
-    blocks = [{**block_dict(row, paper_id=doc_papers[row.document_id].id),
-               "title": search_title(doc_papers[row.document_id]),
+            doc_papers[document_id] = paper_id
+    titles = {paper.id: search_title(paper) for paper in db.query(LibraryPaper).filter(
+        LibraryPaper.id.in_(set(doc_papers.values())))}
+    blocks = [{**block_dict(row, paper_id=doc_papers[row.document_id]),
+               "title": titles[doc_papers[row.document_id]],
                "search_translations": search_translations.get(row.id, [])} for row in by_id.values()]
     result = search_library(query, blocks, graphs, user_id=user_id,
                             document_ids=set(doc_papers), limit=20 if vector_rank else limit,

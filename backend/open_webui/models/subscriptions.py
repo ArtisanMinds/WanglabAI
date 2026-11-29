@@ -387,59 +387,6 @@ class UserSubscriptionsTable:
             logger.exception("[claim_period_reset_cards] failed for user_id=%s: %s", user_id, e)
             raise
 
-    def set_end_date(
-        self,
-        user_id: str,
-        *,
-        ends_at: int,
-        anchor_at: int,
-        period_start_at: int,
-        now: int,
-        balance_reset_credit: Optional[Decimal] = None,
-    ) -> Optional[UserSubscriptionModel]:
-        """Move an active subscription's end and re-anchor its schedule.
-
-        One UPDATE sets ``ends_at`` and the anchor and moves both claim
-        markers to ``period_start_at`` unless they already cover it, so
-        neither the balance reset nor the card grant runs for the period
-        the edit lands in. A marker beyond ``now`` belonged to a future
-        anchor of the old schedule (trial -> paid) and is replaced. Credit and
-        cards are not touched. Returns ``None`` when the subscription is no
-        longer active.
-        """
-        ps = int(period_start_at)
-        now = int(now)
-
-        def covered(column):
-            return sa.case(
-                (column.is_(None), ps),
-                (column < ps, ps),
-                (column > now, ps),
-                else_=column,
-            )
-
-        values = {
-            "ends_at": int(ends_at),
-            "balance_reset_anchor_at": int(anchor_at),
-            "balance_reset_last_at": covered(UserSubscription.balance_reset_last_at),
-            "reset_cards_granted_at": covered(UserSubscription.reset_cards_granted_at),
-            "updated_at": int(time.time()),
-        }
-        if balance_reset_credit is not None:
-            values["balance_reset_credit"] = balance_reset_credit
-        with get_db() as db:
-            result = db.execute(
-                sa.update(UserSubscription)
-                .where(UserSubscription.user_id == user_id, UserSubscription.ends_at > now)
-                .values(**values)
-                .execution_options(synchronize_session=False)
-            )
-            if not result.rowcount:
-                db.rollback()
-                return None
-            db.commit()
-        return self.get_subscription_by_user_id(user_id=user_id)
-
 
 UserSubscriptions = UserSubscriptionsTable()
 

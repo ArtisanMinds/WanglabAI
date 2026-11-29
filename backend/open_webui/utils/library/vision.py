@@ -59,14 +59,14 @@ def validate_regions(value, crop):
     regions = value.get("regions")
     if value.get("unreadable"):
         raise ValueError("recognition_page_unreadable")
-    if not isinstance(regions, list) or not regions or len(regions) > 300:
+    if not isinstance(regions, list) or not regions:
         raise ValueError("recognition_no_text")
     result = []
     for region in regions:
         if not isinstance(region, dict) or region.get("kind") not in KINDS:
             raise ValueError("invalid_recognition_region")
         text = region.get("text", "")
-        if not isinstance(text, str) or len(text) > 30000:
+        if not isinstance(text, str):
             raise ValueError("invalid_recognition_text")
         if not text.strip() and region["kind"] != "figure":
             continue

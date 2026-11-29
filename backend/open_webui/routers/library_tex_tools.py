@@ -23,7 +23,7 @@ from starlette.responses import StreamingResponse
 
 from open_webui.env import DATA_DIR
 from open_webui.internal.db import get_db
-from open_webui.models.library_writing import iter_writing_blob
+from open_webui.models.library_writing import iter_writing_blobs
 from open_webui.routers.agent_files import MAX_WORKSPACE_ARCHIVE_ENTRIES, WORKSPACE_ARCHIVE_FREE_SPACE_RESERVE
 from open_webui.routers.library_tex_collaboration import proofreading_event, publish_dictionary_word, publish_proofreading
 from open_webui.routers.library_writing import (
@@ -98,28 +98,39 @@ def stage_sources(user, project_id, form, source_dir, stopped):
         rows = tool_source_rows(db, str(user.id), project_id, form.entry, None, whole_project=True)
         sizes = {row.blob_hash: row.size_bytes for row in rows}
         check_staging_space(source_dir, sum(sizes.values()))
-        staged = {}
-        written_since_check = 0
+        staged, copies = {}, []
         for row in rows:
-            if stopped.is_set():
-                return
             if not relative_path(row.path):
                 raise HTTPException(422, "Invalid TeX source path")
             target = source_dir / row.path
             target.parent.mkdir(parents=True, exist_ok=True)
             if row.blob_hash in staged:
-                target.hardlink_to(staged[row.blob_hash])
-                continue
-            with target.open("xb") as output:
-                for chunk in iter_writing_blob(db, row.blob_hash):
-                    if stopped.is_set():
-                        return
-                    written_since_check += output.write(chunk)
-                    if written_since_check >= 16 * 1024**2:
-                        check_staging_space(source_dir)
-                        written_since_check = 0
+                copies.append((target, staged[row.blob_hash]))
+            else:
+                staged[row.blob_hash] = target
+        written_since_check = 0
+        output = current = None
+        try:
+            for digest, chunk in iter_writing_blobs(db, staged):
+                if stopped.is_set():
+                    return
+                if digest != current:
+                    if output:
+                        output.close()
+                    current, output = digest, staged[digest].open("xb")
+                written_since_check += output.write(chunk)
+                if written_since_check >= 16 * 1024**2:
+                    check_staging_space(source_dir)
+                    written_since_check = 0
+        finally:
+            if output:
+                output.close()
+        for target in staged.values():
+            if not target.exists():
+                target.open("xb").close()  # an empty source has no stored chunks
             target.chmod(0o644)
-            staged[row.blob_hash] = target
+        for target, original in copies:
+            target.hardlink_to(original)
         for directory, _, _ in os.walk(source_dir):
             os.chmod(directory, 0o755)
         return snapshot_from_rows(form, rows)
@@ -459,7 +470,8 @@ def forget_compile(entry, job):
 
 async def compile_project(user, project_id, form):
     snapshot = await asyncio.to_thread(current_compile_snapshot, user, project_id, form)
-    key = preview_key(project_id, snapshot, await compiler_image_id())
+    image_id = await compiler_image_id()
+    key = preview_key(project_id, snapshot, image_id)
     if key == form.preview_key and fresh_sync_map(key):
         return Response(status_code=204, headers={"Cache-Control": "private, no-store"})
     if fresh_sync_map(key):
@@ -473,7 +485,7 @@ async def compile_project(user, project_id, form):
     if job is None:
         job = CompileJob()
         job.key = None if jobs else key
-        job.task = asyncio.create_task(compile_entry(job, jobs[-1].task if jobs else None, user, project_id, snapshot))
+        job.task = asyncio.create_task(compile_entry(job, jobs[-1].task if jobs else None, user, project_id, snapshot, image_id))
         job.task.add_done_callback(lambda _, job=job: forget_compile(entry, job))
         jobs.append(job)
     job.waiters += 1
@@ -490,11 +502,11 @@ async def compile_project(user, project_id, form):
                 os.unlink(job.task.result()[0])
 
 
-async def compile_entry(job, previous, user, project_id, form):
+async def compile_entry(job, previous, user, project_id, form, image_id):
     if previous:
         await asyncio.wait({previous})
         form = await asyncio.to_thread(current_compile_snapshot, user, project_id, form)
-    image_id = await compiler_image_id()
+        image_id = await compiler_image_id()
     job.key = key = preview_key(project_id, form, image_id)
     if fresh_sync_map(key):
         if retained := retained_pdf(key):
@@ -540,24 +552,18 @@ async def cancel_on_disconnect(request, job):
 async def locate_preview(user, project_id, form, direction, position):
     snapshot = await asyncio.to_thread(current_compile_snapshot, user, project_id, form)
     if (form.preview_key != preview_key(project_id, snapshot, await compiler_image_id())
-            or (direction == "view" and snapshot.revisions.get(form.path) != form.revisions[form.path])):
+            or (direction == "view" and snapshot.revisions.get(form.path) != form.revisions[form.path])
+            or not fresh_sync_map(form.preview_key)):
         raise HTTPException(409, "Compile to update source and PDF positions")
-    mapping = sync_map(form.preview_key)
-    async with compiler_job() as job:
-        try:
-            if not fresh_sync_map(form.preview_key):
-                raise FileNotFoundError
-            (job / "sources" / "result.synctex.gz").hardlink_to(mapping)
-        except FileNotFoundError as error:
-            raise HTTPException(409, "Compile to update source and PDF positions") from error
-        await broker_request("POST", "/sync", {"job_id": job.name, "direction": direction, **position})
-        with open_compiler_file(job / "output" / "result.json") as response:
-            matches = json.load(response)
-            if direction == "edit":
-                matches = [{**item, "revision": snapshot.revisions[item["path"]]} for item in matches
-                           if item["path"] in snapshot.revisions and is_text_source(item["path"])
-                           and item["line"] > 0]
-            return matches
+    # The broker's locator reads the retained map of this preview key in place.
+    result = await broker_request("POST", "/sync", {"key": form.preview_key, "direction": direction, **position})
+    matches = result.get("matches") if result else None
+    if not isinstance(matches, list):
+        raise HTTPException(502, "TeX compiler service returned an invalid response")
+    if direction == "edit":
+        matches = [{**item, "revision": snapshot.revisions[item["path"]]} for item in matches
+                   if item["path"] in snapshot.revisions and is_text_source(item["path"]) and item["line"] > 0]
+    return matches
 
 
 @router.get("/{project_id}/compilation-logs/{key}")

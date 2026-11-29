@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Writable } from 'svelte/store';
+	import type { Readable, Writable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
 	import { getContext, onMount, onDestroy, tick } from 'svelte';
 	import { beforeNavigate } from '$app/navigation';
@@ -53,7 +53,7 @@
 	import Users from '$lib/components/icons/Users.svelte';
 	import UsersSolid from '$lib/components/icons/UsersSolid.svelte';
 	import { user } from '$lib/stores';
-	import { libraryTaskError } from '$lib/utils/library';
+	import { libraryJobMilestones, libraryTaskError } from '$lib/utils/library';
 	import { activeLibraryGuideEmbedding, libraryGuideGraphBatches, libraryGuideRetry, libraryGuideStageLabel, libraryReaderSourceKey } from '$lib/utils/libraryGuide';
 	import { confirmedMaterialRegion, imageDataUrl, materialPassage, materialRegionId } from '$lib/utils/libraryMaterials';
 	import type { PdfHighlight, PdfReadingProgress, PdfViewState, PdfReadingPosition, PdfSourceRegion, PdfMaterialRegion } from '$lib/utils/pdfReader';
@@ -62,7 +62,7 @@
 	import {
 		getPaper, getGroupShare, updatePaper, saveReadingProgress, paperContentUrl, getLibrarySettings, listNotes,
 		listAnnotations, addAnnotation, listArtifacts, listJobs, createLibraryJob, cancelLibraryJob, retryLibraryGuideJob,
-		listBlocks, listReferences, listMaterials, materialImage, searchLibrary, deleteAnnotation, updateAnnotation, getPaperDiscussion, listResearchGroups,
+		listBlocks, listReferences, listMaterials, materialImage, searchLibrary, deleteAnnotation, updateAnnotation, getPaperDiscussion,
 		clearOrphanedCorrections, type LibraryOrphanedCorrection, type LibraryDiscussion as Discussion, type LibraryGroup,
 		type LibraryPaper, type LibrarySettings, type LibraryNote, type LibraryAnnotation,
 		type LibraryArtifact, type LibraryJob, type LibraryBlock, type LibraryPageNote, type LibrarySearchHit, type LibraryCitationStyle, type LibraryReference, type LibraryMaterial, type LibrarySupplement
@@ -236,7 +236,10 @@
 	$: supplementOf = paper?.metadata?.supplement_of as { paper_id?: string; title?: string } | undefined;
 	$: supplementBack = returnTo.startsWith('/library') ? returnTo : supplementOf?.paper_id ? `/library/papers/${encodeURIComponent(supplementOf.paper_id)}` : '';
 	let discussions: Discussion[] = [];
-	let myGroups: LibraryGroup[] = [];
+	const researchGroups = getContext<Readable<LibraryGroup[]>>('libraryResearchGroups');
+	let discussionGroups: LibraryGroup[] = [];
+	// A group share's reading uses the groups returned with its discussion; my own copy uses the layout's list.
+	$: myGroups = supplementShare ? discussionGroups : $researchGroups;
 	let discussionQuote = '';
 	let showShare = false;
 	let showInfo = false;
@@ -262,11 +265,11 @@
 	async function loadDiscussion() {
 		const share = supplementShare;
 		try {
-			if (!share) { discussions = []; myGroups = (await listResearchGroups(localStorage.token)).items; return; }
+			if (!share) { discussions = []; return; }
 			const result = await getPaperDiscussion(localStorage.token, paperId);
-			discussions = result.items.filter((item) => item.id === share); myGroups = result.groups;
+			discussions = result.items.filter((item) => item.id === share); discussionGroups = result.groups;
 		}
-		catch { discussions = []; myGroups = []; }
+		catch { discussions = []; discussionGroups = []; }
 	}
 	let conversationOpened = false;
 	let conversation: LibraryConversation;
@@ -385,11 +388,11 @@
 		await tick();
 		if (!disposed) void conversation?.prepare();
 	}
-	async function refresh() {
+	async function refresh(knownJobs?: LibraryJob[]) {
 		const revision = shareRevision;
 		const retryEpoch = guideRetryEpoch;
 		const [updatedPaper, taskList] = await Promise.all([
-			getPaper(localStorage.token, paperId, undefined, true), listJobs(localStorage.token, paperId)
+			getPaper(localStorage.token, paperId, undefined, true), knownJobs ? { items: knownJobs } : listJobs(localStorage.token, paperId)
 		]);
 		if (disposed || retryEpoch !== guideRetryEpoch) return;
 		// Annotations follow a newly extracted PDF text when their quote is still in place.
@@ -421,7 +424,13 @@
 	}
 	async function checkJobs() {
 		poll = null;
-		try { await refresh(); }
+		const retryEpoch = guideRetryEpoch;
+		try {
+			const taskList = await listJobs(localStorage.token, paperId);
+			if (disposed || retryEpoch !== guideRetryEpoch) return;
+			if (libraryJobMilestones(taskList.items) === libraryJobMilestones(jobs)) updateJobs(taskList.items);
+			else await refresh(taskList.items);
+		}
 		catch (reason) { if (!disposed && !poll) { error = message(reason); poll = setTimeout(checkJobs, 5000); } }
 	}
 	function persistProgress() {

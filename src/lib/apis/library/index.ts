@@ -53,7 +53,7 @@ export type LibraryTranslationProgress = {
 };
 export type LibraryWork = Record<string, LibraryWorkItem>;
 export const libraryProcessing = (token: string, groupId: string, signal: AbortSignal) =>
-	request<{revision:string; items:LibraryWork}>(token, '/processing' + (groupId ? '?' + new URLSearchParams({group_id:groupId}) : ''), {signal});
+	request<{revision:string; items:LibraryWork; active_tasks?: number}>(token, '/processing' + (groupId ? '?' + new URLSearchParams({group_id:groupId}) : ''), {signal});
 export type LibraryFolder = {
 	id: string; parent_id: string | null; name: string; is_default: boolean;
 	workspace_root: string; paper_count: number; direct_paper_count?: number;

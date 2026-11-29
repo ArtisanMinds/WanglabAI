@@ -786,6 +786,9 @@ def test_ai_guide_translation_contract_preserves_terms_and_never_duplicates_sour
     assert "bold lead-in" in prompt and "one semantic paragraph" in prompt
     assert "target-language version" in prompt and "personal terms take priority" in prompt
     assert "specific entries take priority" in prompt and "Koopman operator → 库普曼算子" in prompt
+    # Personal terms follow group terms in the effective glossary, which holds up to 600 entries.
+    effective = {**{f"group term {index}": f"组术语{index}" for index in range(300)}, "personal term": "个人术语"}
+    assert "personal term → 个人术语" in guide.prompt("page", target_language="zh-CN", glossary=effective)
 
 
 def test_translation_requirements_are_applied_and_separate_nonempty_page_caches():

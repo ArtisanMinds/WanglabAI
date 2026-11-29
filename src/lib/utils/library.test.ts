@@ -1,5 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { authorAffiliations, cleanLibraryDoi, libraryAuthorEmail, libraryAuthorOrcid, libraryAuthorRoleKeys, libraryAuthorMarks, libraryColumnPreferences, libraryColumnWidths, libraryKeywords, libraryMetadataUrl, libraryPaperTags, nextSort, sortDirection } from './library';
+import { authorAffiliations, cleanLibraryDoi, libraryAuthorEmail, libraryAuthorOrcid, libraryAuthorRoleKeys, libraryAuthorMarks, libraryColumnPreferences, libraryColumnWidths, libraryJobMilestones, libraryJobNote, libraryKeywords, libraryMetadataUrl, libraryPaperTags, libraryTaskError, nextSort, sortDirection } from './library';
+
+describe('Library task notes', () => {
+	it('explains superseded search preparation without asking for a restart', () => {
+		const superseded = libraryJobNote({ kind: 'embed', status: 'cancelled', error: 'document_parser_changed' });
+		expect(superseded).toBe('Replaced by search preparation for the newer recognized text.');
+		expect(superseded).not.toBe(libraryTaskError('document_parser_changed'));
+		expect(libraryJobNote({ kind: 'translate', status: 'failed', error: 'document_parser_changed' })).toBe(libraryTaskError('document_parser_changed'));
+		expect(libraryJobNote({ kind: 'embed', status: 'cancelled', error: null })).toBeNull();
+	});
+	it('reads the paper record again only when a task reaches a new status, stage or saved source', () => {
+		const guide = { id: 'guide', status: 'running', result: { stage: 'pages', done: [0], total: 9 } };
+		const base = libraryJobMilestones([guide]);
+		expect(libraryJobMilestones([{ ...guide, result: { stage: 'pages', done: [0, 1, 2], total: 9 } }])).toBe(base);
+		expect(libraryJobMilestones([{ ...guide, result: { stage: 'graph', graph_batches_done: 1 } }])).not.toBe(base);
+		expect(libraryJobMilestones([{ ...guide, result: { stage: 'pages', source_version: 'sha:vision-1' } }])).not.toBe(base);
+		expect(libraryJobMilestones([{ ...guide, status: 'completed' }])).not.toBe(base);
+		expect(libraryJobMilestones([guide, { id: 'embed', status: 'queued', result: null }])).not.toBe(base);
+	});
+	it('names the pipeline failures reported by parsing and search preparation', () => {
+		const fallback = libraryTaskError('unknown_code');
+		for (const code of ['embedding_model_mismatch', 'semantic_unavailable', 'password_required', 'invalid_pdf'])
+			expect(libraryJobNote({ kind: 'embed', status: 'failed', error: code })).not.toBe(fallback);
+	});
+});
 
 describe('Library metadata', () => {
 	it('keeps header sorts on the selected column while reversing the actual API direction', () => {

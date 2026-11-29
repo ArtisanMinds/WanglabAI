@@ -3,10 +3,9 @@ import hashlib
 import json
 import uuid
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from decimal import Decimal
 from typing import Literal, Optional
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -38,6 +37,8 @@ from open_webui.utils.subscription_schedule import (
     DEFAULT_SUBSCRIPTION_RESET_INTERVAL_DAYS,
     DEFAULT_TRIAL_RESET_INTERVAL_DAYS,
     DEFAULT_TRIAL_DAYS,
+    _align_to_next_6am,
+    _to_tz_dt,
     compute_end_date_schedule,
     end_date_to_epoch,
     get_balance_reset_info,
@@ -87,33 +88,10 @@ def _epoch_now() -> int:
     return int(time.time())
 
 
-def _get_tz(tz: Optional[str]) -> ZoneInfo:
-    try:
-        return ZoneInfo(tz or "Asia/Shanghai")
-    except Exception:
-        return ZoneInfo("Asia/Shanghai")
-
-
-def _to_tz_dt(epoch_seconds: int, tz: str) -> datetime:
-    return datetime.fromtimestamp(epoch_seconds, tz=timezone.utc).astimezone(_get_tz(tz))
-
-
-def _to_epoch_seconds(dt: datetime) -> int:
-    return int(dt.astimezone(timezone.utc).timestamp())
-
-
 def _ceil_div(a: int, b: int) -> int:
     if b == 0:
         return 0
     return -(-int(a) // int(b))
-
-
-def _next_6am_epoch(now: int, tz: str) -> int:
-    dt = _to_tz_dt(now, tz)
-    day_start = dt.replace(hour=0, minute=0, second=0, microsecond=0)
-    boundary = day_start + timedelta(hours=6)
-    target = boundary if dt <= boundary else boundary + timedelta(days=1)
-    return _to_epoch_seconds(target)
 
 
 def _format_epoch(epoch_seconds: int, tz: str) -> str:
@@ -1073,7 +1051,7 @@ async def upsert_subscription(
         except Exception:
             existing_anchor_at = 0
         if existing_anchor_at <= 0:
-            existing_anchor_at = _next_6am_epoch(
+            existing_anchor_at = _align_to_next_6am(
                 int(getattr(existing, "starts_at", 0) or 0), timezone_value
             )
 
@@ -1084,7 +1062,7 @@ async def upsert_subscription(
     )
 
     if should_reset_anchor:
-        balance_reset_anchor_at = int(_next_6am_epoch(int(starts_at), timezone_value))
+        balance_reset_anchor_at = int(_align_to_next_6am(int(starts_at), timezone_value))
     else:
         balance_reset_anchor_at = int(existing_anchor_at)
 
@@ -1286,7 +1264,7 @@ async def extend_subscription(
             values["note"] = form_data.note
         resets_period = form_data.upgrade_mode == "reset"
         if resets_period:
-            values.update(starts_at=now, balance_reset_anchor_at=_next_6am_epoch(now, existing.timezone))
+            values.update(starts_at=now, balance_reset_anchor_at=_align_to_next_6am(now, existing.timezone))
         sub = _write_subscription(user_id, form_data, "extend", existing, values,
                                   resets_period, now, admin, "updated", lang=_get_lang_from_request(request))
         return _compute_status(sub, now, _get_lang_from_request(request), user_id=user_id)
@@ -1304,7 +1282,7 @@ async def extend_subscription(
         upgrade_mode = "accumulate"
 
     timezone_value = "Asia/Shanghai"
-    base = _next_6am_epoch(now, timezone_value)
+    base = _align_to_next_6am(now, timezone_value)
 
     remaining_days = 0
     if upgrade_mode == "accumulate" and existing and existing.ends_at > now:
@@ -1319,12 +1297,12 @@ async def extend_subscription(
 
     if is_renewal or upgrade_mode == "reset":
         starts_at = now
-        balance_reset_anchor_at = _next_6am_epoch(now, timezone_value)
+        balance_reset_anchor_at = _align_to_next_6am(now, timezone_value)
     elif existing and existing.ends_at > now and not plan_changed:
         starts_at = int(existing.starts_at)
         existing_anchor_at = int(getattr(existing, "balance_reset_anchor_at", 0) or 0)
         if existing_anchor_at <= 0:
-            existing_anchor_at = _next_6am_epoch(int(existing.starts_at), timezone_value)
+            existing_anchor_at = _align_to_next_6am(int(existing.starts_at), timezone_value)
         balance_reset_anchor_at = existing_anchor_at
     elif existing and existing.ends_at > now and plan_changed:
         starts_at = now
@@ -1332,15 +1310,15 @@ async def extend_subscription(
             remaining_trial_seconds = max(0, int(existing.ends_at) - now)
             remaining_trial_days_for_anchor = _ceil_div(remaining_trial_seconds, SECONDS_PER_DAY)
             balance_reset_anchor_at = (
-                _next_6am_epoch(now, timezone_value)
+                _align_to_next_6am(now, timezone_value)
                 + remaining_trial_days_for_anchor * SECONDS_PER_DAY
             )
             force_last_at = balance_reset_anchor_at
         else:
-            balance_reset_anchor_at = _next_6am_epoch(now, timezone_value)
+            balance_reset_anchor_at = _align_to_next_6am(now, timezone_value)
     else:
         starts_at = now
-        balance_reset_anchor_at = _next_6am_epoch(now, timezone_value)
+        balance_reset_anchor_at = _align_to_next_6am(now, timezone_value)
 
     preserving_period = bool(existing and not is_renewal and not plan_changed and upgrade_mode == "accumulate")
     balance_reset_interval_days = (

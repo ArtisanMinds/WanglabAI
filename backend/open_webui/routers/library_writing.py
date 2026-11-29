@@ -43,7 +43,7 @@ from open_webui.models.library_writing import (
     WritingAnnotation, WritingBlob, WritingBlobChunk, WritingChange, WritingFile, WritingMember, WritingProject, WritingRevision,
     WritingViewer,
     lock_writing_blob, personal_quota, personal_writing_bytes, store_writing_blob, writing_blob_digest,
-    writing_blob_scope, writing_content,
+    writing_blob_scope, writing_content, writing_contents,
 )
 from open_webui.models.storage import _begin_sqlite_write
 from open_webui.models.users import User
@@ -52,6 +52,7 @@ from open_webui.socket.main import emit_to_users
 from open_webui.utils.auth import VERIFIED_USER_ROLES, get_verified_user
 from open_webui.utils.chat_titles import numbered_branch_title
 from open_webui.utils.library import groups, writing_sharing
+from open_webui.utils.library.writing_retention import collect_writing_blobs, plan_file_history, thin_file_history
 from open_webui.utils.upload_limits import MAX_WORKSPACE_UPLOAD_BYTES
 
 router = APIRouter(prefix="/tex/projects")
@@ -301,11 +302,11 @@ def _folder_paths(db, project_id):
         WritingFile.path.not_in([path + "/" for path in DICTIONARY_PATHS])).order_by(WritingFile.path)
 
 
-def _snapshot(db, project, user_id):
+def _snapshot(db, project, user_id, *, contents=True):
     rows = db.query(WritingFile.path, WritingFile.revision, WritingBlob.size_bytes, WritingBlob.digest).join(
         WritingBlob, WritingBlob.digest == WritingFile.blob_hash,
     ).filter(WritingFile.project_id == project.id, WritingFile.path.not_in(DICTIONARY_PATHS)).order_by(WritingFile.path)
-    files, figures = [], []
+    files, figures, loaded = [], [], []
     remaining = MAX_WORKSPACE_EDIT_BYTES
     for path, revision, size, digest in rows:
         download_only = _download_only(path, size)
@@ -313,10 +314,19 @@ def _snapshot(db, project, user_id):
             figures.append({"path": path, "revision": revision, "size_bytes": size,
                             **({"download_only": True} if download_only else {})})
         else:
-            content = writing_content(db, digest) if size <= remaining else None
-            if content is not None:
+            if size <= remaining:
                 remaining -= size
-            files.append({"path": path, "revision": revision, "content": content, "size_bytes": size})
+                # Without contents, only the TeX sources that choose the entry file are read.
+                if contents or Path(path).suffix.lower() == ".tex":
+                    loaded.append((len(files), digest))
+            files.append({"path": path, "revision": revision, "content": None, "size_bytes": size})
+    texts = writing_contents(db, {digest for _, digest in loaded})
+    for index, digest in loaded:
+        files[index]["content"] = texts[digest]
+    entry = _main_source(chain(files, figures))
+    if not contents:
+        for file in files:
+            file["content"] = None
     owner_name = db.query(User.name).filter(User.id == project.owner_id).scalar()
     shared_with = [{"user_id": uid, "name": name} for _, uid, name in _shared_users(writing_sharing.accepted_grants(db, project))]
     annotation_counts = dict(db.query(WritingAnnotation.path, func.count(WritingAnnotation.id))
@@ -325,12 +335,8 @@ def _snapshot(db, project, user_id):
     return {**_summary(project, owner_name, shared_with), "members": sorted(item["user_id"] for item in shared_with),
             "annotation_counts": annotation_counts,
             "editable": _can_edit(db, project, user_id),
-            "files": files, "figures": figures, "entry": _main_source(chain(files, figures)),
+            "files": files, "figures": figures, "entry": entry,
             "folders": [path.removesuffix("/") for path, in _folder_paths(db, project.id)]}
-
-
-def project_snapshot(db, user_id: str, project_id: str):
-    return _snapshot(db, _project(db, user_id, project_id), user_id)
 
 
 def tool_source_rows(db, user_id, project_id, entry, revisions, *, whole_project=False, require_edit=False):
@@ -845,9 +851,10 @@ def _import_project(request, user, files, folder, title, group_id):
 
 
 @router.get("/{project_id}")
-def read_project(project_id: str, user=Depends(get_verified_user)):
+def read_project(project_id: str, contents: bool = True, user=Depends(get_verified_user)):
+    user_id = str(user.id)
     with get_db() as db:
-        return project_snapshot(db, str(user.id), project_id)
+        return _snapshot(db, _project(db, user_id, project_id), user_id, contents=contents)
 
 
 @router.post("/{project_id}/clone")
@@ -1377,6 +1384,7 @@ def _save_locked_file(db, project, request, user, path, revision, source, size, 
         action = "restore" if restore is not None else "edit" if previous_revision > 0 else "add"
         _record_change(db, project, user, action, [_change_file(path, before=before, after=key, size=size)], participants=participants,
                        context=context)
+        collect_writing_blobs(db, thin_file_history(db, project_id, path, project.updated_at))
     result = {"path": row.path, "revision": row.revision, "size_bytes": project.size_bytes,
               "updated_at": project.updated_at}
     db.commit()
@@ -1762,3 +1770,40 @@ def purge_project(project_id: str, user=Depends(get_verified_user)):
         db.query(WritingBlob).filter(WritingBlob.digest.in_(unreferenced)).delete(synchronize_session=False)
         db.commit()
         return {"deleted": True}
+
+
+def _history_paths(db, project_id):
+    return [path for path, in db.query(WritingRevision.path).filter_by(project_id=project_id).filter(
+        WritingRevision.path.not_in(DICTIONARY_PATHS)).distinct().order_by(WritingRevision.path)]
+
+
+def plan_project_history(project_id, now):
+    """Revisions, removals and freed bytes if the retention policy ran on every source of a project now."""
+    with get_db() as db:
+        total, removed = 0, []
+        for path in _history_paths(db, project_id):
+            revisions, keys = plan_file_history(db, project_id, path, now)
+            total += len(revisions)
+            removed += [item for item in revisions if item.history_key in keys]
+        gone = {(item.path, item.revision) for item in removed}
+        digests = {item.blob_hash for item in removed}
+        referenced = {digest for digest, owner, path, revision in db.query(
+            WritingRevision.blob_hash, WritingRevision.project_id, WritingRevision.path, WritingRevision.revision,
+        ).filter(WritingRevision.blob_hash.in_(digests)) if owner != project_id or (path, revision) not in gone}
+        freed = db.query(func.coalesce(func.sum(WritingBlob.size_bytes), 0)).filter(
+            WritingBlob.digest.in_(digests - referenced)).scalar()
+        return {"revisions": total, "removed": len(removed), "freed_bytes": freed}
+
+
+def thin_project_history(project_id, now):
+    """Apply the retention policy to every source of a project; returns the bytes freed."""
+    with get_db() as db:
+        _begin_sqlite_write(db)
+        project = db.query(WritingProject).filter_by(id=project_id).with_for_update().one()
+        _lock_storage(db, db.get(User, project.owner_id), project.group_id)
+        digests = set()
+        for path in _history_paths(db, project_id):
+            digests |= thin_file_history(db, project_id, path, now)
+        freed = collect_writing_blobs(db, digests)
+        db.commit()
+        return freed

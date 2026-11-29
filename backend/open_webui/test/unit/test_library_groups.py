@@ -1516,6 +1516,23 @@ async def test_terms_are_scoped_without_arbitrary_multi_group_conflicts(lab):
 
 
 @pytest.mark.asyncio
+async def test_personal_terms_survive_a_full_group_glossary(lab):
+    with lab.db() as db:
+        groups.save_group_settings(db, "lab", "root", {"glossaries": [
+            {"name": f"Table {table}", "instructions": "", "terms": {f"group {table}-{index}": "组" for index in range(300)}}
+            for table in range(2)]})
+        db.commit()
+    personal = {"workload": "负荷", **{f"personal {index}": "个人" for index in range(299)}}
+    async with client(lab) as http:
+        act(lab, "bob")
+        assert (await http.put("/library/settings", json={"glossary": personal})).status_code == 200
+    with lab.db() as db:
+        glossary = groups.effective_translation(db, "bob")["glossary"]
+    assert len(glossary) == 600
+    assert {term: glossary[term] for term in personal} == personal
+
+
+@pytest.mark.asyncio
 async def test_term_review_rejects_duplicate_and_stale_proposals(lab):
     async with client(lab) as http:
         act(lab, "root", "admin")

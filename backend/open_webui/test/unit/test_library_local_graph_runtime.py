@@ -1,6 +1,6 @@
 import asyncio
 import json
-from threading import Event
+import time
 
 from fastapi.testclient import TestClient
 import pytest
@@ -15,23 +15,32 @@ def submission(scope, key, prompt=None):
 
 
 class Runtime:
+    """Starts every handed task at once; "waiting" keeps running until it is cancelled."""
+
     active = False
     loaded = False
 
     def __init__(self):
         self.order = []
-        self.started = Event()
+        self.cancelled = []
+        self.events = []
 
     def installed(self):
         return True
 
-    def generate(self, system, prompt, cancel):
+    def exchange(self, submissions, timeout):
         self.active = self.loaded = True
-        self.order.append(prompt)
-        self.started.set()
-        if prompt == "waiting":
-            assert cancel.wait(5)
-        return "{}"
+        events, self.events = self.events, []
+        for task_id, system, prompt in submissions:
+            self.order.append(prompt)
+            events.append(("running", task_id))
+            if prompt != "waiting":
+                self.events.append(("completed", task_id, "{}"))
+        time.sleep(min(timeout, .01))
+        return events
+
+    def cancel(self, task_id):
+        self.cancelled.append(task_id)
 
     def close(self):
         self.active = self.loaded = False
@@ -64,29 +73,53 @@ def test_graph_contract_authentication_bounds_idempotency_and_ttl():
     assert client.post("/tasks", json=payload, headers=headers).json()["id"] != first["id"]
 
 
-def test_graph_queue_rotates_scopes_and_cancels_running_tasks():
+def test_graph_queue_hands_tasks_in_scope_rotation_while_earlier_ones_keep_running():
     async def exercise():
         runtime = Runtime()
         queue = TaskQueue(runtime)
         active = queue.submit(submission("a", "a0", "waiting"))
         a1 = queue.submit(submission("a", "a1"))
         a2 = queue.submit(submission("a", "a2"))
+        b1 = queue.submit(submission("b", "b1"))
+        b2 = queue.submit(submission("b", "b2"))
         worker = asyncio.create_task(queue.run())
         try:
-            assert await asyncio.to_thread(runtime.started.wait, 5)
-            b1 = queue.submit(submission("b", "b1"))
-            b2 = queue.submit(submission("b", "b2"))
-            assert queue.cancel(active.id).status == "cancelled"
             async with asyncio.timeout(5):
                 while b2.status != "completed" or a2.status != "completed":
                     await asyncio.sleep(.01)
             assert runtime.order == ["waiting", "b1", "a1", "b2", "a2"]
             assert all(task.response(detail=True)["text"] == "{}" for task in (a1, a2, b1, b2))
+            assert active.status == "running" and queue.running == 1
+            assert queue.cancel(active.id).status == "cancelled"
+            assert runtime.cancelled == [active.id] and not queue.assigned
             assert "text" not in active.response(detail=True)
         finally:
             queue.stop()
             await worker
         assert not runtime.loaded
+
+    asyncio.run(exercise())
+
+
+def test_graph_queue_fails_and_withdraws_a_task_that_runs_past_its_deadline():
+    async def exercise():
+        clock = [0.0]
+        runtime = Runtime()
+        queue = TaskQueue(runtime, inference_timeout=240, now=lambda: clock[0])
+        task = queue.submit(submission("a", "a0", "waiting"))
+        worker = asyncio.create_task(queue.run())
+        try:
+            async with asyncio.timeout(5):
+                while task.status != "running":
+                    await asyncio.sleep(.01)
+                clock[0] = 240
+                while task.status == "running":
+                    await asyncio.sleep(.01)
+            assert task.response(detail=True) == {"id": task.id, "status": "failed", "error": "graph_inference_timeout"}
+            assert runtime.cancelled == [task.id]
+        finally:
+            queue.stop()
+            await worker
 
     asyncio.run(exercise())
 

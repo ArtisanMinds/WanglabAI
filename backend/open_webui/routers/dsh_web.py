@@ -10989,9 +10989,11 @@ async def _client_to_upstream(
 
 
 async def _watch_executor_workspace(websocket, user, context, streams, frame):
-    """Poll retained resources; idle directories back off from 1.5 to 6 seconds.
+    """Poll retained resources; unchanged files and directories back off from 1.5 to 6 seconds.
 
     Reuse the successful reader until it fails so files need no repeated list.
+    A missing path keeps the stat reader, which reports a directory created
+    there as not-regular-file.
     Directory reads retain the shared scoped listing cache and in-flight work;
     scoped mutations wake a backed-off poll immediately.
     """
@@ -11019,7 +11021,9 @@ async def _watch_executor_workspace(websocket, user, context, streams, frame):
                     return
                 result = json.loads(response.body)["result"]
                 stat_result = result if method == "stat" else None
-                if not result["ok"]:
+                if not result["ok"] and not (
+                    method == "stat" and result["error"]["code"] == "workspace-file/not-found"
+                ):
                     method = "stat" if method == "list" else "list"
                     response = await _proxy_workspace_resource(websocket, user, context, {
                         "rpcId": stream_id, "method": f"workspaceFiles.{method}",
@@ -11043,7 +11047,7 @@ async def _watch_executor_workspace(websocket, user, context, streams, frame):
                 continue
             if stream_id not in streams.streams or asyncio.current_task().cancelling():
                 return
-            if result["ok"]:
+            if result["ok"] or method == "stat":
                 preferred_method = method
             if not result["ok"]:
                 if stat_result["error"]["code"] not in {
@@ -11065,9 +11069,7 @@ async def _watch_executor_workspace(websocket, user, context, streams, frame):
                 value = {"kind": "change", "change": current}
             else:
                 value = None
-            interval = min(interval * 2, 6.0) if (
-                not invalidated and result["ok"] and method == "list" and current == previous
-            ) else 1.5
+            interval = min(interval * 2, 6.0) if not invalidated and current == previous else 1.5
             previous = current
             if value is not None:
                 await websocket.send_json({"type": "item", "streamId": stream_id, "value": value})

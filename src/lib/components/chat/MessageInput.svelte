@@ -754,7 +754,6 @@
 													files.splice(fileIdx, 1);
 													files = files;
 												}}
-												on:click={() => {}}
 											/>
 										{/if}
 									{/each}

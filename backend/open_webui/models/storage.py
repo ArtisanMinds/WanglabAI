@@ -586,24 +586,6 @@ class StorageLedgerTable:
                     result.append(trash_id)
             return result
 
-    def move_path(
-        self,
-        *,
-        user_id: str,
-        workspace_id: str,
-        source: str,
-        destination: str,
-        db: Optional[Session] = None,
-    ) -> Optional[StorageObjectModel]:
-        moved = self.move_prefix(
-            user_id=user_id,
-            workspace_id=workspace_id,
-            source=source,
-            destination=destination,
-            db=db,
-        )
-        return moved
-
     def move_prefix(
         self,
         *,

@@ -101,3 +101,28 @@ def test_history_pages_interleave_folder_and_top_level_conversations(chat_histor
     assert listed_ids(client, page=1) == [f"chat-{idx:02}" for idx in range(60)]
     assert listed_ids(client, page=2) == ["chat-60", "chat-61", "chat-62"]
     assert listed_ids(client, page=3) == []
+
+
+def test_folder_list_pages_owned_rows_without_reading_transcripts(chat_history):
+    client, engine = chat_history
+    with Session(engine) as db:
+        db.add_all(
+            record(f"folder-{idx:02}", 20 - idx, folder_id="folder-id", chat={"history": {"messages": {"m": {"content": "x" * 1000}}}})
+            for idx in range(11)
+        )
+        db.add_all([
+            record("pinned", 30, folder_id="folder-id", pinned=True),
+            record("archived", 30, folder_id="folder-id", archived=True),
+            record("other-folder", 30, folder_id="other-folder"),
+            record("other-user", 30, folder_id="folder-id", user_id="other"),
+        ])
+        db.commit()
+
+    first = client.get("/api/v1/chats/folder/folder-id/list", params={"page": 1})
+    assert first.status_code == 200, first.text
+    assert first.headers["X-Has-More"] == "true"
+    assert first.json()[0] == {"title": "folder-00", "id": "folder-00", "created_at": 1, "updated_at": 20}
+    assert [chat["id"] for chat in first.json()] == [f"folder-{idx:02}" for idx in range(10)]
+    second = client.get("/api/v1/chats/folder/folder-id/list", params={"page": 2})
+    assert second.headers["X-Has-More"] == "false"
+    assert [chat["id"] for chat in second.json()] == ["folder-10"]

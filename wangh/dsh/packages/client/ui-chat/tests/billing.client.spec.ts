@@ -193,6 +193,21 @@ describe('receipt statistics', () => {
       expect(fetch).toHaveBeenCalledTimes(2)
     } finally { source.dispose() }
   })
+  it('answers a viewer that remounts during the first read with that read', async () => {
+    vi.useFakeTimers(); embedded()
+    const response = Promise.withResolvers<Response>()
+    const fetch = vi.fn(() => response.promise); vi.stubGlobal('fetch', fetch)
+    const source = new BillingSource(binding())
+    try {
+      source.subscribe(() => {})()
+      source.subscribe(() => {})
+      response.resolve(new Response(JSON.stringify({ ...receipt(), state: 'settled' })))
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(fetch).toHaveBeenCalledOnce()
+      expect(source.getSnapshot()).toMatchObject({ state: 'settled' })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { source.dispose() }
+  })
   it('backs off late receipts and prevents overlapping reads', async () => {
     vi.useFakeTimers(); embedded()
     let settle: ((response: Response) => void) | undefined
