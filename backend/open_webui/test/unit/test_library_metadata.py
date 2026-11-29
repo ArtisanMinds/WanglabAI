@@ -84,6 +84,59 @@ def apply_to(lib, apply):
         return job.result
 
 
+@pytest.mark.parametrize(("doi", "embedded", "title"), [
+    ("10.1021/acsnano.4c16917", "nn4c16917 1..18", "Nanoparticle-Driven Tendon Repair: Role of Vasoactive "
+     "Intestinal Peptide in Immune Modulation and Stem Cell Enhancement"),
+    ("10.1021/acsnano.3c05328", "nn3c05328 1..29", "Untethered Small-Scale Machines for Microrobotic "
+     "Manipulation: From Individual and Multiple to Collective Machines"),
+])
+@pytest.mark.asyncio
+async def test_pdf_download_filename_does_not_replace_publication_title(lib, monkeypatch, doi, embedded, title):
+    async def lookup(identifier, client=None):
+        assert identifier["doi"] == doi
+        return {"title": title, "doi": doi}, "crossref"
+
+    monkeypatch.setattr(metadata, "lookup", lookup)
+    code = embedded.split()[0]
+    header = title.replace(" Repair: ", " Repair:\n").replace(" Manipulation: ", " Manipulation:\n")
+    first_page = f"{header}\nhttps://doi.org/{doi}\nAbstract\nDownloaded from example.org/article-pdf/{code}.pdf"
+    async with client(lib) as http:
+        paper, blocks = await parsed(lib, http, first_page=first_page)
+        with lib.db() as db:
+            row = db.get(models.LibraryPaper, paper["id"])
+            document = db.get(models.LibraryDocument, row.document_id)
+            document.meta = {"title": embedded}
+            metadata.store_parsed_title(db, row, document, blocks)
+            assert row.title == paper["title"]
+            assert not (row.metadata_json.get("bib") or {}).get("title")
+            db.commit()
+
+        job = {"user_id": "alice", "paper_id": paper["id"]}
+        result, apply = await metadata.run_metadata(job, {"meta": {"title": embedded}}, blocks)
+        assert result["status"] == "found"
+        apply_to(lib, apply)
+        path = f"/library/papers/{paper['id']}"
+        saved = (await http.get(path)).json()
+        assert saved["title"] == saved["metadata"]["bib"]["title"] == title
+        edited = await http.put(f"{path}/bibliography", json={"bib": {"title": "My paper title"}})
+        assert edited.status_code == 200, edited.text
+        apply_to(lib, apply)
+        saved = (await http.get(path)).json()
+        assert saved["title"] == saved["metadata"]["bib"]["title"] == "My paper title"
+
+
+@pytest.mark.parametrize(("title", "text", "matches"), [
+    ("AI", "Research Article\nAI\nAbstract", True),
+    ("AI in 3D", "Research Article\nAI in\n3D\nAbstract", True),
+    ("X-Ray", "Research Article\nX-\nRay\nAbstract", True),
+    ("AI", "Research Article\nBrain activity\nAbstract", False),
+    ("DNA Repair", "Research Article\nDNA damage and cellular repair\nAbstract", False),
+    ("Adaptive interfaces for human-machine teaming", "Adaptive interfaces for man-machine teaming", True),
+])
+def test_title_matches_short_titles_by_complete_words(title, text, matches):
+    assert metadata.title_matches(title, text) == matches
+
+
 def test_native_doi_uses_current_printed_article_and_preserves_protected_fields(tmp_path):
     import pymupdf
 

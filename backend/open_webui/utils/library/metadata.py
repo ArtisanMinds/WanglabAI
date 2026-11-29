@@ -19,7 +19,7 @@ from open_webui.utils.library import bibliography
 EXTRA_LISTS = {"keywords_translation": 50, "categories": 20}
 SOURCES = ("crossref", "arxiv", "openalex", "ai", "manual", "pdf")
 FIRST_PAGES = 2
-_WORD = re.compile(r"[a-z0-9]{3,}")
+_WORD = re.compile(r"[^\W_]+")
 _CJK = re.compile(r"[㐀-鿿]")
 KeywordType = Literal["method", "task", "dataset", "concept"]
 KEYWORD_TYPES = get_args(KeywordType)
@@ -337,16 +337,25 @@ def page_text(blocks: list[dict], pages: int = FIRST_PAGES) -> str:
 
 
 def title_matches(title: str, text: str) -> bool:
-    """Zotero-style guard: a DOI printed on page 1 must belong to the title printed there."""
+    """Check that the candidate title appears in the paper's extracted text."""
     if not title:
         return False
-    text = text.lower()
+    text = text.casefold()
     if _CJK.search(title):
         characters = [c for c in title if _CJK.match(c)]
         return sum(c in text for c in characters) >= 0.7 * len(characters)
-    words = _WORD.findall(title.lower())
-    flat = re.sub(r"\s+", " ", text.replace("-\n", "").replace("\n", " "))
-    return bool(words) and sum(word in flat for word in words) >= 0.7 * len(words)
+    title_words = _WORD.findall(title.casefold())
+    if not title_words:
+        return False
+    printed_words = _WORD.findall(text)
+    unwrapped_words = _WORD.findall(text.replace("-\n", "")) if "-\n" in text else printed_words
+    significant = [word for word in title_words if len(word) >= 3]
+    if len(significant) < 3:
+        # A partial match can confuse a filename in the PDF watermark with its title.
+        phrase = f" {' '.join(title_words)} "
+        return any(phrase in f" {' '.join(words)} " for words in (printed_words, unwrapped_words))
+    available = set(printed_words) | set(unwrapped_words)
+    return sum(word in available for word in significant) >= 0.7 * len(significant)
 
 
 def native_publication_doi(path, title):
