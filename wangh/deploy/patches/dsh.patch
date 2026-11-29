@@ -116252,10 +116252,18 @@ index 22fb99af47..81d928e706 100644
      await using f = await fixture()
      const child = join(f.root, 'temporary')
 diff --git a/packages/shell/tool-bash/src/index.ts b/packages/shell/tool-bash/src/index.ts
-index 39a2a20369..684430b5b7 100644
+index 39a2a20369..6bbafd9e93 100644
 --- a/packages/shell/tool-bash/src/index.ts
 +++ b/packages/shell/tool-bash/src/index.ts
-@@ -23,7 +23,7 @@ import type { JobId, JobRegistry, JobView } from '@deepseek-ai/dsh-jobs'
+@@ -14,6 +14,7 @@
+ import type {} from '@deepseek-ai/dsh-working-directory'
+ import { FiberState } from '@deepseek-ai/cordis'
+ import type { Context } from '@deepseek-ai/cordis'
++import type { Agent } from '@deepseek-ai/dsh-agent'
+ import z from '@deepseek-ai/schemastery'
+ import { isAbsolute, sep } from 'node:path'
+ import { defineTool, TOOL_ABORTED } from '@deepseek-ai/dsh-tools'
+@@ -23,7 +24,7 @@ import type { JobId, JobRegistry, JobView } from '@deepseek-ai/dsh-jobs'
  import type {} from '@deepseek-ai/dsh-user-approval'
  import type {} from '@deepseek-ai/dsh-shell-env'
  import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
@@ -116264,7 +116272,7 @@ index 39a2a20369..684430b5b7 100644
  import type { SandboxPolicyService } from '@deepseek-ai/dsh-sandbox-policy'
  import { DSH_ENV_PREFIX } from '@deepseek-ai/dsh-shell'
  import type { ShellExecRequest, ShellExecSpec, ShellExecution, ShellRunResult } from '@deepseek-ai/dsh-shell'
-@@ -70,7 +70,7 @@ interface BashToolArgs {
+@@ -70,7 +71,7 @@ interface BashToolArgs {
    justification?: string
  }
  
@@ -116273,7 +116281,7 @@ index 39a2a20369..684430b5b7 100644
    if (args.command.trim().length === 0) {
      throw new Error('invalid command: expected a non-empty string')
    }
-@@ -80,11 +80,7 @@ function validateBashArgs(args: BashToolArgs, effectiveMode: SandboxMode | undef
+@@ -80,11 +81,7 @@ function validateBashArgs(args: BashToolArgs, effectiveMode: SandboxMode | undef
    if (args.timeoutMs !== undefined && (!Number.isFinite(args.timeoutMs) || args.timeoutMs <= 0)) {
      throw new Error(`invalid timeoutMs: expected a positive number, got ${JSON.stringify(args.timeoutMs)}`)
    }
@@ -116286,7 +116294,7 @@ index 39a2a20369..684430b5b7 100644
  }
  
  function bashDescription(): string {
-@@ -251,7 +247,9 @@ export function apply(ctx: Context, config: Config = {}): void {
+@@ -251,7 +248,9 @@ export function apply(ctx: Context, config: Config = {}): void {
    ctx.systemPrompt.section({
      name: 'tool:bash',
      order: ctx.systemPrompt.getSectionOrder('TOOL_BASH'),
@@ -116297,7 +116305,61 @@ index 39a2a20369..684430b5b7 100644
    })
  
    /**
-@@ -478,10 +476,11 @@ export function apply(ctx: Context, config: Config = {}): void {
+@@ -259,9 +258,26 @@ export function apply(ctx: Context, config: Config = {}): void {
+    * registers its process as a job at its start; without one the tool is
+    * foreground-only and the executor's deadline kills the command.
+    */
+-  const bashTool = (jobs: JobRegistry | undefined): ToolDefinition => {
++  const bashTool = (jobCtx?: Context): ToolDefinition => {
++    const jobs = jobCtx?.jobs
+     const background = jobs !== undefined
+     const promote = background && promoteOnTimeout
++    const promoted = new WeakMap<Agent['session'], { turn: number; ids: Set<JobId> }>()
++    if (jobCtx !== undefined && jobs !== undefined && promote) {
++      jobCtx.on('session/event', (session, event) => {
++        const pending = promoted.get(session)
++        if (pending === undefined) return
++        if (event.type === 'job/settled') pending.ids.delete(event.data.jobId)
++        if (event.type !== 'turn/end' || event.data.turn !== pending.turn) return
++        promoted.delete(session)
++        if (event.data.reason.kind !== 'aborted') return
++        for (const job of jobs.list(session.id)) {
++          if (job.status === 'running' && pending.ids.has(job.id)) {
++            jobs.kill(job.id, session.id, 'owning turn aborted')
++          }
++        }
++      })
++    }
+     /** Register the command as a job; the process spawns inside the starter, after admission. */
+     const startJob = (registry: JobRegistry, args: BashToolArgs, exec: ToolExecution, spec: ShellExecSpec): StartedJob => {
+       let proc: ShellExecution | undefined
+@@ -312,6 +328,7 @@ export function apply(ctx: Context, config: Config = {}): void {
+       let view: JobView
+       try {
+         view = await registry.wait(attached.id, timeoutMs, owner, exec.signal)
++        exec.signal.throwIfAborted()
+       } catch {
+         // A wait on the caller's own live job rejects only for the caller's
+         // abort: the model's call is over, so the command goes with it, as
+@@ -342,6 +359,17 @@ export function apply(ctx: Context, config: Config = {}): void {
+         // the result with the output so far, so `job_output` continues exactly
+         // where this result stops.
+         const read = registry.read(attached.id, owner)
++        if (exec.agent !== undefined) {
++          const session = exec.agent.session
++          const boundary = ctx.get('agents')?.turnBoundaryOf(session)
++          // The tool signal can be scoped to the call. The owning turn's
++          // durable boundary still covers cancellation in later steps.
++          if (boundary !== undefined && boundary.openTurnStartSeq !== null) {
++            const pending = promoted.get(session) ?? { turn: boundary.lastTurn, ids: new Set<JobId>() }
++            pending.ids.add(attached.id)
++            promoted.set(session, pending)
++          }
++        }
+         return {
+           kind: 'promoted' as const,
+           cwd: spec.workdir,
+@@ -478,10 +506,11 @@ export function apply(ctx: Context, config: Config = {}): void {
        async execute(args: BashToolArgs, exec) {
          // Description is display metadata; workdir defaults to the caller's session.
          const standingPolicy = resolveSandboxPolicy(exec)
@@ -116313,6 +116375,127 @@ index 39a2a20369..684430b5b7 100644
          const policy = approvedMode === undefined
            ? standingPolicy
            : { ...(standingPolicy as SandboxExecutionPolicy), mode: approvedMode }
+@@ -540,17 +569,17 @@ export function apply(ctx: Context, config: Config = {}): void {
+   // foreground-only one returns when the registry unloads while this plugin
+   // stays. Both registrations belong to this plugin's own fiber.
+   if (!backgroundEnabled) {
+-    ctx.tools.register(bashTool(undefined))
++    ctx.tools.register(bashTool())
+     return
+   }
+-  let foregroundOnly = ctx.get('jobs') === undefined ? ctx.tools.register(bashTool(undefined)) : undefined
++  let foregroundOnly = ctx.get('jobs') === undefined ? ctx.tools.register(bashTool()) : undefined
+   ctx.inject(['jobs'], (jobCtx) => {
+     foregroundOnly?.()
+     foregroundOnly = undefined
+-    const unregister = ctx.tools.register(bashTool(jobCtx.jobs))
++    const unregister = ctx.tools.register(bashTool(jobCtx))
+     jobCtx.effect(() => () => {
+       unregister()
+-      if (ctx.fiber.state === FiberState.ACTIVE) foregroundOnly = ctx.tools.register(bashTool(undefined))
++      if (ctx.fiber.state === FiberState.ACTIVE) foregroundOnly = ctx.tools.register(bashTool())
+     })
+   })
+ }
+diff --git a/packages/shell/tool-bash/tests/integration.spec.ts b/packages/shell/tool-bash/tests/integration.spec.ts
+index fb4f88097d..1afa790f9d 100644
+--- a/packages/shell/tool-bash/tests/integration.spec.ts
++++ b/packages/shell/tool-bash/tests/integration.spec.ts
+@@ -210,6 +210,94 @@ describe('bash tool through the agent loop', () => {
+     expect(resultText(toolResult)).toContain('[exit code: 9]')
+   })
+ 
++  it('cancels a promoted command after a later job_output wait times out in the same turn', async () => {
++    const adapter = new MockAdapter([
++      toolCallResponse('promoted', 'bash', { command: 'sleep 30', description: 'Wait for output', timeoutMs: 250 }),
++      (options) => {
++        const jobId = /moved to background job (bash-[0-9a-f]{16})/.exec(JSON.stringify(options.messages))?.[1]
++        if (jobId === undefined) throw new Error('model history lacks the promoted job id')
++        return toolCallResponse('wait', 'job_output', { job_id: jobId, wait: true, timeout_ms: 50 })
++      },
++      'hang',
++    ])
++    const ctx = await harness(adapter)
++    try {
++      const agent = await ctx.agentLoop.create(SessionId('cancel-promoted-bash'), { provider: 'mock', model: 'mock' })
++      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Run a foreground command' }], source: { kind: 'user' } }))
++      await pollUntil(() => adapter.requests.length === 3)
++      const wait = findEvent(events(agent), 'tool/result', 'last')
++      expect(resultText(wait)).toContain('[status: running]')
++      const job = ctx.jobs.list(agent.id)[0]!
++      expect(job.status).toBe('running')
++
++      agent.cancel({ kind: 'user' }, { keepInbox: true })
++      await agent.whenIdle()
++
++      expect(findEvent(events(agent), 'turn/end').data.reason.kind).toBe('aborted')
++      const settled = await ctx.jobs.wait(job.id, 2_000, agent.id)
++      expect(settled.status).toBe('killed')
++      expect(settled.detail).toContain('owning turn aborted')
++    } finally {
++      await ctx.fiber.dispose()
++    }
++  })
++
++  it('cancels every current-turn promotion while preserving older and explicit jobs and a child promotion', async () => {
++    const bash = (id: string, run_in_background = false) => toolCallResponse(id, 'bash', {
++      command: `sleep 30 # ${id}`,
++      description: 'Wait for output',
++      timeoutMs: 250,
++      run_in_background,
++    })
++    const adapter = new MockAdapter([
++      bash('prior-promotion'), textResponse('Job is running.'),
++      bash('current-first'), bash('explicit-background', true), bash('current-second'), 'hang',
++    ])
++    const childAdapter = new MockAdapter([bash('child-promotion'), 'hang'])
++    const ctx = await harness(adapter)
++    ctx.llm.registerAdapter(['mock-child'], childAdapter)
++    try {
++      const agent = await ctx.agentLoop.create(SessionId('cancel-promoted-parent'), { provider: 'mock', model: 'mock' })
++      const child = await agent.ctx.agents.create({
++        sessionId: SessionId('cancel-promoted-child'),
++        parentAgent: agent,
++        agentOptions: { provider: 'mock-child', model: 'mock' },
++      })
++      await agent.ctx.plugin(ToolBash)
++      await child.agent.ctx.plugin(ToolBash)
++
++      const send = (target: Agent): void => {
++        target.followup(createUserMessage({
++          content: [{ type: 'text', text: 'Run the commands' }], source: { kind: 'user' },
++        }))
++      }
++      send(agent)
++      await agent.whenIdle()
++      expect(findEvent(events(agent), 'turn/end').data.reason.kind).toBe('completed')
++      const prior = ctx.jobs.list(agent.id)[0]!
++      expect(prior.status).toBe('running')
++
++      send(child.agent)
++      send(agent)
++      await pollUntil(() => adapter.requests.length === 6 && childAdapter.requests.length === 2)
++      const childJob = ctx.jobs.list(child.agent.id).find(job => job.owner === child.agent.id)!
++      const [, first, explicit, second] = ctx.jobs.list(agent.id)
++      expect([first?.status, explicit?.status, second?.status]).toEqual(['running', 'running', 'running'])
++      expect(childJob.status).toBe('running')
++
++      agent.cancel({ kind: 'user' }, { keepInbox: true })
++      await agent.whenIdle()
++      expect(findEvent(events(agent), 'turn/end', 'last').data.reason.kind).toBe('aborted')
++      const settled = await Promise.all([first!, second!].map(job => ctx.jobs.wait(job.id, 2_000, agent.id)))
++      expect(settled.map(job => job.status)).toEqual(['killed', 'killed'])
++      expect(ctx.jobs.get(prior.id, agent.id).status).toBe('running')
++      expect(ctx.jobs.get(explicit!.id, agent.id).status).toBe('running')
++      expect(ctx.jobs.get(childJob.id, child.agent.id).status).toBe('running')
++    } finally {
++      await ctx.fiber.dispose()
++    }
++  })
++
+   it('background: start ack → completion wakes the idle agent with the output inline', async () => {
+     // The command blocks on a sentinel this test creates only after the agent
+     // has gone idle, so settlement cannot fold into the still-running turn.
 diff --git a/packages/shell/tool-pwsh/src/index.ts b/packages/shell/tool-pwsh/src/index.ts
 index a3472b4357..49bd44a28c 100644
 --- a/packages/shell/tool-pwsh/src/index.ts

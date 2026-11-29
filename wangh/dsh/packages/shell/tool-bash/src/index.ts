@@ -14,6 +14,7 @@
 import type {} from '@deepseek-ai/dsh-working-directory'
 import { FiberState } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import z from '@deepseek-ai/schemastery'
 import { isAbsolute, sep } from 'node:path'
 import { defineTool, TOOL_ABORTED } from '@deepseek-ai/dsh-tools'
@@ -257,9 +258,26 @@ export function apply(ctx: Context, config: Config = {}): void {
    * registers its process as a job at its start; without one the tool is
    * foreground-only and the executor's deadline kills the command.
    */
-  const bashTool = (jobs: JobRegistry | undefined): ToolDefinition => {
+  const bashTool = (jobCtx?: Context): ToolDefinition => {
+    const jobs = jobCtx?.jobs
     const background = jobs !== undefined
     const promote = background && promoteOnTimeout
+    const promoted = new WeakMap<Agent['session'], { turn: number; ids: Set<JobId> }>()
+    if (jobCtx !== undefined && jobs !== undefined && promote) {
+      jobCtx.on('session/event', (session, event) => {
+        const pending = promoted.get(session)
+        if (pending === undefined) return
+        if (event.type === 'job/settled') pending.ids.delete(event.data.jobId)
+        if (event.type !== 'turn/end' || event.data.turn !== pending.turn) return
+        promoted.delete(session)
+        if (event.data.reason.kind !== 'aborted') return
+        for (const job of jobs.list(session.id)) {
+          if (job.status === 'running' && pending.ids.has(job.id)) {
+            jobs.kill(job.id, session.id, 'owning turn aborted')
+          }
+        }
+      })
+    }
     /** Register the command as a job; the process spawns inside the starter, after admission. */
     const startJob = (registry: JobRegistry, args: BashToolArgs, exec: ToolExecution, spec: ShellExecSpec): StartedJob => {
       let proc: ShellExecution | undefined
@@ -310,6 +328,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       let view: JobView
       try {
         view = await registry.wait(attached.id, timeoutMs, owner, exec.signal)
+        exec.signal.throwIfAborted()
       } catch {
         // A wait on the caller's own live job rejects only for the caller's
         // abort: the model's call is over, so the command goes with it, as
@@ -340,6 +359,17 @@ export function apply(ctx: Context, config: Config = {}): void {
         // the result with the output so far, so `job_output` continues exactly
         // where this result stops.
         const read = registry.read(attached.id, owner)
+        if (exec.agent !== undefined) {
+          const session = exec.agent.session
+          const boundary = ctx.get('agents')?.turnBoundaryOf(session)
+          // The tool signal can be scoped to the call. The owning turn's
+          // durable boundary still covers cancellation in later steps.
+          if (boundary !== undefined && boundary.openTurnStartSeq !== null) {
+            const pending = promoted.get(session) ?? { turn: boundary.lastTurn, ids: new Set<JobId>() }
+            pending.ids.add(attached.id)
+            promoted.set(session, pending)
+          }
+        }
         return {
           kind: 'promoted' as const,
           cwd: spec.workdir,
@@ -539,17 +569,17 @@ export function apply(ctx: Context, config: Config = {}): void {
   // foreground-only one returns when the registry unloads while this plugin
   // stays. Both registrations belong to this plugin's own fiber.
   if (!backgroundEnabled) {
-    ctx.tools.register(bashTool(undefined))
+    ctx.tools.register(bashTool())
     return
   }
-  let foregroundOnly = ctx.get('jobs') === undefined ? ctx.tools.register(bashTool(undefined)) : undefined
+  let foregroundOnly = ctx.get('jobs') === undefined ? ctx.tools.register(bashTool()) : undefined
   ctx.inject(['jobs'], (jobCtx) => {
     foregroundOnly?.()
     foregroundOnly = undefined
-    const unregister = ctx.tools.register(bashTool(jobCtx.jobs))
+    const unregister = ctx.tools.register(bashTool(jobCtx))
     jobCtx.effect(() => () => {
       unregister()
-      if (ctx.fiber.state === FiberState.ACTIVE) foregroundOnly = ctx.tools.register(bashTool(undefined))
+      if (ctx.fiber.state === FiberState.ACTIVE) foregroundOnly = ctx.tools.register(bashTool())
     })
   })
 }

@@ -5,8 +5,8 @@
   "upstream_commit": "66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db",
   "version": "0.2.2-rc.1",
   "patch_level": "wanglab-1",
-  "patch_sha256": "8d8fd2a73f596cef6dd48e87e440ef7c9e581de09f3dad15f5e52cc45e186f8a",
-  "source_fingerprint": "82f4e2f76252343b27e02566d5215bd4de6ca089d68c0874d4193e7befba9268",
+  "patch_sha256": "106d59bb5da8d73f6fffd4e893071bdc7b402033a1ec782e618be37fe2e29801",
+  "source_fingerprint": "f0282a0a6fb6943accb81adaec0683fa63440177d91d04d55b88495ee542ee57",
   "files": [
     "THIRD_PARTY_NOTICES.md",
     "apps/cli/package.json",
@@ -1187,6 +1187,7 @@
     "packages/session/working-directory/tests/admission.spec.ts",
     "packages/session/working-directory/tests/working-directory.spec.ts",
     "packages/shell/tool-bash/src/index.ts",
+    "packages/shell/tool-bash/tests/integration.spec.ts",
     "packages/shell/tool-pwsh/src/index.ts",
     "packages/skill/skill-filesystem/README.i18n.yaml",
     "packages/skill/skill-filesystem/README.md",

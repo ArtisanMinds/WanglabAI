@@ -210,6 +210,94 @@ describe('bash tool through the agent loop', () => {
     expect(resultText(toolResult)).toContain('[exit code: 9]')
   })
 
+  it('cancels a promoted command after a later job_output wait times out in the same turn', async () => {
+    const adapter = new MockAdapter([
+      toolCallResponse('promoted', 'bash', { command: 'sleep 30', description: 'Wait for output', timeoutMs: 250 }),
+      (options) => {
+        const jobId = /moved to background job (bash-[0-9a-f]{16})/.exec(JSON.stringify(options.messages))?.[1]
+        if (jobId === undefined) throw new Error('model history lacks the promoted job id')
+        return toolCallResponse('wait', 'job_output', { job_id: jobId, wait: true, timeout_ms: 50 })
+      },
+      'hang',
+    ])
+    const ctx = await harness(adapter)
+    try {
+      const agent = await ctx.agentLoop.create(SessionId('cancel-promoted-bash'), { provider: 'mock', model: 'mock' })
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Run a foreground command' }], source: { kind: 'user' } }))
+      await pollUntil(() => adapter.requests.length === 3)
+      const wait = findEvent(events(agent), 'tool/result', 'last')
+      expect(resultText(wait)).toContain('[status: running]')
+      const job = ctx.jobs.list(agent.id)[0]!
+      expect(job.status).toBe('running')
+
+      agent.cancel({ kind: 'user' }, { keepInbox: true })
+      await agent.whenIdle()
+
+      expect(findEvent(events(agent), 'turn/end').data.reason.kind).toBe('aborted')
+      const settled = await ctx.jobs.wait(job.id, 2_000, agent.id)
+      expect(settled.status).toBe('killed')
+      expect(settled.detail).toContain('owning turn aborted')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('cancels every current-turn promotion while preserving older and explicit jobs and a child promotion', async () => {
+    const bash = (id: string, run_in_background = false) => toolCallResponse(id, 'bash', {
+      command: `sleep 30 # ${id}`,
+      description: 'Wait for output',
+      timeoutMs: 250,
+      run_in_background,
+    })
+    const adapter = new MockAdapter([
+      bash('prior-promotion'), textResponse('Job is running.'),
+      bash('current-first'), bash('explicit-background', true), bash('current-second'), 'hang',
+    ])
+    const childAdapter = new MockAdapter([bash('child-promotion'), 'hang'])
+    const ctx = await harness(adapter)
+    ctx.llm.registerAdapter(['mock-child'], childAdapter)
+    try {
+      const agent = await ctx.agentLoop.create(SessionId('cancel-promoted-parent'), { provider: 'mock', model: 'mock' })
+      const child = await agent.ctx.agents.create({
+        sessionId: SessionId('cancel-promoted-child'),
+        parentAgent: agent,
+        agentOptions: { provider: 'mock-child', model: 'mock' },
+      })
+      await agent.ctx.plugin(ToolBash)
+      await child.agent.ctx.plugin(ToolBash)
+
+      const send = (target: Agent): void => {
+        target.followup(createUserMessage({
+          content: [{ type: 'text', text: 'Run the commands' }], source: { kind: 'user' },
+        }))
+      }
+      send(agent)
+      await agent.whenIdle()
+      expect(findEvent(events(agent), 'turn/end').data.reason.kind).toBe('completed')
+      const prior = ctx.jobs.list(agent.id)[0]!
+      expect(prior.status).toBe('running')
+
+      send(child.agent)
+      send(agent)
+      await pollUntil(() => adapter.requests.length === 6 && childAdapter.requests.length === 2)
+      const childJob = ctx.jobs.list(child.agent.id).find(job => job.owner === child.agent.id)!
+      const [, first, explicit, second] = ctx.jobs.list(agent.id)
+      expect([first?.status, explicit?.status, second?.status]).toEqual(['running', 'running', 'running'])
+      expect(childJob.status).toBe('running')
+
+      agent.cancel({ kind: 'user' }, { keepInbox: true })
+      await agent.whenIdle()
+      expect(findEvent(events(agent), 'turn/end', 'last').data.reason.kind).toBe('aborted')
+      const settled = await Promise.all([first!, second!].map(job => ctx.jobs.wait(job.id, 2_000, agent.id)))
+      expect(settled.map(job => job.status)).toEqual(['killed', 'killed'])
+      expect(ctx.jobs.get(prior.id, agent.id).status).toBe('running')
+      expect(ctx.jobs.get(explicit!.id, agent.id).status).toBe('running')
+      expect(ctx.jobs.get(childJob.id, child.agent.id).status).toBe('running')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('background: start ack → completion wakes the idle agent with the output inline', async () => {
     // The command blocks on a sentinel this test creates only after the agent
     // has gone idle, so settlement cannot fold into the still-running turn.
