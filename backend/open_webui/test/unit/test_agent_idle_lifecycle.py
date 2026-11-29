@@ -1,6 +1,7 @@
 """OpenWebUI owns one idle lifetime and one provisioning path for a user's runtime."""
 
 import asyncio
+import json
 import os
 import re
 from pathlib import Path
@@ -42,9 +43,10 @@ def test_executor_idle_is_rounded_and_never_shorter_than_the_dsh_session(raw, se
 
 
 def test_compose_passes_both_openwebui_owned_lifetimes():
-    compose = (_ROOT / "wangh/deploy/production/compose.json").read_text()
-    assert compose.count('"AGENT_IDLE_TIMEOUT_MINUTES": "${WANGLAB_AGENT_IDLE_TIMEOUT_MINUTES:-15}"') == 6
-    assert compose.count('"AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES": "${WANGLAB_TERMINALS_IDLE_TIMEOUT_MINUTES:-30}"') == 2
+    services = json.loads((_ROOT / "wangh/deploy/production/compose.json").read_text())["services"]
+    for name in ("webui", "dsh-worker-1", "dsh-worker-2", "dsh-worker-3", "dsh-worker-4"):
+        assert services[name]["environment"]["AGENT_IDLE_TIMEOUT_MINUTES"] == "${WANGLAB_AGENT_IDLE_TIMEOUT_MINUTES:-15}"
+    assert services["webui"]["environment"]["AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES"] == "${WANGLAB_TERMINALS_IDLE_TIMEOUT_MINUTES:-30}"
     entrypoint = (_ROOT / "wangh/runtime/unified-entrypoint.sh").read_text()
     assert entrypoint.count("${AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES:-30}") == 2
 
@@ -126,6 +128,47 @@ def test_passive_route_lookup_reuses_expired_route_without_discovery(terminals):
         CONNECTION, user_id=USER, policy_id="wanglabai"
     )) is None
     assert session.calls[0][1]["provision"] is False
+
+
+def test_idle_watchers_share_absence_but_active_requests_provision_immediately(terminals):
+    session = terminals((404, {}), (200, {
+        "direct": True, "url": "http://new-executor", "api_key": "new-key",
+    }))
+
+    async def scenario():
+        assert await asyncio.gather(*[
+            agent_terminal.existing_agent_runtime_route(
+                CONNECTION, user_id=USER, policy_id="wanglabai",
+            ) for _ in range(5)
+        ]) == [None] * 5
+        assert len(session.calls) == 1
+        assert await agent_terminal.resolve_agent_runtime_route(
+            CONNECTION, user_id=USER, policy_id="wanglabai",
+        ) == ("http://new-executor", "new-key")
+        assert await agent_terminal.existing_agent_runtime_route(
+            CONNECTION, user_id=USER, policy_id="wanglabai",
+        ) == ("http://new-executor", "new-key")
+        assert len(session.calls) == 2
+
+    asyncio.run(scenario())
+
+
+def test_idle_route_observation_expires_without_hiding_real_failures(terminals, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(agent_terminal.time, "monotonic", lambda: now[0])
+    session = terminals((404, {}), (503, {}), (200, {
+        "direct": True, "url": "http://running-executor", "api_key": "key",
+    }))
+    async def lookup():
+        return await agent_terminal.existing_agent_runtime_route(
+            CONNECTION, user_id=USER, policy_id="wanglabai",
+        )
+
+    assert asyncio.run(lookup()) is None
+    now[0] += agent_terminal.AGENT_ACTIVITY_TOUCH_INTERVAL_SECONDS
+    assert asyncio.run(lookup()) is None
+    assert asyncio.run(lookup()) == ("http://running-executor", "key")
+    assert len(session.calls) == 3
 
 
 def test_older_terminals_without_activity_endpoint_is_not_a_reprovision(terminals):

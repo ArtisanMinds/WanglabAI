@@ -1739,7 +1739,16 @@ class HarnessClient:
         return self.session
 
     async def stage_retained_file(self, session_id: str, record, ref: dict) -> dict:
-        """Stage an owned original for a fork through DSH's streamed upload route."""
+        """Stage an owned original through DSH's streamed upload route."""
+        image = "mediaType" in ref
+        if image:
+            from open_webui.utils.dsh_file_attachments import retained_attachment_reference
+
+            original = retained_attachment_reference(record)
+            if original is None:
+                raise HarnessRuntimeError("The attachment is unavailable")
+        else:
+            original = ref
         digest, size = hashlib.sha256(), 0
         source = await asyncio.to_thread(open, record.path, "rb")
         try:
@@ -1752,24 +1761,25 @@ class HarnessClient:
 
             async with self._active_session().post(
                 self._url("session/uploadFileBinary"),
-                params={"sessionId": session_id, "name": ref["name"]},
+                params={"sessionId": session_id, "name": ref["name"],
+                        **({"mediaType": record.meta["content_type"]} if image else {})},
                 headers={**self.headers, "Content-Type": "application/octet-stream",
-                         "Content-Length": str(ref["bytes"]), "Accept-Encoding": "identity"},
+                         "Content-Length": str(original["bytes"]), "Accept-Encoding": "identity"},
                 data=chunks(),
             ) as response:
                 result = await response.json()
                 if response.status != 200 or not isinstance(result, dict) or result.get("ok") is not True:
-                    raise HarnessRuntimeError("The edited attachment could not be staged")
+                    raise HarnessRuntimeError("The attachment could not be staged")
         finally:
             source.close()
         value = _as_dict(result.get("value"))
         receipt_id = value.get("receiptId")
         if (
             not isinstance(receipt_id, str) or not receipt_id
-            or value.get("file") != ref
-            or size != ref["bytes"] or "sha256:" + digest.hexdigest() != ref["attachmentId"]
+            or value.get("image" if image else "file") != ref
+            or size != original["bytes"] or "sha256:" + digest.hexdigest() != original["attachmentId"]
         ):
-            raise HarnessRuntimeError("The edited attachment changed during staging")
+            raise HarnessRuntimeError("The attachment changed during staging")
         return {"type": "file", "receiptId": receipt_id}
 
     async def health(self) -> dict:
@@ -4707,10 +4717,40 @@ class HarnessRunExecutor:
 
         await self._create_or_select_harness_session()
 
-    async def _native_prompt_payload(self) -> dict:
+    async def _native_prompt_payload(self, *, restore_files: bool = False) -> dict:
         """Restore retained file receipts only after the edited Session is forked."""
         payload = self.prompt.rpc_payload(self.run.harness_session_id, self.prompt_rpc_id)
         retained = _as_dict(self.metadata.get("dsh_retained_file_refs"))
+        if restore_files and not retained:
+            from open_webui.models.files import Files
+            from open_webui.routers.dsh_web import _owned_native_prompt_files
+            from open_webui.utils.dsh_file_attachments import retained_attachment_reference
+
+            receipt_ids = {part["receiptId"] for part in payload["content"] if part["type"] == "file"}
+            owned = await asyncio.to_thread(
+                _owned_native_prompt_files, self.user, self.run.harness_session_id, receipt_ids,
+            )
+            if set(owned) != receipt_ids:
+                raise HarnessRuntimeError("File receipt does not belong to this conversation")
+            records = await asyncio.to_thread(Files.get_files_by_ids, [value[0] for value in owned.values()])
+            records = {record.id: record for record in records}
+            replacements = {}
+            for receipt_id, (file_id, _, is_image) in owned.items():
+                record = records.get(file_id)
+                if record is None:
+                    raise HarnessRuntimeError("The attachment is unavailable")
+                ref = (_as_dict(record.meta.get("data")).get("native_image_ref")
+                       if is_image else retained_attachment_reference(record))
+                if not ref:
+                    raise HarnessRuntimeError("The attachment is unavailable")
+                replacements[receipt_id] = await self.client.stage_retained_file(
+                    self.run.harness_session_id, record, ref,
+                )
+            payload["content"] = [
+                replacements[part["receiptId"]] if part["type"] == "file" else part
+                for part in payload["content"]
+            ]
+            return payload
         if not retained:
             return payload
         if "dsh_edit_before_seq" not in self.metadata:
@@ -4960,12 +5000,21 @@ class HarnessRunExecutor:
                 )
                 self.prompt_admitted = already_accepted
                 if not already_accepted:
-                    await self.client.rpc(
-                        "session.prompt",
-                        await self._native_prompt_payload(),
-                        rpc_id=self.prompt_rpc_id,
-                        attempts=3,
-                    )
+                    try:
+                        await self.client.rpc(
+                            "session.prompt",
+                            await self._native_prompt_payload(),
+                            rpc_id=self.prompt_rpc_id,
+                            attempts=3,
+                        )
+                    except HarnessRpcError as error:
+                        if (error.error.get("code") != "session/attachment-invalid"
+                            or _as_dict(error.error.get("details")).get("reason") != "FILE_NOT_STAGED"):
+                            raise
+                        await self.client.rpc(
+                            "session.prompt", await self._native_prompt_payload(restore_files=True),
+                            rpc_id=self.prompt_rpc_id, attempts=3,
+                        )
                     self.prompt_admitted = True
             if "dsh_edit_before_seq" in self.metadata:
                 # Publish an edited history only after its replacement prompt is admitted.

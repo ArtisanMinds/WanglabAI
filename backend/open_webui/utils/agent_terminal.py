@@ -45,7 +45,7 @@ _terminal_http_session_locks: dict[int, asyncio.Lock] = {}
 # discovery round-trip on every prompt while retaining a bounded fallback for
 # deployments that rotate credentials without emitting an event.
 _ROUTE_CACHE_TTL = 300.0
-_route_cache: dict[tuple[str, str, str, str], tuple[float, str, str]] = {}
+_route_cache: dict[tuple[str, str, str, str], tuple[float, str | None, str | None]] = {}
 _route_locks: dict[tuple[str, str, str, str], asyncio.Lock] = {}
 _AGENT_ENV_REMOVALS = {
     "AGENT_HARNESS_GATEWAY_URL",
@@ -251,8 +251,11 @@ async def resolve_agent_runtime_route(
     cache_key = (base_url, workspace_key(user_id), str(policy_id), str(context_id))
     now = time.monotonic()
     cached = _route_cache.get(cache_key)
-    if not force_refresh and cached is not None and (cached[0] > now or not provision):
-        return cached[1], cached[2]
+    if not force_refresh and cached is not None:
+        if cached[1] is not None and (cached[0] > now or not provision):
+            return cached[1], cached[2]
+        if not provision and cached[0] > now:
+            return None
 
     # Route discovery used to open a new HTTP connection for every agent run.
     # Keep the short-lived per-user route (including its container credential)
@@ -263,8 +266,11 @@ async def resolve_agent_runtime_route(
     async with lock:
         now = time.monotonic()
         cached = _route_cache.get(cache_key)
-        if not force_refresh and cached is not None and (cached[0] > now or not provision):
-            return cached[1], cached[2]
+        if not force_refresh and cached is not None:
+            if cached[1] is not None and (cached[0] > now or not provision):
+                return cached[1], cached[2]
+            if not provision and cached[0] > now:
+                return None
 
         endpoint = f"{base_url}/api/v1/agent-runtime/route"
         timeout = aiohttp.ClientTimeout(total=12, connect=3)
@@ -284,6 +290,13 @@ async def resolve_agent_runtime_route(
                 },
                 timeout=timeout,
             ) as response:
+                if response.status == 404 and not provision:
+                    # File watchers share the idle result; active requests still
+                    # provision immediately and replace it with a live route.
+                    _route_cache[cache_key] = (
+                        time.monotonic() + AGENT_ACTIVITY_TOUCH_INTERVAL_SECONDS, None, None,
+                    )
+                    return None
                 if response.status != 200:
                     log.debug(
                         "Direct Agent route discovery returned HTTP %s for %s",

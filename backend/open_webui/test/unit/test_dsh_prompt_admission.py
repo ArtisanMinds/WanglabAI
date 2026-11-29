@@ -627,6 +627,38 @@ async def test_attachment_rejection_records_the_original_reason_and_does_not_gen
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fails_again", [False, True])
+async def test_missing_upload_receipts_recover_once_with_the_same_prompt_identity(executor, fails_again):
+    instance, title = executor
+    old = {"sessionId": "chat-a", "requestId": "prompt-a", "content": [{"type": "file", "receiptId": "old"}]}
+    restored = {**old, "content": [{"type": "file", "receiptId": "restored"}]}
+    instance._native_prompt_payload = AsyncMock(side_effect=[old, restored])
+    prompts = []
+
+    async def rpc(method, payload, **kwargs):
+        if method == "session.prompt":
+            prompts.append((payload, kwargs["rpc_id"]))
+            if len(prompts) == 1 or fails_again:
+                raise harness_runtime.HarnessRpcError(method, {
+                    "code": "session/attachment-invalid", "message": "File was not uploaded for this session.",
+                    "details": {"reason": "FILE_NOT_STAGED"},
+                })
+        return {}
+
+    instance.client.rpc.side_effect = rpc
+    if fails_again:
+        with pytest.raises(harness_runtime.HarnessRpcError):
+            await instance.execute("run-token")
+        instance._consume.assert_not_awaited()
+        title.assert_not_called()
+    else:
+        await instance.execute("run-token")
+        assert instance.prompt_admitted
+    assert prompts == [(old, instance.prompt_rpc_id), (restored, instance.prompt_rpc_id)]
+    assert instance._native_prompt_payload.await_args_list[-1].kwargs == {"restore_files": True}
+
+
+@pytest.mark.asyncio
 async def test_cancellation_during_admission_cancels_native_work_and_releases_its_model(executor):
     instance, title = executor
 

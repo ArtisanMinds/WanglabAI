@@ -19,6 +19,7 @@
 	import { getContext } from 'svelte';
 	import Checkbox from '$lib/components/common/Checkbox.svelte';
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
+	import Calendar from '$lib/components/icons/Calendar.svelte';
 	import LibraryOutputTag, { authorRoles, outputRoleLabels } from './LibraryOutputTag.svelte';
 	import type { LibraryOutputRole } from '$lib/apis/library';
 	const i18n = getContext<Writable<I18n>>('i18n');
@@ -79,13 +80,20 @@
 			{/if}
 		</div>
 	{/if}
-	<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-		<label for={`${id}-published`}>{$i18n.t('Published')} <span class="text-gray-400">{$i18n.t('optional')}</span></label>
-		<div class="flex flex-wrap items-center gap-2">
-			{#if published && !preciseDate}<time datetime={published} class="tabular-nums text-gray-500">{published}</time>{/if}
-			<input id={`${id}-published`} type="date" value={preciseDate ? published : ''} max="9999-12-31"
-				on:change={(event) => updatePublished(event.currentTarget.value)}
-				class="min-w-0 rounded-lg bg-gray-50 px-2 py-1.5 tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-gray-400 dark:bg-gray-850" />
+	<div class="flex min-h-7 items-center justify-between gap-3">
+		<label class="shrink-0" for={`${id}-published`}>{$i18n.t('Published')}</label>
+		<div class="flex min-w-0 items-center gap-2">
+			<SegmentedControl>
+				<div class="relative rounded-[5px] focus-within:ring-1 focus-within:ring-gray-400">
+					<span aria-hidden="true" class="pointer-events-none flex items-center justify-between gap-2 px-2.5 py-1 text-xs text-gray-500 dark:text-gray-400">
+						<span class="tabular-nums">{published || $i18n.t('optional')}</span><Calendar className="size-3.5 shrink-0" />
+					</span>
+					<input id={`${id}-published`} type="date" value={preciseDate ? published : ''} max="9999-12-31"
+						on:click={(event) => event.currentTarget.showPicker?.()}
+						on:change={(event) => updatePublished(event.currentTarget.value)}
+						class="absolute inset-0 size-full cursor-pointer opacity-0 [color-scheme:light] dark:[color-scheme:dark]" />
+				</div>
+			</SegmentedControl>
 			{#if published}<button type="button" class="rounded px-1 py-1 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800" on:click={() => updatePublished('')}>{$i18n.t('Clear')}</button>{/if}
 		</div>
 	</div>

@@ -21,6 +21,7 @@ from starlette.requests import Request
 from open_webui.internal import db as internal_db
 from open_webui.models import cleanup, files
 from open_webui.routers import dsh_attachments, dsh_web
+from open_webui.utils import harness_runtime
 
 
 def file_reference(name, data):
@@ -159,6 +160,54 @@ async def test_file_upload_still_forwards_exact_stream_and_verifies_original_ide
     assert Path(record.path).read_bytes() == data
     assert record.meta["data"]["native_file_ref"] == file_reference(name, data)
     assert "native_image_ref" not in record.meta["data"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("media_type", [None, "image/jpeg"])
+async def test_lost_upload_receipt_restores_saved_original_after_worker_restart(monkeypatch, uploads, media_type):
+    original = image_bytes(media_type) if media_type else b"%PDF-owned-original"
+    name = "photo.jpg" if media_type else "paper.pdf"
+    ref = file_reference(name, original)
+    result_key = "file"
+    if media_type:
+        normalized = image_bytes("image/png", (48, 36))
+        ref = {**file_reference(name, normalized), "mediaType": "image/png", "width": 48, "height": 36}
+        result_key = "image"
+    received = []
+
+    async def host(request):
+        received.append((dict(request.query), await request.read()))
+        return web.json_response({"ok": True, "value": {
+            "receiptId": f"receipt-{len(received)}", result_key: ref,
+        }})
+
+    async with upload_host(monkeypatch, host):
+        await upload(uploads, original, name, media_type)
+        target = await dsh_web._resolve_target()
+        client = harness_runtime.HarnessClient(target.base_url.removesuffix("/agent"), target.headers)
+        client.session = await dsh_web._get_proxy_session()
+        worker = object.__new__(harness_runtime.HarnessRunExecutor)
+        worker.metadata = {}
+        worker.user = uploads.user
+        worker.run = SimpleNamespace(harness_session_id="upload-session")
+        worker.prompt_rpc_id = "same-prompt"
+        content = [{"type": "file", "receiptId": "receipt-1"}, {"type": "text", "text": "Read this"}]
+        worker.prompt = harness_runtime.HarnessPrompt(text="Read this", files=(), native_content=tuple(content))
+        worker.client = client
+        assert (await worker._native_prompt_payload())["content"] == content
+        restored = await worker._native_prompt_payload(restore_files=True)
+        assert restored["requestId"] == "same-prompt"
+        assert restored["content"] == [{"type": "file", "receiptId": "receipt-2"}, content[1]]
+        assert received[1] == received[0]
+        assert len(uploads.records()) == 1
+        worker.user = SimpleNamespace(id="another-user")
+        with pytest.raises(harness_runtime.HarnessRuntimeError, match="does not belong"):
+            await worker._native_prompt_payload(restore_files=True)
+        worker.user = uploads.user
+        worker.run.harness_session_id = "another-session"
+        with pytest.raises(harness_runtime.HarnessRuntimeError, match="does not belong"):
+            await worker._native_prompt_payload(restore_files=True)
+        assert len(received) == 2
 
 
 @pytest.mark.asyncio
