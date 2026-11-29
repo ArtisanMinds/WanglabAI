@@ -27,7 +27,7 @@
 	import LibrarySupplementBadge from './LibrarySupplementBadge.svelte';
 	import { user } from '$lib/stores';
 	import { isTranslated, nextSort, paperBib, publicationDate, libraryPaperTags, libraryColumnPreferences, libraryColumnWidths, sortDirection } from '$lib/utils/library';
-	import type { LibraryPaper } from '$lib/apis/library';
+	import { libraryArticleTypes, type LibraryPaper } from '$lib/apis/library';
 	import { resizeLibraryColumn } from '$lib/utils/libraryColumnResize';
 	const i18n = getContext<Writable<I18n>>('i18n');
 
@@ -66,10 +66,13 @@
 	$: visible = columnSettings.filter((column) => column.visible).map((column) => column.id);
 	export let showColumns = false;
 	let widths: Record<string, number> = {};
+	let tableWidth = 0;
 	$: storageKey = `libraryColumns:${$user?.id ?? ''}`;
 	$: shown = columnSettings.filter((column) => column.visible).map((setting) => columns.find((column) => column.key === setting.id)!).filter(Boolean);
-	$: template = `20px minmax(128px,1fr) ${shown.map((column) => `${widths[column.key] ?? column.width}px`).join(' ')} 160px`;
-	$: minimumWidth = 20 + 128 + 160 + shown.reduce((sum, column) => sum + (widths[column.key] ?? column.width), 0) + (shown.length + 2) * 12;
+	$: requestedWidth = shown.reduce((sum, column) => sum + (widths[column.key] ?? column.width), 0);
+	$: availableWidth = Math.max(0, tableWidth - 180 - (shown.length + 2) * 12 - Math.max(240, tableWidth * 0.25));
+	$: columnScale = requestedWidth ? Math.min(1, availableWidth / requestedWidth) : 1;
+	$: template = `20px minmax(0,1fr) ${shown.map((column) => `${(widths[column.key] ?? column.width) * columnScale}px`).join(' ')} 160px`;
 	let endResize: (() => void) | undefined;
 	$: allSelected = papers.length > 0 && papers.every((paper) => selected.has(paper.id));
 	$: someSelected = !allSelected && papers.some((paper) => selected.has(paper.id));
@@ -91,6 +94,7 @@
 	function applyColumns(event: CustomEvent<{ settings: typeof columnSettings; reset: boolean }>) { columnSettings = event.detail.settings; if (event.detail.reset) widths = {}; persist(); }
 	function resize(event: PointerEvent, column: Column) {
 		endResize?.();
+		widths = { ...widths, ...Object.fromEntries(shown.map((item) => [item.key, (widths[item.key] ?? item.width) * columnScale])) };
 		endResize = resizeLibraryColumn(event, 48, 480,
 			(width) => widths = { ...widths, [column.key]: width },
 			() => { endResize = undefined; persist(); });
@@ -115,8 +119,8 @@
 <ColumnSettingsModal bind:show={showColumns} columns={columns.map((column) => ({ id: column.key, title: column.label }))}
 	settings={columnSettings} defaults={libraryColumnPreferences(null, columns.map((column) => column.key), defaults)} minimumVisible={0} on:apply={applyColumns} />
 
-<div class="library-table-scroll" class:timeline>
-<div class="library-table" class:timeline style:--row-template={template} style:--table-min-width={`${minimumWidth}px`}>
+<div class="library-table-scroll" class:timeline bind:clientWidth={tableWidth}>
+<div class="library-table" class:timeline style:--row-template={template}>
 	{#if !timeline}
 	<div class="table-header hidden items-center gap-3 border-b border-gray-100 py-2 text-xs text-gray-500 dark:border-gray-850 md:grid" role="row">
 		<div data-column="select" role="columnheader"><Checkbox state={allSelected ? 'checked' : 'unchecked'} indeterminate={someSelected} ariaLabel={$i18n.t('Select all')} on:change={toggleAll} /></div>
@@ -151,6 +155,7 @@
 					<LibrarySupplementBadge summary={paper.supplement_summary} onClick={() => onAction(paper, 'supplements')} />
 				</div>
 				<LibraryTranslationProgress progress={paper.translation} activeOnly />
+				{#if bib.article_type}<span class="mt-1 inline-block rounded-md bg-gray-100 px-1.5 py-0.5 text-xs text-gray-500 dark:bg-gray-800 dark:text-gray-400">{$i18n.t(libraryArticleTypes[bib.article_type])}</span>{/if}
 				<div class="compact-meta mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500 md:hidden">
 					{#if bib.authors?.length}<div class="w-full min-w-0"><LibraryAuthors authors={bib.authors} affiliations={bib.affiliations} compact={true} horizontal={true} /></div>{/if}
 					<span class="select-text">{[publicationDate(bib), bib.venue_short || bib.venue, bib.metrics?.impact_factor != null ? 'IF ' + bib.metrics.impact_factor : ''].filter(Boolean).join(' · ')}</span>
@@ -200,6 +205,7 @@
 </div>
 
 <style>
+	.library-table-scroll { min-width: 0; width: 100%; }
 	.column-label { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 	.column-sort { min-height: 28px; }
 	.column-resize { touch-action: none; z-index: 1; }
@@ -207,8 +213,7 @@
 	.paper-cell :global(button) { max-width: 100%; }
 	@media (min-width: 768px) {
 		.column-tags-visible { display: none; }
-		.library-table-scroll:not(.timeline) { overflow-x: auto; overscroll-behavior-x: contain; }
-		.library-table:not(.timeline) { display: grid; grid-template-columns: var(--row-template); column-gap: 12px; min-width: var(--table-min-width); }
+		.library-table:not(.timeline) { display: grid; grid-template-columns: var(--row-template); column-gap: 12px; min-width: 0; width: 100%; }
 		.library-table > [role='row'] { grid-column: 1 / -1; grid-template-columns: var(--row-template); }
 		@supports (grid-template-columns: subgrid) {
 			.library-table:not(.timeline) > [role='row'] { grid-template-columns: subgrid; }

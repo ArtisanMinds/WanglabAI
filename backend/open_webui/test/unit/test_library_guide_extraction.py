@@ -422,6 +422,19 @@ def test_guide_canonicalizes_publication_metadata_and_requests_funding_in_source
     assert "the supporting evidence in the same entry" in guide.prompt("paper", target_language="zh")
 
 
+def test_article_type_uses_the_first_page_printed_header_and_not_reference_text():
+    pages = {0: {"regions": [region("header", "B R I E F R E P O R T", [.1, .02, .8, .05]),
+                              region("paragraph", "A review of earlier research.", [.1, .4, .8, .5])]},
+             1: {"regions": [region("heading", "REVIEW", [.1, .02, .8, .05])]}}
+    assert guide.paper_record({"article_type": "research"}, pages=pages)["bib"]["article_type"] == "report"
+    assert guide.paper_record({}, pages=pages)["bib"]["article_type"] == "report"
+    assert "article_type" not in guide.paper_record({}, pages={0: {"regions": [
+        region("reference", "Review", [.1, .1, .8, .2]),
+    ]}})["bib"]
+    assert "article_type" in guide.PAPER_SECTIONS["paper_bibliography"]
+    assert "Brief Report" in guide.prompt("paper_bibliography", target_language="zh")
+
+
 def test_original_material_crop_uses_unrotated_cropbox_coordinates(tmp_path):
     path = tmp_path / "source.pdf"
     pdf = pymupdf.open()

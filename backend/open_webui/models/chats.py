@@ -541,7 +541,7 @@ class ChatTable:
                 for key, value in (parent.context_state or {}).items()
                 if key in {"workspace_root", "workspace_private_root", "workspace_folder_id", "workspace_folder_selected",
                            "workspace_roots", "workspace_moves", "workspace_imported_root", "project",
-                           "agent_preset", "agent_mode", "library"}
+                           "agent_preset", "agent_mode", "library", "writing"}
             }
             state["harness"] = {"worker_url": harness_worker_url}
             state["workspace_root"] = workspace_root

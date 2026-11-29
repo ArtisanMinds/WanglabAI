@@ -27,7 +27,7 @@ from open_webui.models.storage import _begin_sqlite_write
 from open_webui.models.users import User
 from open_webui.routers.dsh_attachments import _composer_upload
 from open_webui.utils.auth import get_verified_user
-from open_webui.utils.library import reader_notes, service, storage, supplements, workspace
+from open_webui.utils.library import bibliography, metadata, reader_notes, service, storage, supplements, workspace
 from open_webui.utils.library.metadata import KeywordFilter
 from open_webui.utils.model_reasoning import REASONING_LEVELS
 from open_webui.utils.opened_file_response import OpenedFileResponse
@@ -80,6 +80,7 @@ class FolderUpdate(BaseModel):
 
 class FileImport(BaseModel):
     file_id: str = Field(min_length=1, max_length=200)
+    article_type: bibliography.ArticleType | None = None
     folder_id: str | None = Field(None, max_length=200)
     duplicate_policy: Literal["reuse", "confirm", "add"] = "reuse"
 
@@ -93,6 +94,7 @@ class WorkspaceImport(BaseModel):
 
 class PaperFilters(BaseModel):
     folder_id: str | None = Field(None, max_length=200)
+    article_type: bibliography.ArticleType | None = None
     tags: list[str] | None = Field(None, max_length=MAX_FILTER_TAGS)
     favorite: bool | None = None
 
@@ -336,11 +338,16 @@ def _auto_guide(request, user, db, paper, document, *, uploader=None, group_id: 
 
 
 def _retain(stored, user_id, *, source=None, folder_id=None, duplicate_policy="reuse", workspace_path=None,
-            prepare_guide=None):
+            prepare_guide=None, article_type=None):
     try:
         with get_db() as db:
             paper, document, reused = service.create_paper(db, user_id, stored, source=source, folder_id=folder_id,
                                                           duplicate_policy=duplicate_policy, workspace_path=workspace_path)
+            if article_type is not None:
+                current = (paper.metadata_json or {}).get("bib") or {}
+                bib = metadata.user_edit(current, {**current, "article_type": article_type})
+                bib["edited"] = sorted(set(bib.get("edited") or []) | {"article_type"})
+                paper.metadata_json = {**(paper.metadata_json or {}), "bib": bib}
             job = _parse_job(db, user_id, paper, document)
             guide = prepare_guide(db, paper, document) if prepare_guide else {}
             result = {**service.paper_dict(paper, document), **guide, "duplicate": reused,
@@ -361,6 +368,7 @@ def list_papers(page: int = Query(1, ge=1), page_size: int = Query(30, ge=1, le=
                 folder_id: str | None = Query(None, max_length=200),
                 tag: str | None = Query(None, max_length=100),
                 tags: list[str] | None = Query(None, max_length=MAX_FILTER_TAGS),
+                article_type: bibliography.ArticleType | None = None,
                 sort: str = Query("updated", pattern=PAPER_SORT_PATTERN),
                 user=Depends(get_verified_user)):
     try:
@@ -368,7 +376,7 @@ def list_papers(page: int = Query(1, ge=1), page_size: int = Query(30, ge=1, le=
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return _list_papers(str(user.id), page=page, page_size=page_size, query=query, favorite=favorite,
-                        folder_id=folder_id, tag=tag, tags=tags, sort=sort, timeline=timeline)
+                        folder_id=folder_id, tag=tag, tags=tags, article_type=article_type, sort=sort, timeline=timeline)
 
 
 @router.post("/papers/search")
@@ -552,6 +560,7 @@ def estimate_upload(request: Request, form: UploadGuideEstimate, user=Depends(ge
 async def upload_paper(request: Request, background_tasks: BackgroundTasks,
                        file: UploadFile = Depends(_composer_upload),
                        folder_id: str | None = Query(None, max_length=200),
+                       article_type: bibliography.ArticleType | None = None,
                        duplicate_policy: Literal["reuse", "confirm", "add"] = "reuse", auto_guide: bool = False,
                        citation_repair_model_id: str | None = Query(None, min_length=1, max_length=300),
                        citation_repair_budget: float | None = Query(None, ge=0, allow_inf_nan=False),
@@ -560,7 +569,7 @@ async def upload_paper(request: Request, background_tasks: BackgroundTasks,
     prepare_guide = partial(_auto_guide, request, user, citation_repair_model_id=citation_repair_model_id,
                             citation_repair_budget=citation_repair_budget) if auto_guide else None
     result = await asyncio.to_thread(_retain, stored, str(user.id), folder_id=folder_id, duplicate_policy=duplicate_policy,
-                                     prepare_guide=prepare_guide)
+                                     prepare_guide=prepare_guide, article_type=article_type)
     result.update(await _mirror(request, user, result["id"]))
     if result["job"]:
         _schedule(background_tasks, request, user, result["job"])
@@ -586,7 +595,7 @@ async def import_paper(request: Request, form: FileImport, background_tasks: Bac
         except FileNotFoundError as error:
             raise HTTPException(404, "File not found") from error
         return _retain(stored, str(user.id), source={"kind": "file", "file_id": file.id}, folder_id=form.folder_id,
-                       duplicate_policy=form.duplicate_policy)
+                       duplicate_policy=form.duplicate_policy, article_type=form.article_type)
 
     result = await asyncio.to_thread(retain_owned_file)
     result.update(await _mirror(request, user, result["id"]))
@@ -1462,7 +1471,7 @@ def search_papers(form: SearchForm, user=Depends(get_verified_user)):
     with get_db() as db:
         user_id = str(user.id)
         options = form.model_dump()
-        if form.paper_ids and not (form.folder_id or form.tag or form.tags or form.favorite is not None):
+        if form.paper_ids and not (form.folder_id or form.tag or form.tags or form.article_type or form.favorite is not None):
             from open_webui.utils.library.groups import processed_supplements_for_search
 
             papers = db.query(LibraryPaper).filter(LibraryPaper.user_id == user_id,

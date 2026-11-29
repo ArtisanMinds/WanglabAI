@@ -1468,8 +1468,9 @@
 					{/if}
 				</div>
 			{/if}
-			<div class="relative flex min-h-0 flex-1 border-t border-gray-100 pt-2 dark:border-gray-850" bind:clientWidth={editorWidth} data-writing-drop="editor" use:projectDrop>
+			<div class="relative flex min-h-0 flex-1 border-t border-gray-100 pt-2 dark:border-gray-850" data-writing-drop="editor" use:projectDrop>
 				{#if dropZone?.dataset.writingDrop === 'editor'}<UploadDropHint name={current.title} />{/if}
+				<div class="flex min-h-0 min-w-0 flex-1" bind:clientWidth={editorWidth}>
 				<div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto" class:hidden={$compact && writingPane !== 'source'}>
 					{#if tabs.length}
 						<div role="group" aria-label={tr('Open files')} class="flex shrink-0 items-stretch gap-1 overflow-x-auto border-b border-gray-200 dark:border-gray-800">
@@ -1560,10 +1561,10 @@
 				</div>
 				<div bind:this={previewPane} class="relative flex min-h-0 min-w-0 flex-col" class:hidden={$compact && writingPane !== 'preview'}
 					class:ml-4={!$compact} class:pl-4={!$compact}
-					style:width={$compact ? '100%' : previewWidth ? `${Math.min(previewWidth, editorWidth - 260)}px` : '50%'}>
+					style:width={$compact ? '100%' : previewWidth ? `${Math.min(previewWidth, editorWidth - 276)}px` : '50%'}>
 					{#if !$compact}
-						<PanelResizeHandle value={previewWidth ? Math.min(previewWidth, editorWidth - 260) : editorWidth / 2} min={220}
-							max={editorWidth - 260} direction={-1} defaultValue={editorWidth / 2}
+						<PanelResizeHandle value={previewWidth ? Math.min(previewWidth, editorWidth - 276) : editorWidth / 2} min={220}
+							max={editorWidth - 276} direction={-1} defaultValue={editorWidth / 2}
 							label={$i18n.t('Resize PDF preview')} onResize={(width) => previewPane.style.width = width + 'px'}
 							onCommit={(width) => previewWidth = width} />
 						<div role="group" aria-label="SyncTeX" class="absolute left-0 top-1/2 z-[31] flex w-7 -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-full border border-gray-200 bg-gray-50 text-gray-600 shadow-sm dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300">
@@ -1611,6 +1612,7 @@
 							onPdfPoint={(point) => void locate(point)} />
 					</div>
 					{:else if !showLog}<div class="grid min-h-56 flex-1 place-items-center rounded-lg bg-gray-50 text-sm text-gray-500 dark:bg-gray-900">{tr('PDF preview')}</div>{/if}
+				</div>
 				</div>
 					{#if assistantOpen}
 						<section id="writing-assistant" aria-label={tr('AI writing')} class="writing-assistant flex h-full min-h-0 shrink-0 flex-col border-l border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900">

@@ -2395,7 +2395,7 @@ class HarnessRunExecutor:
             from open_webui.utils.library.writing_tools import dsh_writing_tools, writing_scope_for_chat
 
             writing = await asyncio.to_thread(writing_scope_for_chat, str(self.user.id), self.run.chat_id)
-            for definition in [*dsh_library_tools(capability), *(dsh_writing_tools(capability) if writing else [])]:
+            for definition in dsh_writing_tools(capability) if writing else dsh_library_tools(capability):
                 definitions.append(definition)
                 seen.add(definition["name"])
                 server_tool_names.add(definition["name"])

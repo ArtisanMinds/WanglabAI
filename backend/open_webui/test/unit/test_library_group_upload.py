@@ -55,6 +55,55 @@ async def direct_upload(http, content, name="s41586-paper.pdf", **params):
     return await http.post("/library/groups/lab/upload", params=params, files={"file": (name, content, "application/pdf")})
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("collection", ["shared", "output"])
+async def test_article_type_is_shared_editable_and_filters_each_group_collection(guided, collection):
+    async with client(guided) as http:
+        act(guided, "alice")
+        shares = []
+        for index, article_type in enumerate(("report", "review", "review", None)):
+            params = {"collection": collection, "auto_guide": False}
+            if collection == "output":
+                params["role"] = "led"
+            if article_type:
+                params["article_type"] = article_type
+            response = await direct_upload(http, pdf_bytes(f"Paper {index} describes magnetic robots."), **params)
+            assert response.status_code == 200, response.text
+            share = response.json()
+            shares.append(share)
+            assert share["bib"].get("article_type") == article_type
+            with guided.db() as db:
+                saved = db.get(models.LibraryGroupShare, share["id"])
+                if article_type:
+                    assert "article_type" in saved.data["bib_edited"]
+                    paper = db.get(models.LibraryPaper, saved.paper_id)
+                    assert "article_type" in paper.metadata_json["bib"]["edited"]
+        for method in ("get", "post"):
+            filters = {"collection": collection, "article_type": "review", "limit": 1, "offset": 1}
+            response = (await http.get("/library/groups/lab/shares", params=filters) if method == "get" else
+                        await http.post("/library/groups/lab/shares/search", json=filters))
+            assert response.status_code == 200, response.text
+            result = response.json()
+            assert result["total"] == 2 and len(result["items"]) == 1
+            assert result["items"][0]["bib"]["article_type"] == "review"
+            assert result["article_types"] == ["review", "report"]
+        graph = await http.post("/library/graph", json={"group_id": "lab", "collection": collection,
+            "article_type": "review", "include_semantic_index": False})
+        assert graph.status_code == 200, graph.text
+        assert {paper["id"] for paper in graph.json()["papers"]} == {share["id"] for share in shares[1:3]}
+        url = f"/library/groups/shares/{shares[0]['id']}"
+        act(guided, "bob")
+        assert (await http.patch(url, json={"bib": {"article_type": "comment"}})).status_code == 403
+        act(guided, "root", "admin")
+        changed = await http.patch(url, json={"bib": {"article_type": "comment"}})
+        assert changed.status_code == 200, changed.text
+        assert changed.json()["bib"]["article_type"] == "comment"
+        cleared = await http.patch(url, json={"bib": {"article_type": None}})
+        assert cleared.status_code == 200 and "article_type" not in cleared.json()["bib"]
+        act(guided, "carol")
+        assert (await http.get("/library/groups/lab/shares", params={"article_type": "review"})).status_code == 404
+
+
 async def run_parse(lab, job):
     from starlette.requests import Request
     from open_webui.utils.library import jobs
@@ -488,6 +537,39 @@ async def test_group_paper_dates_by_its_bibliography_and_publishes_the_finished_
         assert [item["data"]["translation"] for item in translations["items"]] == ["负荷"]
         with lab.db() as db:
             assert groups.output_stats(db, "lab")["years"] == [2024]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("sharer_id", "sharer_name"), [(None, "Former researcher"), ("carol", "Carol"), ("bob", "Bob")])
+async def test_historical_shares_keep_names_and_dates_without_granting_membership(guided, sharer_id, sharer_name):
+    async with client(guided) as http:
+        act(guided, "root", "admin")
+        request = Request({"type": "http", "method": "POST", "path": "/library", "headers": [], "app": guided.app, "state": {}})
+        stamp = int(time.time()) - 400 * 86400
+        share = await library_groups.publish_group_upload(request, "lab", BackgroundTasks(),
+            UploadFile(BytesIO(pdf_bytes()), filename="historical-paper.pdf"), guided.user,
+            archive_as_group=True, sharer_id=sharer_id, sharer_name=sharer_name, created_at=stamp, auto_guide=False)
+        assert share["user_id"] == sharer_id and share["sharer_name"] == sharer_name
+        assert share["created_at"] == stamp and share["collection"] == "shared"
+        with guided.db() as db:
+            saved = db.get(models.LibraryGroupShare, share["id"])
+            assert not saved.data["awaiting_paper_notice"]
+            assert not db.query(GroupMember.id).filter_by(group_id="lab", user_id="carol").first()
+            assert db.query(models.LibraryPaper).count() == 1
+            assert db.query(models.LibraryGroupNotification).count() == 0
+            assert service.group_copies(db, "bob", saved.sha256)[0]["sharer_name"] == sharer_name
+            assert groups.group_stats(db, "lab", "all")["sharing_members"][0]["name"] == sharer_name
+        act(guided, "bob")
+        listing = (await http.get("/library/groups/lab/shares", params={"sharer": sharer_id or sharer_name})).json()
+        assert [item["id"] for item in listing["items"]] == [share["id"]]
+        assert listing["sharers"] == [{"user_id": sharer_id or sharer_name, "name": sharer_name, "count": 1}]
+        act(guided, "carol")
+        assert (await http.post(f"/library/groups/shares/{share['id']}/library")).status_code == 404
+        with guided.db() as db:
+            with pytest.raises(HTTPException) as denied:
+                groups.share_paper(db, "bob", "lab", "unused", archive_as_group=True,
+                    created_at=stamp, sharer_name="Former researcher", note="", include_translations=False, include_annotations=False)
+            assert denied.value.status_code == 403
 
 
 @pytest.mark.asyncio

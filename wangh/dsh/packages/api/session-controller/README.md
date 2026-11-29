@@ -158,4 +158,8 @@ None.
 
 Professional search (`web_research`) is optional in Chat and Work. The host supplies its run credential only when configured; session tool selection controls availability. Turn and conversation usage retain separate retrieval receipts and group ordinary search and fetch for display.
 
+Host-installed Library and writing tools stay enabled in Chat and Work, including sessions with saved tool selections. The host checks access to the bound paper or writing project on each call; installing tools does not grant edit permission.
+
+Writing conversations expose project tools and selected web search tools. Ordinary workspace file, shell, and delegation tools are unavailable in those conversations; other sessions retain their own selections.
+
 The professional-search tool description and bundled skill guide one retrieval intent per query, reuse of returned fields and periods, and focused follow-ups for material gaps. A refinement that adds no relevant evidence ends that line of inquiry. These are model instructions, not an enforced call limit; ordinary web tools remain subject to the user's selection.

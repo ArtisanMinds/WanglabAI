@@ -156,14 +156,41 @@ def test_branch_titles_increment_across_repeated_and_nested_forks(database):
     assert fork(database).title == first.title
 
 
-def test_reading_chat_fork_keeps_its_paper_scope(database):
+@pytest.mark.parametrize("context_key,scope,link", [
+    ("library", {"paper_ids": ["paper-a"]}, {"paper_id": "paper-a"}),
+    ("writing", {"project_id": "writing-a"}, {"project_id": "writing-a"}),
+])
+def test_library_chat_fork_keeps_its_scope(database, context_key, scope, link):
     parent = database.get(AgentSession, "parent")
-    parent.context_state = {**parent.context_state, "library": {"paper_ids": ["paper-a"]}}
+    parent.context_state = {**parent.context_state, context_key: scope}
+    database.get(Chat, "source").meta = {"library": link}
     database.commit()
     result = fork(database)
     child = database.query(AgentSession).filter_by(chat_id=result.id).one()
-    assert child.context_state["library"] == {"paper_ids": ["paper-a"]}
-    assert child.context_state["library"] is not parent.context_state["library"]
+    assert result.meta["library"] == link
+    assert child.context_state[context_key] == scope
+    assert child.context_state[context_key] is not parent.context_state[context_key]
+
+
+def test_opening_old_writing_branch_restores_missing_project_context_once(database, monkeypatch):
+    from open_webui.models.agents import Agents
+    from open_webui.utils.library import writing_tools
+
+    database.get(Chat, "source").meta = {"library": {"project_id": "writing-a"}}
+    database.commit()
+    branch = fork(database)
+    get_session = Agents.get_session_by_chat
+    update_context = Agents.update_context
+    monkeypatch.setattr(Agents, "get_session_by_chat", lambda chat_id, user_id: get_session(chat_id, user_id, db=database))
+    monkeypatch.setattr(Agents, "update_context", lambda *args, **kwargs: update_context(*args, **kwargs, db=database))
+    monkeypatch.setattr(writing_tools, "get_db", lambda: nullcontext(database))
+    monkeypatch.setattr(dsh_web, "ENABLE_LIBRARY", True)
+    user = SimpleNamespace(id="owner")
+    context = dsh_web._resolve_chat_context(user, branch.id, metadata=branch)
+    assert context.session.context_state["writing"] == {"project_id": "writing-a"}
+    assert context.session.context_version == 1
+    reopened = dsh_web._resolve_chat_context(user, branch.id, metadata=branch)
+    assert reopened.session.context_version == 1
 
 
 def test_fork_rejects_other_user_without_publishing_a_chat(database):

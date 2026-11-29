@@ -14,7 +14,7 @@ const sourceDir = path.join(repo, 'src');
 const tailwind = await compileTailwind(fs.readFileSync(path.join(sourceDir, 'tailwind.css'), 'utf8'), {
 	base: sourceDir, onDependency() {}
 });
-const graphTheme = tailwind.build(['text-gray-700', 'dark:text-gray-300']);
+const graphTheme = tailwind.build(['text-gray-700', 'dark:text-gray-300', 'w-3.5', 'h-3.5']);
 const mocks = {
 	'$app/navigation': 'export const goto = async () => {};',
 	'$app/stores': "import { writable } from 'svelte/store'; export const page = writable({url: new URL(window.location.href)});",
@@ -29,7 +29,7 @@ const mocks = {
 const realComponents = new Set([
 	'LibraryCatalog.svelte', 'LibraryGroup.svelte', 'LibraryKeywordGraph.svelte', 'LibraryWeekPeriod.svelte', 'LibraryTimeline.svelte', 'LibraryDayHeader.svelte',
 	'LibraryListToolbar.svelte', 'LibraryTagFilter.svelte', 'LibraryTagList.svelte', 'LibraryViewToggle.svelte',
-	'Badge.svelte', 'MultiSelect.svelte', 'SegmentedControl.svelte', 'Selector.svelte', 'Tooltip.svelte'
+	'Badge.svelte', 'Checkbox.svelte', 'MultiSelect.svelte', 'SegmentedControl.svelte', 'Selector.svelte', 'Tooltip.svelte'
 ]);
 const stubs = {
 	'LibraryGroupAnalysis.svelte': '<script module>export const openAnalysis = () => {};</script>',
@@ -88,6 +88,7 @@ const members = [
 	name, user_id: name.toLowerCase(), email: `${name.toLowerCase()}@example.test`, role: 'member',
 	profile: {identity}, contributions: {shares, topics: [{name:topic,count:1}], last_shared_at}
 }));
+members.push({name:'Graduate',user_id:'graduate',email:'graduate@example.test',role:'member',profile:{identity:'PhD',status:'alumni'},contributions:{shares:7,topics:[],last_shared_at:null}});
 const keywords = ['Alpha','Beta','Gamma','Delta'].map((name,index) => ({name,translation:'',count:index + 1}));
 const edges = [{source:'Alpha',target:'Beta',count:2}];
 const labPapers = [
@@ -96,13 +97,14 @@ const labPapers = [
 	{id:'gamma', title:'Gamma experiments', tags:['October'], shared_day:'2026-10-26'},
 	{id:'delta', title:'Delta experiments', tags:['October'], shared_day:'2026-10-02'}
 ];
-const otherPapers = [{id:'other', title:'Other lab manuscript', tags:['Other'], shared_day:'2026-11-15'}];
+const otherPapers = [{id:'other', bib:{article_type:'review'}, title:'Other lab manuscript', tags:['Other'], shared_day:'2026-11-15'}];
 const resultPaper = {id:'search', title:'Matched bibliography', tags:['Methods']};
 const stalePaper = {id:'stale', title:'Outdated search result', tags:['Results']};
 const personalDays = [{day:'2026-11-20', count:30}, {day:'2026-10-26', count:41}, {day:'2026-10-02', count:13}];
 const shareResponse = (catalog, items, group) => ({
 	items:items.map(paper => ({group_id:group, version:1, created_at:1795132800, shared_day:'2026-11-20', ...paper})),
 	total:items.length,
+	article_types:[...new Set(catalog.map(paper => paper.bib?.article_type).filter(Boolean))],
 	tags:catalog.flatMap(paper => paper.tags.map(name => ({name,count:1}))),
 	day_counts:Object.fromEntries(items.map(paper => [paper.shared_day ?? '2026-11-20', 1]))
 });
@@ -111,6 +113,7 @@ try {
 	const page = await browser.newPage({viewport:{width:1000,height:700}});
 	const errors = [];
 	const shareRequests = [];
+	const articleRequests = [];
 	const memberPeriods = [];
 	const holdResponses = new Map();
 	const holdResponse = query => {
@@ -131,9 +134,10 @@ try {
 			case '/api/v1/library/tags':
 			case '/api/v1/library/jobs': return route.fulfill({json:{items:[]}});
 			case '/api/v1/library/papers': {
+				articleRequests.push({scope:'personal',type:url.searchParams.get('article_type')});
 				const page = Number(url.searchParams.get('page'));
 				const items = Array.from({length:page === 3 ? 24 : 30}, (_, index) => ({id:`personal-${page}-${index}`}));
-				return route.fulfill({json:{items,total:84,days:url.searchParams.get('timeline') === 'true' ? personalDays : []}});
+				return route.fulfill({json:{items,total:84,article_types:['research','review'],days:url.searchParams.get('timeline') === 'true' ? personalDays : []}});
 			}
 			case '/api/v1/library/groups/lab': return route.fulfill({json:{id:'lab',name:'Research group',role:'manager',can_share:true}});
 			case '/api/v1/library/groups/other': return route.fulfill({json:{id:'other',name:'Other group',role:'member',can_share:true}});
@@ -143,6 +147,7 @@ try {
 				const query = url.searchParams.get('query') ?? '';
 				const tags = url.searchParams.getAll('tags');
 				shareRequests.push({group, query, tags});
+				articleRequests.push({scope:group,type:url.searchParams.get('article_type')});
 				const hold = holdResponses.get(query);
 				if (hold) {
 					hold.received.resolve();
@@ -173,6 +178,12 @@ try {
 	await rows.last().waitFor({timeout:5000}).catch(error => { throw new Error(`${error.message}\n${errors.join('\n')}`); });
 	assert.equal(await page.getByRole('button', {name:'This week', exact:true}).getAttribute('aria-pressed'), 'true');
 	assert.equal(await page.getByRole('button', {name:'Last 2 weeks', exact:true}).count(), 0);
+	assert.equal(await rows.filter({hasText:'Graduate'}).count(), 0);
+	const alumniToggle = page.getByRole('checkbox', {name:'Show alumni', exact:true});
+	await alumniToggle.check();
+	assert.equal(await rows.filter({hasText:'Graduate'}).count(), 1);
+	await alumniToggle.uncheck();
+	assert.equal(await rows.filter({hasText:'Graduate'}).count(), 0);
 	const lastWeek = page.getByRole('button', {name:'Last week', exact:true});
 	await Promise.all([
 		page.waitForResponse(response => response.url().endsWith('/members?period=last_week'), {timeout:5000}),
@@ -413,6 +424,19 @@ try {
 	assert.equal(await personalOctober.locator('span').nth(1).innerText(), '54');
 	assert.deepEqual(errors, []);
 	console.log('PASS: the personal timeline shows the full 54-paper month on a 30-paper page');
+	await catalog.getByRole('combobox',{name:'Article type'}).click();
+	await Promise.all([page.waitForResponse(response => new URL(response.url()).searchParams.get('article_type') === 'review'),
+		page.locator('#' + await catalog.getByRole('combobox',{name:'Article type'}).getAttribute('aria-controls')).getByRole('option',{name:'Review article',exact:true}).click()]);
+	assert.deepEqual(articleRequests.at(-1),{scope:'personal',type:'review'});
+	const groupView = page.locator('#group');
+	await groupView.getByRole('combobox',{name:'Article type'}).click();
+	await Promise.all([page.waitForResponse(response => response.url().includes('/groups/other/shares') && new URL(response.url()).searchParams.get('article_type') === 'review'),
+		page.locator('#' + await groupView.getByRole('combobox',{name:'Article type'}).getAttribute('aria-controls')).getByRole('option',{name:'Review article',exact:true}).click()]);
+	assert.deepEqual(articleRequests.at(-1),{scope:'other',type:'review'});
+	assert.equal(await groupView.locator('span.rounded-md').filter({hasText:/^Review article$/}).count(),1);
+	assert.deepEqual(errors, []);
+	console.log('PASS: personal and group article type selectors preserve the actual type independently of topic tags');
+
 } finally {
 	await browser.close();
 }

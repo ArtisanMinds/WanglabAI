@@ -15,10 +15,12 @@ const CORE = new Set(['bash', 'pwsh', 'read', 'read_image', 'write', 'edit', 'st
 const WORK = new Set(['skill', 'web_search', 'web_fetch', 'lsp', 'todo_write', 'get_goal', 'update_goal', 'job_output', 'job_list', 'job_kill', 'interrupt_agent', 'list_agents', 'ask_user_question', 'exit_plan_mode'])
 const DELEGATION = new Set(['subagent', 'subagent_fork', 'list_subagent_models', 'send_message', 'workflow', 'ralph'])
 const WORKFLOW = new Set(['workflow', 'ralph'])
-/** Run-owned Library tools installed by the embedding Host for a reading conversation; always on. */
-const LIBRARY = new Set(['library_search', 'library_paper', 'library_update_paper', 'library_graph'])
+/** Run-owned reading and writing tools remain available when installed by the Host. */
+const LIBRARY = new Set(['library_search', 'library_paper', 'library_update_paper', 'library_graph', 'writing_files', 'writing_read', 'writing_edit'])
 
-function selectable(name: string, preset: string | undefined): boolean {
+function selectable(name: string, preset: string | undefined, writing = false): boolean {
+  if (writing) return name === 'writing_files' || name === 'writing_read' || name === 'writing_edit'
+    || name === 'web_search' || name === 'web_fetch' || name === 'web_research'
   return LIBRARY.has(name) || preset !== 'minimal' || CORE.has(name) || name === 'web_search' || name === 'web_fetch' || name === 'generate_image' || name === 'web_research'
 }
 function required(name: string, preset: string | undefined): boolean {
@@ -158,7 +160,9 @@ export class SessionCapabilities {
     if (tools === undefined) {
       if (selection !== null && selection !== undefined) throw new Error('Session tool selection has no tool registry')
     } else {
-      const catalog = tools.selectableSchemas(agent).filter(tool => selectable(tool.name, preset))
+      const installed = tools.selectableSchemas(agent)
+      const writing = installed.some(tool => tool.name === 'writing_files')
+      const catalog = installed.filter(tool => selectable(tool.name, preset, writing))
       const selected = catalog.filter(tool => required(tool.name, preset)
         || selectedTool(tool.name, preset, selection, this.webToolDefaults.get(agent))).map(tool => tool.name)
       this.replaceTools(agent, selected, false)
@@ -180,8 +184,9 @@ export class SessionCapabilities {
   listTools(agent: Agent): SessionToolChoice[] {
     const preset = this.presetForSession(agent.session)
     const selection = this.toolSelection.stateOf(agent.session)
-    return (agent.ctx.get('tools')?.selectableSchemas(agent) ?? [])
-      .filter(tool => selectable(tool.name, preset)).map(tool => ({
+    const installed = agent.ctx.get('tools')?.selectableSchemas(agent) ?? []
+    const writing = installed.some(tool => tool.name === 'writing_files')
+    return installed.filter(tool => selectable(tool.name, preset, writing)).map(tool => ({
         name: tool.name, description: tool.description,
         enabled: required(tool.name, preset) || selectedTool(tool.name, preset, selection, this.webToolDefaults.get(agent)),
         required: required(tool.name, preset),

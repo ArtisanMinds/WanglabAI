@@ -25,7 +25,10 @@ export type LibraryFunding = {
 	funder?: string; award_numbers?: string[]; recipient?: string; text?: string;
 	evidence?: LibraryAuthor['evidence'];
 };
+export const libraryArticleTypes = { research: 'Research article', review: 'Review article', report: 'Report', comment: 'Commentary', other: 'Other' } as const;
+export type LibraryArticleType = keyof typeof libraryArticleTypes;
 export type LibraryBib = {
+	article_type?: LibraryArticleType | null;
 	item_type?: string; title?: string; title_translation?: string; authors?: LibraryAuthor[];
 	venue?: string; venue_short?: string; publisher?: string; issn?: string[]; isbn?: string;
 	year?: number | null; month?: number | null; day?: number | null; volume?: string; issue?: string; pages?: string;
@@ -301,20 +304,21 @@ export async function request<T>(token: string, path: string, init: RequestInit 
 	const response = await libraryResponse(token, path, init);
 	return response.status === 204 ? undefined as T : response.json();
 }
-export type LibraryFilters = { folder_id?: string | null; tag?: string | null; tags?: string[]; favorite?: boolean; sort?: string; timeline?: boolean };
+export type LibraryFilters = { article_type?: string; folder_id?: string | null; tag?: string | null; tags?: string[]; favorite?: boolean; sort?: string; timeline?: boolean };
 export function listPapers(token: string, query = '', page = 1, signal?: AbortSignal, folderId?: string | null, filters: LibraryFilters = {}) {
 	const params = new URLSearchParams({ query, page: String(page), page_size: '30', ...((folderId ?? filters.folder_id) ? { folder_id: (folderId ?? filters.folder_id)! } : {}), ...(filters.tag ? { tag: filters.tag } : {}), ...(filters.favorite !== undefined ? { favorite: String(filters.favorite) } : {}), ...(filters.sort ? { sort: filters.sort } : {}) });
 	for (const tag of filters.tags ?? []) params.append('tags', tag);
 	if (filters.timeline) params.set('timeline', 'true');
+	if (filters.article_type) params.set('article_type', filters.article_type);
 	if (params.toString().length > 4096) {
-		return request<Items<LibraryPaper> & { total: number; page: number; page_size: number; days?: Array<{day:string;count:number}> }>(token,
+		return request<Items<LibraryPaper> & { total: number; page: number; page_size: number; article_types?: LibraryArticleType[]; days?: Array<{day:string;count:number}> }>(token,
 			'/papers/search', { signal, method: 'POST', body: JSON.stringify({ query, page, page_size: 30,
 				...((folderId ?? filters.folder_id) ? { folder_id: folderId ?? filters.folder_id } : {}),
 				...(filters.tag ? { tag: filters.tag } : {}), ...(filters.tags ? { tags: filters.tags } : {}),
 				...(filters.favorite !== undefined ? { favorite: filters.favorite } : {}), ...(filters.sort ? { sort: filters.sort } : {}),
-				...(filters.timeline ? { timeline: true } : {}) }) });
+				...(filters.timeline ? { timeline: true } : {}), ...(filters.article_type ? { article_type: filters.article_type } : {}) }) });
 	}
-	return request<Items<LibraryPaper> & { total: number; page: number; page_size: number; days?: Array<{day:string;count:number}> }>(token,
+	return request<Items<LibraryPaper> & { total: number; page: number; page_size: number; article_types?: LibraryArticleType[]; days?: Array<{day:string;count:number}> }>(token,
 		`/papers?${params}`, { signal });
 }
 export const listLibraryTags = (token: string, folderId?: string | null, signal?: AbortSignal) =>
@@ -328,9 +332,9 @@ export const libraryDuplicate = (error: unknown): { own: boolean; groups: Librar
 export const isLibraryDuplicate = (error: unknown, group = false) =>
 	typeof error === 'object' && error !== null && 'code' in error && error.code === (group ? 'library_group_duplicate' : 'library_duplicate');
 
-export function uploadPaper(token: string, file: File, folderId?: string | null, duplicatePolicy?: LibraryDuplicatePolicy, onProgress?: (fraction: number) => void, autoGuide = false, repairQuote?: LibraryUploadCitationRepair) {
+export function uploadPaper(token: string, file: File, folderId?: string | null, duplicatePolicy?: LibraryDuplicatePolicy, onProgress?: (fraction: number) => void, autoGuide = false, repairQuote?: LibraryUploadCitationRepair, articleType?: string) {
 	const body = new FormData(); body.append('file', file);
-	const query = new URLSearchParams({ ...(folderId ? { folder_id: folderId } : {}), ...(duplicatePolicy ? { duplicate_policy: duplicatePolicy } : {}), ...(autoGuide ? { auto_guide: 'true' } : {}) });
+	const query = new URLSearchParams({ ...(articleType ? { article_type: articleType } : {}), ...(folderId ? { folder_id: folderId } : {}), ...(duplicatePolicy ? { duplicate_policy: duplicatePolicy } : {}), ...(autoGuide ? { auto_guide: 'true' } : {}) });
 	if (autoGuide && repairQuote) {
 		query.set('citation_repair_model_id', repairQuote.citation_repair_model_id);
 		query.set('citation_repair_budget', String(repairQuote.citation_repair_budget));
@@ -450,7 +454,7 @@ export const retryGroupShareGuide = (token: string, shareId: string, jobId: stri
 	request<Pick<LibraryJob, 'id' | 'status'>>(token, `/groups/shares/${id(shareId)}/jobs/${id(jobId)}/retry`, { method: 'POST' });
 export const searchLibrary = (token: string, query: string, paperIds: string[] = [], signal?: AbortSignal, filters: LibraryFilters = {}) =>
 	request<{ items: LibrarySearchHit[]; status?: string }>(token, '/search', {
-		method: 'POST', body: JSON.stringify({ query, paper_ids: paperIds, limit: 12, folder_id: filters.folder_id, tags: filters.tags, tag: filters.tag, favorite: filters.favorite }), signal
+		method: 'POST', body: JSON.stringify({ query, paper_ids: paperIds, limit: 12, folder_id: filters.folder_id, tags: filters.tags, tag: filters.tag, favorite: filters.favorite, article_type: filters.article_type }), signal
 	});
 
 export const listLibraryJobs = (token: string, active = false, signal?: AbortSignal) =>
@@ -494,14 +498,15 @@ export const decideJoinRequest = (token: string, groupId: string, requestId: str
 export const saveGroupSettings = (token: string, groupId: string,
 	settings: Partial<Omit<LibraryGroupSettings, 'glossaries'>> & { guide_vocabulary_base?: string[]; glossaries?: (Omit<LibraryGlossaryTable, 'id'> & { id?: string })[] }) =>
 	request<LibraryGroupSettings>(token, `/groups/${id(groupId)}/settings`, { method: 'PUT', body: JSON.stringify(settings) });
-export type LibraryGroupShareFilters = { tags?: string[]; days?: number | null; author?: string; sharer?: string[]; collection?: LibraryGroupCollection; role?: LibraryOutputRole; sort?: 'newest' | 'oldest'; offset?: number };
+export type LibraryGroupShareFilters = { article_type?: string; tags?: string[]; days?: number | null; author?: string; sharer?: string[]; collection?: LibraryGroupCollection; role?: LibraryOutputRole; sort?: 'newest' | 'oldest'; offset?: number };
 export const listGroupShares = (token: string, groupId: string, query = '', signal?: AbortSignal, filters: LibraryGroupShareFilters = {}) => {
 	const params = new URLSearchParams({ ...(query ? { query } : {}), ...(filters.days ? { days: String(filters.days) } : {}), ...(filters.author ? { author: filters.author } : {}), ...(filters.collection ? { collection: filters.collection } : {}), ...(filters.role ? { role: filters.role } : {}), ...(filters.sort ? { sort: filters.sort } : {}), ...(filters.offset ? { offset: String(filters.offset) } : {}) });
 	for (const tag of filters.tags ?? []) params.append('tags', tag);
 	for (const person of filters.sharer ?? []) params.append('sharer', person);
+	if (filters.article_type) params.set('article_type', filters.article_type);
 	const longQuery = params.toString().length > 4096;
 	return request<Items<LibraryGroupShare> & { tags: { name: string; count: number }[]; authors?: { name: string; count: number }[];
-		sharers?: { user_id: string; name: string; count: number }[]; day_counts: Record<string, number>;
+		sharers?: { user_id: string; name: string; count: number }[]; article_types?: LibraryArticleType[]; day_counts: Record<string, number>;
 		total: number }>(token,
 		`/groups/${id(groupId)}/shares${longQuery ? '/search' : `?${params}`}`,
 		longQuery ? { signal, method: 'POST', body: JSON.stringify({ query, ...filters }) } : { signal });
@@ -637,7 +642,7 @@ export const shareToGroup = (token: string, groupId: string, input: { paper_id: 
 export const addGroupOutput = (token: string, groupId: string, input: Parameters<typeof shareToGroup>[2] & LibraryOutputChanges) =>
 	request<LibraryGroupShare & LibraryGuideStart>(token, `/groups/${id(groupId)}/outputs`, { method: 'POST', body: JSON.stringify(input) });
 export type LibraryGroupUpload = Partial<LibraryUploadCitationRepair> & {
-	collection: 'shared' | 'output'; role?: LibraryOutputRole; published?: string; tags?: string[]; note?: string;
+	collection: 'shared' | 'output'; article_type?: string; role?: LibraryOutputRole; published?: string; tags?: string[]; note?: string;
 	sharer_id?: string; auto_guide: boolean; duplicate_policy?: 'confirm' | 'add';
 	/** Links shown with the paper in the group, such as the group's WeChat article. */
 	links?: string[];

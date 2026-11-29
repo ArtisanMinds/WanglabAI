@@ -131,6 +131,53 @@ async def upload(client, content=PDF, filename="paper.pdf"):
 
 
 @pytest.mark.asyncio
+async def test_article_type_upload_filters_catalog_search_and_graph_before_pagination(setup):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        papers = []
+        for index, article_type in enumerate(("research", "review", "review", None)):
+            response = await client.post("/library/papers", params={"article_type": article_type} if article_type else {},
+                files={"file": (f"paper-{index}.pdf", PDF + str(index).encode(), "application/pdf")})
+            assert response.status_code == 200, response.text
+            paper = response.json()
+            papers.append(paper)
+            bib = paper["metadata"].get("bib") or {}
+            assert bib.get("article_type") == article_type
+            if article_type:
+                assert "article_type" in bib["edited"]
+            with setup.db() as db:
+                doc = db.get(models.LibraryDocument, paper["document_id"])
+                doc.status, doc.parse_version = "ready", "article-type-test"
+                db.add(models.LibraryBlock(id=f"type-{index}", document_id=doc.id, user_id="alice", page_index=0,
+                    block_index=0, text="Distinct magnetic robot evidence.", kind="paragraph", meta={},
+                    parse_version=doc.parse_version))
+                db.commit()
+        for method in ("get", "post"):
+            filters = {"article_type": "review", "page_size": 1, "page": 2, "timeline": True}
+            response = (await client.get("/library/papers", params=filters) if method == "get" else
+                        await client.post("/library/papers/search", json=filters))
+            assert response.status_code == 200, response.text
+            catalog = response.json()
+            assert catalog["total"] == sum(day["count"] for day in catalog["days"]) == 2
+            assert len(catalog["items"]) == 1
+            assert catalog["items"][0]["metadata"]["bib"]["article_type"] == "review"
+            assert catalog["article_types"] == ["research", "review"]
+        wanted = {papers[1]["id"], papers[2]["id"]}
+        for explicit in ([], [paper["id"] for paper in papers]):
+            result = await client.post("/library/search", json={
+                "query": "magnetic robot", "article_type": "review", "paper_ids": explicit})
+            assert result.status_code == 200, result.text
+            assert result.json()["items"]
+            assert {item["paper_id"] for item in result.json()["items"]} <= wanted
+        graph = await client.post("/library/graph", json={"article_type": "review", "include_semantic_index": False})
+        assert graph.status_code == 200, graph.text
+        assert {paper["id"] for paper in graph.json()["papers"]} == wanted
+        setup.user.id = "bob"
+        assert (await client.get("/library/papers", params={"article_type": "review"})).json()["article_types"] == []
+        assert (await client.post("/library/search", json={"query": "magnetic robot", "article_type": "review",
+            "paper_ids": [paper["id"] for paper in papers]})).json()["items"] == []
+
+
+@pytest.mark.asyncio
 async def test_reader_blocks_return_source_page_notes_without_private_fields(setup):
     import pymupdf
 

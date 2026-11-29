@@ -1662,6 +1662,11 @@ def _resolve_chat_context(
             status_code=status.HTTP_409_CONFLICT,
             detail="WanglabAI chat session is not initialized",
         )
+    writing_project = ((_chat_value(chat, "meta", {}) or {}).get("library") or {}).get("project_id")
+    if ENABLE_LIBRARY and writing_project and (_session_value(session, "context_state", {}) or {}).get("writing") != {"project_id": writing_project}:
+        from open_webui.utils.library.writing_tools import initialize_writing_session_context
+
+        session = initialize_writing_session_context(str(user.id), chat_id, session)
     chat_project_id = _chat_value(chat, "project_id")
     if _session_value(session, "project_id") != chat_project_id:
         try:

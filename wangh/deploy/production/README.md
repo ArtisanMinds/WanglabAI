@@ -154,11 +154,13 @@ set -o pipefail
 docker run --rm --network none --entrypoint python "$WEBUI_IMAGE" -c '
 import json
 from open_webui.utils.library.tools import dsh_library_tools
-print(json.dumps(dsh_library_tools({
+from open_webui.utils.library.writing_tools import dsh_writing_tools
+capability = {
     "token": "isolated-smoke-token",
     "runId": "isolated-smoke-run",
     "endpoint": "http://127.0.0.1:9/internal/v1/tools/execute",
-})))
+}
+print(json.dumps([*dsh_library_tools(capability), *dsh_writing_tools(capability)]))
 ' | docker run --rm -i --network none --entrypoint python \
   --mount "type=bind,src=$PWD/wangh/deploy/production/smoke-worker.py,dst=/tmp/smoke-worker.py,readonly" \
   "$WORKER_IMAGE" /tmp/smoke-worker.py --library-tools-stdin

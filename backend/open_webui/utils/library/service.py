@@ -20,7 +20,7 @@ from open_webui.models.library import (
     LibraryPaper, LibrarySetting,
 )
 from open_webui.models.users import User
-from open_webui.utils.library.bibliography import MONTH_NAMES, normalize_type_and_month
+from open_webui.utils.library.bibliography import ARTICLE_TYPES, MONTH_NAMES, normalize_type_and_month
 from open_webui.utils.library.metadata import (
     CATALOG_BIB_FIELDS, CATALOG_TERM_LISTS, catalog_match, keyword_condition, like_patterns, with_metrics,
 )
@@ -307,7 +307,7 @@ def group_copies(db, user_id: str, sha256: str) -> list[dict]:
                                               LibraryGroupShare.group_id.in_(list(groups))).all()
     names = dict(db.query(User.id, User.name).filter(User.id.in_({row.user_id for row in rows}))) if rows else {}
     return [{"group_id": row.group_id, "group_name": groups[row.group_id], "share_id": row.id, "title": row.title,
-             "sharer_name": None if row.user_id is None else names.get(row.user_id, ""),
+             "sharer_name": names.get(row.user_id) or (row.data or {}).get("sharer_name"),
              "collection": (row.data or {}).get("collection") or "shared"}
             for row in rows]
 
@@ -639,12 +639,14 @@ def sort_order(sort: str | None):
     return [*order, LibraryPaper.created_at.desc(), LibraryPaper.id]
 
 
-def paper_query(db, user_id: str, query=None, folder_id=None, tags=None, favorite=None, *, tag=None):
+def paper_query(db, user_id: str, query=None, folder_id=None, tags=None, favorite=None, *, tag=None, article_type=None):
     """Catalog scope, including descendant bookshelves and unprepared papers, for list/graph reuse."""
     rows = db.query(LibraryPaper).join(
         LibraryDocument, LibraryDocument.id == LibraryPaper.document_id,
     ).filter(LibraryDocument.user_id == user_id,
              *paper_filters(db, user_id, favorite=favorite, folder_id=folder_id, tag=tag, tags=tags))
+    if article_type:
+        rows = rows.filter(LibraryPaper.metadata_json["bib"]["article_type"].as_string() == article_type)
     if query and query.strip():
         rows = rows.filter(catalog_match(db, query, LibraryPaper.metadata_json["bib"],
                                         LibraryPaper.title, LibraryDocument.filename, LibraryPaper.search_text))
@@ -661,9 +663,13 @@ def shanghai_day_key(epoch):
 
 
 def list_papers(db, user_id: str, *, page=1, page_size=30, query=None, favorite=None, folder_id=None, tag=None,
-                tags=None, sort="updated", timeline=False):
+                tags=None, article_type=None, sort="updated", timeline=False):
     rows = paper_query(db, user_id, query, folder_id, tags, favorite, tag=tag).add_entity(LibraryDocument)
-    extra = {}
+    article_types = {value for value, in rows.with_entities(
+        LibraryPaper.metadata_json["bib"]["article_type"].as_string()).distinct()}
+    extra = {"article_types": [value for value in ARTICLE_TYPES if value in article_types]}
+    if article_type:
+        rows = rows.filter(LibraryPaper.metadata_json["bib"]["article_type"].as_string() == article_type)
     if timeline:
         bucket = shanghai_day_bucket(LibraryPaper.created_at)
         ascending = sort == "added:asc"
@@ -1381,7 +1387,7 @@ def _relevant(keys, query_form: str, stems: set) -> int:
 
 
 def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=None, tag=None, tags=None, favorite=None,
-           supplement_ids=(), keyword_filter=None):
+           supplement_ids=(), keyword_filter=None, article_type=None):
     """Select bounded, owned current-revision candidates before graph ranking."""
     from open_webui.utils.library.search import search_library
     from open_webui.utils.library import semantic
@@ -1390,11 +1396,13 @@ def search(db, user_id: str, query: str, *, paper_ids=None, limit=8, folder_id=N
     # The catalog sends [] for its unrestricted scope; keep readiness and recall aligned.
     paper_ids = paper_ids or None
     keyword_match = keyword_condition(db, LibraryPaper.metadata_json["bib"], keyword_filter) if keyword_filter else None
-    if not paper_ids or folder_id or tag or tags or favorite is not None:
+    if not paper_ids or folder_id or tag or tags or article_type or favorite is not None:
         selected = db.query(LibraryPaper).filter(*paper_filters(
             db, user_id, folder_id=folder_id, tag=tag, tags=tags, favorite=favorite))
         if paper_ids:
             selected = selected.filter(LibraryPaper.id.in_(paper_ids))
+        if article_type:
+            selected = selected.filter(LibraryPaper.metadata_json["bib"]["article_type"].as_string() == article_type)
         if keyword_match is not None:
             selected = selected.filter(keyword_match)
         papers = selected.all()

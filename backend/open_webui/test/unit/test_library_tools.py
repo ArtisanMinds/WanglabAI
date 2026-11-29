@@ -142,22 +142,25 @@ def test_unlinked_chat_keeps_existing_context(monkeypatch):
     update.assert_not_called()
 
 
-def test_library_schema_is_installed_only_for_enabled_native_runs(monkeypatch):
+@pytest.mark.parametrize("writing_project", [None, "project-a"])
+def test_library_schema_is_installed_only_for_enabled_native_runs(monkeypatch, writing_project):
     from open_webui.utils import harness_runtime
 
     monkeypatch.setattr(harness_runtime, "internal_runtime_token", lambda: "fixture-secret")
     executor = object.__new__(harness_runtime.HarnessRunExecutor)
-    monkeypatch.setattr("open_webui.utils.library.writing_tools.writing_scope_for_chat", lambda *_: None)
+    monkeypatch.setattr("open_webui.utils.library.writing_tools.writing_scope_for_chat", lambda *_: writing_project)
     executor.run = SimpleNamespace(id="run-a", chat_id="chat-a")
     executor.user = SimpleNamespace(id="user-a")
     executor.request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(enable_library=True)))
     executor.metadata = {"dsh_native": True}
     executor.form_data = {"tools": [{"name": "library_search", "parameters": {"type": "object"}}]}
     definitions = asyncio.run(executor._session_tool_definitions())
-    assert [item["name"] for item in definitions] == ["library_search", "library_paper", "library_update_paper", "library_graph"]
-    assert [item["executor"]["toolId"] for item in definitions] == [
-        "builtin:library_search", "builtin:library_paper", "builtin:library_update_paper", "builtin:library_graph"]
-    assert executor.server_tool_names == {"library_search", "library_paper", "library_update_paper", "library_graph"}
+    expected = ["library_search", "library_paper", "library_update_paper", "library_graph"]
+    if writing_project:
+        expected = ["writing_files", "writing_read", "writing_edit"]
+    assert [item["name"] for item in definitions] == expected
+    assert [item["executor"]["toolId"] for item in definitions] == [f"builtin:{name}" for name in expected]
+    assert executor.server_tool_names == set(expected)
     assert executor.caller_tool_names == set()
     executor.request.app.state.enable_library = False
     assert asyncio.run(executor._session_tool_definitions()) == []

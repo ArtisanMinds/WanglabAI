@@ -1245,6 +1245,10 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                 if reviewed.get("relations"):
                     reviewed_from = graph
                     record = {**record, "graph": reviewed}
+        if not record["bib"].get("article_type") and 0 in done:
+            article_type = guide.paper_record({}, pages={0: done[0]})["bib"].get("article_type")
+            if article_type:
+                record = {**record, "bib": {**record["bib"], "article_type": article_type}}
         verified_doi = await asyncio.to_thread(metadata.native_publication_doi, path, record["bib"].get("title"))
         if verified_doi:
             record = {**record, "bib": metadata.apply_native_doi(record["bib"], verified_doi)}

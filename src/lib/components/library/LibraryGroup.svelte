@@ -27,6 +27,7 @@
 	import X from '$lib/components/icons/XMark.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Badge from '$lib/components/common/Badge.svelte';
+	import Checkbox from '$lib/components/common/Checkbox.svelte';
 	import Modal from '$lib/components/common/Modal.svelte';
 	import Selector from '$lib/components/common/Selector.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
@@ -58,7 +59,7 @@
 	import { formatFileSize } from '$lib/utils';
 	import {
 		addGroupMembers, getResearchGroup, listGroupMembers,
-		listGroupShares, listPapers, memberIdentities, openGroupShare, removeGroupMember, retryGroupShareGuide,
+		listGroupShares, listPapers, libraryArticleTypes, type LibraryArticleType, memberIdentities, openGroupShare, removeGroupMember, retryGroupShareGuide,
 		revokeGroupShare, searchGroupCandidates, updateGroupMember, updateGroupMemberRole, updateGroupShare,
 		updateShareVersion, listShareRequests, submitShareRequest, decideShareRequest, listJoinRequests, decideJoinRequest,
 		type LibraryGroup, type LibraryGroupMember, type LibraryJoinRequest, type LibraryRequestDecision, type LibraryRequestReply,
@@ -124,6 +125,8 @@
 	let candidateRequest: AbortController | null = null;
 	let glossaries: LibraryGlossaryTable[] = [];
 	let saving = false;
+	let articleType = '';
+	let articleTypes: LibraryArticleType[] = [];
 	let authorOptions: { name: string; count: number }[] = [];
 	let author = '';
 	let collection: 'shared' | 'output' | '' = '';
@@ -204,6 +207,7 @@
 	const sortFields = [['name', 'Name'], ['identity', 'Identity'], ['shares', 'Shared paper count'], ['topics', 'Top topics'], ['last', 'Last share']] as const;
 	type MemberSort = typeof sortFields[number][0];
 	let memberSort: MemberSort = 'identity', memberDescending = false;
+	let showAlumni = false;
 	function sortMembers(field: MemberSort) {
 		memberDescending = memberSort === field ? !memberDescending : field === 'shares' || field === 'last';
 		memberSort = field;
@@ -214,7 +218,7 @@
 		const i = memberIdentities.indexOf(member.profile.identity as typeof memberIdentities[number]);
 		return i < 0 ? memberIdentities.length : i;
 	};
-	$: sortedMembers = [...members].sort((a, b) => {
+	$: sortedMembers = members.filter(member => showAlumni || member.profile.status !== 'alumni').sort((a, b) => {
 		const order = memberSort === 'shares' ? a.contributions.shares - b.contributions.shares
 			: memberSort === 'last' ? (a.contributions.last_shared_at ?? 0) - (b.contributions.last_shared_at ?? 0)
 			: memberSort === 'topics' ? (a.contributions.topics[0]?.name ?? '').localeCompare(b.contributions.topics[0]?.name ?? '', $i18n.language)
@@ -270,7 +274,7 @@
 		shareDayCounts = {}; shareTotal = 0; shareOffset = 0; shareStart = 0; sharesBusy = false; sharesRefreshing = false;
 		searchController?.abort(); browsingPage = undefined; displayedScope = '';
 		query = ''; appliedQuery = ''; selectedTags = []; days = null; shareSort = 'newest';
-		author = ''; sharers = []; collection = ''; role = ''; authorOptions = [];
+		author = ''; sharers = []; collection = ''; role = ''; authorOptions = []; articleType = ''; articleTypes = [];
 		const scope = searchScope(), initialList = shareRequest, readAtRequest = readVersion;
 		try {
 			const [detail, shareList] = await Promise.all([getResearchGroup(localStorage.token, id), listGroupShares(localStorage.token, id)]);
@@ -282,7 +286,7 @@
 		finally { if (request === loadRequest) busy = false; }
 	}
 	function searchScope() {
-		return JSON.stringify([groupId, selectedTags, days, author, sharers, collection, role, shareSort]);
+		return JSON.stringify([groupId, selectedTags, days, author, sharers, collection, role, shareSort, articleType]);
 	}
 	function updateRows(update: (share: LibraryGroupShare) => LibraryGroupShare) {
 		const visible = shares;
@@ -308,7 +312,7 @@
 		} else {
 			shares = items; shareStart = offset;
 		}
-		tagOptions = result.tags ?? []; authorOptions = result.authors ?? []; sharerOptions = result.sharers ?? [];
+		articleTypes = result.article_types ?? []; tagOptions = result.tags ?? []; authorOptions = result.authors ?? []; sharerOptions = result.sharers ?? [];
 		shareDayCounts = result.day_counts ?? {}; shareTotal = result.total ?? shares.length;
 		shareOffset = shareStart + shares.length;
 		displayedScope = scope;
@@ -338,7 +342,7 @@
 		sharesBusy = true; sharesRefreshing = !append && !quiet;
 		try {
 			const fetchWindow = (offset: number) => listGroupShares(localStorage.token, id, keyword, controller.signal, {
-				tags: selectedTags, days, ...(author ? { author } : {}), ...(sharers.length ? { sharer: sharers } : {}), ...(collection ? { collection } : {}), ...(collection === 'output' && role ? { role } : {}), sort: shareSort, ...(offset ? { offset } : {})
+				tags: selectedTags, days, ...(articleType ? { article_type: articleType } : {}), ...(author ? { author } : {}), ...(sharers.length ? { sharer: sharers } : {}), ...(collection ? { collection } : {}), ...(collection === 'output' && role ? { role } : {}), sort: shareSort, ...(offset ? { offset } : {})
 			});
 			const result = await fetchWindow(offset);
 			const target = quiet ? Math.min(shares.length, result.total - offset) : 0;
@@ -615,7 +619,7 @@
 	}
 	function editMember(member: LibraryGroupMember | null) {
 		if (!member) return;
-		editing = member; profile = { identity: member.profile.identity ?? '', note: member.profile.note ?? '' }; showAdd = false; showProfile = true;
+		editing = member; profile = { identity: member.profile.identity ?? '', note: member.profile.note ?? '', status: member.profile.status ?? 'active' }; showAdd = false; showProfile = true;
 	}
 	// Identity is one of a few categories, so managers pick it right in the roster. Names stay as written.
 	$: identityItems = memberIdentities.map((value) => ({ value, label: value }));
@@ -755,6 +759,7 @@
 		<div class="flex items-center justify-between gap-3"><div class="flex min-w-0 items-center gap-2">{#if editing?.user_id}<ProfileImage userId={editing.user_id} className="size-6 shrink-0" />{/if}<h2 class="truncate text-base font-medium">{editing?.name}</h2></div><button type="button" class="rounded-lg p-1 hover:bg-gray-100 dark:hover:bg-gray-850" aria-label={$i18n.t('Close')} on:click={() => showProfile = false}><X className="size-4" /></button></div>
 		<div class="space-y-3">
 			<div class="space-y-2"><span class="text-xs text-gray-500">{$i18n.t('Identity')}</span><Selector bind:value={profile.identity} searchEnabled={false} placeholder={$i18n.t('Choose')} items={[{ value: '', label: '–' }, ...identityItems]} ariaLabel={$i18n.t('Identity')} /></div>
+			<div class="flex items-center gap-2"><Checkbox state={profile.status === 'alumni' ? 'checked' : 'unchecked'} ariaLabel={$i18n.t('Alumni')} on:change={(event) => profile.status = event.detail === 'checked' ? 'alumni' : 'active'} /><span>{$i18n.t('Alumni')}</span></div>
 		</div>
 		<label class="block space-y-2"><span class="text-xs text-gray-500">{$i18n.t('Manager note')}</span><textarea bind:value={profile.note} maxlength="2000" class="min-h-20 w-full resize-y rounded-xl bg-gray-50 p-3 outline-none dark:bg-gray-850"></textarea><span class="text-xs text-gray-400">{$i18n.t('Visible only to group managers')}</span></label>
 		<div class="flex justify-end gap-2"><button type="button" class="rounded-lg px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-850" on:click={() => showProfile = false}>{$i18n.t('Cancel')}</button><button type="submit" class="flex items-center gap-2 rounded-lg bg-gray-900 px-3 py-2 text-white disabled:opacity-50 dark:bg-white dark:text-gray-900" disabled={saving}>{#if saving}<Spinner className="size-3.5" />{/if}{$i18n.t('Save')}</button></div>
@@ -793,6 +798,7 @@
 					title={group?.can_share === false ? $i18n.t('Sharing starts when the group has at least two members. Ask a group manager to add members.') : undefined}><Plus className="size-3.5" strokeWidth="2" /><span class="hidden md:inline">{$i18n.t('Add paper')}</span></button>
 			</svelte:fragment>
 			<svelte:fragment slot="filters">
+				<div class="w-36"><Selector bind:value={articleType} items={[{value:'',label:$i18n.t('All article types')}, ...Object.entries(libraryArticleTypes).filter(([value]) => articleTypes.includes(value as LibraryArticleType) || value === articleType).map(([value,label]) => ({value,label:$i18n.t(label)}))]} triggerClassName={compactSelector} contentClassName={compactMenu} searchEnabled={false} onSelect={() => searchShares()} ariaLabel={$i18n.t('Article type')} /></div>
 				<div class="w-32"><Selector bind:value={author} items={authorItems} triggerClassName={compactSelector} contentClassName={compactMenu} onSelect={(value) => { author = value; void searchShares(); }} ariaLabel={$i18n.t('Author')} placeholder={$i18n.t('All authors')} searchPlaceholder={$i18n.t('Search')} /></div>
 				<div class={sidebar ? 'md:hidden' : ''}>{@render memberFilter(sharers, (next) => filter({ sharers: next }))}</div>
 				<div class="w-36"><Selector value={collection === 'output' && role ? `output:${role}` : collection} items={collectionItems} triggerClassName={compactSelector} contentClassName={compactMenu} searchEnabled={false} onSelect={(value) => { [collection, role = ''] = scopeOf(value); void searchShares(); }} ariaLabel={$i18n.t('Group papers')} placeholder={$i18n.t('All')} /></div>
@@ -828,6 +834,7 @@
 									disabled={Boolean(opening)} on:click={() => open(share, 'info')}><InfoCircle className="size-3.5" /></button></Tooltip>
 								{#if bibliography.authors?.length}<span>{authorSummary(bibliography)}</span>{/if}
 							</span>
+							{#if bibliography.article_type}<span class="rounded-md bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">{$i18n.t(libraryArticleTypes[bibliography.article_type])}</span>{/if}
 							{#if venue}<span class="max-w-full break-words">{venue}</span>{/if}
 							{#if output}
 								{#if share.publication_date}<time class="tabular-nums" datetime={share.publication_date} title={$i18n.t('Published')}>{share.publication_date}</time>{/if}
@@ -844,7 +851,7 @@
 					</div>
 					<WorkspaceFileMenu name={share.title} baseActions={false} disabled={Boolean(opening)} extraActions={shareActions(manager, share.in_library)} on:action={(event) => shareAction(share, event.detail)} />
 				</div>
-			{:else}<div class="flex flex-col items-center gap-3 py-16 text-gray-500"><UserGroup className="size-8" /><p class="text-sm">{$i18n.t(query || selectedTags.length || days || author || sharers.length || collection ? 'No results found' : 'Share a paper so the group can read and discuss it')}</p></div>{/each}
+			{:else}<div class="flex flex-col items-center gap-3 py-16 text-gray-500"><UserGroup className="size-8" /><p class="text-sm">{$i18n.t(query || selectedTags.length || days || author || sharers.length || collection || articleType ? 'No results found' : 'Share a paper so the group can read and discuss it')}</p></div>{/each}
 			{/snippet}
 			{#if shareView === 'timeline' && timelineDays.length}
 				<LibraryTimeline days={timelineDays} onSeek={seekShareDay} onLoadMore={() => searchShares(true)}
@@ -920,7 +927,8 @@
 		{:else if tab === 'members'}
 			<div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-gray-500">
 				<LibraryWeekPeriod bind:period={memberPeriod} bind:customStart={memberStart} bind:customEnd={memberEnd} />
-				{#if manager}<span class="ml-auto"><button type="button" class="flex items-center gap-1 rounded-lg bg-gray-100 px-2 py-1.5 text-xs font-medium dark:bg-gray-850" aria-pressed={showAdd}
+				<div class="ml-auto flex items-center gap-2"><Checkbox state={showAlumni ? 'checked' : 'unchecked'} ariaLabel={$i18n.t('Show alumni')} on:change={(event) => showAlumni = event.detail === 'checked'} /><span>{$i18n.t('Show alumni')}</span></div>
+				{#if manager}<span><button type="button" class="flex items-center gap-1 rounded-lg bg-gray-100 px-2 py-1.5 text-xs font-medium dark:bg-gray-850" aria-pressed={showAdd}
 						on:click={() => { showAdd = !showAdd; candidateQuery = ''; candidates = []; }}><Plus className="size-3" strokeWidth="2.5" />{$i18n.t('Add members')}</button></span>{/if}
 			</div>
 			{#if manager && joinRequests.length}
@@ -964,7 +972,7 @@
 				<tbody>
 					{#each sortedMembers as member (member.user_id)}
 						<tr class="border-b border-gray-50 dark:border-gray-850/60">
-							<td class="max-w-48 py-2 pr-3"><Tooltip content={member.email} placement="top-start"><div class="flex items-center gap-2">{#if member.user_id}<ProfileImage userId={member.user_id} className="size-5 shrink-0" />{/if}<span class="truncate font-medium">{member.name}</span>{#if member.main || member.role === 'manager'}<Badge type="info" content={$i18n.t('Admin')} />{/if}</div></Tooltip></td>
+							<td class="max-w-48 py-2 pr-3"><Tooltip content={member.email} placement="top-start"><div class="flex items-center gap-2">{#if member.user_id}<ProfileImage userId={member.user_id} className="size-5 shrink-0" />{/if}<span class="truncate font-medium">{member.name}</span>{#if member.profile.status === 'alumni'}<Badge content={$i18n.t('Alumni')} />{/if}{#if member.main || member.role === 'manager'}<Badge type="info" content={$i18n.t('Admin')} />{/if}</div></Tooltip></td>
 							<td class="py-1 pr-3 text-gray-600 dark:text-gray-300">{#if manager}<div class="-ml-2.5 w-32"><Selector value={member.profile.identity ?? ''} items={identityItems} searchEnabled={false} triggerClassName="{compactSelector} !bg-transparent hover:!bg-gray-100 dark:hover:!bg-gray-850" contentClassName={compactMenu} placeholder={$i18n.t('Choose identity')} ariaLabel={$i18n.t('Identity')} onSelect={(value) => setIdentity(member, value)} /></div>{:else}{member.profile.identity || '–'}{/if}</td>
 							<td class="py-2 pr-3 text-right tabular-nums">{member.contributions.shares}</td>
 							<td class="py-2 pr-3"><span class="flex min-w-0 flex-wrap gap-1">{#each member.contributions.topics as topic (topic.name)}<span class="max-w-32 shrink-0 truncate rounded-md bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600 dark:bg-gray-850 dark:text-gray-300" title={`${topic.name} · ${topic.count}`}>{topic.name}</span>{:else}<span class="text-gray-400">–</span>{/each}</span></td>

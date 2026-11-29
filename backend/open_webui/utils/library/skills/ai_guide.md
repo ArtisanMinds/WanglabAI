@@ -217,6 +217,14 @@ claims to their stated source, and avoid inferring the original paper's findings
 ## paper_bibliography
 
 - item_type: journalArticle, conferencePaper, preprint, bookSection, book, thesis, report or other.
+- article_type: research, review, report, comment, other or null. This describes the article's
+  scientific genre, independently of item_type and topic keywords. Prefer the target article's
+  printed type on its first page or publisher header: Original/Research Article → research,
+  Review/Systematic Review/Meta-analysis → review, Brief Report/Research Report/Case Report →
+  report, Comment/Commentary → comment. When no type is printed, use the article's actual
+  purpose and structure; return null when undetermined. Use other only for an identified genre
+  outside these four. Do not classify from cited references, recommended articles or the venue
+  name. A brief research report remains report even when it contains original experiments.
 - title (the target article's printed headline, using its byline and layout when present), title_translation (title in {target_language}, or null if the printed title is already in that language).
 - authors: in printed order, each {"id", "name", "given", "family", "affiliation": [...],
   "affiliation_ids": [...], "markers": [...], "co_first": bool, "corresponding": bool,

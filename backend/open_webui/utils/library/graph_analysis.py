@@ -133,7 +133,7 @@ def _evidence_block_ids(graphs):
     return ids
 
 
-def _personal_papers(db, user_id, *, paper_ids, query, folder_id, tags, favorite):
+def _personal_papers(db, user_id, *, paper_ids, query, folder_id, tags, favorite, article_type=None):
     """Use catalog scope; explicit IDs may also be authorized shared copies."""
     if paper_ids:
         selection = db.query(LibraryPaper).filter(LibraryPaper.id.in_(paper_ids),
@@ -146,12 +146,14 @@ def _personal_papers(db, user_id, *, paper_ids, query, folder_id, tags, favorite
     else:
         selection = service.paper_query(db, user_id, query=query, folder_id=folder_id,
             tags=tags, favorite=favorite)
+    if article_type:
+        selection = selection.filter(LibraryPaper.metadata_json["bib"]["article_type"].as_string() == article_type)
     return selection, selection.order_by(LibraryPaper.updated_at.desc(), LibraryPaper.id).limit(MAX_PAPERS)
 
 
-def _personal_scope(db, user_id, *, paper_ids, query, folder_id, tags, favorite, include_semantic_index):
+def _personal_scope(db, user_id, *, paper_ids, query, folder_id, tags, favorite, include_semantic_index, article_type=None):
     selection, chosen = _personal_papers(db, user_id, paper_ids=paper_ids, query=query, folder_id=folder_id,
-                                       tags=tags, favorite=favorite)
+                                       tags=tags, favorite=favorite, article_type=article_type)
     total = selection.count()
     papers = chosen.with_entities(LibraryPaper.id, LibraryPaper.title, LibraryPaper.metadata_json).all()
     ids = [p.id for p in papers]
@@ -212,14 +214,15 @@ def _published_items(db, share_ids, kinds=("graph", "references")):
 
 
 def _group_shares(db, user_id, group_id, *, share_ids, query, tags, author, sharer, days, collection, role,
-                  settle_tags=True):
+                  settle_tags=True, article_type=None):
     from open_webui.utils.library import groups
 
     groups.require_member(db, user_id, group_id)
     if tags and settle_tags:
         groups.settle_finished(db, group_id)
     rows = groups.filter_shares(db, db.query(LibraryGroupShare).filter_by(group_id=group_id, revoked_at=None),
-                                group_id, author=author, sharer=sharer, days=days, collection=collection, role=role, tags=tags)
+                                group_id, author=author, sharer=sharer, days=days, collection=collection, role=role, tags=tags,
+                                article_type=article_type)
     if share_ids:
         rows = rows.filter(LibraryGroupShare.id.in_(share_ids))
     if query and query.strip():
@@ -246,12 +249,12 @@ def _group_sources(db, chosen):
 
 
 def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, sharer, days, collection="shared", role=None,
-                 published_only=False, include_semantic_index=True, include_references=False):
+                 published_only=False, include_semantic_index=True, include_references=False, article_type=None):
     """Read the active shares and their frozen evidence. Work identifiers are share IDs."""
     from open_webui.utils.library import groups
 
     rows = _group_shares(db, user_id, group_id, share_ids=share_ids, query=query, tags=tags, author=author,
-                         sharer=sharer, days=days, collection=collection, role=role)
+                         sharer=sharer, days=days, collection=collection, role=role, article_type=article_type)
     total = rows.count()
     chosen = [identity for identity, in rows.with_entities(LibraryGroupShare.id).limit(MAX_PAPERS)]
     if chosen and not published_only:
@@ -319,15 +322,15 @@ def _published_readiness(db, sources):
 
 
 def index_status(db, user_id, *, paper_ids=None, query=None, folder_id=None, tags=None, favorite=None, group_id=None,
-                 author=None, sharer=None, days=None, collection="shared", role=None):
+                 author=None, sharer=None, days=None, collection="shared", role=None, article_type=None):
     if group_id:
         rows = _group_shares(db, user_id, group_id, share_ids=paper_ids, query=query, tags=tags, author=author,
-                             sharer=sharer, days=days, collection=collection, role=role, settle_tags=False)
+                             sharer=sharer, days=days, collection=collection, role=role, settle_tags=False, article_type=article_type)
         chosen = [identity for identity, in rows.with_entities(LibraryGroupShare.id).limit(MAX_PAPERS)]
         return _published_readiness(db, [source for _, source in _group_sources(db, chosen)
                                          if source is not None and source.parse_version])
     _, chosen = _personal_papers(db, user_id, paper_ids=paper_ids, query=query, folder_id=folder_id,
-                                 tags=tags, favorite=favorite)
+                                 tags=tags, favorite=favorite, article_type=article_type)
     return semantic.readiness(db, user_id, paper_ids=[identity for identity, in chosen.with_entities(LibraryPaper.id)])
 
 
@@ -342,17 +345,17 @@ def _snippet(text, label, width=240):
 
 
 def analyze(db, user_id, *, paper_ids=None, query=None, folder_id=None, tags=None, favorite=None, group_id=None,
-            author=None, sharer=None, days=None, collection="shared", role=None, include_semantic_index=True):
+            author=None, sharer=None, days=None, collection="shared", role=None, include_semantic_index=True, article_type=None):
     from open_webui.utils.library.groups import affiliation_institutions, group_author_roster, _share_author_identities
 
     if group_id:
         total, papers, saved, references, indexed = _group_scope(
             db, user_id, group_id, share_ids=paper_ids, query=query, tags=tags, author=author, sharer=sharer, days=days,
-            collection=collection, role=role, include_semantic_index=include_semantic_index)
+            collection=collection, role=role, include_semantic_index=include_semantic_index, article_type=article_type)
     else:
         total, papers, saved, references, indexed = _personal_scope(
             db, user_id, paper_ids=paper_ids, query=query, folder_id=folder_id, tags=tags, favorite=favorite,
-            include_semantic_index=include_semantic_index)
+            include_semantic_index=include_semantic_index, article_type=article_type)
     ids = [work["id"] for work in papers]
     sources = saved.get("sources") or {}
     nodes, edges = {}, {}

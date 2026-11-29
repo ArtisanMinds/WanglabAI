@@ -631,3 +631,19 @@ async def test_member_contributions_use_the_same_beijing_weeks_as_overview(activ
             assert sum(row["contributions"]["shares"] for row in result.json()["items"]) == overview["shares"]
         bad = await http.get("/library/groups/lab/members", params={"period": "custom_weeks", "start_week": "2026-W10", "end_week": "2026-W09"})
         assert bad.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_alumni_status_preserves_overview_papers_and_sharers(activity):
+    with activity.db() as db:
+        groups.update_profile(db, "lab", "bob", {"status": "alumni"})
+        db.commit()
+    stats = await stats_for(activity, "7d")
+    assert (stats["shares"], stats["sharers"]) == (2, 2)
+    assert {member["name"] for member in stats["sharing_members"]} == {"Alice", "Bob"}
+    with activity.db() as db:
+        bob = next(member for member in groups.list_members(db, "lab", viewer_role="member") if member["user_id"] == "bob")
+        assert bob["profile"]["status"] == "alumni"
+        groups.update_profile(db, "lab", "bob", {"status": "active"})
+        db.commit()
+    assert len((await stats_for(activity, "7d"))["sharing_members"]) == 2

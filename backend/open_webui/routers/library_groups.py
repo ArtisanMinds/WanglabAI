@@ -112,6 +112,7 @@ class ShareSearch(BaseModel):
     keyword_filter: KeywordFilter | None = None
     query: str | None = Field(None, max_length=500)
     category: str | None = Field(None, max_length=40)
+    article_type: bibliography.ArticleType | None = None
     days: int | None = Field(None, ge=1, le=366)
     tags: list[Annotated[str, Field(min_length=1, max_length=100)]] | None = Field(None, max_length=1000)
     author: str | None = Field(None, max_length=300)
@@ -510,6 +511,7 @@ async def _published(request, background_tasks, user, result, synced, member, jo
 async def upload_to_group(request: Request, group_id: str, background_tasks: BackgroundTasks,
                           file: UploadFile = Depends(_composer_upload),
                           collection: Literal["shared", "output"] = "shared",
+                          article_type: bibliography.ArticleType | None = None,
                           role: OutputRole | None = None,
                           published: Published | None = None,
                           tags: list[str] | None = Query(None, max_length=100), tags_edited: bool = False,
@@ -522,6 +524,7 @@ async def upload_to_group(request: Request, group_id: str, background_tasks: Bac
                           user=Depends(get_verified_user)):
     return await publish_group_upload(request, group_id, background_tasks, file, user, collection=collection,
         role=role, published=published, tags=tags, tags_edited=tags_edited, note=note, sharer_id=sharer_id,
+        article_type=article_type,
         links=links, auto_guide=auto_guide, duplicate_policy=duplicate_policy,
         citation_repair_model_id=citation_repair_model_id, citation_repair_budget=citation_repair_budget)
 
@@ -529,11 +532,15 @@ async def upload_to_group(request: Request, group_id: str, background_tasks: Bac
 async def publish_group_upload(request, group_id, background_tasks, file, user, *, collection="shared",
                                role=None, published=None, tags=None, tags_edited=False, note="", sharer_id=None,
                                links=None, auto_guide=True, duplicate_policy="confirm", archive_as_group=False,
-                               citation_repair_model_id=None, citation_repair_budget=None):
+                               citation_repair_model_id=None, citation_repair_budget=None,
+                               sharer_name=None, created_at=None, article_type=None):
     """Publish a direct group upload using the payer's source paper and queue its processing."""
     from open_webui.routers.library import _auto_guide, _parse_job
 
-    if archive_as_group and (collection != "output" or sharer_id is not None):
+    historical = archive_as_group and collection == "shared"
+    if historical:
+        groups._check_share_time(created_at)
+    elif archive_as_group and (collection != "output" or sharer_id is not None):
         raise HTTPException(422, "Group archives must be group papers without a personal sharer")
     if collection == "output" and role is None:
         raise HTTPException(422, "Choose whether the group led or participated in this paper")
@@ -550,6 +557,11 @@ async def publish_group_upload(request, group_id, background_tasks, file, user, 
                 groups._lock_group(db, group_id)
                 payer = _payer(db, group_id, user)
                 paper, document = service.group_upload_paper(db, payer.id, stored, group_id)
+                if article_type is not None:
+                    current = (paper.metadata_json or {}).get("bib") or {}
+                    bib = metadata.user_edit(current, {**current, "article_type": article_type})
+                    bib["edited"] = sorted(set(bib.get("edited") or []) | {"article_type"})
+                    paper.metadata_json = {**(paper.metadata_json or {}), "bib": bib}
                 job = _parse_job(db, payer.id, paper, document, group_id=group_id)
                 guide = _auto_guide(request, payer, db, paper, document, uploader=None if archive_as_group else user,
                                     group_id=group_id, citation_repair_model_id=citation_repair_model_id,
@@ -558,7 +570,7 @@ async def publish_group_upload(request, group_id, background_tasks, file, user, 
                 result, synced, member, jobs = _publish(db, user, group_id, paper.id, guide=guide, note=note,
                     include_translations=True, include_annotations=False, tags=tags, duplicate_policy=duplicate_policy,
                     sharer_id=sharer_id if collection == "shared" else None, owner_id=payer.id, links=links,
-                    archive_as_group=archive_as_group, **output)
+                    archive_as_group=archive_as_group, sharer_name=sharer_name, created_at=created_at, **output)
                 return (result, synced, member, [*([service.record_dict(job)] if job else []), *jobs]), payer
         except BaseException:
             storage.discard_staged_pdf(stored)
@@ -660,12 +672,14 @@ def get_suggested_tags(group_id: str, paper_id: str, user=Depends(get_verified_u
 @router.get("/groups/{group_id}/shares")
 def list_shares(group_id: str, query: str | None = Query(None, max_length=500),
                 category: str | None = Query(None, max_length=40), days: int | None = Query(None, ge=1, le=366),
+                article_type: bibliography.ArticleType | None = None,
                 tags: list[str] | None = Query(None, max_length=100), sort: Literal["newest", "oldest"] = "newest",
                 author: str | None = Query(None, max_length=300), sharer: list[str] | None = Query(None, max_length=200),
                 collection: Collection = "all", role: OutputRole | None = None,
                 offset: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=200), user=Depends(get_verified_user)):
     return _search_shares(group_id, str(user.id), query=query, category=category, days=days, tags=tags, sort=sort,
-                          author=author, sharer=sharer, collection=collection, role=role, offset=offset, limit=limit)
+                          author=author, sharer=sharer, collection=collection, role=role, offset=offset, limit=limit,
+                          article_type=article_type)
 
 
 @router.post("/groups/{group_id}/shares/search")

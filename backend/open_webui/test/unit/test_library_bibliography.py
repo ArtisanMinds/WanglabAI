@@ -8,6 +8,21 @@ from open_webui.utils.library import bibliography as bib
 
 DOI = "10.1038/s42256-026-01252-6"
 
+
+@pytest.mark.parametrize("printed,expected", [
+    ("Original Article", "research"), ("Research article", "research"),
+    ("REVIEW", "review"), ("Systematic Review", "review"),
+    ("B R I E F R E P O R T", "report"), ("Research Report", "report"),
+    ("Commentary", "comment"), ("other", "other"), ("journal-article", None),
+    ("unknown", None), ("", None), (None, None),
+])
+def test_article_type_keeps_genre_separate_from_bibliographic_item_type(printed, expected):
+    normalized = bib.normalize({"item_type": "journalArticle", "article_type": printed})
+    assert normalized["item_type"] == "journalArticle"
+    assert normalized.get("article_type") == expected
+    assert bib.normalize({"item_type": "report"}) == {"item_type": "report"}
+
+
 CROSSREF = {"status": "ok", "message-type": "work", "message": {
     "DOI": DOI, "type": "journal-article", "publisher": "Springer Science and Business Media LLC",
     "title": ["Foundation models for autonomous protein design"], "subtitle": [],

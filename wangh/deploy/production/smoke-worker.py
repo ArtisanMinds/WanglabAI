@@ -19,7 +19,10 @@ from websockets.asyncio.client import connect
 
 
 ORIGIN = "http://127.0.0.1:8000"
-REQUIRED_LIBRARY_TOOLS = {"library_search", "library_paper", "library_update_paper", "library_graph"}
+REQUIRED_LIBRARY_TOOLS = {
+    "library_search", "library_paper", "library_update_paper", "library_graph",
+    "writing_files", "writing_read", "writing_edit",
+}
 
 
 def fetch(path, *, key=None, body=None, direct=False):
@@ -74,11 +77,16 @@ def verify_library_tools(rpc, session_id, tools):
     assert REQUIRED_LIBRARY_TOOLS <= names, ("Missing Library tools", sorted(REQUIRED_LIBRARY_TOOLS - names))
     keyword_filter = definitions["library_search"]["parameters"]["properties"]["keyword_filter"]
     assert "term" in keyword_filter["properties"] and "term" not in keyword_filter.get("required", [])
-    registered = rpc("session/setTools", {"request": {"sessionId": session_id, "tools": tools}})
-    assert registered["count"] == len(tools), registered
-    catalog = rpc("session/toolCatalog", {"request": {"sessionId": session_id}})
-    enabled = {tool["name"] for tool in catalog["tools"] if tool["enabled"]}
-    assert names <= enabled, ("Library tools not enabled", sorted(names - enabled))
+    for writing in (False, True):
+        scoped = [tool for tool in tools if tool["name"].startswith("writing_") == writing]
+        expected = {tool["name"] for tool in scoped}
+        registered = rpc("session/setTools", {"request": {"sessionId": session_id, "tools": scoped}})
+        assert registered["count"] == len(scoped), registered
+        catalog = rpc("session/toolCatalog", {"request": {"sessionId": session_id}})
+        enabled = {tool["name"] for tool in catalog["tools"] if tool["enabled"]}
+        assert expected <= enabled, ("Library tools not enabled", sorted(expected - enabled))
+        if writing:
+            assert enabled <= expected | {"web_search", "web_fetch", "web_research"}, enabled
     return sorted(names)
 
 

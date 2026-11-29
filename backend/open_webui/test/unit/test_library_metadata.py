@@ -11,6 +11,17 @@ from open_webui.utils.library import metadata
 DOI = "10.1038/s42256-026-01252-6"
 
 
+def test_manual_article_type_and_clear_survive_ai_metadata_refresh():
+    generated = metadata.merge({}, {"item_type": "journalArticle", "article_type": "Brief Report"}, source="ai")
+    assert generated["article_type"] == "report"
+    edited = metadata.user_edit(generated, {**generated, "article_type": "review"})
+    assert metadata.merge(edited, generated, source="ai")["article_type"] == "review"
+    cleared = metadata.user_edit(edited, {**edited, "article_type": None})
+    assert "article_type" not in metadata.merge(cleared, generated, source="ai")
+    assert "article_type" in cleared["edited"]
+
+
+
 def test_publisher_author_evidence_follows_unique_names_and_keeps_roles_and_reader_edits():
     entry = {"page_index": 0, "region_id": "p1-note", "text": "A. Smith contributed equally.", "role": "co_first"}
     names = ["A. Smith", "Bo Li", "Bo Li", "Shengming Luo"]

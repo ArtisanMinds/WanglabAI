@@ -18,14 +18,17 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
 ITEM_TYPES = ("journalArticle", "conferencePaper", "preprint", "bookSection", "book", "thesis", "report", "other")
+ArticleType = Literal["research", "review", "report", "comment", "other"]
+ARTICLE_TYPES = ("research", "review", "report", "comment", "other")
 # int -> max string length, tuple -> inclusive int range, str -> structured normalizer below.
 METADATA_FIELDS = {
-    "item_type": "item_type", "title": 1000, "title_translation": 1000, "authors": "authors",
+    "item_type": "item_type", "article_type": "article_type", "title": 1000, "title_translation": 1000, "authors": "authors",
     "venue": 500, "venue_short": 200, "publisher": 300, "issn": "issn", "isbn": "isbn",
     "year": (1000, 2100), "month": "month", "day": (1, 31), "volume": 40, "issue": 40, "pages": 60,
     "doi": "doi", "arxiv_id": "arxiv_id", "url": "url", "abstract": 20000, "language": 20,
@@ -55,6 +58,13 @@ _MONTHS = tuple(name[:3] for name in _FULL_MONTHS)
 MONTH_NAMES = {name: number for number, names in enumerate(zip(_FULL_MONTHS, _MONTHS), 1) for name in names}
 MONTH_NAMES["sept"] = 9
 _ITEM_TYPES_BY_NAME = {item_type.lower(): item_type for item_type in ITEM_TYPES}
+_ARTICLE_TYPES_BY_NAME = {
+    **{value: value for value in ARTICLE_TYPES},
+    "researcharticle": "research", "originalarticle": "research", "originalresearch": "research",
+    "reviewarticle": "review", "systematicreview": "review", "metaanalysis": "review",
+    "briefreport": "report", "researchreport": "report", "casereport": "report",
+    "commentary": "comment",
+}
 
 
 # ---------------------------------------------------------------- normalization
@@ -78,6 +88,11 @@ def normalize_item_type(value):
     return _ITEM_TYPES_BY_NAME.get(key, "other")
 
 
+def normalize_article_type(value):
+    key = re.sub(r"[\s_-]+", "", value).lower() if isinstance(value, str) else ""
+    return _ARTICLE_TYPES_BY_NAME.get(key)
+
+
 def normalize_month(value):
     if isinstance(value, str):
         value = value.strip()
@@ -93,6 +108,11 @@ def normalize_type_and_month(bib: dict) -> dict:
     result = dict(bib)
     if result.get("item_type"):
         result["item_type"] = normalize_item_type(result["item_type"])
+    if "article_type" in result:
+        if article_type := normalize_article_type(result["article_type"]):
+            result["article_type"] = article_type
+        else:
+            result.pop("article_type")
     if "month" in result:
         if month := normalize_month(result["month"]):
             result["month"] = month
@@ -291,7 +311,7 @@ def _references(value):
 
 
 _NORMALIZERS = {
-    "item_type": normalize_item_type, "month": normalize_month,
+    "item_type": normalize_item_type, "article_type": normalize_article_type, "month": normalize_month,
     "authors": lambda value: [a for a in map(_author, _list(value)[:MAX_AUTHORS]) if a],
     "issn": lambda value: list(dict.fromkeys(filter(None, map(
         _issn, value if isinstance(value, list) else re.split(r"[,;\s]+", str(value))))))[:4],

@@ -1,4 +1,5 @@
 <script context="module" lang="ts">
+	import { libraryArticleTypes, type LibraryArticleType } from '$lib/apis/library';
 	import { outputRoleLabels } from './LibraryOutputTag.svelte';
 	/** `YYYY-MM-DD HH:mm` in Beijing time, independent of the browser time zone. */
 	export const beijingTime = (epoch: number) => new Date((epoch + 8 * 3600) * 1000).toISOString().replace('T', ' ').slice(0, 16);
@@ -9,13 +10,13 @@
 		if (field === 'role') return value ? translate(outputRoleLabels[value as keyof typeof outputRoleLabels]) : '–';
 		if (field === 'bib' && value && typeof value === 'object') {
 			const labels: Record<string, string> = {
-				title: 'Title', title_translation: 'Translated title', item_type: 'Item type', doi: 'DOI',
+				title: 'Title', title_translation: 'Translated title', item_type: 'Item type', article_type: 'Article type', doi: 'DOI',
 				venue: 'Journal or conference', venue_short: 'Abbreviation', year: 'Year', month: 'Month',
 				volume: 'Volume', issue: 'Issue', pages: 'Pages', authors: 'Authors', funding: 'Funding information',
 				abstract: 'Abstract', url: 'URL', keywords_zh: 'Chinese keywords', keywords_en: 'English keywords'
 			};
 			return Object.entries(value).map(([name, detail]) => {
-				const formatted = Array.isArray(detail) ? detail.map(item =>
+				const formatted = name === 'article_type' && detail ? translate(libraryArticleTypes[detail as LibraryArticleType]) : Array.isArray(detail) ? detail.map(item =>
 					typeof item === 'object' ? item?.name || item?.funder || item?.text || '' : item).filter(Boolean).join(', ') : detail;
 				return `${translate(labels[name] ?? name)} · ${formatted || '–'}`;
 			}).join('\n') || '–';

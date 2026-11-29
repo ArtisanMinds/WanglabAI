@@ -714,6 +714,16 @@ try {
   assert.equal(await addSelection.isDisabled(),true);
   assert.equal(await conversationDraft.inputValue(),'');
   assert.equal(await assistant.getByText('Paid by PI', {exact:false}).count(),0);
+  await page.setViewportSize({width:1800,height:1000});
+  const assistantResizer = page.getByRole('button',{name:'Resize PDF preview'});
+  await assistantResizer.press('Home');
+  for (let step=0;step<35;step++) await assistantResizer.press('ArrowLeft');
+  const sourceWithAssistant = await page.getByRole('group',{name:'Open files'}).boundingBox();
+  assert.ok(sourceWithAssistant.width >= 259,'PDF resizing must retain readable source beside AI writing');
+  const assistantBounds = await assistant.boundingBox();
+  assert.ok(sourceWithAssistant.x + sourceWithAssistant.width < assistantBounds.x);
+  await assistantResizer.press('Home');
+  await page.setViewportSize({width:1400,height:900});
   await editor.press('Control+End');
   await editor.press('Control+Shift+ArrowLeft');
   await editor.press('Control+Shift+ArrowLeft');

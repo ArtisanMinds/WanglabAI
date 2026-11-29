@@ -7,11 +7,12 @@ describe('Library combined scope', () => {
 	it('keeps group multi-tag filters intact and sends large selections as JSON', async () => {
 		const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ items: [], total: 0 })));
 		vi.stubGlobal('fetch', fetchMock);
-		await listGroupShares('token', 'synthetic-group', 'scope', undefined, { tags: ['tag, with comma', '研究 标签'], sort: 'oldest' });
+		await listGroupShares('token', 'synthetic-group', 'scope', undefined, { tags: ['tag, with comma', '研究 标签'], sort: 'oldest', article_type: 'review' });
 		const params = new URL(fetchMock.mock.calls[0][0], 'http://synthetic.test').searchParams;
 		expect(params.getAll('tags')).toEqual(['tag, with comma', '研究 标签']);
 		expect(params.get('sort')).toBe('oldest');
-		const filters = { tags: Array.from({ length: 120 }, (_, index) => `${index}研究标签`.repeat(10)), days: 30, sort: 'oldest' as const, offset: 200 };
+		expect(params.get('article_type')).toBe('review');
+		const filters = { tags: Array.from({ length: 120 }, (_, index) => `${index}研究标签`.repeat(10)), days: 30, sort: 'oldest' as const, offset: 200, article_type: 'review' };
 		await listGroupShares('token', 'synthetic-group', 'scope', undefined, filters);
 		expect(fetchMock.mock.calls[1][0]).toMatch(/\/groups\/synthetic-group\/shares\/search$/);
 		expect(fetchMock.mock.calls[1][1].method).toBe('POST');
@@ -20,12 +21,13 @@ describe('Library combined scope', () => {
 	it('sends the same bookshelf, tags and favorite scope to metadata and hybrid search', async () => {
 		const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ items: [], total: 0 })));
 		vi.stubGlobal('fetch', fetchMock);
-		const scope = { folder_id: 'nested-bookshelf', tags: ['研究 tag', 'O\'Reilly "tag"'], favorite: true };
+		const scope = { folder_id: 'nested-bookshelf', tags: ['研究 tag', 'O\'Reilly "tag"'], favorite: true, article_type: 'report' };
 		await listPapers('token', 'query', 1, undefined, undefined, scope);
 		const params = new URL(fetchMock.mock.calls[0][0], 'http://synthetic.test').searchParams;
 		expect(params.get('folder_id')).toBe(scope.folder_id);
 		expect(params.getAll('tags')).toEqual(scope.tags);
 		expect(params.get('favorite')).toBe('true');
+		expect(params.get('article_type')).toBe('report');
 		await searchLibrary('token', 'query', [], undefined, scope);
 		expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ query: 'query', paper_ids: [], limit: 12, ...scope });
 	});
@@ -33,7 +35,7 @@ describe('Library combined scope', () => {
 		const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ items: [], total: 0 })));
 		vi.stubGlobal('fetch', fetchMock);
 		const filters = { tags: Array.from({ length: 120 }, (_, index) => `${index}研究标签`.repeat(10)),
-			favorite: false, sort: 'added:asc', timeline: true };
+			favorite: false, sort: 'added:asc', timeline: true, article_type: 'comment' };
 		await listPapers('token', 'query', 3, undefined, 'nested-bookshelf', filters);
 		expect(fetchMock.mock.calls[0][0]).toMatch(/\/papers\/search$/);
 		expect(fetchMock.mock.calls[0][1].method).toBe('POST');

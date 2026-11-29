@@ -200,7 +200,7 @@ async def execute_library_search(user_id: str, session, arguments: dict) -> dict
 # reader's request. They act only on owned papers; updates need the paper conversation scope.
 EDITABLE_BIB = ("title", "title_translation", "authors", "venue", "venue_short", "year", "month", "volume",
                 "issue", "pages", "doi", "abstract", "keywords_zh", "keywords_en", "keywords", "keywords_translation", "categories", "summary",
-                "item_type", "language", "url", "affiliations", "funding")
+                "item_type", "article_type", "language", "url", "affiliations", "funding")
 PAPER_SECTIONS = ("record", "summary", "guide", "materials", "references", "graph", "index")
 LIBRARY_TOOL_NAMES = ("library_search", "library_paper", "library_update_paper", "library_graph")
 

@@ -49,7 +49,7 @@
 	import { citationFormats, exportCitations, type LibraryGroup as ResearchGroup } from '$lib/apis/library';
 	import type { LibraryGuideStart, LibraryUploadCitationRepair } from '$lib/apis/library';
 	import { libraryPaperTags } from '$lib/utils/library';
-	import { listPapers, uploadPaper, isLibraryDuplicate, libraryDuplicate, type LibraryGroupCopy, updatePaper, deletePaper, searchLibrary, listLibraryFolders, listLibraryTags, createLibraryFolder, updateLibraryFolder, deleteLibraryFolder, type LibraryPaper, type LibrarySearchHit, type LibraryFolder } from '$lib/apis/library';
+	import { listPapers, uploadPaper, libraryArticleTypes, type LibraryArticleType, isLibraryDuplicate, libraryDuplicate, type LibraryGroupCopy, updatePaper, deletePaper, searchLibrary, listLibraryFolders, listLibraryTags, createLibraryFolder, updateLibraryFolder, deleteLibraryFolder, type LibraryPaper, type LibrarySearchHit, type LibraryFolder } from '$lib/apis/library';
 	const i18n = getContext<Writable<I18n>>('i18n');
 	export let active = true;
 	export let notes = false;
@@ -74,6 +74,9 @@
 	let busy = true;
 	let uploading = false;
 	let selectedUploads: File[] = [];
+	let uploadArticleType = '';
+	let articleType = '';
+	let articleTypes: LibraryArticleType[] = [];
 	let confirmUploadSelection = false;
 	let uploadAutoGuide = false;
 	let uploadRepairQuote: LibraryUploadCitationRepair | undefined;
@@ -173,10 +176,10 @@
 		for (let current = first; current <= last; current++) {
 			if (controller !== previous || groupId || disposed) return;
 			const response = await listPapers(localStorage.token, query, current, previous?.signal, folderId,
-				{tags:selectedTags, ...(favoriteOnly ? {favorite:true} : {}), timeline, sort:timeline && !sort.startsWith('added') ? 'added' : sort});
+				{tags:selectedTags, ...(articleType ? {article_type:articleType} : {}), ...(favoriteOnly ? {favorite:true} : {}), timeline, sort:timeline && !sort.startsWith('added') ? 'added' : sort});
 			if (controller !== previous || groupId || disposed) return;
 			pages.push(...response.items);
-			total = response.total; days = response.days ?? [];
+			total = response.total; articleTypes = response.article_types ?? []; days = response.days ?? [];
 		}
 		papers = pages;
 	}
@@ -351,7 +354,7 @@
 		controller?.abort(); const request = new AbortController(); controller = request;
 		busy = true; error = '';
 		try {
-			const scope = { folder_id: folderId, tags: selectedTags, ...(favoriteOnly ? { favorite: true } : {}) };
+			const scope = { folder_id: folderId, tags: selectedTags, ...(articleType ? { article_type: articleType } : {}), ...(favoriteOnly ? { favorite: true } : {}) };
 			// One search box: matching papers first, then passages found by keywords and meaning.
 			results = [];
 			if (view === 'list' && query.trim() && page === 1) {
@@ -366,7 +369,7 @@
 			if (controller === request && !disposed) {
 				papers = append ? [...papers, ...response.items.filter(paper => !papers.some(old => old.id === paper.id))] : response.items;
 				if (!append) firstTimelinePage = page;
-				total = response.total; days = response.days ?? []; lastTimelinePage = page;
+				total = response.total; articleTypes = response.article_types ?? []; days = response.days ?? []; lastTimelinePage = page;
 			}
 		} catch (reason) {
 			if (!request.signal.aborted) error = reason instanceof Error ? reason.message : String(reason);
@@ -376,7 +379,7 @@
 		if (!input.files?.length || uploading) return;
 		selectedUploads = Array.from(input.files);
 		input.value = '';
-		uploadAutoGuide = false;
+		uploadAutoGuide = false; uploadArticleType = '';
 		confirmUploadSelection = true;
 	}
 	async function upload(selectedFiles: File[], autoGuide: boolean, repairQuote?: LibraryUploadCitationRepair) {
@@ -384,6 +387,7 @@
 		selectedUploads = [];
 		const targetFolder = folderId ?? rootId;
 		const token = localStorage.token;
+		const selectedArticleType = uploadArticleType;
 		uploading = true;
 		uploadIndex = 0; uploadTotal = selectedFiles.length;
 		let added = 0;
@@ -394,7 +398,7 @@
 				try {
 					let result: LibraryGuideStart;
 					try {
-						result = await uploadPaper(token, file, targetFolder, 'confirm', uploadProgress, autoGuide, repairQuote);
+						result = await uploadPaper(token, file, targetFolder, 'confirm', uploadProgress, autoGuide, repairQuote, selectedArticleType);
 					} catch (reason) {
 						if (!isLibraryDuplicate(reason)) throw reason;
 						if (disposed) break;
@@ -404,7 +408,7 @@
 						const keep = await new Promise<boolean>((resolve) => { resolveDuplicateUpload = resolve; });
 						if (!keep || disposed) continue;
 						uploadPercent = 0;
-						result = await uploadPaper(token, file, targetFolder, 'add', uploadProgress, autoGuide, repairQuote);
+						result = await uploadPaper(token, file, targetFolder, 'add', uploadProgress, autoGuide, repairQuote, selectedArticleType);
 					}
 					added++;
 					if (result.guide === 'skipped' && !disposed) {
@@ -463,6 +467,7 @@
 <ConfirmDialog bind:show={confirmUploadSelection} title={$i18n.t('Upload PDF')} confirmLabel={$i18n.t('Upload')}
 	onConfirm={() => upload(selectedUploads, uploadAutoGuide, uploadRepairQuote)} on:cancel={() => selectedUploads = []}>
 	<div class="space-y-3 text-sm">
+		<div class="space-y-2"><span class="text-xs text-gray-500">{$i18n.t('Article type')}</span><Selector bind:value={uploadArticleType} searchEnabled={false} items={[{value:'',label:$i18n.t('Detect automatically')}, ...Object.entries(libraryArticleTypes).map(([value,label]) => ({value,label:$i18n.t(label)}))]} ariaLabel={$i18n.t('Article type')} /></div>
 		<div class="flex items-center justify-between gap-3 text-xs"><span id="bookshelf-auto-guide-label">{$i18n.t('AI guide after the PDF is read')}</span><Switch bind:state={uploadAutoGuide} ariaLabelledbyId="bookshelf-auto-guide-label" /></div>
 		<LibraryUploadGuideEstimate files={selectedUploads} enabled={uploadAutoGuide} listFiles bind:repairQuote={uploadRepairQuote} />
 	</div>
@@ -539,6 +544,7 @@
 				{#if uploading}<Spinner className="size-3.5" /><span class="tabular-nums">{uploadIndex}/{uploadTotal} · {uploadPercent < 100 ? uploadPercent + '%' : $i18n.t('Saving...')}</span>{:else}<Plus className="size-3.5" strokeWidth="2" /><span class="hidden md:inline">{$i18n.t('Upload PDF')}</span>{/if}
 			</button>
 		</svelte:fragment>
+		<svelte:fragment slot="filters"><div class="w-36"><Selector bind:value={articleType} items={[{value:'',label:$i18n.t('All article types')}, ...Object.entries(libraryArticleTypes).filter(([value]) => articleTypes.includes(value as LibraryArticleType) || value === articleType).map(([value,label]) => ({value,label:$i18n.t(label)}))]} searchEnabled={false} triggerClassName="!h-7 !rounded-lg !px-2.5 !py-0 [&>*]:!text-xs" onSelect={() => load(true)} ariaLabel={$i18n.t('Article type')} /></div></svelte:fragment>
 		<svelte:fragment slot="settings">{#if view === 'list' && papers.length}<ColumnSettingsButton on:open={() => showColumns = true} />{/if}</svelte:fragment>
 	</LibraryListToolbar>
 	{#if selected.size}
@@ -563,7 +569,7 @@
 				<div role="table" aria-label={$i18n.t('Papers')} class="transition-opacity {busy ? 'pointer-events-none opacity-60' : ''}"><LibraryPaperTable {papers} bind:selected bind:showColumns {sort} {canShare} showShare={researchGroups.length > 0} busy={mutating} onSort={setSort} onTag={selectTag}
 					onFavorite={favorite} onAction={paperAction}
 					onDragStart={(event, paper) => dragStart(event, { kind: 'paper', id: paper.id })} onDragEnd={() => { dragged = null; dropTarget = null; }} /></div>
-			{:else if !query.trim() || (!searching && !results.length)}<div class="flex flex-col items-center gap-3 py-16 text-gray-500"><PaperIcon className="size-8" /><p class="text-sm">{$i18n.t(query || selectedTags.length || favoriteOnly ? 'No results found' : 'Upload a PDF to start reading')}</p></div>{/if}
+			{:else if !query.trim() || (!searching && !results.length)}<div class="flex flex-col items-center gap-3 py-16 text-gray-500"><PaperIcon className="size-8" /><p class="text-sm">{$i18n.t(query || selectedTags.length || favoriteOnly || articleType ? 'No results found' : 'Upload a PDF to start reading')}</p></div>{/if}
 			{#if view === 'list' && query.trim() && (searching || results.length)}
 				<section class="mt-5" aria-label={$i18n.t('Full text')}>
 					<h3 class="mb-2 flex items-center gap-2 text-xs font-medium text-gray-500">{$i18n.t('Full text')}{#if searching}<Spinner className="size-3" />{/if}</h3>

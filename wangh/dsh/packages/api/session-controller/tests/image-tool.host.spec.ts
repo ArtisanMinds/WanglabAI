@@ -328,7 +328,7 @@ it('gates each bundled tool skill on its matching enabled tool', async () => {
 })
 
 
-it.each(['minimal', 'standard'])('keeps run-owned Library retrieval enabled without a user toggle in %s', async preset => {
+it.each(['minimal', 'standard'])('keeps run-owned Library tools enabled without a user toggle in %s', async preset => {
   const { ctx, agents, create } = await harness()
   const { agent } = await create(`library-${preset}`, preset, true)
   await agents.bindModel({ sessionId: agent.id, owner: 'run-a', selection: { provider: 'fixture', model: 'fixture-model' } })
@@ -342,6 +342,42 @@ it.each(['minimal', 'standard'])('keeps run-owned Library retrieval enabled with
     expect(agents.capabilities.listTools(agent)).toContainEqual(expect.objectContaining({ name, enabled: true, required: true }))
   }
   expect(ctx.tools.get('generate_image', agent)).toBeDefined()
+  await agents.capabilities.selectTools(agent, { sessionId: agent.id, tools: [] })
+  for (const name of names) expect(ctx.tools.get(name, agent)).toBeDefined()
   await agents.setTools({ sessionId: agent.id, tools: [] })
   expect(ctx.tools.get('library_search', agent)).toBeUndefined()
+  expect(ctx.tools.get('writing_read', agent)).toBeUndefined()
+})
+
+it.each(['minimal', 'standard'])('limits writing file access to the bound project in %s', async preset => {
+  const { ctx, agents, create } = await harness()
+  const { agent } = await create(`writing-${preset}`, preset, true)
+  const { agent: ordinary } = await create(`ordinary-${preset}`, preset)
+  const forbidden = ['bash', 'pwsh', 'read', 'write', 'edit', 'glob', 'grep', 'read_image', 'library_search', 'subagent']
+  const executed = vi.fn()
+  for (const name of forbidden) ctx.tools.register({ name, description: name, parameters: { type: 'object' },
+    output: { schema: { type: 'null' }, render: () => [] }, execute: executed })
+  agents.capabilities.restore(ordinary, preset)
+  expect(ctx.tools.get('read', ordinary)).toBeDefined()
+  await agents.bindModel({ sessionId: agent.id, owner: 'run-a', selection: { provider: 'fixture', model: 'fixture-model' } })
+  const names = ['writing_files', 'writing_read', 'writing_edit']
+  await agents.setTools({ sessionId: agent.id, tools: names.map(name => ({
+    name, description: name, parameters: { type: 'object' },
+    executor: { ...credential(), toolId: `builtin:${name}` },
+  })) })
+  await agents.capabilities.selectTools(agent, { sessionId: agent.id, tools: [] })
+  for (const name of names) expect(ctx.tools.get(name, agent)).toBeDefined()
+  for (const name of forbidden) {
+    expect(ctx.tools.get(name, agent)).toBeUndefined()
+    await expect(agents.capabilities.selectTools(agent, { sessionId: agent.id, tools: [name] }))
+      .rejects.toMatchObject({ code: 'session/tool-not-found' })
+    const result = await executeModelToolFixture(ctx, { agent, signal: new AbortController().signal,
+      callId: ToolCallId(`blocked-${name}`), name, arguments: { path: 'root.tex' } })
+    expect(result.isError).toBe(true)
+  }
+  expect(executed).not.toHaveBeenCalled()
+  expect(ctx.tools.get('read', ordinary)).toBeDefined()
+  await agents.setTools({ sessionId: agent.id, tools: [] })
+  expect(ctx.tools.get('writing_read', agent)).toBeUndefined()
+  expect(ctx.tools.get('read', agent)).toBeDefined()
 })

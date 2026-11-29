@@ -45,18 +45,13 @@ export async function deduplicateStagedWorkspacePackages(staging: string, metada
   for (const path of duplicates) await rm(path, { recursive: true, force: true })
 }
 
-/** Return the first symbolic link below a directory, if one exists. */
-async function findSymlink(directory: string): Promise<string | undefined> {
+/** Collect deploy links once; materialized copies are already dereferenced. */
+async function findSymlinks(directory: string, links: string[]): Promise<void> {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name)
-    const metadata = await lstat(path)
-    if (metadata.isSymbolicLink()) return path
-    if (metadata.isDirectory()) {
-      const nested = await findSymlink(path)
-      if (nested !== undefined) return nested
-    }
+    if (entry.isSymbolicLink()) links.push(path)
+    else if (entry.isDirectory()) await findSymlinks(path, links)
   }
-  return undefined
 }
 
 /**
@@ -73,22 +68,25 @@ async function findSymlink(directory: string): Promise<string | undefined> {
 export async function materializeStagedLinks(staging: string): Promise<void> {
   const payload = await realpath(staging)
   const nodeModules = join(staging, 'node_modules')
-  let remaining = await findSymlink(nodeModules)
-  while (remaining !== undefined) {
+  const links: string[] = []
+  await findSymlinks(nodeModules, links)
+  const removedCommandDirectories = new Set<string>()
+  for (const remaining of links) {
     const segments = remaining.slice(nodeModules.length + 1).split(sep)
     const binIndex = segments.lastIndexOf('.bin')
     if (binIndex >= 0) {
+      if (segments.some((segment, index) => segment === '.bin'
+        && removedCommandDirectories.has(join(nodeModules, ...segments.slice(0, index + 1))))) continue
       const directory = join(nodeModules, ...segments.slice(0, binIndex + 1))
       if ((await lstat(directory)).isSymbolicLink()) await unlink(directory)
       else await rm(directory, { recursive: true, force: true })
-      remaining = await findSymlink(nodeModules)
+      removedCommandDirectories.add(directory)
       continue
     }
     const destination = remaining
     const source = await realpath(destination)
     if (payload === source || payload.startsWith(source + sep)) {
       await unlink(destination)
-      remaining = await findSymlink(nodeModules)
       continue
     }
     const nestedNodeModules = join(source, 'node_modules')
@@ -98,6 +96,5 @@ export async function materializeStagedLinks(staging: string): Promise<void> {
       dereference: true,
       filter: path => path !== nestedNodeModules && !path.startsWith(nestedNodeModules + sep),
     })
-    remaining = await findSymlink(nodeModules)
   }
 }

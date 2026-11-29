@@ -31,6 +31,7 @@ return {
  changeGroup(id) { groupId = id; resetDuplicateShare(paperId, groupId); return loadTagOptions(id); },
  previewTags(id) { groupId = id; return prefillGroupTags(selectedTagPaper, id); },
  editTags,
+ articleType(value) { articleType = value; },
  selectPaper(id) { paperId = id; resetDuplicateShare(paperId, groupId); return prefill(id); },
  editNote(value) { note = value; },
  search(query, event) { paperSearch = query; return searchPaperKey(event); },
@@ -89,9 +90,10 @@ describe('Library sharing', () => {
 		view.upload(pdf, [appendix, certificate], 'led');
 		view.articles([new File(['%PDF'], 'a.pdf'), new File(['%PDF'], 'b.pdf'), new File(['x'], 'notes.txt')]);
 		view.editNote('Our study');
+		view.articleType('research');
 		await view.submit();
 		expect(dependencies.uploadToGroup).toHaveBeenCalledWith('synthetic-token', 'group-a', pdf, expect.objectContaining({
-			collection: 'output', role: 'led', note: 'Our study', auto_guide: true, duplicate_policy: 'confirm' }), expect.any(Function));
+			collection: 'output', article_type: 'research', role: 'led', note: 'Our study', auto_guide: true, duplicate_policy: 'confirm' }), expect.any(Function));
 		expect(dependencies.uploadToGroup.mock.calls[0][3]).not.toHaveProperty('sharer_id');
 		expect(dependencies.uploadSupplement.mock.calls.map((call) => [call[1], call[2].name, call[5], call[6]])).toEqual([
 			[{ shareId: 'uploaded-share' }, 'Appendix S1.pdf', 'archive', undefined],

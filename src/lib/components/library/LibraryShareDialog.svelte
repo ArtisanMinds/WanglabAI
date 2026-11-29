@@ -21,7 +21,7 @@
 	import { user } from '$lib/stores';
 	import {
 		addGroupOutput, getOutputSuggestion, getPaper, getSuggestedGroupTags, listGroupMembers, isLibraryDuplicate, listGroupTags, listPapers, shareToGroup,
-		uploadSupplement, uploadToGroup,
+		uploadSupplement, uploadToGroup, libraryArticleTypes,
 		type LibraryGroup, type LibraryGuideStart, type LibraryOutputRole, type LibraryPaper, type LibrarySupplementProcessing,
 		type LibraryUploadCitationRepair
 	} from '$lib/apis/library';
@@ -45,6 +45,7 @@
 	let draggingPdf = false;
 	let pdfInput: HTMLInputElement;
 	// An upload is guided automatically; a bookshelf paper only when asked and it has no guide yet.
+	let articleType = '';
 	let autoGuide = source === 'upload';
 	let uploadRepairQuote: LibraryUploadCitationRepair | undefined;
 	let hasGuide = false;
@@ -294,7 +295,7 @@
 			if (source === 'upload' && submittedFile) {
 				uploadPercent = 0;
 				result = await uploadToGroup(localStorage.token, submittedGroupId, submittedFile, { collection: output ? 'output' : 'shared',
-					...fields, published: output && publishedEdited ? published : undefined, tags: submittedTags, note, auto_guide: autoGuide, duplicate_policy: policy,
+					...fields, article_type: articleType, published: output && publishedEdited ? published : undefined, tags: submittedTags, note, auto_guide: autoGuide, duplicate_policy: policy,
 					...(autoGuide ? uploadRepairQuote : undefined), ...(sharerId && !output ? { sharer_id: sharerId } : {}) }, fraction => uploadPercent = Math.round(100 * fraction));
 				uploadPercent = null;
 				await sendSupplements(result.id);
@@ -356,6 +357,7 @@
 		</div>
 	</div>{/if}
 	{#if groups.length > 1}<div class="space-y-2"><span class="text-xs font-medium text-gray-600 dark:text-gray-300">{$i18n.t('Research group')}</span><Selector bind:value={groupId} searchEnabled={false} items={groups.map((group) => ({ value: group.id, label: group.name }))} ariaLabel={$i18n.t('Research group')} /></div>{/if}
+	{#if source === 'upload'}<div class="space-y-2"><span class="text-xs font-medium text-gray-600 dark:text-gray-300">{$i18n.t('Article type')}</span><Selector bind:value={articleType} searchEnabled={false} items={[{value:'',label:$i18n.t('Detect automatically')}, ...Object.entries(libraryArticleTypes).map(([value,label]) => ({value,label:$i18n.t(label)}))]} ariaLabel={$i18n.t('Article type')} /></div>{/if}
 	<div class="space-y-2 text-xs">
 		<div class="flex h-7 items-center justify-between gap-3">
 			{#if source === 'library' && hasGuide}<span class="text-gray-400">{$i18n.t('AI guide ready; it is shared with the paper.')}</span>

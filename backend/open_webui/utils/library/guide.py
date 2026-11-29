@@ -15,7 +15,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from unicodedata import normalize
 
-from open_webui.utils.library.bibliography import _funding, author_affiliations, normalize_type_and_month
+from open_webui.utils.library.bibliography import _funding, author_affiliations, normalize_article_type, normalize_type_and_month
 from open_webui.utils.library.metadata import typed_keywords
 from open_webui.utils.library.model_gateway import cache_key, json_response
 from open_webui.utils.library.source_text import without_nul
@@ -27,7 +27,7 @@ PAPER_OUTPUT_POLICY = "segmented-30000-v1"
 SINGLE_PAPER_OUTPUT_POLICY = "compact-30000-v1"
 PAPER_SPLIT_RETRY_ERRORS = frozenset({"model_output_truncated", "invalid_model_result"})
 PAPER_SECTIONS = {
-    "paper_bibliography": ("item_type", "title", "title_translation", "authors", "affiliations", "funding",
+    "paper_bibliography": ("item_type", "article_type", "title", "title_translation", "authors", "affiliations", "funding",
                            "venue", "venue_short", "year", "month", "volume", "issue", "pages", "doi", "abstract", "language"),
     "paper_guide": ("keywords_en", "keywords_zh", "keywords_typed", "keywords", "categories", "category_evidence", "summary", "guide"),
     "paper_graph": ("graph",),
@@ -1226,10 +1226,16 @@ def paper_record(value: dict, *, pages: dict[int, dict] | None = None) -> dict:
         return [entry for entry in entries if entry["text"] in regions.get((entry["page_index"], entry["region_id"]), {}).get("text", "")]
 
     bib = normalize_type_and_month({
-        key: value.get(key) for key in ("item_type", "title", "title_translation", "venue", "venue_short",
+        key: value.get(key) for key in ("item_type", "article_type", "title", "title_translation", "venue", "venue_short",
                                        "year", "month", "volume", "issue", "pages", "doi", "abstract",
                                        "language", "summary")
     })
+    printed_types = [article_type for region in (pages or {}).get(0, {}).get("regions", [])
+                     if region.get("kind") in {"header", "heading", "metadata"}
+                     for line in region.get("text", "").splitlines()
+                     if (article_type := normalize_article_type(line)) and article_type != "other"]
+    if printed_types:
+        bib["article_type"] = printed_types[0]
     authors = []
     for author in author_rows:
         author = {**author, "evidence": checked_evidence(author.get("evidence"))}
