@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from open_webui.utils.library import guide
 from open_webui.utils.library.graph_index import GRAPH_VERSION, _contains, graph_from_guide, normalize_term, rebind_graph
 from open_webui.utils.library.model_gateway import cache_key, json_response
+from open_webui.utils.library.references import is_reference_heading
 
 MODEL = "Qwen/Qwen3-8B"
 REVISION = "b968826d9c46dd6066d109eabc6255188de91218"
@@ -99,7 +100,7 @@ def source_regions(pages):
                 yield region
 
 
-def batches(pages):
+def _source_batches(pages):
     batch, size = [], 0
     for region in source_regions(pages):
         text = region["text"].strip()
@@ -114,6 +115,13 @@ def batches(pages):
             size += len(excerpt)
     if batch:
         yield batch
+
+
+def batches(pages):
+    # Preserve the prompt and cache key of every batch that contains research evidence.
+    for batch in _source_batches(pages):
+        if not all(is_reference_heading(item["text"]) for item in batch):
+            yield batch
 
 
 def combine(parts):

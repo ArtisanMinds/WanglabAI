@@ -201,6 +201,57 @@ def test_graph_progress_resumes_split_and_coalesces_cached_batches(monkeypatch):
     asyncio.run(exercise())
 
 
+def test_graph_resume_skips_a_bibliography_heading_only_batch(monkeypatch):
+    title = {"kind": "heading", "bbox": None, "text": "REFERENCES"}
+    method_title = {**title, "text": "Algorithm 1: Mesh Refinement"}
+    pages = {page: {"regions": [{"kind": "paragraph", "bbox": None, "text": chr(97 + page) * 4496}]}
+             for page in range(6)}
+    pages[5]["regions"].append(title)
+    pages[0]["regions"].insert(0, {**title, "text": "Bibliography"})
+    pages[0]["regions"][1]["text"] = "a" * 4486
+    cache, requests, progress = {}, [], []
+    monkeypatch.setenv("LIBRARY_GRAPH_URL", "http://unused")
+    monkeypatch.setenv("LIBRARY_SEMANTIC_TOKEN", "test-token")
+
+    async def generate(client, scope, system, prompt, *, request_id):
+        passages = [item["text"] for item in json.loads(prompt)]
+        requests.append(passages)
+        if passages == [title["text"]]:
+            raise ValueError("invalid_model_result")
+        return {"entities": [], "relations": []}
+
+    async def read(key):
+        return cache.get(key)
+
+    async def write(key, data):
+        cache[key] = data
+
+    async def report(plan, done, total, *, artifact):
+        progress.append((done, total))
+        if artifact is not None:
+            await write(*artifact)
+
+    monkeypatch.setattr(graph_client, "generate", generate)
+    assert list(graph_client.batches({0: {"regions": [method_title]}}))[0][0]["text"] == method_title["text"]
+
+    async def exercise():
+        options = dict(scope="user:test", language="en", read_cache=read, write_cache=write, report_progress=report)
+        with monkeypatch.context() as before_fix:
+            before_fix.setattr(graph_client, "batches", graph_client._source_batches)
+            with pytest.raises(ValueError, match="invalid_model_result"):
+                await graph_client.from_pages(pages, **options, request_id="first")
+        assert len(requests) == 4 and requests[0][0] == "Bibliography" and requests[3] == ["REFERENCES"]
+        assert len(cache) == 3 and progress[-1] == (3, 4)
+
+        requests.clear()
+        progress.clear()
+        result = await graph_client.from_pages(pages, **options, request_id="retry")
+        assert result == {"entities": [], "relations": []}
+        assert not requests and len(cache) == 3 and progress == [(3, 3)]
+
+    asyncio.run(exercise())
+
+
 def test_local_graph_discards_supplement_lists_and_generic_headings():
     scope = dict(user_id="owner", document_id="doc", parse_version="v1")
     headings = ["Figs. S1 and S2", "Movies S1 and S2", "Tables S1 to S4", "References", "Materials and Methods"]

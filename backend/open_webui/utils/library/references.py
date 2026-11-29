@@ -169,6 +169,10 @@ _PAGE_FURNITURE = re.compile(r"\b(?:Page\s+)?\d+\s+of\s+\d+\b|\bDownloaded from\
                              r"|\(\d{4}\)\s+\d+\s*:\s*\d+\s*[-–—−]\s*\d+\s*$", re.I)
 
 
+def is_reference_heading(text):
+    return _SECTION.fullmatch(text) is not None
+
+
 def _entry_number(match):
     return int(match["label"].strip("[](). \t"))
 
@@ -180,7 +184,7 @@ def _entry_style(match):
 def _numbered_run(blocks, expected, style):
     for block in blocks:
         for line in block["lines"]:
-            if _SECTION.fullmatch(line) and not expected:
+            if is_reference_heading(line) and not expected:
                 expected = 1
             match = _ENTRY.fullmatch(line)
             if expected and match and _entry_number(match) == expected and _entry_style(match) == (style or _entry_style(match)):
@@ -231,13 +235,13 @@ def printed_references(path: str, sha256: str) -> tuple[dict, ...]:
                     if (bbox[3] < .04 or bbox[1] > .94 or (bbox[1] < .09 or bbox[1] > .87)
                             and (bbox[2] - bbox[0] > .65 or re.fullmatch(r"\s*\d+(?:\s+\d+)*\s*", block[4])
                                  or _PAGE_FURNITURE.search(block[4]))) and not any(
-                            _SECTION.fullmatch(line) or _ENTRY.fullmatch(line) for line in lines):
+                            is_reference_heading(line) or _ENTRY.fullmatch(line) for line in lines):
                         continue
                     if bbox[2] - bbox[0] < .02 and bbox[3] - bbox[1] > .65:
                         continue
                     blocks.append({"bbox": bbox, "lines": lines})
                 # Choose geometric order when the numbered sequence confirms the PDF stream reverses the columns.
-                if in_section or any(_SECTION.fullmatch(line) for block in blocks for line in block["lines"]):
+                if in_section or any(is_reference_heading(line) for block in blocks for line in block["lines"]):
                     ordered = reading_order(blocks, separate_footers=False)
                     expected = len(entries) + 1 if in_section else 0
                     native_run = _numbered_run(blocks, expected, style)
@@ -257,7 +261,7 @@ def printed_references(path: str, sha256: str) -> tuple[dict, ...]:
                         return finish_entries()
                     for line in block["lines"]:
                         line = line.strip()
-                        if _SECTION.fullmatch(line):
+                        if is_reference_heading(line):
                             if entries:
                                 return finish_entries()
                             in_section = True
@@ -294,7 +298,7 @@ def printed_bibliography_presence(path: str, sha256: str) -> bool | None:
             readable = bool(len(document))
             for page in document:
                 lines = page.get_text().splitlines()
-                if any(_SECTION.fullmatch(line) for line in lines):
+                if any(is_reference_heading(line) for line in lines):
                     return True
                 if not re.search(r"[^\W\d_]{3,}", " ".join(lines), re.UNICODE):
                     readable = False
