@@ -55,12 +55,14 @@ from open_webui.utils.agent_runtime import (
 )
 from open_webui.utils.auth import decode_token, get_verified_user
 from open_webui.utils.harness_runtime import (
+    HarnessRuntimeError,
     _catalog_model_id,
     authorized_subagent_child_models,
     canonical_usage_key,
     subagent_choice_efforts,
     user_subagent_preference,
     harness_provider_name,
+    reconcile_finished_harness_jobs,
     respond_harness_interaction,
 )
 from open_webui.utils.new_api_billing import (
@@ -3684,6 +3686,7 @@ async def get_agent_run(run_id: str, user=Depends(get_verified_user)):
 
 @router.get("/runs/{run_id}/jobs")
 async def get_agent_jobs(
+    request: Request,
     run_id: str,
     limit: int = Query(default=100, ge=1, le=500),
     user=Depends(get_verified_user),
@@ -3691,6 +3694,13 @@ async def get_agent_jobs(
     run = Agents.get_run(run_id, user_id=user.id)
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    try:
+        await reconcile_finished_harness_jobs(request=request, user=user, run=run)
+    except (HarnessRuntimeError, TimeoutError) as error:
+        log.warning("Could not synchronize Harness jobs for run %s: %s", run.id, error)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail="Harness job history is unavailable",
+        ) from error
     jobs = Agents.list_jobs(user.id, session_id=run.session_id, limit=limit)
     return {"items": [_job_summary(job) for job in jobs]}
 

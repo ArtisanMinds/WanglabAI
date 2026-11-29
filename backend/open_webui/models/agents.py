@@ -3956,6 +3956,59 @@ class AgentsTable:
             )
             return [AgentJobModel.model_validate(row) for row in rows]
 
+    def finish_settled_provider_job(
+        self,
+        run: AgentRunModel,
+        job_id: str,
+        settlement: dict,
+        *,
+        db: Optional[Session] = None,
+    ) -> bool:
+        provider_job_id = settlement["jobId"]
+        if settlement["owner"] != run.harness_session_id:
+            return False
+        status = {"completed": "completed", "failed": "failed", "killed": "cancelled"}[
+            settlement["status"]
+        ]
+        with _db_context(db) as session:
+            _begin_sqlite_write(session)
+            item = (
+                session.query(AgentJob)
+                .join(AgentRun, AgentRun.id == AgentJob.run_id)
+                .filter(
+                    AgentJob.id == job_id,
+                    AgentJob.run_id == run.id,
+                    AgentJob.user_id == run.user_id,
+                    AgentJob.session_id == run.session_id,
+                    AgentJob.provider_job_id == provider_job_id,
+                    AgentJob.idempotency_key == f"dsh-job:{run.harness_session_id}:{provider_job_id}",
+                    AgentJob.status.in_(("queued", "running", "cancelling")),
+                    AgentJob.finished_at.is_(None),
+                    AgentRun.user_id == run.user_id,
+                    AgentRun.session_id == run.session_id,
+                    AgentRun.harness_session_id == run.harness_session_id,
+                    AgentRun.status.in_(TERMINAL_RUN_STATUSES),
+                )
+                .with_for_update(of=AgentJob)
+                .first()
+            )
+            if item is None:
+                return False
+            item.status = status
+            item.finished_at = settlement["finishedAt"]
+            item.updated_at = _now_ms()
+            item.heartbeat_at = item.updated_at
+            item.result = {
+                "dsh_job": {**(item.request or {}).get("dsh_job", {}), **settlement, "id": provider_job_id}
+            }
+            item.error = (
+                {"message": settlement.get("detail") or "Harness job failed"}
+                if status == "failed"
+                else None
+            )
+            session.commit()
+            return True
+
     def has_active_provider_jobs(
         self,
         user_id: str,
@@ -4015,20 +4068,19 @@ class AgentsTable:
         user_id: str,
         *,
         session_id: str,
+        run_id: Optional[str] = None,
         db: Optional[Session] = None,
     ) -> list[AgentJobModel]:
         with _db_context(db) as session:
-            rows = (
-                session.query(AgentJob)
-                .filter(
-                    AgentJob.user_id == user_id,
-                    AgentJob.session_id == session_id,
-                    AgentJob.provider_job_id.isnot(None),
-                    AgentJob.status.in_(("queued", "running", "cancelling")),
-                )
-                .order_by(AgentJob.started_at.asc())
-                .all()
+            query = session.query(AgentJob).filter(
+                AgentJob.user_id == user_id,
+                AgentJob.session_id == session_id,
+                AgentJob.provider_job_id.isnot(None),
+                AgentJob.status.in_(("queued", "running", "cancelling")),
             )
+            if run_id is not None:
+                query = query.filter(AgentJob.run_id == run_id)
+            rows = query.order_by(AgentJob.started_at.asc()).all()
             return [AgentJobModel.model_validate(row) for row in rows]
 
     def list_active_provider_job_resource_holds(

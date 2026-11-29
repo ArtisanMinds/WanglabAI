@@ -32,7 +32,13 @@ from open_webui.utils.harness_pool import (
     harness_worker_headers,
     select_harness_worker,
 )
-from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentRunModel, Agents
+from open_webui.models.agents import (
+    ACTIVE_RUN_STATUSES,
+    TERMINAL_RUN_STATUSES,
+    AgentJobModel,
+    AgentRunModel,
+    Agents,
+)
 from open_webui.models.chats import PLACEHOLDER_CHAT_TITLES, Chats
 from open_webui.models.groups import Groups
 from open_webui.models.users import Users
@@ -2085,17 +2091,7 @@ async def _clear_harness_run_marker(
             return
 
 
-async def cleanup_harness_run_relay_resources(*, request: Request, run_id: str) -> bool:
-    run = await asyncio.to_thread(Agents.get_run, run_id)
-    if run is None:
-        return False
-    run = await _harness_run_relay_cleanup_candidate(run.user_id, run.id)
-    if run is None:
-        return False
-
-    user = await asyncio.to_thread(Users.get_user_by_id, run.user_id)
-    if user is None:
-        return False
+async def _harness_client_for_finished_run(request: Request, user, run: AgentRunModel) -> HarnessClient:
     shared_worker = await _harness_worker_for_run(run)
     if shared_worker:
         base_url = shared_worker
@@ -2118,7 +2114,71 @@ async def cleanup_harness_run_relay_resources(*, request: Request, run_id: str) 
         else:
             base_url = agent_terminal_base_url(connection)
             headers = _connection_headers(request, user, run, connection)
-    async with HarnessClient(base_url, headers) as client:
+    return HarnessClient(base_url, headers)
+
+
+async def _replay_harness_job_settlements(
+    client: HarnessClient, run: AgentRunModel, jobs: list[AgentJobModel]
+) -> None:
+    pending = {job.provider_job_id: job.id for job in jobs}
+    request = {
+        "address": {"kind": "session", "sessionId": run.harness_session_id},
+        "maxMessages": 25,
+    }
+    while pending:
+        page = await asyncio.wait_for(client.rpc("session.events", request, attempts=1), timeout=5)
+        records, has_more, cursor = page["records"], page["hasMore"], page["cursor"]
+        if "throughSeq" in request and cursor != request["throughSeq"]:
+            raise HarnessRuntimeError("Harness job settlement history cursor changed")
+        for record in reversed(records):
+            event = record["event"]
+            if event["type"] not in {"job/registered", "job/settled"}:
+                continue
+            data = event["data"]
+            job_id = data["jobId"]
+            if data["owner"] != run.harness_session_id or job_id not in pending:
+                continue
+            local_id = pending.pop(job_id)
+            if event["type"] == "job/settled":
+                await asyncio.to_thread(
+                    Agents.finish_settled_provider_job, run, local_id, data,
+                )
+        if not has_more or not pending:
+            return
+        if not records or records[0]["event"]["seq"] >= request.get("beforeSeq", cursor + 1):
+            raise HarnessRuntimeError("Harness job settlement history did not advance")
+        request["throughSeq"] = cursor
+        request["beforeSeq"] = records[0]["event"]["seq"]
+
+
+async def _finished_run_provider_jobs(run: AgentRunModel) -> list[AgentJobModel]:
+    return await asyncio.to_thread(
+        Agents.list_active_provider_jobs, run.user_id, session_id=run.session_id, run_id=run.id,
+    )
+
+
+async def reconcile_finished_harness_jobs(*, request: Request, user, run: AgentRunModel) -> None:
+    if run.status not in TERMINAL_RUN_STATUSES or run.user_id != user.id:
+        return
+    jobs = await _finished_run_provider_jobs(run)
+    if jobs:
+        async with await _harness_client_for_finished_run(request, user, run) as client:
+            await _replay_harness_job_settlements(client, run, jobs)
+
+
+async def cleanup_harness_run_relay_resources(*, request: Request, run_id: str) -> bool:
+    run = await asyncio.to_thread(Agents.get_run, run_id)
+    if run is None or run.status not in TERMINAL_RUN_STATUSES:
+        return False
+    user = await asyncio.to_thread(Users.get_user_by_id, run.user_id)
+    if user is None:
+        return False
+    jobs = await _finished_run_provider_jobs(run)
+    async with await _harness_client_for_finished_run(request, user, run) as client:
+        if jobs:
+            await _replay_harness_job_settlements(client, run, jobs)
+            if await _finished_run_provider_jobs(run):
+                return False
         await _unset_harness_run_relay_resources(
             client,
             rpc_scope=f"agent-run:{run.id}",

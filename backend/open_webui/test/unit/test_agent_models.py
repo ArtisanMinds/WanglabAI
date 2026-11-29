@@ -3206,6 +3206,50 @@ def test_list_active_provider_jobs_is_scoped_to_user_and_session():
         assert [job.id for job in active] == [matching.id]
 
 
+def test_durable_provider_settlement_only_finishes_matching_active_job_on_ended_run():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-a", message_id="msg-a")
+        job = Agents.start_job(
+            run_id=run.id,
+            user_id=run.user_id,
+            kind="bash",
+            label="background",
+            idempotency_key=f"dsh-job:{run.harness_session_id}:bash-a",
+            provider_job_id="bash-a",
+            db=session,
+        )
+        settlement = {
+            "jobId": "bash-a",
+            "owner": run.harness_session_id,
+            "status": "killed",
+            "finishedAt": job.started_at + 1,
+        }
+        assert not Agents.finish_settled_provider_job(run, job.id, settlement, db=session)
+        run = Agents.finish_run(run.id, "cancelled", db=session)
+        assert not Agents.finish_settled_provider_job(
+            run, job.id, {**settlement, "owner": "copied-history"}, db=session
+        )
+        assert not Agents.finish_settled_provider_job(
+            run.model_copy(update={"user_id": "other-user"}), job.id, settlement, db=session
+        )
+        assert not Agents.finish_settled_provider_job(
+            run, job.id, {**settlement, "jobId": "another-job"}, db=session
+        )
+        assert Agents.has_active_provider_jobs(run.user_id, run_id=run.id, db=session)
+        assert Agents.finish_settled_provider_job(run, job.id, settlement, db=session)
+        assert not Agents.finish_settled_provider_job(
+            run, job.id, {**settlement, "status": "completed"}, db=session
+        )
+        assert not Agents.has_active_provider_jobs(run.user_id, run_id=run.id, db=session)
+        saved = Agents.list_jobs(run.user_id, run_id=run.id, db=session)[0]
+        assert saved.status == "cancelled"
+        assert saved.finished_at == settlement["finishedAt"]
+        assert saved.result["dsh_job"]["id"] == "bash-a"
+
+
 def test_active_provider_job_resource_holds_are_paginated_and_workspace_scoped():
     engine = _database()
     with Session(engine, expire_on_commit=False) as session:

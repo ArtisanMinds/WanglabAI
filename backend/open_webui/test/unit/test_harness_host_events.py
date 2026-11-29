@@ -9,6 +9,56 @@ from open_webui.utils import harness_runtime
 
 
 @pytest.mark.asyncio
+async def test_finished_run_replays_only_its_durable_job_settlement(monkeypatch):
+    received = []
+    settlement = {"jobId": "bash-a", "owner": "mine", "status": "killed", "finishedAt": 42}
+
+    def event(seq, kind, data):
+        return {"event": {"seq": seq, "type": kind, "data": data}}
+
+    async def answer(request):
+        envelope = await request.json()
+        received.append(envelope["payload"]["args"]["request"])
+        if len(received) == 1:
+            records = [
+                event(10, "job/settled", {**settlement, "owner": "fork-source"}),
+                event(11, "job/settled", {**settlement, "jobId": "someone-elses-job"}),
+            ]
+        else:
+            records = [
+                event(8, "job/settled", settlement),
+                event(9, "job/registered", {"jobId": "still-running", "owner": "mine"}),
+            ]
+        return web.json_response({
+            "rpcId": envelope["rpcId"],
+            "result": {"ok": True, "value": {"records": records, "cursor": 11, "hasMore": True}},
+        })
+
+    applied = []
+    monkeypatch.setattr(
+        harness_runtime.Agents, "finish_settled_provider_job", lambda *args: applied.append(args)
+    )
+    app = web.Application()
+    app.router.add_post("/agent/api/session/events", answer)
+    async with TestServer(app) as server, ClientSession() as session:
+        monkeypatch.setattr(
+            harness_runtime, "_get_harness_http_session", AsyncMock(return_value=session)
+        )
+        async with harness_runtime.HarnessClient(str(server.make_url("/")), {}) as client:
+            run = SimpleNamespace(harness_session_id="mine")
+            await harness_runtime._replay_harness_job_settlements(client, run, [
+                SimpleNamespace(provider_job_id="bash-a", id="local-a"),
+                SimpleNamespace(provider_job_id="still-running", id="local-b"),
+            ])
+    assert received == [
+        {"address": {"kind": "session", "sessionId": "mine"}, "maxMessages": 25},
+        {"address": {"kind": "session", "sessionId": "mine"}, "maxMessages": 25,
+         "throughSeq": 11, "beforeSeq": 10},
+    ]
+    assert applied == [(run, "local-a", settlement)]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "agent_id,event,delegated",
     [
