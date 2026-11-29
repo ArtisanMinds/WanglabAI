@@ -121,7 +121,9 @@ def _usable_marker(prefix, suffix, style):
                     or _BRACKETED_LABEL.search(prefix) or _MEMBERSHIP_END.search(prefix))
     if style == "parenthesized" and _EQUATION_REFERENCE.search(prefix):
         return False
-    return (prefix and not (_LOCAL.search(prefix) or _STRUCTURAL.search(prefix) or _UNIT.search(prefix))
+    local = (_BRACKETED_LOCAL.search(prefix) or _BRACKETED_STRUCTURAL.search(prefix) or _BRACKETED_LABEL.search(prefix)
+             if style == "superscript" else _LOCAL.search(prefix) or _STRUCTURAL.search(prefix))
+    return (prefix and not (local or _UNIT.search(prefix))
             and (re.search(r"(?:[^\W\d_]\w+|[\u3400-\u9fff]|[)\]”’$⟫])$", prefix)
                  or _ET_AL_END.search(prefix))
             and not re.match(r"^(?:[+*/=<>]|(?:mm|cm|kg|Hz|kPa)\b)", suffix))

@@ -338,6 +338,17 @@ def test_source_correction_cannot_guess_where_to_restore_a_missing_adjacent_tran
     assert correct_printed_citations(source, translation, native, ("parenthesized",)) == (native, translation)
 
 
+def test_superscript_after_prose_diagram_and_algorithm_is_not_a_local_figure_number():
+    styles = ("superscript",)
+    source = "Design schematic³¹ and an evolutionary algorithm⁶⁴ describe the method."
+    translated = "设计示意图³¹和进化算法⁶⁴描述了该方法。"
+    expected = (("superscript", "31"), ("superscript", "64"))
+    assert citation_sequence(source, styles) == citation_sequence(translated, styles) == expected
+    for structural in ("图4展示结构。", "图⁴展示结构。", "如图⁴所示。", "参见图⁴。", "Figure⁴ shows the structure.",
+                       "见算法⁶⁴。", "Algorithm⁶⁴ describes the method."):
+        assert citation_sequence(structural, styles) == ()
+
+
 @pytest.mark.parametrize("citation", [False, True])
 def test_page_ignores_native_math_exponents_and_keeps_neighboring_citations(citation):
     box = [0, 0, 1, .1]
