@@ -1259,8 +1259,9 @@ def _published_artifacts(db, share, source, *, paper=None):
         # A PDF uploaded straight to the group is named by its file until the guide reads its title.
         if generated.get("title") and "title" not in protected and share.title == source.filename[:-4]:
             share.title = generated["title"][:1000]
-        if share_collection(share) == "output" and not data.get("published") and (period := bib_published(data["bib"])):
-            data["dated_at"] = _published_at(period)
+        if share_collection(share) == "output":
+            period = _publication_period(data["bib"], data.get("published"))
+            data["dated_at"] = _published_at(period) if period else None
         if not (data.get("guide") or {}).get("sections") and isinstance(record.get("guide"), list):
             data["guide"] = _public_guide({"sections": record["guide"], "source_version": version,
                                            "status": "ready", "complete": True})
@@ -1580,19 +1581,34 @@ def bib_published(bib: dict) -> str:
     year, month = _share_year(bib), normalize_month(bib.get("month"))
     if not year:
         return ""
-    return f"{year}-{month:02d}" if month else str(year)
+    if not month:
+        return str(year)
+    if (day := str(bib.get("day") or "")) and re.fullmatch(r"[0-9]{1,2}", day):
+        try:
+            return date(year, month, int(day)).isoformat()
+        except ValueError:
+            pass
+    return f"{year}-{month:02d}"
+
+
+def _publication_period(bib: dict, published: str | None) -> str:
+    period = bib_published(bib)
+    if isinstance(published, str) and PUBLISHED.fullmatch(published) and not period.startswith(published):
+        return published
+    return period
 
 
 def output_suggestion(db, user_id: str, group_id: str, paper_id: str) -> dict:
-    """Prefill a new group paper: its authors, those whose affiliation matches the group, and the publication month."""
+    """Suggest member authors, a group role, and the bibliography's publication date."""
     require_member(db, user_id, group_id)
     keywords = group_settings(db, group_id)["affiliation_keywords"]
     terms = _keyword_terms(keywords)
     bib = share_bib(service.require_paper(db, user_id, paper_id))
     authors = [{**item, "suggested": bool(terms) and any(_matches(name, terms) for name in author_affiliations(
         bib["authors"][item["index"]], bib))} for item in author_marks(bib)]
-    return {"authors": authors, "role": suggest_role(bib, keywords), "published": bib_published(bib),
-            "configured": bool(keywords)}
+    period = bib_published(bib)
+    return {"authors": authors, "role": suggest_role(bib, keywords), "published": period[:7],
+            "publication_date": period or None, "configured": bool(keywords)}
 
 
 def _published_at(published: str) -> int:
@@ -1604,7 +1620,7 @@ def output_publication(bib: dict, published: str | None) -> tuple[str | None, in
     published = published or None
     if published is not None and (not isinstance(published, str) or not PUBLISHED.fullmatch(published)):
         raise HTTPException(422, "Enter a valid publication date")
-    period = published or bib_published(bib)
+    period = _publication_period(bib, published)
     try:
         dated_at = _published_at(period) if period else None
     except ValueError as exc:
@@ -1658,13 +1674,15 @@ def share_dict(db, share, *, viewer_id: str, progress=None, work=None, context=N
     bib = share_bibliography(share)
     files = supplements.items_of(share)
     summary = supplements.composition(files)
-    timeline_date = (share.data or {}).get("dated_at") if share_collection(share) == "output" else share.created_at
+    collection = share_collection(share)
+    timeline_date = (share.data or {}).get("dated_at") if collection == "output" else share.created_at
     return {"id": share.id, "group_id": share.group_id, "user_id": share.user_id,
             "sharer_name": name, "title": share.title, "note": share.note,
             "tags": share_tags(share), "category": (share.data or {}).get("category", ""), "bib": bib,
             "links": (share.data or {}).get("links") or [],
-            "collection": share_collection(share), "role": (share.data or {}).get("role"),
+            "collection": collection, "role": (share.data or {}).get("role"),
             "published": (share.data or {}).get("published"),
+            "publication_date": (_output_period(share) or None) if collection == "output" else None,
             "include_translations": bool((share.data or {}).get("include_translations")),
             "annotations": (share.data or {}).get("annotations", []),
             "page_count": document.page_count if document else None,
@@ -3696,17 +3714,7 @@ def group_stats(db, group_id: str, period: str = "1w", start=None, end=None, sta
 
 def _output_period(share):
     data = share.data or {}
-    bib = data.get("bib") or {}
-    period = bib_published(bib)
-    if len(period) == 7 and (day := str(bib.get("day") or "")) and re.fullmatch(r"[0-9]{1,2}", day):
-        try:
-            period = date.fromisoformat(f"{period}-{int(day):02d}").isoformat()
-        except ValueError:
-            pass
-    published = data.get("published")
-    if isinstance(published, str) and PUBLISHED.fullmatch(published) and not period.startswith(published):
-        return published
-    return period
+    return _publication_period(data.get("bib") or {}, data.get("published"))
 
 
 _INSTITUTION = re.compile(r"\b(?:universit(?:y|ies)|hospital|college|academy|institute)\b|大学|大學|医院|醫院|研究院|研究所|学院|學院", re.I)

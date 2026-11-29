@@ -1638,7 +1638,7 @@ async def test_group_papers_are_a_separate_collection_on_the_shared_timeline(lab
         paper = await parsed_paper(lab, http, translated=False)
         with lab.db() as db:
             row = db.get(models.LibraryPaper, paper["id"])
-            row.metadata_json = {"bib": {"year": 2025, "month": 3, "authors": [
+            row.metadata_json = {"bib": {"year": 2025, "month": 3, "day": 19, "authors": [
                 {"name": "Ann", "affiliation": ["MIT"]}, {"name": "Wang", "affiliation": ["Wang Lab, Tsinghua University"]},
                 {"name": "Li", "affiliation": ["Wang Lab"], "corresponding": True}]}}
             seed_published_guide(row, db.get(models.LibraryDocument, paper["document_id"]))
@@ -1646,6 +1646,7 @@ async def test_group_papers_are_a_separate_collection_on_the_shared_timeline(lab
         suggestion = f"/library/groups/lab/outputs/suggestion?paper_id={paper['id']}"
         result = (await http.get(suggestion)).json()
         assert (result["published"], result["configured"], result["role"]) == ("2025-03", False, None)
+        assert result["publication_date"] == "2025-03-19"
         assert [(item["name"], item["first"], item["corresponding"], item["suggested"]) for item in result["authors"]] == [
             ("Ann", True, False, False), ("Wang", False, False, False), ("Li", False, True, False)]
         assert (await http.put("/library/groups/lab/settings", json={"affiliation_keywords": ["Wang Lab"]})).status_code == 403
@@ -1669,17 +1670,17 @@ async def test_group_papers_are_a_separate_collection_on_the_shared_timeline(lab
         output = (await http.post(outputs, json={**base, "member_authors": [1]})).json()
         assert (output["collection"], output["role"], output["published"]) == ("output", "participated", "2025-03")
         assert [item["name"] for item in output["member_authors"]] == ["Wang"]
-        assert output["shared_day"] == "2025-03-01"
+        assert output["publication_date"] == output["shared_day"] == "2025-03-19"
         assert (await http.post(outputs, json={**base, "member_authors": [1]})).status_code == 409
         # The same paper may also be shared; group papers are never counted as shares.
         shared = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"]})).json()
-        assert shared["collection"] == "shared" and shared["role"] is None
+        assert shared["collection"] == "shared" and shared["role"] is None and shared["publication_date"] is None
         listed = lambda collection: http.get("/library/groups/lab/shares", params={"collection": collection})  # noqa: E731
         assert [item["id"] for item in (await listed("shared")).json()["items"]] == [shared["id"]]
         assert [item["id"] for item in (await listed("output")).json()["items"]] == [output["id"]]
         timeline = (await listed("all")).json()
         assert [item["id"] for item in timeline["items"]] == [shared["id"], output["id"]]
-        assert timeline["day_counts"]["2025-03-01"] == 1 and timeline["total"] == 2
+        assert timeline["day_counts"]["2025-03-19"] == 1 and timeline["total"] == 2
         graph = (await http.post("/library/graph", json={"group_id": "lab", "collection": "output"})).json()
         assert [(item["id"], item["role"]) for item in graph["papers"]] == [(output["id"], "participated")]
         assert (await http.post("/library/graph", json={"group_id": "lab", "collection": "all", "role": "led"})).json()["papers"] == []
@@ -1720,6 +1721,9 @@ async def test_group_papers_are_a_separate_collection_on_the_shared_timeline(lab
         assert retained["published"] == "2024-12-17"
         cleared = (await http.patch(output_url, json={"published": None})).json()
         assert cleared["published"] is None
+        assert cleared["publication_date"] == cleared["shared_day"] == "2025-03-19"
+        latest = (await http.get("/library/groups/lab/outputs/stats")).json()["latest"]
+        assert latest[0]["published"] == cleared["publication_date"]
         assert (await http.delete(output_url)).status_code == 200
         assert (await listed("output")).json()["items"] == []
 
