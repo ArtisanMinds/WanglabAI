@@ -1,7 +1,5 @@
 <script context="module" lang="ts">
 	import type { LibraryAuthorMark, LibraryBib } from '$lib/apis/library';
-	/** `YYYY-MM`, or `YYYY` when the month is unknown; empty until the year has four digits. */
-	export const composePublished = (year: string, month: string) => (/^\d{4}$/.test(year) ? (month ? `${year}-${month}` : year) : '');
 	export const authorMarks = (bib: LibraryBib | undefined): LibraryAuthorMark[] => {
 		const authors = bib?.authors ?? [];
 		const correspondingCount = authors.filter(author => author.corresponding).length;
@@ -21,7 +19,6 @@
 	import { getContext } from 'svelte';
 	import Checkbox from '$lib/components/common/Checkbox.svelte';
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
-	import Selector from '$lib/components/common/Selector.svelte';
 	import LibraryOutputTag, { authorRoles, outputRoleLabels } from './LibraryOutputTag.svelte';
 	import type { LibraryOutputRole } from '$lib/apis/library';
 	const i18n = getContext<Writable<I18n>>('i18n');
@@ -31,70 +28,65 @@
 	/** Chosen only while the paper has no author list. */
 	export let role: LibraryOutputRole | '' = '';
 	export let published = '';
+	export let showRole = true;
 	/** Author indices suggested from affiliations; the hint shows while the selection still matches. */
 	export let suggested: number[] | null = null;
 	export let onEdit: (field: 'authors' | 'role' | 'published') => void = () => {};
 	/** Shorter author list and a one-line role hint, for the add-paper dialog. */
 	export let compact = false;
 	const id = `output-${Math.random().toString(36).slice(2)}`;
-	let year = '';
-	let month = '';
-	$: sync(published);
-	function sync(value: string) {
-		if (value !== composePublished(year, month)) { year = value.slice(0, 4); month = value.slice(5, 7); }
-	}
-	function update() {
-		published = composePublished(year, month);
+	$: preciseDate = published.length === 10;
+	function updatePublished(value: string) {
+		published = value;
 		onEdit('published');
 	}
 	function toggle(index: number) {
 		checked = checked.includes(index) ? checked.filter((item) => item !== index) : [...checked, index].sort((a, b) => a - b);
 		onEdit('authors');
 	}
-	const months = [{ value: '', label: '–' }, ...Array.from({ length: 12 }, (_, index) => {
-		const value = String(index + 1).padStart(2, '0');
-		return { value, label: value };
-	})];
 	$: matchesSuggestion = !!suggested?.length && suggested.join() === checked.join();
 </script>
 
 <div class="space-y-3 text-xs">
-	<div class={authors.length ? (compact ? 'h-[9.25rem]' : 'h-52') : ''}>
-		{#if authors.length}
-			<div class="flex h-6 items-center justify-between gap-3">
-				<span id={id}>{$i18n.t('Which authors are group members?')}</span>
-				{#if checked.length}<LibraryOutputTag role={derivedRole(authors, checked)} />{/if}
-			</div>
-			<ul class="mt-1.5 {compact ? 'h-24' : 'h-40'} overflow-y-auto rounded-xl bg-gray-50 px-3 py-1.5 dark:bg-gray-850" aria-labelledby={id}>
-				{#each authors as author (author.index)}
-					<li>
-						<label class="flex cursor-pointer items-center gap-2 py-1">
-							<Checkbox state={checked.includes(author.index) ? 'checked' : 'unchecked'} ariaLabel={author.name} on:change={() => toggle(author.index)} />
-							<span class="min-w-0 truncate text-sm">{author.name}</span>
-							<span class="text-gray-500">{authorRoles(author, $i18n.t.bind($i18n), $i18n.language).join(' · ')}</span>
-						</label>
-					</li>
-				{/each}
-			</ul>
-			<p class="mt-1 h-4 text-gray-400">{matchesSuggestion ? $i18n.t('Suggested from author affiliations') : ''}</p>
-		{:else}
-			<div class="flex h-6 items-center justify-between gap-3">
-				<span id={id}>{$i18n.t('Group role')}</span>
-				<SegmentedControl labelledby={id}>
-					{#each Object.entries(outputRoleLabels) as [option, label] (option)}
-						<button type="button" aria-pressed={role === option} on:click={() => { role = option as LibraryOutputRole; onEdit('role'); }}>{$i18n.t(label)}</button>
+	{#if showRole}
+		<div class={authors.length ? (compact ? 'h-[9.25rem]' : 'h-52') : ''}>
+			{#if authors.length}
+				<div class="flex h-6 items-center justify-between gap-3">
+					<span id={id}>{$i18n.t('Which authors are group members?')}</span>
+					{#if checked.length}<LibraryOutputTag role={derivedRole(authors, checked)} />{/if}
+				</div>
+				<ul class="mt-1.5 {compact ? 'h-24' : 'h-40'} overflow-y-auto rounded-xl bg-gray-50 px-3 py-1.5 dark:bg-gray-850" aria-labelledby={id}>
+					{#each authors as author (author.index)}
+						<li>
+							<label class="flex cursor-pointer items-center gap-2 py-1">
+								<Checkbox state={checked.includes(author.index) ? 'checked' : 'unchecked'} ariaLabel={author.name} on:change={() => toggle(author.index)} />
+								<span class="min-w-0 truncate text-sm">{author.name}</span>
+								<span class="text-gray-500">{authorRoles(author, $i18n.t.bind($i18n), $i18n.language).join(' · ')}</span>
+							</label>
+						</li>
 					{/each}
-				</SegmentedControl>
-			</div>
-		{/if}
-	</div>
-	<div class="flex items-center justify-between gap-3">
-		<span>{$i18n.t('Published')} <span class="text-gray-400">{$i18n.t('optional')}</span></span>
-		<div class="flex items-center gap-2">
-			<input bind:value={year} on:input={update} inputmode="numeric" maxlength="4" placeholder="YYYY" aria-label={$i18n.t('Publication year')}
-				class="w-20 rounded-lg bg-gray-50 px-2.5 py-1.5 text-center tabular-nums outline-none dark:bg-gray-850" />
-			<div class="w-20"><Selector bind:value={month} items={months} searchEnabled={false} triggerClassName="!rounded-lg !px-2.5 [&>*]:!text-xs"
-				onSelect={(value) => { month = value; update(); }} ariaLabel={$i18n.t('Publication month')} placeholder="MM" /></div>
+				</ul>
+				<p class="mt-1 h-4 text-gray-400">{matchesSuggestion ? $i18n.t('Suggested from author affiliations') : ''}</p>
+			{:else}
+				<div class="flex h-6 items-center justify-between gap-3">
+					<span id={id}>{$i18n.t('Group role')}</span>
+					<SegmentedControl labelledby={id}>
+						{#each Object.entries(outputRoleLabels) as [option, label] (option)}
+							<button type="button" aria-pressed={role === option} on:click={() => { role = option as LibraryOutputRole; onEdit('role'); }}>{$i18n.t(label)}</button>
+						{/each}
+					</SegmentedControl>
+				</div>
+			{/if}
+		</div>
+	{/if}
+	<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+		<label for={`${id}-published`}>{$i18n.t('Published')} <span class="text-gray-400">{$i18n.t('optional')}</span></label>
+		<div class="flex flex-wrap items-center gap-2">
+			{#if published && !preciseDate}<time datetime={published} class="tabular-nums text-gray-500">{published}</time>{/if}
+			<input id={`${id}-published`} type="date" value={preciseDate ? published : ''} max="9999-12-31"
+				on:change={(event) => updatePublished(event.currentTarget.value)}
+				class="min-w-0 rounded-lg bg-gray-50 px-2 py-1.5 tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-gray-400 dark:bg-gray-850" />
+			{#if published}<button type="button" class="rounded px-1 py-1 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800" on:click={() => updatePublished('')}>{$i18n.t('Clear')}</button>{/if}
 		</div>
 	</div>
 </div>

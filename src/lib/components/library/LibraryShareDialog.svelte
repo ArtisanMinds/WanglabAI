@@ -9,6 +9,7 @@
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
+	import LibraryOutputFields from './LibraryOutputFields.svelte';
 	import LibraryTagEditor from './LibraryTagEditor.svelte';
 	import LibraryUploadGuideEstimate from './LibraryUploadGuideEstimate.svelte';
 	import LibrarySupplements from './LibrarySupplements.svelte';
@@ -84,10 +85,11 @@
 	let sharerId = '';
 	let members: { user_id: string; name: string }[] = [];
 	let memberController: AbortController | undefined;
-	// 本组成果: the member chooses 主导/参与. Authors, venue and date come from the bookshelf or the AI's
-	// reading of the upload, and are edited afterwards in the paper's information.
+	// The member chooses the group role and can override a suggested publication date.
 	let role: LibraryOutputRole | '' = '';
 	let roleChosen = false;
+	let published = '';
+	let publishedEdited = false;
 	let suggestedAuthors: number[] = [];
 	let suggestionController: AbortController | undefined;
 	groupId ||= groups[0]?.id ?? '';
@@ -100,6 +102,8 @@
 		source = next;
 		autoGuide = next === 'upload';
 		duplicateShare = false;
+		published = '';
+		publishedEdited = false;
 		if (note === prefilled) note = prefilled = '';
 	}
 	function choosePdf(chosen: File | undefined | null) {
@@ -107,6 +111,7 @@
 		if (pdfInput) pdfInput.value = '';
 		if (!chosen) return;
 		if (!/\.pdf$/i.test(chosen.name)) { toast.error($i18n.t('Choose a PDF file')); return; }
+		if (file) { published = ''; publishedEdited = false; }
 		file = chosen;
 		duplicateShare = false;
 	}
@@ -171,6 +176,7 @@
 			if (controller.signal.aborted) return;
 			suggestedAuthors = result.authors.filter((author) => author.suggested).map((author) => author.index);
 			if (!roleChosen && result.role) role = result.role;
+			if (!publishedEdited) published = result.publication_date ?? '';
 		} catch { /* the member chooses */ }
 	}
 
@@ -288,13 +294,14 @@
 			if (source === 'upload' && submittedFile) {
 				uploadPercent = 0;
 				result = await uploadToGroup(localStorage.token, submittedGroupId, submittedFile, { collection: output ? 'output' : 'shared',
-					...fields, tags: submittedTags, note, auto_guide: autoGuide, duplicate_policy: policy,
+					...fields, published: output && publishedEdited ? published : undefined, tags: submittedTags, note, auto_guide: autoGuide, duplicate_policy: policy,
 					...(autoGuide ? uploadRepairQuote : undefined), ...(sharerId && !output ? { sharer_id: sharerId } : {}) }, fraction => uploadPercent = Math.round(100 * fraction));
 				uploadPercent = null;
 				await sendSupplements(result.id);
 			} else {
 				const input = { paper_id: submittedPaperId, note, include_translations: includeTranslations, include_annotations: includeAnnotations, tags: submittedTags, duplicate_policy: policy, ...(supplementIds ? { supplement_ids: supplementIds } : {}), ...(sharerId && !output ? { sharer_id: sharerId } : {}), ...(autoGuide && !hasGuide ? { auto_guide: true } : {}) };
-				result = output ? await addGroupOutput(localStorage.token, submittedGroupId, { ...input, duplicate_policy: undefined, ...fields })
+				result = output ? await addGroupOutput(localStorage.token, submittedGroupId, { ...input, duplicate_policy: undefined, ...fields,
+					published: publishedEdited ? published || null : undefined })
 					: await shareToGroup(localStorage.token, submittedGroupId, input);
 			}
 			toast.success($i18n.t(addedMessage(result, output)));
@@ -339,7 +346,10 @@
 			{:else}
 				<div class="space-y-2">
 					<div class="relative"><input type="search" bind:value={paperSearch} on:input={queuePaperSearch} on:keydown={searchPaperKey} class="w-full rounded-xl bg-gray-50 px-3 py-2 pr-9 outline-none dark:bg-gray-850" aria-label={$i18n.t('Search papers')} placeholder={$i18n.t('Search papers')} />{#if papersLoading}<span class="absolute inset-y-0 right-3 flex items-center" aria-label={$i18n.t('Loading...')}><Spinner className="size-3.5" /></span>{/if}</div>
-					<Selector bind:value={paperId} items={paperOptions} searchEnabled={false} onSelect={(id) => selectedPaper = paperOptions.find((item) => item.value === id)} ariaLabel={$i18n.t('Paper')} placeholder={$i18n.t('Choose a paper')} />
+					<Selector bind:value={paperId} items={paperOptions} searchEnabled={false} onSelect={(id) => {
+						selectedPaper = paperOptions.find((item) => item.value === id);
+						published = ''; publishedEdited = false;
+					}} ariaLabel={$i18n.t('Paper')} placeholder={$i18n.t('Choose a paper')} />
 					{#if papers.length < paperTotal}<button type="button" class="rounded-lg px-2 py-1 text-xs text-gray-500 hover:bg-gray-100 disabled:opacity-50 dark:hover:bg-gray-850" disabled={papersLoading} on:click={() => loadPapers(paperSearch.trim(), paperSearch.trim() === loadedQuery ? paperPage + 1 : 1)}>{$i18n.t('Load More')}</button>{/if}
 				</div>
 			{/if}
@@ -388,6 +398,7 @@
 		<div class="flex h-7 items-center justify-between gap-3 text-xs"><span>{$i18n.t('Group paper')}</span><Switch bind:state={asOutput} /></div>
 		<div class="flex h-7 items-center justify-between gap-3 text-xs {asOutput ? '' : 'opacity-40'}"><span>{$i18n.t('Group role')}</span>
 			<SegmentedControl>{#each [['led', 'Led'], ['participated', 'Participated']] as [value, label] (value)}<button type="button" disabled={!asOutput} aria-pressed={asOutput && role === value} on:click={() => { role = value === 'led' ? 'led' : 'participated'; roleChosen = true; }}>{$i18n.t(label)}</button>{/each}</SegmentedControl></div>
+		{#if asOutput}<LibraryOutputFields showRole={false} bind:published onEdit={() => (publishedEdited = true)} />{/if}
 		<div class="flex h-9 items-center justify-between gap-3 text-xs {asOutput ? 'opacity-40' : ''}"><span class="shrink-0">{$i18n.t('Sharer')}</span>
 			<div class="min-w-0 w-48 max-w-[65%]" class:pointer-events-none={asOutput}><Selector bind:value={sharerId} items={sharerItems} searchEnabled={sharerItems.length > 8} triggerClassName="!py-1.5 [&>*]:!text-xs" ariaLabel={$i18n.t('Sharer')} placeholder={selfName} searchPlaceholder={$i18n.t('Search')} /></div></div>
 		<div class="space-y-2"><span class="text-xs font-medium text-gray-600 dark:text-gray-300">{$i18n.t('Tags')}</span>

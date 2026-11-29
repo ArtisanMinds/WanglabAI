@@ -90,8 +90,8 @@ export type LibraryGroupCollection = 'shared' | 'output' | 'all';
 export type LibraryOutputRole = 'led' | 'participated';
 export type LibraryAuthorMark = { index: number; name: string; first: boolean; co_first: boolean; corresponding: boolean; co_first_rank?: number | null; corresponding_count?: number };
 /** Group papers only: `member_authors` are author indices; `role` only while the paper has no author list;
- * `published` is `YYYY-MM` or `YYYY`. */
-export type LibraryOutputChanges = { member_authors?: number[]; role?: LibraryOutputRole; published?: string };
+ * `published` is `YYYY-MM-DD`, `YYYY-MM`, `YYYY` or null when cleared. */
+export type LibraryOutputChanges = { member_authors?: number[]; role?: LibraryOutputRole; published?: string | null };
 export type LibraryShareChanges = { tags?: string[]; note?: string; category?: string; created_at?: number; links?: string[]; bib?: LibraryBib };
 export type LibraryShareRequestValues = Partial<Record<keyof LibraryShareChanges | keyof LibraryOutputChanges, unknown>>;
 export type LibraryShareRequest = {
@@ -210,7 +210,7 @@ export type LibraryGroupShare = {
 	library_paper_id: string | null; translation: LibraryTranslationProgress | null; created_at: number; updated_at: number;
 	shared_day: string; in_library?: boolean; is_new?: boolean; processing?: LibraryProcessing; processing_job?: LibraryWorkItem | null;
 	category: string; version: number;
-	collection?: 'shared' | 'output'; role?: LibraryOutputRole | null; published?: string | null; member_authors?: LibraryAuthorMark[];
+	collection?: 'shared' | 'output'; role?: LibraryOutputRole | null; published?: string | null; publication_date?: string | null; member_authors?: LibraryAuthorMark[];
 	annotations: Array<{ page_index: number; quote: string; color: string; content: string }>;
 	supplement_count?: number; supplement_kinds?: LibrarySupplementKind[];
 	supplement_summary?: LibrarySupplementSummary | null;
@@ -512,7 +512,7 @@ export const proposeTerm = (token: string, groupId: string, input: { table_id?: 
 export const decideTermProposal = (token: string, groupId: string, proposalId: string, decision: LibraryRequestDecision, reply = '') =>
 	request<LibraryTermProposal & { settings: LibraryGroupSettings }>(token, `/groups/${id(groupId)}/proposals/${id(proposalId)}`, { method: 'POST', body: JSON.stringify({ decision, reply }) });
 export const getOutputSuggestion = (token: string, groupId: string, paperId: string, signal?: AbortSignal) =>
-	request<{ authors: (LibraryAuthorMark & { suggested: boolean })[]; role: LibraryOutputRole | null; published: string; configured: boolean }>(token, `/groups/${id(groupId)}/outputs/suggestion?${new URLSearchParams({ paper_id: paperId })}`, { signal });
+	request<{ authors: (LibraryAuthorMark & { suggested: boolean })[]; role: LibraryOutputRole | null; publication_date: string | null; configured: boolean }>(token, `/groups/${id(groupId)}/outputs/suggestion?${new URLSearchParams({ paper_id: paperId })}`, { signal });
 export const getOutputStats = (token: string, groupId: string, year: number | null = null) =>
 	request<LibraryGroupOutputStats>(token, `/groups/${id(groupId)}/outputs/stats${year ? `?year=${year}` : ''}`);
 export const getGroupRelation = (token: string, groupId: string) =>

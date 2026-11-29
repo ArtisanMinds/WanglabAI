@@ -446,15 +446,17 @@
 			if (editNote.trim() !== editingShare.note) changes.note = editNote.trim();
 			const output = editingShare.collection === 'output';
 			if (output) outputChanges(editingShare, changes);
-			const timestamp = Date.parse(`${editShareTime}+08:00`) / 1000;
-			const input = editShareTime.length === 16 ? `${editShareTime}:00` : editShareTime;
-			if (!Number.isInteger(timestamp) || timestamp <= 0 || timestamp > Date.now() / 1000 || shanghaiInputValue(timestamp) !== input)
-				throw new Error('Enter a valid share time');
-			if (timestamp !== editingShare.created_at) changes.created_at = timestamp;
+			else {
+				const timestamp = Date.parse(`${editShareTime}+08:00`) / 1000;
+				const input = editShareTime.length === 16 ? `${editShareTime}:00` : editShareTime;
+				if (!Number.isInteger(timestamp) || timestamp <= 0 || timestamp > Date.now() / 1000 || shanghaiInputValue(timestamp) !== input)
+					throw new Error('Enter a valid share time');
+				if (timestamp !== editingShare.created_at) changes.created_at = timestamp;
+			}
 			if (!Object.keys(changes).length) { showEdit = false; return; }
 			if (manager) {
 				await updateGroupShare(localStorage.token, editingShare.id, changes);
-				await refreshPapers(changes.created_at || changes.published ? 0 : shareStart);
+				await refreshPapers(changes.created_at !== undefined || changes.published !== undefined ? 0 : shareStart);
 				if (changes.created_at) onChanged();
 			} else {
 				await submitShareRequest(localStorage.token, editingShare.id, { kind: 'metadata', changes });
@@ -466,11 +468,12 @@
 		catch (reason) { toast.error(message(reason)); }
 		finally { saving = false; }
 	}
-	// A group paper has its member authors and publication month instead of a share time.
 	function outputChanges(share: LibraryGroupShare, changes: LibraryShareChanges & LibraryOutputChanges) {
-		if (!editPublished || (editAuthors.length ? !editMembers.length : !editRole)) throw new Error('Choose which authors are group members');
-		if (editPublished !== share.published) changes.published = editPublished;
-		if (editAuthors.length && editMembers.join() !== (share.member_authors ?? []).map((item) => item.index).join()) changes.member_authors = editMembers;
+		if (editPublished !== (share.published ?? '')) changes.published = editPublished || null;
+		if (editAuthors.length && editMembers.join() !== (share.member_authors ?? []).map((item) => item.index).join()) {
+			if (!editMembers.length) throw new Error('Choose which authors are group members');
+			changes.member_authors = editMembers;
+		}
 		if (!editAuthors.length && editRole && editRole !== share.role) changes.role = editRole;
 		return changes;
 	}
@@ -781,7 +784,7 @@
 	{#if sidebar && tab !== 'papers'}<div class="hidden shrink-0 px-6 py-3 md:block"><div class="flex h-9 w-56 min-w-0 items-center gap-2.5">{@render heading()}</div></div>{/if}
 	{#if tab === 'papers'}
 		<LibraryListToolbar bind:query placeholder={$i18n.t('Search shared papers')} tags={tagOptions} {selectedTags} tagLabel="Group tags" sidebarTags={sidebar}
-			sortLabel={$i18n.t('Shared date')} ascending={shareSort === 'oldest'} view={shareView} total={shareTotal}
+			sortLabel={$i18n.t(collection === 'output' ? 'Published' : 'Shared date')} ascending={shareSort === 'oldest'} view={shareView} total={shareTotal}
 			onSearch={submitSearch} onTags={(next) => { selectedTags = next; void searchShares(); }} onSort={toggleShareSort} onView={(value) => shareView = value}>
 			<svelte:fragment slot="heading">{#if sidebar}{@render heading()}{/if}</svelte:fragment>
 			<svelte:fragment slot="actions">
@@ -805,6 +808,7 @@
 			{#snippet sharedPapers()}
 			{#each shares as share, index (share.id)}
 				{@const bibliography = share.bib ?? {}}
+				{@const output = share.collection === 'output'}
 				{@const metrics = bibliography.metrics}
 				{@const venue = bibliography.venue || metrics?.journal || bibliography.venue_short}
 				{@const issue = bibliography.volume ? [bibliography.volume, bibliography.issue ? `(${bibliography.issue})` : ''].join('') : bibliography.issue}
@@ -817,7 +821,7 @@
 						<button class="block w-full text-left text-sm font-medium leading-snug hover:text-blue-600 dark:hover:text-blue-400" disabled={Boolean(opening)} on:click={() => open(share)}><span class="line-clamp-2">{share.title}{#if share.is_new}<span class="ml-1.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">{$i18n.t('Newly shared')}</span>{/if}</span></button>
 						<LibraryTranslationProgress work={share.processing_job} pageCount={share.page_count} activeOnly retrying={retryingShare === share.id} onRetry={(jobId) => retryShare(share, jobId)} />
 						<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs leading-5 text-gray-500">
-							{#if share.collection === 'output'}<LibraryOutputTag role={share.role} authors={share.member_authors} />{/if}
+							{#if output}<LibraryOutputTag role={share.role} authors={share.member_authors} />{/if}
 							<span class="inline-flex items-start gap-1">
 								<Tooltip as="span" content={$i18n.t('Paper information')}><button type="button" aria-label={`${$i18n.t('Paper information')} · ${share.title}`}
 									class="inline-flex size-5 shrink-0 items-center justify-center rounded text-gray-500 hover:bg-gray-100 hover:text-gray-900 focus-visible:ring-2 dark:hover:bg-gray-800 dark:hover:text-gray-100"
@@ -825,7 +829,9 @@
 								{#if bibliography.authors?.length}<span>{authorSummary(bibliography)}</span>{/if}
 							</span>
 							{#if venue}<span class="max-w-full break-words">{venue}</span>{/if}
-							{#if bibliography.year}<span class="tabular-nums">{publicationDate(bibliography)}</span>{/if}
+							{#if output}
+								{#if share.publication_date}<time class="tabular-nums" datetime={share.publication_date} title={$i18n.t('Published')}>{share.publication_date}</time>{/if}
+							{:else if bibliography.year}<span class="tabular-nums">{publicationDate(bibliography)}</span>{/if}
 							{#if issue || bibliography.pages}<span class="tabular-nums">{[issue, bibliography.pages].filter(Boolean).join(', ')}</span>{/if}
 							{#if metrics?.impact_factor != null}<span class="tabular-nums" title={$i18n.t('Impact factor')}>IF {metrics.impact_factor}</span>{/if}
 							{#if metrics?.jcr_quartile}<span title={metrics.year ? `JCR (${metrics.year})` : undefined}>JCR {metrics.jcr_quartile}</span>{/if}
@@ -834,7 +840,7 @@
 						{#if share.note || bibliography.summary}<p class="mt-1.5 line-clamp-2 whitespace-pre-wrap text-xs leading-relaxed text-gray-600 dark:text-gray-300" title={share.note || bibliography.summary}>{share.note || bibliography.summary}</p>{/if}
 						{#if share.supplement_hit}{@const hit = share.supplement_hit}<button type="button" class="mt-1.5 flex w-full min-w-0 items-baseline gap-1.5 text-left text-xs text-gray-500 hover:text-gray-900 dark:hover:text-white" title={hit.text || hit.name} on:click={() => open(share, '', { id: hit.supplement_id, page: hit.page })}><Paperclip class="size-3 shrink-0 self-center" /><span class="max-w-[40%] shrink-0 truncate font-medium">{hit.name}</span>{#if hit.page}<span class="shrink-0 tabular-nums text-gray-400">p.{hit.page}</span>{/if}{#if hit.text}<span class="truncate">{hit.text}</span>{/if}</button>{/if}
 						{#if share.tags.length}<div class="mt-2"><LibraryTagList tags={share.tags} selected={selectedTags} onTag={filterTag} /></div>{/if}
-						<div class="mt-2 flex min-h-4 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">{#if share.collection !== 'output'}<span class="inline-flex items-center gap-1.5">{#if share.user_id && share.sharer_name}<ProfileImage userId={share.user_id} className="size-4 shrink-0" />{/if}{$i18n.t('Shared by {{name}}', { name: share.sharer_name })}</span>{/if}{#if shareView === 'list'}<time datetime={dayjs(share.created_at * 1000).toISOString()}>{share.shared_day}</time>{/if}{#if share.version > 1}<Tooltip content={$i18n.t('Updated {{date}}', { date: dayjs(share.updated_at * 1000).format('YYYY-MM-DD') })}><span class="tabular-nums">v{share.version}</span></Tooltip>{/if}<LibrarySupplementBadge summary={share.supplement_summary} onClick={() => shareAction(share, 'supplements')} />{#if share.in_library}<span class="inline-flex items-center gap-1 text-gray-500"><Check className="size-3" strokeWidth="2.5" />{$i18n.t('In my library')}</span>{/if}{#if opening === share.id}<Spinner className="size-3" />{/if}</div>
+						<div class="mt-2 flex min-h-4 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">{#if !output}<span class="inline-flex items-center gap-1.5">{#if share.user_id && share.sharer_name}<ProfileImage userId={share.user_id} className="size-4 shrink-0" />{/if}{$i18n.t('Shared by {{name}}', { name: share.sharer_name })}</span>{#if shareView === 'list'}<time datetime={dayjs(share.created_at * 1000).toISOString()}>{share.shared_day}</time>{/if}{/if}{#if share.version > 1}<Tooltip content={$i18n.t('Updated {{date}}', { date: dayjs(share.updated_at * 1000).format('YYYY-MM-DD') })}><span class="tabular-nums">v{share.version}</span></Tooltip>{/if}<LibrarySupplementBadge summary={share.supplement_summary} onClick={() => shareAction(share, 'supplements')} />{#if share.in_library}<span class="inline-flex items-center gap-1 text-gray-500"><Check className="size-3" strokeWidth="2.5" />{$i18n.t('In my library')}</span>{/if}{#if opening === share.id}<Spinner className="size-3" />{/if}</div>
 					</div>
 					<WorkspaceFileMenu name={share.title} baseActions={false} disabled={Boolean(opening)} extraActions={shareActions(manager, share.in_library)} on:action={(event) => shareAction(share, event.detail)} />
 				</div>
