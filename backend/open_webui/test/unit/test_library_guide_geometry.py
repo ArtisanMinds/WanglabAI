@@ -487,6 +487,32 @@ def test_equation_number_cannot_take_another_columns_formula(tmp_path):
     assert found["(2)"]["geometry_status"] == "page_only"
 
 
+@pytest.mark.parametrize("printed", ["(11)", "See (11)"])
+def test_saved_formula_requires_a_standalone_number_in_an_unlabelled_caption(tmp_path, printed):
+    path = tmp_path / "legacy-formula-layout.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        page.insert_text((350, 150), printed, fontsize=8)
+        pdf.save(path)
+    layout = [{"kind": "formula", "bbox": [.12, .27, .4, .305]},
+              {"kind": "caption", "bbox": [.87, .285, .96, .309]}]
+    saved = {**_region("formula", r"x = y \tag{11}", label="(11)"), "page_index": 0,
+             "bbox": [0, 0, 1, 1], "bbox_source": "page", "geometry_status": "page_only",
+             "crop_available": False, "crop_repair": "formula-crops-v1"}
+    pages = [{"page_index": 0, "structure_regions": layout}]
+    assert repair_material_crops(path, pages, [saved])
+    if printed == "(11)":
+        assert saved["geometry_status"] == "verified"
+        assert saved["bbox"][:2] == [.12, .27]
+        with pymupdf.open(path) as pdf:
+            number, = pdf[0].search_for(printed)
+        assert saved["bbox"][2] == round(number.x1 / 400, 6)
+    else:
+        assert saved["geometry_status"] == "page_only"
+        assert not saved["crop_available"]
+    assert not repair_material_crops(path, pages, [saved])
+
+
 def test_disordered_native_caption_blocks_recover_the_labelled_figure(tmp_path):
     path = tmp_path / "split-figure-caption.pdf"
     with pymupdf.open() as pdf:
@@ -524,6 +550,36 @@ def test_saved_algorithm_crop_includes_a_wrapped_native_heading(tmp_path):
     assert repair_material_crops(path, [{"page_index": 0}], [algorithm])
     assert algorithm["geometry_status"] == "verified"
     assert algorithm["bbox"] == [.1375, .096, .7, .264]
+
+
+@pytest.mark.parametrize("setup", ["Initial:", "Input:", "Require:", "Unrelated prose"])
+def test_ruled_algorithm_preserves_numbered_body_and_unnumbered_setup(tmp_path, setup):
+    path = tmp_path / "algorithm-with-setup.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        for y in (48, 64, 172):
+            page.draw_line((55, y), (280, y))
+        page.insert_text((60, 57), "Algorithm 1: Select the path", fontsize=8)
+        page.insert_text((60, 74), f"{setup} read the configuration", fontsize=8)
+        page.insert_text((75, 86), "and the initial measurements", fontsize=8)
+        page.insert_text((60, 98), "Output: selected path", fontsize=8)
+        for number, y in enumerate((110, 122, 134, 146, 158, 170), 1):
+            page.insert_text((57, y), f"{number}: Evaluate the path", fontsize=8)
+        page.insert_text((60, 185), "The next paragraph begins here.", fontsize=8)
+        pdf.save(path)
+
+    page_info = {"page_index": 0}
+    regions = _align(path, [_region("algorithm", "", label="Algorithm 1")])
+    saved = [{**regions[0], "bbox": [0, 0, 1, 1], "bbox_source": "page", "crop_available": False,
+              "geometry_status": "page_only", "crop_repair": "algorithm-crops-v2"}]
+    restored, = guide.prepare_page_materials(path, page_info, saved)
+    assert restored["region_id"] == regions[0]["region_id"]
+    if setup == "Unrelated prose":
+        assert regions[0]["geometry_status"] == restored["geometry_status"] == "page_only"
+    else:
+        assert regions[0]["bbox"] == restored["bbox"] == [.1375, .096, .7, .344]
+        assert regions[0]["geometry_status"] == restored["geometry_status"] == "verified"
+    assert guide.prepare_page_materials(path, page_info, [restored]) == [restored]
 
 
 def test_unmatched_or_ambiguous_materials_use_page_links_without_unverified_crops(tmp_path):

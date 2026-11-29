@@ -13,11 +13,12 @@ import unicodedata
 
 GEOMETRY_VERSION = "source-geometry-v6"
 FIGURE_CROP_VERSION = "figure-crops-v5"
-ALGORITHM_CROP_VERSION = "algorithm-crops-v2"
-FORMULA_CROP_VERSION = "formula-crops-v1"
+ALGORITHM_CROP_VERSION = "algorithm-crops-v3"
+FORMULA_CROP_VERSION = "formula-crops-v2"
 MATERIAL_KINDS = {"figure", "table", "formula", "algorithm"}
 _FIGURE_CAPTION = re.compile(r"^(?:(?:Extended Data|Supplementary)\s+)?Fig(?:ure)?\.?\s*[A-Za-z]?\d+\s*[.:|]", re.I)
 _EQUATION_LABEL = re.compile(r"\(\d+[a-z]?\)(?:\s*,\s*\(\d+[a-z]?\))*", re.I)
+_ALGORITHM_SETUP = re.compile(r"^(?:inputs?|outputs?|initial(?:i[sz]ation)?|require|ensure)\s*:", re.I)
 
 
 def _key(text):
@@ -68,8 +69,21 @@ def _numbered_formula_match(page, label, regions, *, textpage=None):
     """Join printed equation numbers to their detected formulas in reading columns."""
     if not _EQUATION_LABEL.fullmatch(label):
         return None
-    captions = [item["bbox"] for item in regions if item.get("label") == "formula_caption"
-                and item.get("confidence", 1) >= .5]
+    from open_webui.utils.library.material_sources import page_rect
+
+    captions = []
+    for item in regions:
+        if item.get("confidence", 1) < .5 or item["kind"] != "caption":
+            continue
+        if item.get("label") == "formula_caption":
+            captions.append(item["bbox"])
+        elif not item.get("label"):
+            # Older layout records kept the general caption kind. Inspect the
+            # native text for a detached equation number before trusting its geometry.
+            rect = (page_rect(page, item["bbox"]) + (-1, -2, 1, 2)) & page.rect
+            text = page.get_text(clip=rect).strip().casefold()
+            if re.fullmatch(r"[\(ð]\d+[a-z]?[\)þ]", text):
+                captions.append(item["bbox"])
     if not captions:
         return None
     width, height = page.cropbox.width, page.cropbox.height
@@ -479,38 +493,57 @@ def _ruled_algorithms(page):
 
     boxes = {}
     text = page.get_text("dict", flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)
-    for block in text["blocks"]:
-        for line in block.get("lines", ()):
-            heading = "".join(span["text"] for span in line["spans"]).strip()
-            number = re.match(r"Algorithm\s+(\d+)\b(?:[.:]\s*|\s+|$)", heading, re.I)
-            if not number:
-                continue
-            left, top, right, bottom = line["bbox"]
-            line_height = bottom - top
-            above = [rule for rule in rules if rule[0] <= left and rule[2] >= right
-                     and 0 <= top - rule[3] <= line_height]
-            if len(above) != 1:
-                continue
-            border = above[0]
-            below = [rule for rule in rules if abs(rule[0] - border[0]) <= 1 and abs(rule[2] - border[2]) <= 1
-                     and rule[1] >= bottom]
-            if len(below) < 2 or below[1][1] - below[0][3] < 2 * line_height:
-                continue
-            footer = below[1]
-            # The step-number gutter confirms that the lower rule closes the algorithm body.
-            gutter = pymupdf.Rect(border[0] - 3, below[0][3], border[0] + 1.8 * line_height, footer[1] + 1)
-            steps = sorted((word for word in page.get_text("words", clip=gutter)
-                            if re.fullmatch(r"\d+[.):]?", word[4])), key=lambda word: word[1])
-            if (len(steps) < 2 or steps[0][1] - below[0][3] > 1.5 * line_height
-                    or footer[1] - steps[-1][3] > 1.5 * line_height):
-                continue
-            numbers = [int(word[4].rstrip(".):")) for word in steps]
-            if numbers != list(range(1, len(steps) + 1)):
-                continue
-            left_edge = min(border[0], min(word[0] for word in steps))
-            box = _bbox((left_edge, border[1], footer[2], footer[3]), width, height)
-            boxes.setdefault(number[1], []).append({"bbox": box})
+    source_lines = [(line["bbox"], "".join(span["text"] for span in line["spans"]).strip())
+                    for block in text["blocks"] for line in block.get("lines", ())]
+    for (left, top, right, bottom), heading in source_lines:
+        number = re.match(r"Algorithm\s+(\d+)\b(?:[.:]\s*|\s+|$)", heading, re.I)
+        if not number:
+            continue
+        line_height = bottom - top
+        above = [rule for rule in rules if rule[0] <= left and rule[2] >= right
+                 and 0 <= top - rule[3] <= line_height]
+        if len(above) != 1:
+            continue
+        border = above[0]
+        below = [rule for rule in rules if abs(rule[0] - border[0]) <= 1 and abs(rule[2] - border[2]) <= 1
+                 and rule[1] >= bottom]
+        if len(below) < 2 or below[1][1] - below[0][3] < 2 * line_height:
+            continue
+        header, footer = below[:2]
+        # The step-number gutter confirms that the lower rule closes the algorithm body.
+        gutter = pymupdf.Rect(border[0] - 3, header[3], border[0] + 1.8 * line_height, footer[1] + 1)
+        steps = sorted((word for word in page.get_text("words", clip=gutter)
+                        if re.fullmatch(r"\d+[.):]?", word[4])), key=lambda word: word[1])
+        if len(steps) < 2 or footer[1] - steps[-1][3] > 1.5 * line_height:
+            continue
+        numbers = [int(word[4].rstrip(".):")) for word in steps]
+        if numbers != list(range(1, len(steps) + 1)):
+            continue
+        if steps[0][1] - header[3] > 1.5 * line_height and not _verified_algorithm_setup(
+                source_lines, header, steps[0], line_height):
+            continue
+        left_edge = min(border[0], min(word[0] for word in steps))
+        box = _bbox((left_edge, border[1], footer[2], footer[3]), width, height)
+        boxes.setdefault(number[1], []).append({"bbox": box})
     return {number: matches[0] for number, matches in boxes.items() if len(matches) == 1}
+
+
+def _verified_algorithm_setup(lines, header, step, line_height):
+    """Verify labelled setup rows and their indented continuations before the first step."""
+    candidates = sorted(((box, text) for box, text in lines if text
+                         and header[0] <= box[0] < box[2] <= header[2] + 1
+                         and box[1] >= header[3] and box[3] <= step[1]), key=lambda item: item[0][1])
+    label_left = None
+    bottom = header[3]
+    for (left, top, _, end), text in candidates:
+        if top - bottom > line_height:
+            return False
+        if _ALGORITHM_SETUP.match(text):
+            label_left = left
+        elif label_left is None or left < label_left + .5 * line_height:
+            return False
+        bottom = max(bottom, end)
+    return label_left is not None and step[1] - bottom <= line_height
 
 
 def _algorithm_number(item):
