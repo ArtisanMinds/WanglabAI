@@ -12,7 +12,8 @@ import re
 import unicodedata
 
 GEOMETRY_VERSION = "source-geometry-v6"
-FIGURE_CROP_VERSION = "figure-crops-v5"
+FIGURE_CROP_VERSION = "figure-crops-v6"
+PREVIOUS_FIGURE_CROP_VERSIONS = ("figure-crops-v3", "figure-crops-v4", "figure-crops-v5")
 ALGORITHM_CROP_VERSION = "algorithm-crops-v3"
 FORMULA_CROP_VERSION = "formula-crops-v2"
 MATERIAL_KINDS = {"figure", "table", "formula", "algorithm"}
@@ -346,6 +347,15 @@ def _figure_match(page, region, caption, structural, images, peers, sources=()):
                                  _intersection_fraction(item["bbox"], candidate["bbox"])) >= .85 for item in images)]
             if len(supported) == 1:
                 return supported[0]
+            # When layout detection misses a graphic, a close match to one
+            # native image verifies the region and supplies its PDF coordinates.
+            if region.get("region_id") == peers[0].get("region_id") and (hint := peers[0].get("model_bbox")):
+                overlapping = [item for item in images if _intersection_fraction(item["bbox"], hint) > 0]
+                if len(overlapping) == 1:
+                    image = overlapping[0]
+                    if (_intersection_fraction(image["bbox"], hint) >= .95
+                            and _intersection_fraction(hint, image["bbox"]) >= .8):
+                        return image
         distinct_images = [item for item in images if not any(
             candidate["kind"] == "figure" and _intersection_fraction(item["bbox"], candidate["bbox"]) > .85
             for candidate in structural)]
@@ -468,7 +478,7 @@ def saved_material_crops(db, row):
         return [], None
     # A partial guide can replace or reorder items on the same artifact row.
     keys = [f"material_crops:{cache_key(row.id, version, saved)}"
-            for version in ("figure-crops-v3", "figure-crops-v4", FIGURE_CROP_VERSION)]
+            for version in (*PREVIOUS_FIGURE_CROP_VERSIONS, FIGURE_CROP_VERSION)]
     records = {record.cache_key: record.data.get("items", {})
                for record in db.query(LibraryArtifact.cache_key, LibraryArtifact.data)
                .filter_by(user_id=row.user_id, paper_id=row.paper_id)
@@ -591,7 +601,7 @@ def repair_material_crops(path, pages, items) -> bool:
         if not (type(item.get("page_index")) is int and item["page_index"] >= 0):
             continue
         if (item.get("kind") == "figure" and item.get("crop_repair") != FIGURE_CROP_VERSION
-                and (item.get("crop_repair") not in {"figure-crops-v3", "figure-crops-v4"} or item.get("bbox_source") == "page")
+                and (item.get("crop_repair") not in PREVIOUS_FIGURE_CROP_VERSIONS or item.get("bbox_source") == "page")
                 and ((item.get("caption") and item.get("caption_page_index") == item["page_index"] and item.get("caption_bbox"))
                      or (not item.get("label") and item.get("bbox_source") == "page"))):
             missing[item["page_index"]].append(item)

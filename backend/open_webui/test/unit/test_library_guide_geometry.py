@@ -601,6 +601,36 @@ def test_unmatched_or_ambiguous_materials_use_page_links_without_unverified_crop
     assert all(not r["crop_available"] for r in ambiguous)
 
 
+@pytest.mark.parametrize("hint, competing, verified", [
+    ([.18, .2, .72, .415], False, True),
+    ([.18, .2, .72, .415], True, False),
+    ([0, 0, 1, 1], False, False),
+    (None, False, False),
+])
+def test_uncaptioned_figure_uses_single_native_image_with_matching_recognition_box(tmp_path, hint, competing, verified):
+    path = tmp_path / "uncaptioned-artwork.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        diagram = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 20), False)
+        diagram.clear_with(80)
+        page.insert_image((80, 100, 280, 200), pixmap=diagram)
+        page.insert_image((320, 410, 380, 440), pixmap=diagram)
+        if competing:
+            page.insert_image((210, 126, 260, 151), pixmap=diagram)
+        pdf.save(path)
+    layout = [{"kind": "figure", "bbox": [.5, .12, .58, .14]}]
+    fresh = _align(path, [_region("figure", "", bbox=hint or [0, 0, 1, 1])], layout)
+    assert fresh[0]["crop_available"] is verified
+    saved = {**fresh[0], "bbox": [0, 0, 1, 1], "bbox_source": "page", "geometry_status": "page_only",
+             "crop_available": False, "crop_repair": "figure-crops-v5"}
+    if hint is None:
+        saved.pop("model_bbox")
+    restored, = guide.prepare_page_materials(path, {"page_index": 0, "structure_regions": layout}, [saved])
+    assert restored["region_id"] == saved["region_id"]
+    assert restored["crop_available"] is verified
+    assert restored["bbox"] == ([.2, .2, .7, .4] if verified else [0, 0, 1, 1])
+
+
 def test_text_alignment_uses_unrotated_cropbox_coordinates(tmp_path):
     path = tmp_path / "rotated.pdf"
     with pymupdf.open() as pdf:

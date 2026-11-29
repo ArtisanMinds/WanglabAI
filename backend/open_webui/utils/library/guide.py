@@ -833,7 +833,7 @@ def prepare_page_materials(path, page, regions):
     from open_webui.utils.library.geometry import repair_material_crops
 
     items = materials({page["page_index"]: {"regions": regions}})
-    if not repair_material_crops(path, [page], items):
+    if not repair_material_crops(path, [{**page, "regions": regions}], items):
         return regions
     crops = {item["region_id"]: {key: item[key] for key in ("bbox", "bbox_source", "crop_available",
              "geometry_version", "geometry_status", "crop_repair") if key in item}
