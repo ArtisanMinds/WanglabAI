@@ -19,7 +19,7 @@ _EQUATION_NUMBER = re.compile(r"\([1-9]\d*\)")
 def _citation_spans(text, styles):
     spans = [(start, end) for start, end, _, _ in citation_style._recovery_markers(text, styles)]
     if "author-year" in styles:
-        spans.extend(match.span() for match in citation_style._YEAR.finditer(text))
+        spans.extend(match.span() for match in citation_style._author_year_markers(text))
     return spans
 
 

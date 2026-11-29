@@ -747,7 +747,8 @@ def calibrate_page_regions(path, page: dict, regions: list[dict]) -> list[dict]:
 def check_page_citations(regions: list[dict], styles: tuple[str, ...], previous_issues=(), *, printed_lines=()):
     """Check translated passages after native geometry has aligned their source lines."""
     from open_webui.utils.library.citation_style import (
-        align_bracketed_citations, citation_sequence, correct_printed_citations, native_citation_text, printed_citation_line,
+        _author_year_markers, align_bracketed_citations, citation_sequence, correct_printed_citations,
+        native_citation_text, printed_citation_line,
     )
     from open_webui.utils.library.paragraphs import join_lines
 
@@ -758,7 +759,7 @@ def check_page_citations(regions: list[dict], styles: tuple[str, ...], previous_
         region = dict(region)
         draft = region.pop("citation_draft", "")
         prior_issue = previous.get(region.get("region_id"))
-        if region["kind"] not in {"paragraph", "heading", "caption", "footnote"} or not styles:
+        if region["kind"] not in {"paragraph", "heading", "caption", "footnote"}:
             if prior_issue:
                 issues.append(prior_issue)
             checked.append(region)
@@ -766,6 +767,16 @@ def check_page_citations(regions: list[dict], styles: tuple[str, ...], previous_
         text, translation = region["text"], region["translation"]
         lines = region.get("source_lines") if region.get("bbox_source") == "text_layer" else None
         native = join_lines([printed_citation_line(line, printed_lines) for line in lines]) if lines else ""
+        region_styles = styles
+        # Issue dates may have been the only evidence for the old author-year style.
+        if ("author-year" not in styles and draft and prior_issue and prior_issue["status"] == "translation_mismatch"
+                and any(_author_year_markers(text, dates=True)) and any(_author_year_markers(native, dates=True))):
+            region_styles = (*styles, "author-year")
+        if not region_styles:
+            if prior_issue:
+                issues.append(prior_issue)
+            checked.append(region)
+            continue
         if not translation:
             if not draft or not native:
                 if prior_issue:
@@ -774,14 +785,14 @@ def check_page_citations(regions: list[dict], styles: tuple[str, ...], previous_
                 continue
             translation = draft
         if native:
-            text, translation = align_bracketed_citations(text, translation, native, styles)
+            text, translation = align_bracketed_citations(text, translation, native, region_styles)
             native = native_citation_text(text, native)
-            text, translation = correct_printed_citations(text, translation, native, styles)
-        expected = citation_sequence(text, styles)
-        if native and citation_sequence(native, styles) != expected:
+            text, translation = correct_printed_citations(text, translation, native, region_styles)
+        expected = citation_sequence(text, region_styles)
+        if native and citation_sequence(native, region_styles) != expected:
             issues.append({"region_id": region["region_id"], "status": "source_unconfirmed"})
             translation = ""
-        elif citation_sequence(translation, styles) != expected:
+        elif citation_sequence(translation, region_styles) != expected:
             issues.append({"region_id": region["region_id"], "status": "translation_mismatch"})
             translation = ""
         checked.append({**region, "text": text, "translation": translation})

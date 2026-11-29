@@ -325,6 +325,52 @@ def test_citations_keep_delimiters_and_accept_equivalent_typography():
     assert citation_sequence("Evidence<sup>3</sup>^{3}.", styles) == (("superscript", "3"),) * 2
 
 
+def test_publisher_issue_dates_do_not_count_as_author_year_citations(tmp_path):
+    from open_webui.utils.library.translation_recovery import _citation_spans
+
+    lines = ["Physics of Fluids (October 2022)", "Physics of Fluids (August 2024)",
+             "Physics of Fluids (December 2025)", "Available online (May 2022)"]
+    styles = ("author-year",)
+    text = "\n".join(lines)
+    translation = "《流体物理》2022 年 10 月、2024 年 8 月、2025 年 12 月。2022 年 5 月上线。"
+    path = _recovery_pdf(tmp_path, lines)
+    region = {**_native_paragraph(path, text), "region_id": "related", "translation": "",
+              "citation_draft": translation}
+    region.update(region.pop("meta"))
+
+    inferred = citation_styles(str(path), "related-articles")
+    assert inferred == ()
+    assert citation_sequence(text, styles) == citation_sequence(" ".join(lines), styles) == ()
+    assert _citation_spans(text, styles) == []
+    issue = {"region_id": "related", "status": "translation_mismatch"}
+    checked, quality = guide.check_page_citations([region], inferred, [issue])
+    assert checked[0]["translation"] == translation
+    assert quality["citation_issues"] == []
+    checked, quality = guide.check_page_citations([{**region, "bbox_source": "model"}], inferred, [issue])
+    assert checked[0]["translation"] == ""
+    assert quality["citation_issues"] == [issue]
+    checked, quality = guide.check_page_citations([{**region, "citation_draft": f"{translation} (May 2020)"}], inferred, [issue])
+    assert checked[0]["translation"] == ""
+    assert quality["citation_issues"] == [issue]
+
+
+@pytest.mark.parametrize("citation", ["(May 2020)", "(March, 2020)", "(June et al., 2020)",
+                                     "(March 2020; June 2021)", "May et al. (2020)"])
+def test_month_names_still_count_as_authors_in_citations(citation):
+    from open_webui.utils.library.translation_recovery import _citation_spans
+
+    styles = ("author-year",)
+    text = f"Previous studies {citation} support these findings."
+    start, end = _citation_spans(text, styles)[0]
+    assert text[start:end] == citation
+    assert len(citation_sequence(text, styles)) == 1
+    region = {"region_id": "paper", "kind": "paragraph", "text": text,
+              "translation": f"既有研究 {citation.replace('2020', '2022')} 支持该发现。"}
+    checked, quality = guide.check_page_citations([region], styles)
+    assert checked[0]["translation"] == ""
+    assert quality["citation_issues"] == [{"region_id": "paper", "status": "translation_mismatch"}]
+
+
 def test_page_preserves_latex_wrapped_superscript_citations_and_inline_math():
     box = [0, 0, 1, .1]
     plain = "Prior work35 reports the Reynolds number Re2. Other studies28,37 confirm it."

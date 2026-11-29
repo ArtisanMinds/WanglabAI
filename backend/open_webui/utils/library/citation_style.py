@@ -17,6 +17,9 @@ _PUBLICATION_YEAR = r"(?:19|20)\d{2}[a-z]?"
 _YEAR_ENTRY = rf"{_SURNAME}{_COAUTHORS}?(?:\s*,\s*|\s+){_PUBLICATION_YEAR}"
 _YEAR = re.compile(rf"\(\s*{_YEAR_ENTRY}(?:\s*;\s*{_YEAR_ENTRY})*\s*\)"
                    rf"|(?<![^\W\d_]){_SURNAME}{_COAUTHORS}\s*,?\s*\(\s*{_PUBLICATION_YEAR}\s*\)")
+_MONTH_YEAR = re.compile(r"\(\s*([^\W\d_]+)\s+(?:19|20)\d{2}\s*\)")
+_DATE_LABEL = re.compile(r"\b(?:published(?:\s+online)?|available\s+online|received|revised|accepted)"
+                         r"(?:\s+on)?\s*:?$", re.I)
 _LOCAL_LABELS = r"eqs?|equations?|figs?|figures?|tables?|steps?|cases?|theorems?|sections?"
 _LOCAL = re.compile(rf"\b(?:{_LOCAL_LABELS}|points?|algorithms?)\.?\s*$", re.I)
 _BRACKETED_LOCAL = re.compile(rf"\b(?:{_LOCAL_LABELS})\.?\s*$", re.I)
@@ -126,6 +129,22 @@ def _bare_superscript(span):
     return _BARE_SUPERSCRIPT.fullmatch(contents.translate(_PRINTED_CHARS).translate(_ID_SEPARATORS))
 
 
+def _author_year_markers(text, *, dates=False):
+    from open_webui.utils.library.bibliography import journal_metrics, normalize_month
+
+    normalized = text.translate(_PRINTED_CHARS).translate(_ID_SEPARATORS)
+    for match in _YEAR.finditer(normalized):
+        month = _MONTH_YEAR.fullmatch(match[0])
+        publication_date = False
+        if month and normalize_month(month[1]):
+            preceding = normalized[max(0, match.start() - 160):match.start()].rstrip()
+            # Publisher front matter often prints a venue followed by its issue month.
+            publication_date = bool(_DATE_LABEL.search(preceding)) or any(journal_metrics(None, preceding[start.start():])
+                for start in re.finditer(r"(?<!\S)\w", preceding))
+        if publication_date == dates:
+            yield match
+
+
 def _citation_markers(text, styles):
     normalized = text.translate(_PRINTED_CHARS).translate(_ID_SEPARATORS)
     math = list(_MATH.finditer(normalized))
@@ -133,7 +152,7 @@ def _citation_markers(text, styles):
     if "superscript" in styles:
         matches.extend((match, "superscript") for match in _RAISED.finditer(normalized))
     if "author-year" in styles:
-        matches.extend((match, "author-year") for match in _YEAR.finditer(normalized))
+        matches.extend((match, "author-year") for match in _author_year_markers(normalized))
     previous_end = None
     for match, style in sorted(matches, key=lambda item: item[0].start()):
         start, end = match.span()
@@ -571,7 +590,7 @@ def citation_styles(path: str, sha256: str) -> tuple[str, ...]:
                         if match.lastgroup == "parenthesized" and after and after[0] not in ".,;:，。；：":
                             continue
                         samples[match.lastgroup].add(match[0])
-                    for match in _YEAR.finditer(prose):
+                    for match in _author_year_markers(prose):
                         samples["author-year"].add(match[0])
                     for line in lines:
                         spans = line["spans"]
