@@ -86890,7 +86890,7 @@ index 47b76f17ba..669a389005 100644
    ]
  }
 diff --git a/packages/client/ui-sidebar-right/README.i18n.yaml b/packages/client/ui-sidebar-right/README.i18n.yaml
-index 723d46bf9c..e274060560 100644
+index 723d46bf9c..199dff7f0b 100644
 --- a/packages/client/ui-sidebar-right/README.i18n.yaml
 +++ b/packages/client/ui-sidebar-right/README.i18n.yaml
 @@ -9,8 +9,8 @@
@@ -86910,8 +86910,8 @@ index 723d46bf9c..e274060560 100644
  /deepseek-ai-dsh-client-ui-sidebar-right/presentations:
 -  en: 5024c4e5fe5dfd2e
 -  zh: 535a7f585e1bcd97
-+  en: 00e57a7e79868dc9
-+  zh: 66a33c31285f9aa9
++  en: efcd7f8c49f87169
++  zh: eff2ea9870820a9a
  /deepseek-ai-dsh-client-ui-sidebar-right/the-expand-button:
 -  en: ca7a1966ad9cef31
 -  zh: b9a7a967a14f067e
@@ -86942,7 +86942,7 @@ index 723d46bf9c..e274060560 100644
    en: 67386560b71672a4
    zh: 35cf8cb7ddf618ce
 diff --git a/packages/client/ui-sidebar-right/README.md b/packages/client/ui-sidebar-right/README.md
-index 9472af1700..fb64a1041f 100644
+index 9472af1700..07d570147e 100644
 --- a/packages/client/ui-sidebar-right/README.md
 +++ b/packages/client/ui-sidebar-right/README.md
 @@ -11,6 +11,8 @@ English | [中文](README.zh.md)
@@ -86961,7 +86961,7 @@ index 9472af1700..fb64a1041f 100644
 -The panel has no header row. Its two controls — the presentation switch and the collapse button — ride the kit's chrome seat at the far end of the top-right pane's tab strip, so the strip is the panel's whole top edge. Each strip reads, left to right: the tab capsules with close controls where allowed, the add control (drawn only while that pane holds no guide tab; it opens the guide there through `ctx.sidebarRight.openTab`), the pane's split control, and in the top-right pane the two panel controls. Only the chips give way in a narrow pane; the controls after them never shrink or clip.
 +The kit’s chrome seat at the end of the top-right tab strip holds the presentation switch and, in standalone mode, the collapse button. Each strip also holds the tab capsules with close controls where allowed, the add control, and the pane’s split control. In a narrow pane, the tab capsules scroll to make room for these controls.
 +
-+Embedded surfaces use the host’s toggle to expand and collapse. In fullscreen, **Back to conversation** sits above both docked panes and collapses them directly, retaining their tabs and mode. Split, fullscreen and terminal controls remain in the tab strip. These icon controls keep a muted resting tone and strengthen on hover or keyboard focus, including when the host enables high-contrast prose.
++New embedded conversations start with the panel collapsed. The host’s toggle expands it, and returning to a conversation restores its panel state. In fullscreen, **Back to conversation** sits above both docked panes and collapses them directly, retaining their tabs and mode. Split, fullscreen and terminal controls remain in the tab strip. These icon controls keep a muted resting tone and strengthen on hover or keyboard focus, including when the host enables high-contrast prose.
 +
 +The docked top-right strip clears the host’s measured `--wangh-host-controls-inset` with an 8px gap. The embedded fullscreen return row uses that inset and `--wangh-host-controls-start-inset` to clear both host toolbar edges, including the mobile conversation-list control. Split, terminal and presentation actions use 32px buttons with 20px regular icons and 8px corners, matching the host’s panel toggle. Floating strips retain their ordinary spacing.
  
@@ -87014,7 +87014,7 @@ index 9472af1700..fb64a1041f 100644
  <a id="copy"></a>
  ## Copy
 diff --git a/packages/client/ui-sidebar-right/README.zh.md b/packages/client/ui-sidebar-right/README.zh.md
-index 96e714b2d6..695355857d 100644
+index 96e714b2d6..57d6fb46a1 100644
 --- a/packages/client/ui-sidebar-right/README.zh.md
 +++ b/packages/client/ui-sidebar-right/README.zh.md
 @@ -11,6 +11,8 @@ kind: "package-reference"
@@ -87033,7 +87033,7 @@ index 96e714b2d6..695355857d 100644
 -面板没有标题行。它的两个控件——形态切换与折叠按钮——搭在套件 chrome 席位上，位于右上格 tab 条的最末端，因此 tab 条就是面板的整条上边。每条 tab 条从左到右读作：在允许时带关闭按钮的 tab 胶囊，添加控件（只在该格没有引导 tab 时绘制；它通过 `ctx.sidebarRight.openTab` 在该格打开引导页），该格的分栏控件，以及右上格里的两个面板控件。窄格里只有 chip 让位；其后的控件从不收缩或被裁切。
 +右上格的标签条末端放置形态切换按钮，独立运行时也放置收起按钮。各格的标签条还包含可关闭的标签、添加和分栏控件。分栏较窄时，标签可以滚动，为这些控件留出空间。
 +
-+嵌入时，宿主提供展开和收起按钮。全屏时，两个分栏上方的「返回对话」直接收起面板，并保留标签和显示模式。分栏、全屏与终端控件继续留在标签条中。这组图标控件静态时使用柔和色，悬停或键盘聚焦时增强，宿主开启高对比正文后仍保持这一层级。
++新建嵌入对话时面板默认收起，点击宿主按钮可以展开，返回已有对话时恢复该对话的面板状态。全屏时，两个分栏上方的「返回对话」直接收起面板，并保留标签和显示模式。分栏、全屏与终端控件继续留在标签条中。这组图标控件静态时使用柔和色，悬停或键盘聚焦时增强，宿主开启高对比正文后仍保持这一层级。
 +
 +停靠面的右上标签条在宿主实测的 `--wangh-host-controls-inset` 之外留出 8px 间距。嵌入全屏时，返回栏使用该留白以及 `--wangh-host-controls-start-inset` 避开两侧工具栏控件，包括手机上的对话列表按钮。分栏、终端与显示模式操作使用 32px 按钮、20px 常规线宽图标与 8px 圆角，与宿主的面板切换按钮一致。浮动标签条保留常规间距。
  
@@ -87913,7 +87913,7 @@ index 02da4aad58..7b06b822a3 100644
 -  }
 -}
 diff --git a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
-index e0182a611b..ebf7e11b63 100644
+index e0182a611b..7eb9b6a192 100644
 --- a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
 +++ b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
 @@ -14,9 +14,9 @@
@@ -88165,29 +88165,20 @@ index e0182a611b..ebf7e11b63 100644
  }: RightbarSeatProps): ReactNode {
    const { getTriggerProps } = useContextMenu()
    const getTabTriggerProps: PanelProps['getTabTriggerProps'] = (tab, paneId, handlers) =>
-@@ -394,6 +428,7 @@ export function RightbarSeat({
-   const tabMenuOpen = useContextMenuTarget(target => target?.kind === 'tab' && target.value.sessionId === sessionId)
-   const shortcuts = useShortcuts(entries => entries)
-   const surface = useStore(state => state.bySession[sessionId])
-+  const filesAvailable = useTabTypes(types => types.some(type => type.kind === 'files'))
-   const shown = active && surface !== undefined && surface.layout.expanded
-   const autoFullscreen = viewportWidth < 768
-   const fullscreen = autoFullscreen || surface?.layout.mode === 'fullscreen'
-@@ -403,10 +438,11 @@ export function RightbarSeat({
+@@ -403,10 +437,9 @@ export function RightbarSeat({
      measureRoom(paneId => fits.get(paneId)?.row !== false)
    }, [measureRoom])
    const track = shown && !autoFullscreen
-+  const initiallyExpanded = embedded && !autoFullscreen && canShow && filesAvailable
- 
+-
    useEffect(() => {
 -    if (active && surface === undefined) actions.open(sessionId)
 -  }, [actions, sessionId, surface, active])
-+    if (active) actions.open(sessionId, initiallyExpanded)
-+  }, [actions, sessionId, active, initiallyExpanded])
++    if (active) actions.open(sessionId)
++  }, [actions, sessionId, active])
  
    useLayoutEffect(() => {
      if (shown && !fullscreen && !canShow) actions.setExpanded(sessionId, false)
-@@ -428,9 +464,7 @@ export function RightbarSeat({
+@@ -428,9 +461,7 @@ export function RightbarSeat({
        if (disposed) return
        // A shown panel renders unconditionally and attaches its ref before this effect.
        const entering = shown && fullscreen
@@ -88198,7 +88189,7 @@ index e0182a611b..ebf7e11b63 100644
          : []
        if (entering.length === 0) {
          syncPresentation({ shown, track, fullscreen })
-@@ -456,7 +490,7 @@ export function RightbarSeat({
+@@ -456,7 +487,7 @@ export function RightbarSeat({
    const panel: PanelProps = {
      sessionId, actions, t, renderSlot, surface, openTab, closeTab, getTabTriggerProps, tabMenuOpen, useTabTypes, useTabNavigation,
      useStore, useFlash, occurrence,
@@ -88208,33 +88199,18 @@ index e0182a611b..ebf7e11b63 100644
    return <SidebarPanel {...panel} width={width} panelRef={panelRef} />
  }
 diff --git a/packages/client/ui-sidebar-right/src/client/stores.ts b/packages/client/ui-sidebar-right/src/client/stores.ts
-index 142de493fe..55b5c2ced6 100644
+index 142de493fe..d18994a4a9 100644
 --- a/packages/client/ui-sidebar-right/src/client/stores.ts
 +++ b/packages/client/ui-sidebar-right/src/client/stores.ts
-@@ -277,7 +277,7 @@ function seat(
- 
- /** Declared write set; each entry is one settled intent. */
- type SidebarRightActions = {
--  open: (draft: SidebarRightState, sessionId: string) => void
-+  open: (draft: SidebarRightState, sessionId: string, initiallyExpanded?: boolean) => void
-   setExpanded: (draft: SidebarRightState, sessionId: string, expanded: boolean) => void
-   toggleExpanded: (draft: SidebarRightState, sessionId: string) => void
-   setMode: (draft: SidebarRightState, sessionId: string, mode: DockMode) => void
-@@ -328,9 +328,15 @@ export function createSidebarRightStore(
+@@ -328,9 +328,9 @@ export function createSidebarRightStore(
    const handle = defineStore<SidebarRightState, SidebarRightActions>({
      init: (): SidebarRightState => ({ bySession: {} }),
      actions: {
 -      // Materialize a session's surface without changing it, so the first read
 -      // after a session switch sees the collapsed empty column rather than nothing.
 -      open: (d, sessionId: string) => { d.bySession = seat(d, sessionId, surface => surface) },
-+      open: (d, sessionId: string, initiallyExpanded = false) => {
-+        d.bySession = seat(d, sessionId, surface => {
-+          // An untouched layout has minted only its empty root pane. Older
-+          // releases also saved this layout without any user interaction.
-+          if (!initiallyExpanded || surface.minted !== 1) return surface
-+          const expanded = advance(surface, state => planSetExpanded(state, true), seed)
-+          return { ...expanded, history: EMPTY_HISTORY }
-+        })
++      open: (d, sessionId: string) => {
++        d.bySession = seat(d, sessionId, surface => surface)
 +      },
        setExpanded: (d, sessionId: string, expanded: boolean) => {
          d.bySession = seat(d, sessionId, s => advance(s, state => planSetExpanded(state, expanded), seed))
@@ -88880,7 +88856,7 @@ index 4b6aea9bc9..d64d0d820b 100644
      restored.actions.closeTab(sessionId, file)
      expect(occurrence.signal.aborted).toBe(true)
 diff --git a/packages/client/ui-sidebar-right/tests/seat.client.spec.tsx b/packages/client/ui-sidebar-right/tests/seat.client.spec.tsx
-index c6ae78c2e8..c288bb6375 100644
+index c6ae78c2e8..c7b844f3a9 100644
 --- a/packages/client/ui-sidebar-right/tests/seat.client.spec.tsx
 +++ b/packages/client/ui-sidebar-right/tests/seat.client.spec.tsx
 @@ -1,7 +1,7 @@
@@ -88985,10 +88961,26 @@ index c6ae78c2e8..c288bb6375 100644
  })
  
  it('retains a collapsed Session Tab and remounts an unretained hidden body', async () => {
-@@ -333,6 +283,98 @@ function element(container: HTMLElement, selector: string): HTMLElement {
+@@ -333,6 +283,114 @@ function element(container: HTMLElement, selector: string): HTMLElement {
  }
  
  describe('RightbarSeat presentation', () => {
++  it.each([1440, 390])('starts new embedded conversations with Files closed at %i px and restores the previous conversation', async (width) => {
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    onTestFinished(() => { vi.unstubAllGlobals() })
++    const h = await mountSeat(width)
++    await act(async () => { h.registerPage('files') })
++    expect(h.controller.isExpanded()).toBe(false)
++    act(() => { h.controller.toggleExpanded() })
++    expect(h.controller.active()?.kind).toBe('files')
++    await act(async () => { await h.runtime.sessions.add({ id: OTHER }) })
++    act(() => { h.selectSession(OTHER) })
++    expect(h.controller.isExpanded()).toBe(false)
++    act(() => { h.selectSession(SESSION) })
++    expect(h.controller.isExpanded()).toBe(true)
++    expect(h.controller.active()?.kind).toBe('files')
++  })
++
 +  it.each(['absent', 'closed', 'existing'] as const)('opens the embedded Files view from a file preview when Files is %s without duplicating it', async (filesState) => {
 +    vi.stubGlobal('__DSH_EMBEDDED__', true)
 +    onTestFinished(() => { vi.unstubAllGlobals() })
@@ -89084,7 +89076,7 @@ index c6ae78c2e8..c288bb6375 100644
    it('keeps a background retained body through standard-source registration and removal', async () => {
      const h = await mountSeat(1440, true, 0, false, true)
      const tab = h.open('retained.txt')
-@@ -355,6 +397,16 @@ describe('RightbarSeat presentation', () => {
+@@ -355,6 +413,16 @@ describe('RightbarSeat presentation', () => {
      expect(h.bodies.get(tab.id)?.tab.signal.aborted).toBe(false)
    })
  
@@ -89101,7 +89093,7 @@ index c6ae78c2e8..c288bb6375 100644
    it('releases the departing editable selection while retaining its draft', async () => {
      const h = await mountSeat()
      act(() => { h.registerPage('files') })
-@@ -618,31 +670,26 @@ describe('RightbarSeat presentation', () => {
+@@ -618,31 +686,26 @@ describe('RightbarSeat presentation', () => {
      expect(h.frame.closeRightbar).toHaveBeenCalled()
    })
  
@@ -89125,20 +89117,20 @@ index c6ae78c2e8..c288bb6375 100644
 -    expect(panel.hasAttribute('data-sidebar-right-opening')).toBe(false)
 -    act(() => { h.actions.splitPane(SESSION) })
 -    expect(panel.hasAttribute('data-sidebar-right-opening')).toBe(false)
--    fireEvent.click(element(h.view.container, '[data-sidebar-right-toggle]'))
--    expect(panel.hasAttribute('data-sidebar-right-opening')).toBe(false)
--    act(() => { h.actions.setExpanded(SESSION, true) })
--    expect(panel.hasAttribute('data-sidebar-right-opening')).toBe(true)
--    // Closing before the slide ends clears the mark.
 +    expect(settled).toEqual([{ item: host, open: true }])
 +    expect(host.hasAttribute('data-sidebar-right-settling')).toBe(false)
      fireEvent.click(element(h.view.container, '[data-sidebar-right-toggle]'))
 -    expect(panel.hasAttribute('data-sidebar-right-opening')).toBe(false)
--    // Leaving the screen cancels the slide, so returning shows the items in place.
 +    // Reopened during its closing slide, the item reverses from where it is.
 +    const closing = transition()
 +    vi.spyOn(host, 'getAnimations').mockReturnValue([closing.animation])
      act(() => { h.actions.setExpanded(SESSION, true) })
+-    expect(panel.hasAttribute('data-sidebar-right-opening')).toBe(true)
+-    // Closing before the slide ends clears the mark.
+-    fireEvent.click(element(h.view.container, '[data-sidebar-right-toggle]'))
+-    expect(panel.hasAttribute('data-sidebar-right-opening')).toBe(false)
+-    // Leaving the screen cancels the slide, so returning shows the items in place.
+-    act(() => { h.actions.setExpanded(SESSION, true) })
 -    expect(panel.hasAttribute('data-sidebar-right-opening')).toBe(true)
 -    act(() => { h.runtime.panelInfo.set({ activePanelId: 'other-panel' as MainPanelId }) })
 -    act(() => { h.runtime.panelInfo.set({ activePanelId: null }) })
@@ -89148,7 +89140,7 @@ index c6ae78c2e8..c288bb6375 100644
    })
  
    it('fills the viewport without replacing the content tree or releasing the wide track', async () => {
-@@ -657,7 +704,7 @@ describe('RightbarSeat presentation', () => {
+@@ -657,7 +720,7 @@ describe('RightbarSeat presentation', () => {
      expect(panel.dataset['sidebarRightPanel']).toBe('fullscreen')
      expect(element(h.view.container, '[data-tab-body]')).toBe(body)
      expect(h.frame.openRightbar).toHaveBeenLastCalledWith(true, true)
@@ -89157,7 +89149,7 @@ index c6ae78c2e8..c288bb6375 100644
      fireEvent.click(element(h.view.container, '[data-sidebar-right-mode]'))
      expect(panel.style.width).toBe('420px')
      expect(element(h.view.container, '[data-tab-body]')).toBe(body)
-@@ -868,9 +915,6 @@ describe('slot-owned useTabInfo', () => {
+@@ -868,9 +931,6 @@ describe('slot-owned useTabInfo', () => {
      expect(bodyA.dataset['instance']).not.toBe(bodyB.dataset['instance'])
      expect(bodyA.dataset['tabBody']).toBe(a.id)
      const signal = h.bodies.get(a.id)!.tab.signal
@@ -89167,7 +89159,7 @@ index c6ae78c2e8..c288bb6375 100644
      act(() => { h.actions.setExpanded(SESSION, false) })
      expect(h.bodies.get(a.id)?.tab.visible).toBe(false)
      expect(h.titles.get(a.id)?.tab.visible).toBe(false)
-@@ -881,14 +925,8 @@ describe('slot-owned useTabInfo', () => {
+@@ -881,14 +941,8 @@ describe('slot-owned useTabInfo', () => {
      expect(h.bodies.get(a.id)?.tab.visible).toBe(true)
      const paneId = h.bodies.get(a.id)!.panel.id
      expect(h.layout().floats).toContain(paneId)
@@ -89182,7 +89174,7 @@ index c6ae78c2e8..c288bb6375 100644
      expect(h.bodies.get(a.id)?.tab.signal).toBe(signal)
    })
  
-@@ -904,6 +942,9 @@ describe('slot-owned useTabInfo', () => {
+@@ -904,6 +958,9 @@ describe('slot-owned useTabInfo', () => {
      act(() => { h.controller.openResource('dsh-resource://file/session/s-other/other.txt', { params: { line: 9 } }) })
      const otherTab = h.controller.active()!
      expect(otherTab.id).toBe(own.id)
@@ -89192,7 +89184,7 @@ index c6ae78c2e8..c288bb6375 100644
      const otherInfo = h.bodies.get(otherTab.id)!
      expect(otherInfo.tab.signal).not.toBe(info.tab.signal)
      act(() => { info.tab.actions.openResource('dsh-resource://file/session/s-test/b.txt') })
-@@ -977,12 +1018,11 @@ describe('slot-owned useTabInfo', () => {
+@@ -977,12 +1034,11 @@ describe('slot-owned useTabInfo', () => {
      })
      expect(h.view.container.querySelector('[data-sidebar-right-unavailable]')).not.toBeNull()
      const chip = element(h.view.container, '[data-dockkit-tab]')
@@ -89208,7 +89200,7 @@ index c6ae78c2e8..c288bb6375 100644
    })
  
    it('keeps the current binding in the disabled split tooltip when it changes or is cleared', async () => {
-@@ -1116,59 +1156,87 @@ it('keeps a resource tab and reports a synchronous cleanup failure from its clos
+@@ -1116,59 +1172,87 @@ it('keeps a resource tab and reports a synchronous cleanup failure from its clos
    }
  })
  
@@ -101540,6 +101532,100 @@ index 0000000000..63d89fff05
 +    send: unsupported, followup: unsupported, steer: unsupported, inject: unsupported,
 +  }
 +}
+diff --git a/packages/compaction/compaction-basic/tests/native-overflow.spec.ts b/packages/compaction/compaction-basic/tests/native-overflow.spec.ts
+new file mode 100644
+index 0000000000..ca7e5a94be
+--- /dev/null
++++ b/packages/compaction/compaction-basic/tests/native-overflow.spec.ts
+@@ -0,0 +1,88 @@
++/** Native Responses overflow through manual compaction and the following turn. */
++import { Context } from '@deepseek-ai/cordis'
++import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
++import BasicCompaction from '@deepseek-ai/dsh-compaction-basic'
++import { createUserMessage } from '@deepseek-ai/dsh-llm'
++import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
++import { SessionId } from '@deepseek-ai/dsh-session'
++import TokenMeter from '@deepseek-ai/dsh-token-meter'
++import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
++import { closeMockServers, mockServer } from '../../../llm/llm-pi-ai/tests/mock-server.ts'
++
++afterEach(async () => {
++  await closeMockServers()
++  vi.unstubAllEnvs()
++})
++
++function answer(id: string, text: string) {
++  const message = { type: 'message', id: `msg_${id}`, role: 'assistant', content: [{ type: 'output_text', text }] }
++  return { events: [
++    { type: 'response.output_item.added', output_index: 0, item: { ...message, content: [] } },
++    { type: 'response.content_part.added', output_index: 0, content_index: 0, part: { type: 'output_text', text: '' } },
++    { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: text },
++    { type: 'response.output_item.done', output_index: 0, item: message },
++    { type: 'response.completed', response: { id, status: 'completed', output: [message], usage: { input_tokens: 1000, output_tokens: 8 } } },
++  ].map(event => JSON.stringify(event)) }
++}
++
++it('shortens native compaction after HTTP and streaming context rejections and keeps the newer turns', async () => {
++  const older = 'Original source details. '.repeat(100)
++  const later = 'Keep these newer source details verbatim.'
++  const latest = 'Keep this latest message verbatim.'
++  const error = { code: 'context_length_exceeded', message: 'The input exceeds the model context window.' }
++  const nativeCheckpoint = { type: 'compaction', encrypted_content: 'opaque-checkpoint' }
++  const upstream = await mockServer([
++    answer('old', 'Old answer.'),
++    answer('later', 'Later answer.'),
++    answer('latest', 'Latest answer.'),
++    { status: 400, body: JSON.stringify({ error }) },
++    { events: [JSON.stringify({ type: 'response.failed', response: { error } })] },
++    { body: JSON.stringify({ output: [nativeCheckpoint] }) },
++    answer('next', 'Continuation answer.'),
++  ])
++  const ctx = new Context()
++  onTestFinished(() => ctx.fiber.dispose())
++  vi.stubEnv('DSH_NATIVE_COMPACTION_FIXTURE_KEY', 'fixture-key')
++  await mountAgentLoopTestDependencies(ctx)
++  const provider = 'fixture-responses'
++  const model = 'gpt-5.5'
++  await ctx.plugin(LlmPiAi, { providers: { [provider]: {
++    api: 'openai-responses', baseURL: upstream.url, apiKeyEnv: 'DSH_NATIVE_COMPACTION_FIXTURE_KEY',
++    models: [{ id: model, contextWindow: 256_000, maxTokens: 1024 }],
++  } } })
++  await ctx.plugin(TokenMeter)
++  await ctx.plugin(BasicCompaction, { auto: false })
++  const harness = await mountAgentLoopTestHarness(ctx)
++  const agent = await harness.create(SessionId('native-overflow'), { provider, model })
++  const followup = async (text: string) => {
++    agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
++    await agent.whenIdle()
++  }
++  await followup(older)
++  await followup(later)
++  await followup(latest)
++  expect(upstream.requests).toHaveLength(3)
++
++  expect(await ctx.compaction.compactNow(agent, new AbortController().signal)).not.toBeNull()
++
++  expect(upstream.requests).toHaveLength(6)
++  const attempts = upstream.requests.slice(3).map(request => JSON.stringify(request))
++  for (const request of attempts) {
++    expect(request).toContain(older)
++    expect(request).toContain('compaction_trigger')
++  }
++  expect(attempts.map(request => request.includes(latest))).toEqual([true, false, false])
++  expect(attempts.map(request => request.includes(later))).toEqual([true, true, false])
++  expect(agent.session.snapshotEvents().filter(event => event.type.startsWith('compaction/')).map(event => event.type))
++    .toEqual(['compaction/start', 'compaction/summary', 'compaction/end'])
++
++  await followup('Please continue.')
++  expect(upstream.paths).toEqual(Array.from({ length: 7 }, () => '/responses'))
++  const continued = JSON.stringify(upstream.requests.at(-1))
++  expect(continued).toContain(nativeCheckpoint.encrypted_content)
++  expect(continued).toContain(later)
++  expect(continued).toContain(latest)
++  expect(continued).toContain('Please continue.')
++  expect(continued).not.toContain(older)
++  expect(agent.session.snapshotEvents().at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
++})
 diff --git a/packages/compaction/compaction-basic/tests/runtime-context-admission.spec.ts b/packages/compaction/compaction-basic/tests/runtime-context-admission.spec.ts
 index 2c3bdbb95f..3f429cf582 100644
 --- a/packages/compaction/compaction-basic/tests/runtime-context-admission.spec.ts
@@ -107801,16 +107887,16 @@ index 7f15ad3825..a07906d199 100644
        continue
 diff --git a/packages/llm/llm-pi-ai/src/native-compaction.ts b/packages/llm/llm-pi-ai/src/native-compaction.ts
 new file mode 100644
-index 0000000000..7f82eb6ee3
+index 0000000000..8e6fb9dc1f
 --- /dev/null
 +++ b/packages/llm/llm-pi-ai/src/native-compaction.ts
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,271 @@
 +/** OpenAI Responses server-side compaction, reusing pi-ai's message serializer. */
 +import { convertResponsesMessages } from '@earendil-works/pi-ai/api/openai-responses-shared'
 +import { getCurrentSystemPrompt, normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 +import type { Api, Context as PiContext, Model } from '@earendil-works/pi-ai'
 +import { EventSourceParserStream } from 'eventsource-parser/stream'
-+import { LlmError, nativeContextHasPendingToolCalls } from '@deepseek-ai/dsh-llm'
++import { CONTEXT_WINDOW_EXCEEDED_CODE, isContextWindowExceededError, LlmError, nativeContextHasPendingToolCalls } from '@deepseek-ai/dsh-llm'
 +import type { GenerateOptions, NativeContextBlock, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
 +import { estimateNativeContextTokens } from './native-context-tokens.ts'
 +
@@ -107900,6 +107986,27 @@ index 0000000000..7f82eb6ee3
 +  return serverCompactionUnsupportedPatterns.some(pattern => pattern.test(text))
 +}
 +
++/** Inspect the provider's error fields without matching echoed request metadata. */
++function rejectsContext(error: unknown): boolean {
++  return record(error) && [error.code, error.type, error.message].some(
++    field => typeof field === 'string' && isContextWindowExceededError(field),
++  )
++}
++
++/** Compatible relays can send a structured HTTP error or plain-text rejection. */
++function rejectsHttpContext(text: string): boolean {
++  let envelope: unknown
++  try { envelope = JSON.parse(text) } catch (_invalidJson) { return isContextWindowExceededError(text) }
++  return record(envelope) && rejectsContext(envelope.error ?? envelope)
++}
++
++/** A terminal Responses rejection may identify overflow as an error or incomplete reason. */
++function rejectsResponseContext(response: Record<string, unknown>): boolean {
++  return rejectsContext(response.error) || (record(response.incomplete_details)
++    && typeof response.incomplete_details.reason === 'string'
++    && isContextWindowExceededError(response.incomplete_details.reason))
++}
++
 +/** Read a terminal Responses event; a disconnected stream cannot commit a checkpoint. */
 +async function readCompactionResponse(response: Response, onProgress?: () => void): Promise<unknown> {
 +  if (!response.headers.get('content-type')?.includes('text/event-stream')) {
@@ -107922,7 +108029,10 @@ index 0000000000..7f82eb6ee3
 +      items.set(event.output_index as number, event.item)
 +    }
 +    if (event.type === 'error' || event.type === 'response.failed') {
-+      throw new LlmError(`The compaction stream failed: ${JSON.stringify(event).slice(0, 1200)}`, 'NATIVE_COMPACTION_FAILED')
++      const overflow = event.type === 'error' ? rejectsContext(event.error ?? event)
++        : record(event.response) && rejectsResponseContext(event.response)
++      throw new LlmError(`The compaction stream failed: ${JSON.stringify(event).slice(0, 1200)}`,
++        overflow ? CONTEXT_WINDOW_EXCEEDED_CODE : 'NATIVE_COMPACTION_FAILED')
 +    }
 +    if ((event.type === 'response.completed' || event.type === 'response.incomplete') && record(event.response)) {
 +      const data = event.response
@@ -107997,11 +108107,19 @@ index 0000000000..7f82eb6ee3
 +  })
 +  if (!response.ok) {
 +    const text = await response.text()
++    if ((response.status === 400 || response.status === 422) && rejectsHttpContext(text)) {
++      throw new LlmError(`Server-side compaction returned HTTP ${response.status}: ${text.slice(0,1200)}`,
++        CONTEXT_WINDOW_EXCEEDED_CODE)
++    }
 +    const unsupported = serverCompactionUnsupported(response.status, text)
 +    throw new LlmError(`Server-side compaction returned HTTP ${response.status}: ${text.slice(0,1200)}`,
 +      unsupported ? 'NATIVE_COMPACTION_UNSUPPORTED' : response.status === 429 ? 'RATE_LIMIT' : response.status === 401 || response.status === 403 ? 'AUTH' : 'NATIVE_COMPACTION_FAILED')
 +  }
 +  const data = await readCompactionResponse(response, onProgress)
++  if (record(data) && rejectsResponseContext(data)) {
++    throw new LlmError(`The Responses route rejected the compaction context: ${JSON.stringify(data).slice(0, 1200)}`,
++      CONTEXT_WINDOW_EXCEEDED_CODE)
++  }
 +  if (!record(data) || !Array.isArray(data.output) || data.output.length === 0
 +    || !data.output.every((item: unknown) => record(item) && typeof item.type === 'string')) {
 +    throw new LlmError('The Responses route returned an invalid native compaction window', 'NATIVE_COMPACTION_FAILED')
@@ -109583,10 +109701,10 @@ index 324574bfb9..271da77332 100644
    it('offers OpenAI sign-in by API key only, while other subscription logins stay', async () => {
 diff --git a/packages/llm/llm-pi-ai/tests/native-compaction.spec.ts b/packages/llm/llm-pi-ai/tests/native-compaction.spec.ts
 new file mode 100644
-index 0000000000..772d554578
+index 0000000000..7c9d02aff6
 --- /dev/null
 +++ b/packages/llm/llm-pi-ai/tests/native-compaction.spec.ts
-@@ -0,0 +1,355 @@
+@@ -0,0 +1,381 @@
 +import { afterEach, describe, expect, it, vi } from 'vitest'
 +import { BlockAssembler, createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 +import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
@@ -109675,6 +109793,32 @@ index 0000000000..772d554578
 +    await expect(assemble(adapter(server.url), { provider, model, nativeCompaction: true, messages: [] }))
 +      .rejects.toMatchObject({ code: 'NATIVE_COMPACTION_FAILED' })
 +    expect(server.requests).toHaveLength(1)
++  })
++
++  it.each([
++    { name: 'HTTP bad request', status: 400, body: JSON.stringify({ error: { code: 'context_length_exceeded' } }) },
++    { name: 'Responses stream error', events: [JSON.stringify({ type: 'error', code: 'context_length_exceeded' })] },
++    { name: 'failed Responses stream', events: [JSON.stringify({ type: 'response.failed', response: {
++      error: { message: 'The input exceeds this model context window' },
++    } })] },
++    { name: 'incomplete Responses stream', events: [JSON.stringify({ type: 'response.incomplete', response: {
++      incomplete_details: { reason: 'context_length_exceeded' }, output: [],
++    } })] },
++  ])('reports provider context overflow in $name without disabling native compaction', async ({ name: _name, ...failure }) => {
++    const server = await mockServer([failure])
++    const runtime = adapter(server.url)
++    await expect(assemble(runtime, { provider, model, nativeCompaction: true, purpose: 'compaction', messages: [] }))
++      .rejects.toMatchObject({ code: 'CONTEXT_WINDOW_EXCEEDED' })
++    expect((await runtime.resolveModel(provider, model)).nativeCompaction).toBe('openai-responses')
++    expect(server.requests).toHaveLength(1)
++  })
++
++  it('keeps validation errors distinct when the rejected parameter contains context-overflow wording', async () => {
++    const server = await mockServer([{ status: 400, body: JSON.stringify({ error: {
++      code: 'invalid_value', message: 'Unsupported input value', param: 'context_length_exceeded',
++    } }) }])
++    await expect(assemble(adapter(server.url), { provider, model, nativeCompaction: true, messages: [] }))
++      .rejects.toMatchObject({ code: 'NATIVE_COMPACTION_FAILED' })
 +  })
 +
 +  it.each([1, 12, 13, 6000, 1200000])('normalizes a %i-byte checkpoint while preserving billing and replay', async (bytes) => {

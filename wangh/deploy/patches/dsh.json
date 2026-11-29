@@ -5,8 +5,8 @@
   "upstream_commit": "66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db",
   "version": "0.2.2-rc.1",
   "patch_level": "wanglab-1",
-  "patch_sha256": "106d59bb5da8d73f6fffd4e893071bdc7b402033a1ec782e618be37fe2e29801",
-  "source_fingerprint": "f0282a0a6fb6943accb81adaec0683fa63440177d91d04d55b88495ee542ee57",
+  "patch_sha256": "6f2fb724e05c3ec7a301b53a38c1e0fba8b532e5ce36960c64a996e75443dd05",
+  "source_fingerprint": "4452c9d4db9a468b60a9bd3ebd619b856b0f9e9b9fd24da4278c66f3f0a863c4",
   "files": [
     "THIRD_PARTY_NOTICES.md",
     "apps/cli/package.json",
@@ -938,6 +938,7 @@
     "packages/compaction/compaction-basic/tests/compaction-loop-repro.spec.ts",
     "packages/compaction/compaction-basic/tests/loader-composition.spec.ts",
     "packages/compaction/compaction-basic/tests/model-agent-fixture.ts",
+    "packages/compaction/compaction-basic/tests/native-overflow.spec.ts",
     "packages/compaction/compaction-basic/tests/runtime-context-admission.spec.ts",
     "packages/compaction/compaction-basic/tests/summary-overflow.spec.ts",
     "packages/compaction/compaction-basic/tsconfig.json",
