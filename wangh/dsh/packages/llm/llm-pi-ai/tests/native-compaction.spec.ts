@@ -88,6 +88,32 @@ describe('native Responses compaction', () => {
     expect(server.requests).toHaveLength(1)
   })
 
+  it.each([
+    { name: 'HTTP bad request', status: 400, body: JSON.stringify({ error: { code: 'context_length_exceeded' } }) },
+    { name: 'Responses stream error', events: [JSON.stringify({ type: 'error', code: 'context_length_exceeded' })] },
+    { name: 'failed Responses stream', events: [JSON.stringify({ type: 'response.failed', response: {
+      error: { message: 'The input exceeds this model context window' },
+    } })] },
+    { name: 'incomplete Responses stream', events: [JSON.stringify({ type: 'response.incomplete', response: {
+      incomplete_details: { reason: 'context_length_exceeded' }, output: [],
+    } })] },
+  ])('reports provider context overflow in $name without disabling native compaction', async ({ name: _name, ...failure }) => {
+    const server = await mockServer([failure])
+    const runtime = adapter(server.url)
+    await expect(assemble(runtime, { provider, model, nativeCompaction: true, purpose: 'compaction', messages: [] }))
+      .rejects.toMatchObject({ code: 'CONTEXT_WINDOW_EXCEEDED' })
+    expect((await runtime.resolveModel(provider, model)).nativeCompaction).toBe('openai-responses')
+    expect(server.requests).toHaveLength(1)
+  })
+
+  it('keeps validation errors distinct when the rejected parameter contains context-overflow wording', async () => {
+    const server = await mockServer([{ status: 400, body: JSON.stringify({ error: {
+      code: 'invalid_value', message: 'Unsupported input value', param: 'context_length_exceeded',
+    } }) }])
+    await expect(assemble(adapter(server.url), { provider, model, nativeCompaction: true, messages: [] }))
+      .rejects.toMatchObject({ code: 'NATIVE_COMPACTION_FAILED' })
+  })
+
   it.each([1, 12, 13, 6000, 1200000])('normalizes a %i-byte checkpoint while preserving billing and replay', async (bytes) => {
     const window = [{ type: 'compaction', encrypted_content: 'x'.repeat(bytes) }]
     const server = await mockServer([

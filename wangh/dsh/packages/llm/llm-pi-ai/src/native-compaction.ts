@@ -3,7 +3,7 @@ import { convertResponsesMessages } from '@earendil-works/pi-ai/api/openai-respo
 import { getCurrentSystemPrompt, normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import type { Api, Context as PiContext, Model } from '@earendil-works/pi-ai'
 import { EventSourceParserStream } from 'eventsource-parser/stream'
-import { LlmError, nativeContextHasPendingToolCalls } from '@deepseek-ai/dsh-llm'
+import { CONTEXT_WINDOW_EXCEEDED_CODE, isContextWindowExceededError, LlmError, nativeContextHasPendingToolCalls } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, NativeContextBlock, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
 import { estimateNativeContextTokens } from './native-context-tokens.ts'
 
@@ -93,6 +93,27 @@ function serverCompactionUnsupported(status: number, text: string): boolean {
   return serverCompactionUnsupportedPatterns.some(pattern => pattern.test(text))
 }
 
+/** Inspect the provider's error fields without matching echoed request metadata. */
+function rejectsContext(error: unknown): boolean {
+  return record(error) && [error.code, error.type, error.message].some(
+    field => typeof field === 'string' && isContextWindowExceededError(field),
+  )
+}
+
+/** Compatible relays can send a structured HTTP error or plain-text rejection. */
+function rejectsHttpContext(text: string): boolean {
+  let envelope: unknown
+  try { envelope = JSON.parse(text) } catch (_invalidJson) { return isContextWindowExceededError(text) }
+  return record(envelope) && rejectsContext(envelope.error ?? envelope)
+}
+
+/** A terminal Responses rejection may identify overflow as an error or incomplete reason. */
+function rejectsResponseContext(response: Record<string, unknown>): boolean {
+  return rejectsContext(response.error) || (record(response.incomplete_details)
+    && typeof response.incomplete_details.reason === 'string'
+    && isContextWindowExceededError(response.incomplete_details.reason))
+}
+
 /** Read a terminal Responses event; a disconnected stream cannot commit a checkpoint. */
 async function readCompactionResponse(response: Response, onProgress?: () => void): Promise<unknown> {
   if (!response.headers.get('content-type')?.includes('text/event-stream')) {
@@ -115,7 +136,10 @@ async function readCompactionResponse(response: Response, onProgress?: () => voi
       items.set(event.output_index as number, event.item)
     }
     if (event.type === 'error' || event.type === 'response.failed') {
-      throw new LlmError(`The compaction stream failed: ${JSON.stringify(event).slice(0, 1200)}`, 'NATIVE_COMPACTION_FAILED')
+      const overflow = event.type === 'error' ? rejectsContext(event.error ?? event)
+        : record(event.response) && rejectsResponseContext(event.response)
+      throw new LlmError(`The compaction stream failed: ${JSON.stringify(event).slice(0, 1200)}`,
+        overflow ? CONTEXT_WINDOW_EXCEEDED_CODE : 'NATIVE_COMPACTION_FAILED')
     }
     if ((event.type === 'response.completed' || event.type === 'response.incomplete') && record(event.response)) {
       const data = event.response
@@ -190,11 +214,19 @@ export async function* compactResponses(
   })
   if (!response.ok) {
     const text = await response.text()
+    if ((response.status === 400 || response.status === 422) && rejectsHttpContext(text)) {
+      throw new LlmError(`Server-side compaction returned HTTP ${response.status}: ${text.slice(0,1200)}`,
+        CONTEXT_WINDOW_EXCEEDED_CODE)
+    }
     const unsupported = serverCompactionUnsupported(response.status, text)
     throw new LlmError(`Server-side compaction returned HTTP ${response.status}: ${text.slice(0,1200)}`,
       unsupported ? 'NATIVE_COMPACTION_UNSUPPORTED' : response.status === 429 ? 'RATE_LIMIT' : response.status === 401 || response.status === 403 ? 'AUTH' : 'NATIVE_COMPACTION_FAILED')
   }
   const data = await readCompactionResponse(response, onProgress)
+  if (record(data) && rejectsResponseContext(data)) {
+    throw new LlmError(`The Responses route rejected the compaction context: ${JSON.stringify(data).slice(0, 1200)}`,
+      CONTEXT_WINDOW_EXCEEDED_CODE)
+  }
   if (!record(data) || !Array.isArray(data.output) || data.output.length === 0
     || !data.output.every((item: unknown) => record(item) && typeof item.type === 'string')) {
     throw new LlmError('The Responses route returned an invalid native compaction window', 'NATIVE_COMPACTION_FAILED')
