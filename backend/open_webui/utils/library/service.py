@@ -836,7 +836,7 @@ def _guide_retry_attempt(db, job):
 
 _GRAPH_PROGRESS_FIELDS = ("_graph_batch_plan", "graph_batches_done", "graph_batches_total")
 _LOCAL_GRAPH_RETRY_ERRORS = {"local_graph_queue_timeout", "local_graph_run_timeout", "graph_queue_expired",
-                             "graph_inference_timeout", "graph_process_unavailable"}
+                             "graph_inference_timeout", "graph_process_unavailable", "invalid_model_result"}
 
 
 def guide_graph_retry_available(job, document):
@@ -933,9 +933,9 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
     if "done" not in result and isinstance(result.get("missing_pages"), list):
         done = pages - {index for index in result["missing_pages"] if type(index) is int}
 
-    split_retry = (original.error in guide.PAPER_SPLIT_RETRY_ERRORS
-                   and result.get("paper_output_policy") != guide.PAPER_OUTPUT_POLICY)
     graph_retry = not automatic and guide_graph_retry_available(original, document)
+    split_retry = (not graph_retry and original.error in guide.PAPER_SPLIT_RETRY_ERRORS
+                   and result.get("paper_output_policy") != guide.PAPER_OUTPUT_POLICY)
     summary = graph_retry or (original.status == "failed" and result.get("stage") == "paper"
                and (split_retry or original.error in GUIDE_TRANSIENT_SUMMARY_ERRORS | {"library_task_failed", "task_failed"})
                and done == pages and not result.get("failed") and not result.get("failed_pages"))

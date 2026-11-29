@@ -1098,7 +1098,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
         segmented = (everything >= 25 or len(text) > guide.PAPER_SECTION_LENGTH or options.get("_guide_segmented", False)
                      or paper_policy == guide.PAPER_OUTPUT_POLICY)
         retry_key = job.get("idempotency_key") or ""
-        if not segmented and retry_key.startswith(GUIDE_RETRY_KEY):
+        if not segmented and not graph_only and retry_key.startswith(GUIDE_RETRY_KEY):
             # Old queued retries may have been submitted before this policy existed.
             from open_webui.models.library import LibraryJob
 

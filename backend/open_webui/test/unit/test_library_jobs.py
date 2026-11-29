@@ -2472,6 +2472,7 @@ def test_full_guide_then_local_embedding_publishes_one_current_source_pipeline(
 @pytest.mark.parametrize("failure,retry_case", [
     (None, None), ("summary", None), ("graph", None), ("graph", "missing_body"),
     ("graph", "missing_section"), ("graph", "unrepaired_guide"), ("graph", "disabled"),
+    ("graph", "invalid_model_result"),
 ])
 def test_full_guide_overlaps_paid_summary_with_resumable_local_graph(store, monkeypatch, failure, retry_case):
     from open_webui.utils.library import graph_client, guide
@@ -2482,6 +2483,7 @@ def test_full_guide_overlaps_paid_summary_with_resumable_local_graph(store, monk
     release_graph = asyncio.Event()
     cleaned = asyncio.Event()
     calls, graph_calls, page_calls = [], [], []
+    graph_error = "invalid_model_result" if retry_case == "invalid_model_result" else "graph_process_unavailable"
     identity = _guide_task(store, pages=1)
     segmented = retry_case == "missing_section"
     if segmented:
@@ -2530,7 +2532,7 @@ def test_full_guide_overlaps_paid_summary_with_resumable_local_graph(store, monk
         try:
             if len(graph_calls) == 1:
                 if failure == "graph":
-                    raise ValueError("graph_process_unavailable")
+                    raise ValueError(graph_error)
                 await release_graph.wait()
             await report_progress("plan", 2, 2, artifact=None)
             return cached or graph
@@ -2562,7 +2564,7 @@ def test_full_guide_overlaps_paid_summary_with_resumable_local_graph(store, monk
 
             with store.db() as db:
                 job = db.get(store.models.LibraryJob, identity)
-                assert job.error == {"graph": "graph_process_unavailable", "summary": "summary_test_failure"}.get(failure)
+                assert job.error == {"graph": graph_error, "summary": "summary_test_failure"}.get(failure)
                 assert job.status == ("failed" if failure else "completed")
                 assert job.result["paper_cost"] == (0 if failure == "summary" else .04 if segmented else .02)
                 assert (job.result["graph_batches_done"], job.result["graph_batches_total"]) == (1 if failure else 2, 2)
@@ -2572,8 +2574,17 @@ def test_full_guide_overlaps_paid_summary_with_resumable_local_graph(store, monk
             else:
                 if failure == "graph":
                     with store.db() as db:
+                        if retry_case == "invalid_model_result":
+                            original = db.get(store.models.LibraryJob, identity)
+                            document = db.get(store.models.LibraryDocument, "doc")
+                            for stage in ("pages", "references", "saving_pages", "paper"):
+                                same_error = SimpleNamespace(kind=original.kind, status=original.status,
+                                    model_id=original.model_id, error=original.error, options=original.options,
+                                    result={**original.result, "stage": stage})
+                                assert not store.service.guide_graph_retry_available(same_error, document)
                         retry, created = store.service.retry_guide_job(db, "owner", identity)
                         assert created and retry.options["_guide_cache_only"] and retry.options["_guide_graph_only"]
+                        assert bool(retry.options.get("_guide_segmented")) is segmented
                         assert retry.result["stage"] == "graph"
                         assert (retry.result["graph_batches_done"], retry.result["graph_batches_total"]) == (1, 2)
                         finished = retry.id
