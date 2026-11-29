@@ -138,6 +138,10 @@ docker compose --env-file wangh/deploy/production/.env -f wangh/deploy/productio
   activity for 180 s, no active runs or unfinished jobs, no running Worker
   sessions, three idle observations plus a final recheck. Only an explicit
   user request may relax this (`--conversations-only`).
+- For a WebUI-only release, use `--webui-only` and record the running Worker
+  image and its `build_hash` under `images.worker` in `release.json`. The
+  updater checks all four Workers for idle and health. It replaces only WebUI
+  and uses the release directory's `compose.previous.json` for rollback.
 - Validate with `smoke-worker.py` / `smoke-executor.py` and
   `check-client-artifacts.mjs <deployed runtime>` before marking a build releasable.
 

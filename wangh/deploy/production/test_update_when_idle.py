@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import io
+import sys
 import urllib.error
 import subprocess
 import tempfile
@@ -547,6 +548,22 @@ class CutoverTests(unittest.TestCase):
         self.assertEqual(self.run.call_args.args[0][-5:], list(release.APP_SERVICES))
         self.copyfile.assert_not_called()
         self.assertNotIn('plugins', self.status())
+
+    def test_webui_only_release_keeps_worker_idle_checks_and_protects_rollback(self):
+        self.record.pop('migration')
+        self.save_record()
+        self.verify_deployment.side_effect = AssertionError('wrong image')
+        with patch('sys.argv', [*sys.argv, '--webui-only']):
+            with self.assertRaisesRegex(AssertionError, 'wrong image'):
+                release.main()
+        self.assertEqual(self.observe.call_count, 4)
+        self.verify_images.assert_called()
+        self.verify_compose_images.assert_called()
+        for invocation in self.run.call_args_list:
+            self.assertEqual(invocation.args[0][-5:], ['--no-deps', '--wait', '--wait-timeout', '180', 'webui'])
+        self.assertEqual(self.run.call_count, 2)
+        self.copyfile.assert_called_once()
+        self.assertEqual(self.status()['rollback'], 'healthy')
 
 
 if __name__ == '__main__':

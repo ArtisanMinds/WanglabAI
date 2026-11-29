@@ -254,7 +254,7 @@ def verify_images(release):
         info = command_json(['docker', 'image', 'inspect', entry['name']])[0]
         assert info['Id'] == entry['id'], 'Pinned release image changed'
         assert info['Config']['Labels']['org.opencontainers.image.version'] == release['version']
-        assert info['Config']['Labels']['org.opencontainers.image.revision'] == release['build_hash']
+        assert info['Config']['Labels']['org.opencontainers.image.revision'] == entry.get('build_hash', release['build_hash'])
     for plugin in ('languagetool', 'tex'):
         entry = release.get('plugins', {}).get(plugin)
         if entry:
@@ -396,6 +396,8 @@ def main():
     parser.add_argument('--once', action='store_true', help='Read activity without updating services')
     parser.add_argument('--conversations-only', action='store_true',
                         help='Wait for all conversations and jobs to finish; browsing users may remain online')
+    parser.add_argument('--webui-only', action='store_true',
+                        help='Replace WebUI and keep the four workers on the pinned running image')
     parser.add_argument('--idle-observations', type=int, choices=range(1, 11), default=3,
                         help='Idle observations before the final recheck; use 1 for an explicitly requested immediate update')
     args = parser.parse_args()
@@ -414,11 +416,13 @@ def main():
         verify_compose_images(compose_path, record)
         migration = record.get('migration')
         rollback_compose = directory / 'compose.previous.json'
-        automatic_rollback = bool(migration or host_runtime or 'languagetool' in plugins or 'tex' in plugins)
+        if args.webui_only and (migration or plugins):
+            parser.error('--webui-only requires an app release without migration or plugin updates')
+        automatic_rollback = bool(args.webui_only or migration or host_runtime or 'languagetool' in plugins or 'tex' in plugins)
         if automatic_rollback:
             assert rollback_compose.is_file(), 'Rollback Compose is missing'
-        services = list(APP_SERVICES)
-        rollback_services = list(APP_SERVICES)
+        services = ['webui'] if args.webui_only else list(APP_SERVICES)
+        rollback_services = services.copy()
         if 'languagetool' in plugins:
             services.append(LANGUAGETOOL_SERVICE)
             if LANGUAGETOOL_SERVICE in json.loads(rollback_compose.read_text())['services']:
