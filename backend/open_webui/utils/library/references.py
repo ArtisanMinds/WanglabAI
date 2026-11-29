@@ -157,7 +157,10 @@ _paused: dict[str, float] = {}  # source -> monotonic time its rate limit ends
 _keys: contextvars.ContextVar[dict] = contextvars.ContextVar("library_reference_keys", default={})
 
 _SECTION = re.compile(r"^\s*(?:\u25a0\s*)?(?:references(?: and notes)?|bibliography|参考文献)\s*$", re.I)
-_ENTRY = re.compile(r"^\s*(?P<label>\[\s*\d{1,4}\s*\]|\(\s*\d{1,4}\s*\)|\d{1,4}\s*\.(?!\d))\s*(?P<text>.*)$")
+_RAISED_DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
+_RAISE = str.maketrans("0123456789", _RAISED_DIGITS)
+_ENTRY = re.compile(rf"^\s*(?P<label>\[\s*\d{{1,4}}\s*\]|\(\s*\d{{1,4}}\s*\)|\d{{1,4}}\s*\.(?!\d)"
+                    rf"|(?P<raised>[{_RAISED_DIGITS}]{{1,4}}))\s*(?P<text>.*)$")
 _END_SECTION = re.compile(
     r"^\s*(?:acknowledg(?:e)?ments?|author contributions?|competing interests?|"
     r"additional information|supplementary materials?|supporting online material|"
@@ -166,6 +169,7 @@ _BIOGRAPHY = re.compile(
     r"^[^\n]{2,100}?\s+(?:\([^()\n]*IEEE\)\s+)?re-?\s*ceived (?:his|her|the)\s+"
     r"(?:[BM]\s*\.\s*[A-Z]|Ph\s*\.\s*D|bachelor|master)", re.I)
 _PAGE_FURNITURE = re.compile(r"\b(?:Page\s+)?\d+\s+of\s+\d+\b|\bDownloaded from\b|^Authorized licensed use\b"
+                             r"|^Published under an exclusive license by\b"
                              r"|\(\d{4}\)\s+\d+\s*:\s*\d+\s*[-–—−]\s*\d+\s*$", re.I)
 
 
@@ -174,11 +178,23 @@ def is_reference_heading(text):
 
 
 def _entry_number(match):
-    return int(match["label"].strip("[](). \t"))
+    return int(unicodedata.normalize("NFKC", match["label"].strip("[](). \t")))
 
 
 def _entry_style(match):
-    return match["label"].strip()[-1]
+    return "raised" if match["raised"] else match["label"].strip()[-1]
+
+
+def _printed_reference_line(line):
+    spans = line["spans"]
+    texts = [span["text"] for span in spans]
+    # The PDF may attach a separately printed, raised number to the first author's initial.
+    if len(spans) > 1 and re.fullmatch(r"[0-9]{1,4}", texts[0].strip()):
+        marker, prose = spans[:2]
+        if (marker["size"] < .88 * prose["size"]
+                and marker["origin"][1] < prose["origin"][1] - .12 * prose["size"]):
+            texts[0] = texts[0].translate(_RAISE)
+    return "".join(texts)
 
 
 def _numbered_run(blocks, expected, style):
@@ -226,18 +242,17 @@ def printed_references(path: str, sha256: str) -> tuple[dict, ...]:
         with pymupdf.open(path) as document:
             for page in document:
                 blocks = []
-                for block in page.get_text("blocks"):
-                    if block[6] != 0:
+                for block in page.get_text("dict", flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)["blocks"]:
+                    lines = [_printed_reference_line(line) for line in block.get("lines", []) if line["dir"][0] > .99]
+                    if not lines:
                         continue
-                    lines = block[4].splitlines()
                     # Running heads and page numbers cannot extend a reference across pages.
-                    bbox = [value / (page.rect.height if i % 2 else page.rect.width) for i, value in enumerate(block[:4])]
+                    bbox = [value / (page.rect.height if i % 2 else page.rect.width) for i, value in enumerate(block["bbox"])]
+                    text = "\n".join(lines)
                     if (bbox[3] < .04 or bbox[1] > .94 or (bbox[1] < .09 or bbox[1] > .87)
-                            and (bbox[2] - bbox[0] > .65 or re.fullmatch(r"\s*\d+(?:\s+\d+)*\s*", block[4])
-                                 or _PAGE_FURNITURE.search(block[4]))) and not any(
+                            and (bbox[2] - bbox[0] > .65 or re.fullmatch(r"\s*\d+(?:\s+\d+)*\s*", text)
+                                 or _PAGE_FURNITURE.search(text))) and not any(
                             is_reference_heading(line) or _ENTRY.fullmatch(line) for line in lines):
-                        continue
-                    if bbox[2] - bbox[0] < .02 and bbox[3] - bbox[1] > .65:
                         continue
                     blocks.append({"bbox": bbox, "lines": lines})
                 # Choose geometric order when the numbered sequence confirms the PDF stream reverses the columns.
@@ -433,6 +448,8 @@ def reconcile_printed_numbers(items: list[dict], native: tuple[dict, ...]) -> li
         if len(heads) != 1:
             continue
         index, head = heads[0]
+        first = result[index]
+        raised = original["label"][0] in _RAISED_DIGITS
         for tail_index in (*indices, *groups[None]):
             tail = result[tail_index]
             if tail_index == index or tail_index in removed or tail["page_index"] not in (page, page + 1):
@@ -443,13 +460,24 @@ def reconcile_printed_numbers(items: list[dict], native: tuple[dict, ...]) -> li
                 removed.add(tail_index)
                 continue
             suffix = _reference_key(fragment)
-            if len(suffix) < 35 or _ENTRY.fullmatch(tail["text"]) or not close(suffix, source[-len(suffix):]):
+            if len(suffix) < 35 or not close(suffix, source[-len(suffix):]):
                 continue
-            # An unlabeled suffix belongs to this number only when both halves match the same printed entry.
-            first = result[index]
+            label = _ENTRY.fullmatch(tail["text"])
+            # A continuation may start with the publication year. Require the exact printed join
+            # before accepting a fragment that also looks like a numbered entry.
+            if label and not (tail["page_index"] == page + 1 and re.fullmatch(r"(?:19|20)\d{2}\.", label["label"])
+                              and head + suffix == source):
+                continue
             if close(head, source):
                 removed.add(tail_index)
             elif close(head + suffix, source):
+                if raised:
+                    native_head = original["text"].removesuffix(fragment)
+                    # Raised numbering can hide the first author's initial from the transcription.
+                    if (native_head == original["text"]
+                            or head not in {_reference_key(native_head),
+                                          _reference_key(re.sub(r"^[A-Z]\.\s+", "", native_head))}):
+                        continue
                 result[index] = _merge_reference_fragments(first, tail, original, fragment)
                 removed.add(tail_index)
     return [item for index, item in enumerate(result) if index not in removed]
@@ -459,12 +487,19 @@ def _merge_reference_fragments(first, tail, original, fragment):
     merged = {**{key: tail[key] for key in ("venue", "year") if tail.get(key)}, **first}
     merged["text"] = f"{first['text'].rstrip()} {fragment}"
     first_title, tail_title = first.get("title"), tail.get("title")
+    native_text = original["text"]
+    if original["label"][0] in _RAISED_DIGITS and native_text.endswith(fragment):
+        merged["text"] = native_text
+        first_authors, tail_authors = first.get("authors"), tail.get("authors")
+        if (first_authors and tail_authors and first["text"] == first_authors
+                and fragment.startswith(tail_authors + ",")):
+            merged["authors"] = f"{native_text.removesuffix(fragment)}{tail_authors}"
     if first_title and not tail_title and _reference_key(first["text"]).endswith(_reference_key(first_title)):
         if tail_venue := tail.get("venue"):
             tail_title = re.split(re.escape(tail_venue), fragment, maxsplit=1, flags=re.I)[0].rstrip(" ,.")
-    if first_title and tail_title:
-        title = f"{first_title} {tail_title}"
-        if _reference_key(title) in _reference_key(original["text"]):
+    if tail_title:
+        title = f"{first_title} {tail_title}" if first_title else tail_title
+        if _reference_key(title) in _reference_key(native_text):
             merged["title"] = title
     recognized_doi = bibliography.find_identifiers(fragment)["doi"]
     printed_doi = printed_reference_doi(original)

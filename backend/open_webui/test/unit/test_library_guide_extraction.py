@@ -577,6 +577,52 @@ def test_parenthesized_reference_joins_pdf_page_boundary_and_keeps_same_doi_abst
         assert keep_known(entries, [known])[0]["abstract"] == known["abstract"]
 
 
+@pytest.mark.parametrize("raised", [False, True])
+def test_cross_page_references_restore_printed_year_or_first_author(tmp_path, raised):
+    import pymupdf
+
+    path = tmp_path / "cross-page.pdf"
+    label = "1" if raised else "[1]"
+    title = "A complete paper title spanning two reference pages"
+    authors = "I. B. Example, J. Smith, K. Williams, A. K. Johnson, P. Castillo, and H."
+    tail_authors = "J. Patel" if raised else ""
+    tail = (f'{tail_authors}, "{title}," Journal 9, 44 (2022).' if raised
+            else f"2020. {title}. Journal 9, 44.")
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((72, 650), "References")
+        if raised:
+            page.insert_htmlbox(pymupdf.Rect(72, 663, 500, 705), f"<sup>1</sup>{authors}")
+        else:
+            page.insert_text((72, 665), f"{label} {authors}")
+        page = pdf.new_page()
+        page.insert_text((72, 90), tail)
+        if raised:
+            page.insert_htmlbox(pymupdf.Rect(72, 105, 500, 135), "<sup>2</sup>A. Author, Second paper.")
+        else:
+            page.insert_text((72, 110), "[2] A. Author, Second paper.")
+        pdf.save(path)
+
+    first = authors.removeprefix("I. ") if raised else authors
+    pages = {
+        0: {"regions": [{"kind": "reference", "label": label, "text": first, "ref": {"authors": first}}]},
+        1: {"regions": [{"kind": "reference", "label": label, "text": tail,
+                         "ref": {"authors": tail_authors, "title": title, "venue": "Journal",
+                                 "year": "2022" if raised else "2020"}}]},
+    }
+    entries = guide.references(pages, path=path)
+    assert [(entry["number"], entry["page_index"]) for entry in entries] == [(1, 0), (2, 1)]
+    assert entries[0]["text"] == f"{authors} {tail}"
+    assert entries[0]["authors"] == (f"{authors} {tail_authors}" if raised else authors)
+    assert entries[0]["title"] == title
+    assert guide.reference_stage(entries, path=path, recognition_complete=True)["status"] == "ready"
+
+    pages[1]["regions"][0].update(text=f"2020. {title} from another paper. Journal 9, 44.")
+    separate = guide.references(pages, path=path)
+    assert [entry["number"] for entry in separate] == [1, 1, 2]
+    assert guide.reference_stage(separate, path=path, recognition_complete=True)["duplicate_numbers"] == [1]
+
+
 def test_native_bibliography_uses_printed_sequence_to_confirm_reversed_pdf_columns(tmp_path):
     import pymupdf
 
