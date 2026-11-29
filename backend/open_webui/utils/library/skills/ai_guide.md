@@ -132,7 +132,8 @@ availability, Data availability and References. The reader styles these uniforml
 paragraph mark only the words visibly emphasized in the source. Keep a citation list distinct
 from a range: preserve the printed commas or range dash and keep the whole marker together.
 Keep each citation attached to its translated claim, including a claim ending in a measurement.
-Copy the original marker, brackets, list order and both ends of a range. Read a marker split at
+Copy the original marker, brackets, list order and both ends of a range. Keep literature citations
+beside an equation outside its math span. Read a marker split at
 the crop boundary from the continuation when available.
 
 Kinds: paragraph, heading, caption, table, formula, algorithm, figure, footnote, reference, header, metadata.
@@ -147,22 +148,31 @@ Kinds: paragraph, heading, caption, table, formula, algorithm, figure, footnote,
   regions. Put the printed marker in the label and translate the note body once, without
   appending its source-language sentence or formatting the marker as an equation. A note below a rule or a block of numbered
   affiliations does not continue a paragraph onto the next page. Resume the preceding body there.
+  Keep the target article's cover title and byline together in reading order. Classify a publisher's
+  related-article titles and issue dates as publisher metadata.
 - figure: a diagram, plot or photo. text is empty; give "label" as printed in its caption (e.g. "Fig. 3").
   Match each physical figure to its own caption and enclose all its panels, axes and legends.
-  Check adjacent figure captions and spanning or side captions before assigning a crop.
+  A graphical abstract can have a single unnumbered image. Use its visible image bounds and
+  the printed caption when present. Check adjacent, spanning and side captions. Copy each
+  panel's letter and its own citation from the caption, including credit and permission lines.
 - caption: a figure, table or algorithm caption; give the same "label" as the item it describes.
   If one caption continues into another column in the primary image, read both columns in order
   as one region. Include both parts in its bbox and give its printed label once.
 - table: Markdown pipe rows with the same cells and numbers; give "label" (e.g. "TABLE II").
+  On a continued table, capture this page's rows and bounds, including inequality signs,
+  units and references in their original cells.
 - formula: a display equation in LaTeX; never solve or rewrite it; give "label" as its printed number
   (e.g. "(17)") when it has one. Inline math stays in $…$ inside paragraphs.
   For named coordinate planes, use one math span for both axes and the printed dash, for example
   `$x\text{–}y$` or `$x\text{–}z$`. Use literal currency signs for amounts in prose.
 - algorithm: copy each printed step on its own line with its number and indentation; give the printed "label".
+  Enclose the visible algorithm body, including an unnumbered pseudocode block.
   Use $…$ only for mathematical expressions. Keep control words, identifiers and function names as code.
   In the translation, translate the heading, input/output descriptions and comments. Preserve the steps and notation.
 - reference: one bibliography entry, copied verbatim, never translated; give "label" as its printed
   number (e.g. "[12]") and "ref": {"title", "authors", "venue", "year", "doi"} parsed from the entry.
+  When an entry continues onto another page, capture the visible continuation as a reference
+  region. Preserve author initials at the break and use a label only where the number is printed.
   Stop at the next section; supporting-material notices are not part of the final entry. Leave its translation empty.
 
 Order: the regions array follows the reading order exactly. A display equation, figure, table or
@@ -207,7 +217,7 @@ claims to their stated source, and avoid inferring the original paper's findings
 ## paper_bibliography
 
 - item_type: journalArticle, conferencePaper, preprint, bookSection, book, thesis, report or other.
-- title (the printed title, required), title_translation (title in {target_language}, or null if the printed title is already in that language).
+- title (the target article's printed headline, using its byline and layout when present), title_translation (title in {target_language}, or null if the printed title is already in that language).
 - authors: in printed order, each {"id", "name", "given", "family", "affiliation": [...],
   "affiliation_ids": [...], "markers": [...], "co_first": bool, "corresponding": bool,
   "email", "orcid", "url", "evidence": [...]}.
