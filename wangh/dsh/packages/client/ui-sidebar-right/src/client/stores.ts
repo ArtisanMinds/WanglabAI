@@ -277,7 +277,7 @@ function seat(
 
 /** Declared write set; each entry is one settled intent. */
 type SidebarRightActions = {
-  open: (draft: SidebarRightState, sessionId: string, initiallyExpanded?: boolean) => void
+  open: (draft: SidebarRightState, sessionId: string) => void
   setExpanded: (draft: SidebarRightState, sessionId: string, expanded: boolean) => void
   toggleExpanded: (draft: SidebarRightState, sessionId: string) => void
   setMode: (draft: SidebarRightState, sessionId: string, mode: DockMode) => void
@@ -328,14 +328,8 @@ export function createSidebarRightStore(
   const handle = defineStore<SidebarRightState, SidebarRightActions>({
     init: (): SidebarRightState => ({ bySession: {} }),
     actions: {
-      open: (d, sessionId: string, initiallyExpanded = false) => {
-        d.bySession = seat(d, sessionId, surface => {
-          // An untouched layout has minted only its empty root pane. Older
-          // releases also saved this layout without any user interaction.
-          if (!initiallyExpanded || surface.minted !== 1) return surface
-          const expanded = advance(surface, state => planSetExpanded(state, true), seed)
-          return { ...expanded, history: EMPTY_HISTORY }
-        })
+      open: (d, sessionId: string) => {
+        d.bySession = seat(d, sessionId, surface => surface)
       },
       setExpanded: (d, sessionId: string, expanded: boolean) => {
         d.bySession = seat(d, sessionId, s => advance(s, state => planSetExpanded(state, expanded), seed))

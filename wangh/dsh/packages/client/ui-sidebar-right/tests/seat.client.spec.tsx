@@ -283,6 +283,22 @@ function element(container: HTMLElement, selector: string): HTMLElement {
 }
 
 describe('RightbarSeat presentation', () => {
+  it.each([1440, 390])('starts new embedded conversations with Files closed at %i px and restores the previous conversation', async (width) => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const h = await mountSeat(width)
+    await act(async () => { h.registerPage('files') })
+    expect(h.controller.isExpanded()).toBe(false)
+    act(() => { h.controller.toggleExpanded() })
+    expect(h.controller.active()?.kind).toBe('files')
+    await act(async () => { await h.runtime.sessions.add({ id: OTHER }) })
+    act(() => { h.selectSession(OTHER) })
+    expect(h.controller.isExpanded()).toBe(false)
+    act(() => { h.selectSession(SESSION) })
+    expect(h.controller.isExpanded()).toBe(true)
+    expect(h.controller.active()?.kind).toBe('files')
+  })
+
   it.each(['absent', 'closed', 'existing'] as const)('opens the embedded Files view from a file preview when Files is %s without duplicating it', async (filesState) => {
     vi.stubGlobal('__DSH_EMBEDDED__', true)
     onTestFinished(() => { vi.unstubAllGlobals() })

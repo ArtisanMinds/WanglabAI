@@ -53,7 +53,7 @@ The seat reports presentation through `ctx.layout.openRightbar(track, fullscreen
 
 The kit’s chrome seat at the end of the top-right tab strip holds the presentation switch and, in standalone mode, the collapse button. Each strip also holds the tab capsules with close controls where allowed, the add control, and the pane’s split control. In a narrow pane, the tab capsules scroll to make room for these controls.
 
-Embedded surfaces use the host’s toggle to expand and collapse. In fullscreen, **Back to conversation** sits above both docked panes and collapses them directly, retaining their tabs and mode. Split, fullscreen and terminal controls remain in the tab strip. These icon controls keep a muted resting tone and strengthen on hover or keyboard focus, including when the host enables high-contrast prose.
+New embedded conversations start with the panel collapsed. The host’s toggle expands it, and returning to a conversation restores its panel state. In fullscreen, **Back to conversation** sits above both docked panes and collapses them directly, retaining their tabs and mode. Split, fullscreen and terminal controls remain in the tab strip. These icon controls keep a muted resting tone and strengthen on hover or keyboard focus, including when the host enables high-contrast prose.
 
 The docked top-right strip clears the host’s measured `--wangh-host-controls-inset` with an 8px gap. The embedded fullscreen return row uses that inset and `--wangh-host-controls-start-inset` to clear both host toolbar edges, including the mobile conversation-list control. Split, terminal and presentation actions use 32px buttons with 20px regular icons and 8px corners, matching the host’s panel toggle. Floating strips retain their ordinary spacing.
 
