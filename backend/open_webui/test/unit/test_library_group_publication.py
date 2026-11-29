@@ -717,23 +717,71 @@ async def test_pending_source_uses_completed_generated_cache_without_private_met
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("edited", [True, False])
+async def test_existing_guide_publishes_author_roles_with_explicit_output_selection(lab, edited):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http, translated=False)
+        authors = [{"name": "Other Author"}, {"name": "Alex Rivera"}]
+        evidence = {"page_index": 0, "region_id": "author-note",
+                    "text": "Corresponding author: Alex Rivera", "role": "corresponding"}
+        enriched = {**authors[1], "corresponding": True, "evidence": [evidence]}
+        with lab.db() as db:
+            owner = db.get(models.LibraryPaper, paper["id"])
+            doc = db.get(models.LibraryDocument, owner.document_id)
+            owner.metadata_json = {**owner.metadata_json, "bib": {
+                "authors": authors, "edited": ["authors"] if edited else []}}
+            db.add(models.LibraryArtifact(id="existing-guide", user_id="alice", paper_id=owner.id, document_id=doc.id,
+                kind="guide_paper", cache_key="existing-guide", source_version=f"{doc.sha256}:{doc.parse_version}",
+                data={"bib": {"authors": [authors[0], enriched]}}, created_at=int(time.time())))
+            db.commit()
+
+        response = await http.post("/library/groups/lab/outputs", json={
+            "paper_id": paper["id"], "member_authors": [1], "role": "participated"})
+        assert response.status_code == 200, response.text
+        output = response.json()
+        assert output["role"] == "participated"
+        assert [(author["index"], author["name"], author["corresponding"]) for author in output["member_authors"]] == [
+            (1, "Alex Rivera", not edited)]
+        with lab.db() as db:
+            published = db.get(models.LibraryGroupShare, output["id"]).data
+            assert published["bib"]["authors"] == (authors if edited else [authors[0], enriched])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edited", [True, False])
 async def test_finished_group_guide_publishes_a_frozen_snapshot_without_a_reader(lab, edited):
+    from open_webui.models.groups import Group, GroupMember
     from open_webui.utils.library import service
 
     async with client(lab) as http:
         act(lab, "alice")
         paper = await parsed_paper(lab, http, translated=False)
-        author = {"name": "Alex Rivera", "co_first": True}
+        author = {"name": "Alex Rivera"}
         quote = {"page_index": 0, "region_id": "byline", "text": "Alex Rivera contributed equally.", "role": "co_first"}
         with lab.db() as db:
+            now = int(time.time())
+            db.add(Group(id="neighbor", user_id="root", name="Neighbor Lab", description="",
+                         data={"library": {"enabled": True}}, permissions={}, created_at=now, updated_at=now))
+            db.add(GroupMember(id="m-neighbor-alice", group_id="neighbor", user_id="alice", created_at=now, updated_at=now))
+            db.add(GroupMember(id="m-neighbor-root", group_id="neighbor", user_id="root", created_at=now, updated_at=now))
+            db.add(models.LibraryGroupMember(id="r-neighbor-root", group_id="neighbor", user_id="root",
+                                             role="manager", profile={}, created_at=now, updated_at=now))
             owner = db.get(models.LibraryPaper, paper["id"])
             owner.metadata_json = {**(owner.metadata_json or {}), "bib": {
                 "authors": [author], "edited": ["authors"] if edited else []}}
             db.commit()
-        share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"], "tags": ["Our tag"]})).json()
+        response = await http.post("/library/groups/lab/outputs", json={
+            "paper_id": paper["id"], "role": "participated", "tags": ["Our tag"]})
+        assert response.status_code == 200, response.text
+        share = response.json()
+        other = await http.post("/library/groups/neighbor/outputs", json={
+            "paper_id": paper["id"], "role": "led", "member_authors": [0]})
+        assert other.status_code == 200, other.text
+        other_id = other.json()["id"]
         with lab.db() as db:
             publication = db.get(models.LibraryGroupShare, share["id"])
             assert publication.data["published_complete"]
+            other_snapshot = dict(db.get(models.LibraryGroupShare, other_id).data)
             doc = db.get(models.LibraryDocument, publication.document_id)
             version = f"{doc.sha256}:{doc.parse_version}"
             now = int(time.time())
@@ -741,7 +789,7 @@ async def test_finished_group_guide_publishes_a_frozen_snapshot_without_a_reader
                 status="running", options={"_guide_group_id": "lab", "_source_revision": doc.sha256},
                 lease_token="active", lease_until=now + 300, created_at=now, updated_at=now))
             for kind, data in (("guide_paper", {"bib": {"summary": "From the PDF",
-                                                        "authors": [{"name": "Alex Rivera", "evidence": [quote]}]},
+                                                        "authors": [{"name": "Alex Rivera", "co_first": True, "evidence": [quote]}]},
                                                 "guide": [{"title": "Results", "content": "Shared result"}]}),
                                ("graph", {"status": "ready", "entities": []})):
                 db.add(models.LibraryArtifact(id=kind, user_id="alice", paper_id=paper["id"], document_id=doc.id,
@@ -753,8 +801,10 @@ async def test_finished_group_guide_publishes_a_frozen_snapshot_without_a_reader
         with lab.db() as db:
             published = db.get(models.LibraryGroupShare, share["id"]).data
             assert published["published_complete"] and published["tags"] == ["Our tag"]
+            assert published["role"] == "participated" and published["member_authors"] == []
+            assert db.get(models.LibraryGroupShare, other_id).data == other_snapshot
             assert published["bib"]["summary"] == "From the PDF"
-            assert published["bib"]["authors"] == [author if edited else {**author, "evidence": [quote]}]
+            assert published["bib"]["authors"] == [author if edited else {**author, "co_first": True, "evidence": [quote]}]
             assert published["guide"]["sections"][0]["content"] == "Shared result"
             row = db.get(models.LibraryGroupShare, share["id"])
             assert "published_artifacts" not in published

@@ -51,7 +51,7 @@ MATERIAL_KINDS = ("figure", "table", "algorithm", "formula")
 NOTICE = re.compile(r"Authorized licensed use limited to|Downloaded on .{4,40} from IEEE Xplore|Restrictions apply\.?$", re.I)
 METADATA_TYPES = {"authors", "affiliations", "correspondence", "contribution", "publication", "funding", "publisher", "header"}
 PUBLICATION_NOTE = re.compile(r"^(?:Manuscript (?:received|revised|accepted)|(?:Date of (?:publication|current version))|Digital Object Identifier|©|Copyright\b)", re.I)
-AUTHOR_NOTE = re.compile(r"\b(?:corresponding author|contributed equally|equal contribution|co[- ]first authors?|(?:is|are) with (?:the )?(?:department|school|university|institute|faculty|laboratory|college))\b", re.I)
+AUTHOR_AFFILIATION = re.compile(r"\b(?:is|are) with (?:the )?(?:department|school|university|institute|faculty|laboratory|college)\b", re.I)
 GUIDE_TITLES = ("一句话结论", "研究问题", "方法要点", "实验与结果", "创新点", "局限与启发")
 CHINESE_CATEGORY = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]{2,8}")
 
@@ -262,14 +262,17 @@ def _metadata_type(region: dict, text: str, position) -> str | None:
         return "publication"
     # A named correspondence/equal-contribution statement is unambiguous. The generic
     # affiliation pattern is restricted to footnotes/the page margin, to protect prose.
-    if kind in {"paragraph", "footnote"} and AUTHOR_NOTE.search(text) and (
-            kind == "footnote" or (position and position[1] >= .65)
-            or re.search(r"corresponding author|contributed equally|equal contribution", text, re.I)):
-        if re.search(r"correspond", text, re.I):
+    if kind in {"paragraph", "footnote"}:
+        normalized = _normalize_author_note(text)
+        note_position = kind == "footnote" or (position and position[1] >= .65)
+        if _AUTHOR_ROLE_PHRASES["corresponding"].search(normalized) and (
+                note_position or re.match(r"^(?:[0-9]{1,2}|[*✉])?\s*Correspond", normalized, re.I)):
             return "correspondence"
-        if re.search(r"contributed equally|equal contribution|co[- ]first", text, re.I):
+        if _AUTHOR_ROLE_PHRASES["co_first"].search(normalized) and (
+                note_position or re.search(r"contributed\s+equally|equal contributions?", normalized, re.I)):
             return "contribution"
-        return "affiliations"
+        if note_position and AUTHOR_AFFILIATION.search(text):
+            return "affiliations"
     return None
 
 
@@ -1008,9 +1011,9 @@ def _evidence(value) -> list[dict]:
 
 
 _AUTHOR_ROLE_PHRASES = {
-    "co_first": re.compile(r"\b(?:contribute[ds]? equally|equal contributions?|co[- ]first)\b"
+    "co_first": re.compile(r"\b(?:contribute[ds]?\s+equally|equal\s+contributions?|co[- ]first)\b"
                            r"|共同第一作者|同等贡献|同等貢獻|贡献相同|貢獻相同", re.I),
-    "corresponding": re.compile(r"\b(?:corresponding authors?|correspondence|to whom.{0,30}(?:address|direct))\b"
+    "corresponding": re.compile(r"(?<![^\W\d_])(?:corresponding\s+authors?|correspondence|to whom.{0,30}(?:address|direct)\w*)\b"
                                 r"|通讯作者|通訊作者|通信作者", re.I),
 }
 _AUTHOR_ROLE_CLAUSES = re.compile(r"(?<!\b[a-z0-9])(?<!\b[0-9]{2})\.(?=\s|$)|[。！；;!?]", re.I)
@@ -1018,10 +1021,15 @@ _AUTHOR_SYMBOLS = r"[*+†‡§¶‖✉]"
 _AUTHOR_MARK = rf"(?:{_AUTHOR_SYMBOLS}|[0-9]{{1,2}}(?![0-9])|[a-z](?![a-z]))"
 _MARK_GROUP = re.compile(r"\^\{([^{}]+)\}|<sup>([^<]+)</sup>", re.I)
 _MARK_TOKENS = re.compile(_AUTHOR_MARK, re.I)
-_MARK_SUFFIX = re.compile(rf"(?:\s*{_AUTHOR_SYMBOLS}|\^\s*{_AUTHOR_MARK}|[0-9]{{1,2}}(?![0-9]))"
+_MARK_SUFFIX = re.compile(rf"(?:[ \t]*,?[ \t]*{_AUTHOR_SYMBOLS}|\^\s*{_AUTHOR_MARK}|[ \t]*[0-9]{{1,2}}(?![0-9]))"
                           rf"(?:\s*,\s*{_AUTHOR_SYMBOLS}|{_AUTHOR_SYMBOLS})*", re.I)
 _MARK_LEGEND = re.compile(rf"^\s*(?:\^\{{\s*({_AUTHOR_MARK})\s*\}}|({_AUTHOR_SYMBOLS})"
                           rf"|({_AUTHOR_MARK})(?=[.)：:])|\(\s*({_AUTHOR_MARK})\s*\))")
+_NUMERIC_LEGEND = re.compile(r"^\s*([0-9]{1,2})(?=\s*Corresponding\s+authors?\b)", re.I)
+_AUTHOR_NOTE_HEADING = re.compile(r"^\s*(?:Author Contributions|Corresponding Authors)\s*\n", re.I)
+_AUTHOR_NOTE_START = re.compile(r"(?m)^[ \t]*(?=[*∗✉][ \t]*\n[ \t]*Correspondence\b)", re.I)
+_CORRESPONDING_HEADING = re.compile(r"(?mi)^\s*Corresponding Authors\s*$")
+_AUTHOR_SECTION_END = re.compile(r"(?mi)^\s*(?:Authors?|Present Address(?:es)?|Author Contributions|Funding|Notes)\s*$")
 _EMAIL_ADDRESS = re.compile(r"[^\s<>()@,;:]+@[^\s<>()@,;:]+\.[\w-]+")
 _EMAIL_NOTE = re.compile(r"^\s*(?:\*\s*)?e-?mail\s*:", re.I)
 
@@ -1034,8 +1042,12 @@ def _author_name_pattern(name):
     return re.compile(rf"(?<![^\W\d_]){text}(?![^\W\d_])") if text else re.compile(r"(?!)")
 
 
+def _normalize_author_note(text):
+    return normalize("NFKC", text).replace("∗", "*").replace("−", "-")
+
+
 def _author_byline_marks(text, name):
-    text = normalize("NFKC", text).casefold()
+    text = _normalize_author_note(text).casefold()
     marks = set()
     for match in name.finditer(text):
         tail = text[match.end():]
@@ -1047,6 +1059,85 @@ def _author_byline_marks(text, name):
     return marks
 
 
+def _correspondence_sections(regions):
+    headings = [region for region in regions.values()
+                if region["kind"] == "heading" and region.get("bbox_source") != "page"]
+    sections = {}
+    for key, region in regions.items():
+        if region.get("metadata_type") != "correspondence" or region.get("bbox_source") == "page":
+            continue
+        left, top, right, _ = region["bbox"]
+        heading = max((item for item in headings if item["page_index"] == key[0]
+                       and item["bbox"][3] <= top and left < item["bbox"][2] and item["bbox"][0] < right),
+                      key=lambda item: item["bbox"][3], default=None)
+        if heading and _CORRESPONDING_HEADING.fullmatch(heading["text"]):
+            sections[key] = heading
+    return sections
+
+
+def _author_note_text(region, role):
+    native = "\n".join(line["text"] for line in region.get("source_lines", []) if line.get("text"))
+    normalized = _normalize_author_note(native)
+    # A text layer can omit a printed symbol, as on a separately placed footnote mark.
+    printed = _AUTHOR_NOTE_HEADING.sub("", normalized)
+    recognized = _AUTHOR_NOTE_HEADING.sub("", _normalize_author_note(region["text"]))
+    lost_mark = _MARK_LEGEND.match(recognized) and not _MARK_LEGEND.match(printed)
+    if native and _AUTHOR_ROLE_PHRASES[role].search(normalized) and not lost_mark:
+        return native
+    return region["text"]
+
+
+def _linked_author_roles(author, regions, byline, correspondence_sections):
+    """Recover an explicit role linked to the author in the recognized PDF."""
+    name = _author_name_pattern(author["name"])
+    byline_marks = _author_byline_marks(byline, name)
+    if len(list(name.finditer(_normalize_author_note(byline).casefold()))) != 1:
+        return {}
+    supported = {}
+    for (page_index, region_id), region in regions.items():
+        kind = region.get("metadata_type") or _metadata_type(region, region["text"], region["bbox"])
+        for role, expected in (("co_first", "contribution"), ("corresponding", "correspondence")):
+            if kind != expected or role in supported:
+                continue
+            if role == "corresponding" and "*" in byline_marks:
+                section = correspondence_sections.get((page_index, region_id))
+                contact = _normalize_author_note(region["text"]).casefold()
+                if section and name.match(contact) and _EMAIL_ADDRESS.search(contact):
+                    supported[role] = [
+                        {"page_index": page_index, "region_id": section["region_id"], "text": section["text"], "role": role},
+                        {"page_index": page_index, "region_id": region_id, "text": region["text"][:2000], "role": role},
+                    ]
+                    continue
+            if role == "corresponding" and "*" in byline_marks and (heading := _CORRESPONDING_HEADING.search(region["text"])):
+                contacts = _AUTHOR_SECTION_END.split(region["text"][heading.end():], maxsplit=1)[0]
+                for line in re.finditer(r"[^\n]+", contacts):
+                    if name.match(_normalize_author_note(line[0]).lstrip().casefold()):
+                        text = region["text"][heading.start():heading.end() + line.end()]
+                        if len(text) <= 2000:
+                            supported[role] = [{"page_index": page_index, "region_id": region_id, "text": text.strip(), "role": role}]
+                        break
+                if role in supported:
+                    continue
+            for text in _AUTHOR_ROLE_CLAUSES.split(_author_note_text(region, role)):
+                if start := _AUTHOR_NOTE_START.search(text):
+                    text = text[start.start():]
+                clause = _normalize_author_note(text)
+                phrase = _AUTHOR_ROLE_PHRASES[role].search(clause)
+                if not phrase or re.search(r"\b(?:not|never|neither)\b", clause[:phrase.start()], re.I):
+                    continue
+                statement = _AUTHOR_NOTE_HEADING.sub("", clause)
+                marked = _MARK_LEGEND.match(statement) or (_NUMERIC_LEGEND.match(statement) if role == "corresponding" else None)
+                legend = {mark.casefold() for mark in marked.groups() if mark} if marked else set()
+                label = _normalize_author_note(region.get("label") or "").casefold()
+                if not legend and _MARK_TOKENS.fullmatch(label):
+                    legend.add(label)
+                if legend & byline_marks or name.search(clause.casefold()):
+                    supported[role] = [{"page_index": page_index, "region_id": region_id,
+                                        "text": text.strip()[:2000], "role": role}]
+                    break
+    return supported
+
+
 def evidence_roles(author: dict, regions: dict, byline: str) -> dict[str, bool]:
     """Bind a claimed role to an explicit name, or a printed mark and its role legend."""
     name = _author_name_pattern(author["name"])
@@ -1054,7 +1145,7 @@ def evidence_roles(author: dict, regions: dict, byline: str) -> dict[str, bool]:
     supported = {role: False for role in _AUTHOR_ROLE_PHRASES}
     for evidence in author["evidence"]:
         region = regions.get((evidence["page_index"], evidence["region_id"]), {})
-        text = normalize("NFKC", evidence["text"])
+        text = _normalize_author_note(evidence["text"])
         kind = region.get("metadata_type")
         claimed_correspondence = author.get("corresponding") is True and evidence.get("role") in (None, "corresponding")
         if kind == "authors":
@@ -1064,7 +1155,7 @@ def evidence_roles(author: dict, regions: dict, byline: str) -> dict[str, bool]:
         if (kind == "correspondence" and claimed_correspondence and "✉" in byline_marks and text.lstrip().startswith("✉")
                 and str(author.get("email") or "").casefold() in _EMAIL_ADDRESS.findall(text.casefold())):
             supported["corresponding"] = True
-        if (kind == "correspondence" and claimed_correspondence and "*" in byline_marks and byline.count("*") == 1
+        if (kind == "correspondence" and claimed_correspondence and "*" in byline_marks and _normalize_author_note(byline).count("*") == 1
                 and _EMAIL_NOTE.match(text) and isinstance(author.get("email"), str)):
             email = author["email"].strip().casefold()
             contacts = {addr for r in regions.values() if r.get("metadata_type") == "correspondence"
@@ -1101,7 +1192,21 @@ def paper_record(value: dict, *, pages: dict[int, dict] | None = None) -> dict:
     """Model output → bib fields, guide sections and keywords in both languages."""
     regions = {(index, region["region_id"]): region
                for index, page in (pages or {}).items() for region in _anchor_regions(page["regions"], index)}
-    byline = "\n".join(region["text"] for region in regions.values() if region.get("metadata_type") == "authors")
+    author_rows = [author for author in value.get("authors") or []
+                   if isinstance(author, dict) and isinstance(author.get("name"), str) and author["name"].strip()]
+    byline_pages = {}
+    for (page_index, _), region in regions.items():
+        if region.get("metadata_type") == "authors":
+            byline_pages.setdefault(page_index, []).append(region["text"])
+    names = [_author_name_pattern(author["name"]) for author in author_rows]
+    candidates = ("\n".join(byline_pages[page_index]) for page_index in sorted(byline_pages))
+    # Author directories and ORCID lists can repeat entries later in the article.
+    def coverage(text):
+        normalized = _normalize_author_note(text).casefold()
+        return sum(bool(name.search(normalized)) for name in names)
+
+    byline = max(candidates, key=coverage, default="")
+    correspondence_sections = _correspondence_sections(regions)
     def checked_evidence(entries):
         entries = _evidence(entries)
         if pages is None:
@@ -1114,20 +1219,23 @@ def paper_record(value: dict, *, pages: dict[int, dict] | None = None) -> dict:
                                        "language", "summary")
     })
     authors = []
-    for author in value.get("authors") or []:
-        if isinstance(author, dict) and isinstance(author.get("name"), str) and author["name"].strip():
-            author = {**author, "evidence": checked_evidence(author.get("evidence"))}
-            item = {"name": author["name"].strip()[:500], "affiliation": _strings(author.get("affiliation")),
-                    **evidence_roles(author, regions, byline)}
-            for field in ("id", "given", "family", "email", "orcid", "url"):
-                if isinstance(author.get(field), str) and author[field].strip():
-                    item[field] = author[field].strip()[:1000]
-            for field in ("affiliation_ids", "markers"):
-                if terms := _strings(author.get(field)):
-                    item[field] = terms
-            if evidence := _evidence(author.get("evidence")):
-                item["evidence"] = evidence
-            authors.append(item)
+    for author in author_rows:
+        author = {**author, "evidence": checked_evidence(author.get("evidence"))}
+        roles = evidence_roles(author, regions, byline)
+        for role, entries in _linked_author_roles(author, regions, byline, correspondence_sections).items():
+            roles[role] = True
+            author["evidence"] = [*entries, *(entry for entry in author["evidence"] if entry not in entries)]
+        item = {"name": author["name"].strip()[:500], "affiliation": _strings(author.get("affiliation")),
+                **roles}
+        for field in ("id", "given", "family", "email", "orcid", "url"):
+            if isinstance(author.get(field), str) and author[field].strip():
+                item[field] = author[field].strip()[:1000]
+        for field in ("affiliation_ids", "markers"):
+            if terms := _strings(author.get(field)):
+                item[field] = terms
+        if evidence := _evidence(author.get("evidence")):
+            item["evidence"] = evidence
+        authors.append(item)
     bib["authors"] = authors
     affiliations = []
     for affiliation in value.get("affiliations") or []:

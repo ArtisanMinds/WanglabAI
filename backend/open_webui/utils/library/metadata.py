@@ -214,7 +214,7 @@ def with_metrics(bib: dict) -> dict:
 
 
 def with_author_evidence(bib, extracted):
-    """Attach page references by unique printed byline within the same paper."""
+    """Attach verified byline evidence and roles to unique names on the same paper."""
     def named(authors):
         return [(" ".join(str(a.get("name") or "").split()).casefold() if isinstance(a, dict) else "")
                 for a in authors]
@@ -226,18 +226,23 @@ def with_author_evidence(bib, extracted):
     names, printed = named(authors), named(source)
     unique = {key for key, count in Counter(names).items() if key and count == 1}
     unique &= {key for key, count in Counter(printed).items() if count == 1}
-    quotes = {key: row.get("evidence") or [] for key, row in zip(printed, source) if key in unique}
+    matched = {key: row for key, row in zip(printed, source) if key in unique}
     result = list(authors)
     for index, (name, author) in enumerate(zip(names, authors)):
-        if not quotes.get(name):
+        if not (source_author := matched.get(name)):
             continue
         evidence = list(author.get("evidence") or [])
-        for entry in quotes[name]:
+        roles = {}
+        for entry in source_author.get("evidence") or []:
             if (isinstance(entry, dict) and type(entry.get("page_index")) is int and entry["page_index"] >= 0
-                    and entry.get("region_id") and entry.get("text") and entry not in evidence and len(evidence) < 20):
-                evidence.append(entry)
-        if evidence != (author.get("evidence") or []):
-            result[index] = {**author, "evidence": evidence}
+                    and entry.get("region_id") and entry.get("text")):
+                if entry not in evidence and len(evidence) < 20:
+                    evidence.append(entry)
+                role = entry.get("role")
+                if role in {"co_first", "corresponding"} and source_author.get(role) is True and entry in evidence:
+                    roles[role] = True
+        if roles or evidence != (author.get("evidence") or []):
+            result[index] = {**author, "evidence": evidence, **roles}
     return {**bib, "authors": result} if result != authors else bib
 
 

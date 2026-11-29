@@ -307,6 +307,93 @@ def test_numeric_role_marker_requires_a_printed_legend():
     assert [author["co_first"] for author in record["bib"]["authors"]] == [True, False]
 
 
+@pytest.mark.parametrize(("byline", "note", "role", "authors", "expected"), [
+    ("Ada Moore 1,*\nand Jules Vega 2,*", "*\nCorrespondence: ada@example.org; jules@example.org", "corresponding",
+     ["Ada Moore", "Jules Vega"], [True, True]),
+    ("Ada Moore 1,* and Jules Vega 2,*",
+     "1 Department of Robotics, Example University\n2 Department of Engineering, Example University\n"
+     "*\nCorrespondence: ada@example.org; jules@example.org", "corresponding",
+     ["Ada Moore", "Jules Vega"], [True, True]),
+    ("Ada Moore, Jules Vega1", "1Corresponding author.", "corresponding", ["Ada Moore", "Jules Vega"], [False, True]),
+    ("Ada Moore,‡ Jules Vega,‡ Li Song", "Author Contributions\n‡Ada Moore and Jules Vega contributed\nequally to this work.",
+     "co_first", ["Ada Moore", "Jules Vega", "Li Song"], [True, True, False]),
+    ("Ada Moore1,∗, Jules Vega2,∗ and Li Song1", "∗Authors to whom any correspondence should be addressed.",
+     "corresponding", ["Ada Moore", "Jules Vega", "Li Song"], [True, True, False]),
+    ("Ada Moore1, Jules Vega2", "1 Department of Engineering, Example University", "corresponding",
+     ["Ada Moore", "Jules Vega"], [False, False]),
+    ("Ada Moore*, Jules Vega*", "E-mail: ada@example.org; jules@example.org", "corresponding",
+     ["Ada Moore", "Jules Vega"], [False, False]),
+    ("Ada Moore*, Ada Moore and Jules Vega", "*Correspondence: ada@example.org", "corresponding",
+     ["Ada Moore", "Jules Vega"], [False, False]),
+    ("Ada Moore and Jules Vega", "Ada Moore did not contribute equally to this work.", "co_first",
+     ["Ada Moore", "Jules Vega"], [False, False]),
+])
+def test_printed_byline_roles_survive_missing_synthesis_flags(byline, note, role, authors, expected):
+    body = guide.page_regions({"regions": [region("metadata", byline, [60, 100, 940, 140], metadata_type="authors")]},
+                              [0, 0, 1, 1])
+    notes = guide.page_regions({"regions": [region("footnote", note, [60, 900, 940, 940])]}, [0, 0, 1, 1])
+    result = guide.paper_record({"authors": [{"name": name} for name in authors]},
+                               pages={0: {"regions": body}, 4: {"regions": notes}})
+    assert [author[role] for author in result["bib"]["authors"]] == expected
+    for author in result["bib"]["authors"]:
+        if author[role]:
+            proof, = author["evidence"]
+            assert proof["page_index"] == 4 and proof["role"] == role and proof["text"] in note
+
+
+def test_author_roles_from_split_correspondence_and_native_footnote_symbols():
+    first = guide.page_regions({"regions": [
+        region("metadata", "Ada Moore,‡ Jules Vega,‡ Li Song,* and Lee Chen*", [60, 100, 940, 140],
+               metadata_type="authors"),
+    ]}, [0, 0, 1, 1])
+    notes = guide.page_regions({"regions": [
+        region("heading", "Corresponding Authors", [515, 500, 690, 520]),
+        region("metadata", "Li Song – Example University; Email: li@example.org", [530, 525, 925, 575],
+               metadata_type="correspondence"),
+        region("metadata", "Lee Chen – Example University; Email: lee@example.org", [530, 580, 925, 630],
+               metadata_type="correspondence"),
+        region("heading", "Authors", [515, 640, 690, 660]),
+        region("metadata", "Ada Moore – Example University", [530, 665, 925, 700], metadata_type="authors"),
+        region("metadata", "Jules Vega – Example University", [530, 710, 925, 745], metadata_type="authors"),
+        region("metadata", "Lee Chen – Example University; Email: lee@example.org", [530, 755, 925, 800],
+               metadata_type="correspondence"),
+        region("metadata", "†A-da Moore and Ju-les Vega contributed equally to this work.", [60, 820, 450, 860],
+               metadata_type="contribution"),
+    ]}, [0, 0, 1, 1])
+    contribution = next(item for item in notes if item.get("metadata_type") == "contribution")
+    native = "‡A-da Moore and Ju-les Vega contributed\nequally to this work."
+    contribution["source_lines"] = [{"text": text} for text in native.splitlines()]
+    authors = [{"name": name} for name in ("Ada Moore", "Jules Vega", "Li Song", "Lee Chen")]
+    bib = guide.paper_record({"authors": authors}, pages={0: {"regions": first}, 4: {"regions": notes}})["bib"]
+    assert [(author["co_first"], author["corresponding"]) for author in bib["authors"]] == [
+        (True, False), (True, False), (False, True), (False, True),
+    ]
+    assert bib["authors"][0]["evidence"][0]["text"] == native.rstrip(".")
+    assert [entry["text"] for entry in bib["authors"][2]["evidence"]] == [
+        "Corresponding Authors", "Li Song – Example University; Email: li@example.org",
+    ]
+    heading = next(item for item in notes if item["text"] == "Corresponding Authors")
+    heading["text"] = "Author Information"
+    bib = guide.paper_record({"authors": authors}, pages={0: {"regions": first}, 4: {"regions": notes}})["bib"]
+    assert all(not author["corresponding"] for author in bib["authors"])
+
+
+@pytest.mark.parametrize(("symbol", "printed", "recognized"), [
+    ("1", "1Corresponding author.", "Corresponding author."),
+    ("*", "∗Authors to whom any correspondence should be addressed.", "Authors to whom any correspondence should be addressed."),
+    ("*", "Correspondence: ada@example.org", "* Correspondence: ada@example.org"),
+])
+def test_author_role_uses_printed_or_recognized_footnote_mark(symbol, printed, recognized):
+    regions = guide.page_regions({"regions": [
+        region("metadata", f"Ada Moore{symbol}, Jules Vega", [60, 100, 940, 140], metadata_type="authors"),
+        region("footnote", recognized, [60, 900, 940, 940]),
+    ]}, [0, 0, 1, 1])
+    next(item for item in regions if item["kind"] == "footnote")["source_lines"] = [{"text": printed}]
+    bib = guide.paper_record({"authors": [{"name": "Ada Moore"}, {"name": "Jules Vega"}]},
+                             pages={0: {"regions": regions}})["bib"]
+    assert [author["corresponding"] for author in bib["authors"]] == [True, False]
+
+
 def test_funding_metadata_keeps_grants_and_recipient_with_exact_source_and_rejects_invented_evidence():
     statement = "Supported by Example Foundation under grant 123456789012345678901234 to A. Author."
     regions = guide.page_regions({"regions": [region("metadata", statement, [60, 800, 940, 900], metadata_type="funding")]}, [0, 0, 1, 1])

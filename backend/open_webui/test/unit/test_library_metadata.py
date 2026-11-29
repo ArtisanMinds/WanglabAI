@@ -24,6 +24,18 @@ def test_publisher_author_evidence_follows_unique_names_and_keeps_roles_and_read
     assert metadata.merge({**saved, "edited": ["authors"]}, new, source="ai")["authors"] == saved["authors"]
 
 
+def test_publisher_byline_retains_roles_only_with_bound_source_evidence():
+    proof = {"page_index": 1, "region_id": "correspondence", "text": "*Corresponding Authors", "role": "corresponding"}
+    saved = {"authors": [{"name": name} for name in ("Ada Moore", "Bo Li", "Bo Li", "Jules Vega")],
+             "provenance": {"authors": "crossref"}}
+    incoming = {"authors": [{"name": "Ada Moore", "corresponding": True, "co_first": True, "evidence": [proof]},
+                            {"name": "Bo Li", "corresponding": True, "evidence": [proof]},
+                            {"name": "Jules Vega", "corresponding": True, "evidence": [{**proof, "page_index": -1}]}]}
+    merged = metadata.merge(saved, incoming, source="ai")
+    assert merged["authors"] == [{"name": "Ada Moore", "corresponding": True, "evidence": [proof]}, *saved["authors"][1:]]
+    assert metadata.merge({**saved, "edited": ["authors"]}, incoming, source="ai")["authors"] == saved["authors"]
+
+
 def test_guide_keyword_types_follow_bilingual_pairs_and_reader_edits():
     from open_webui.utils.library import groups, guide
 
