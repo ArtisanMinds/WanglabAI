@@ -2312,15 +2312,19 @@ def test_cached_guide_recovers_verified_raised_citations_without_reading_the_pag
         assert saved.data["translation"] == "较早的实验测得相同的振荡⁴–⁶。"
 
 
-def test_cached_guide_retries_unresolved_source_without_publishing_its_draft(store, monkeypatch):
+@pytest.mark.parametrize("cached", [False, True], ids=["fresh", "cached"])
+@pytest.mark.parametrize("citation", ["¹³⁴,¹³⁵", "[99]", ""], ids=["verified", "wrong", "missing"])
+def test_guide_recovers_only_drafts_verified_against_printed_citations(store, monkeypatch, cached, citation):
     import pymupdf
 
-    from open_webui.utils.library import guide, storage
+    from open_webui.utils.library import guide, guide_citation_repair, layout, storage
 
-    task_id = _guide_task(store, pages=1)
+    verified = citation == "¹³⁴,¹³⁵"
+    options = {"citation_repair_budget": .02} if verified else {}
+    task_id = _guide_task(store, pages=1, options=options)
     printed = "Independent long-term experiments [34,35] support the established interpretation."
     recognized = printed.replace("[34,35]", "¹³⁴,¹³⁵")
-    draft = "独立的长期实验¹³⁴,¹³⁵支持修订后的解释。"
+    draft = f"独立的长期实验{citation}支持既定解释。"
     with store.db() as db:
         doc = db.get(store.models.LibraryDocument, "doc")
         path = storage.get_document_path(doc)
@@ -2334,36 +2338,59 @@ def test_cached_guide_retries_unresolved_source_without_publishing_its_draft(sto
         page.insert_text((50, 160), "Other reports repeated the same observation [36].")
         pdf.save(path)
 
-    region, = guide.calibrate_page_regions(path, info, [
-        {"kind": "paragraph", "text": recognized, "translation": "", "bbox": [.08, .11, .79, .14]},
-    ])
+    raw = {"kind": "paragraph", "text": recognized, "translation": draft, "bbox": [.08, .11, .79, .14]}
+    region, = guide.calibrate_page_regions(path, info, [raw])
     key = guide.page_key("hash", "vision", "zh-CN", {}, 0)
     original_issue = {"region_id": region["region_id"], "status": "source_unconfirmed"}
-    with store.db() as db:
-        db.add(store.models.LibraryArtifact(id="cached-page", kind="guide_page", cache_key=key,
-            user_id="owner", paper_id="paper", document_id="doc", source_version="hash:v1",
-            model_id="vision", created_at=1, data={"regions": [{**region, "citation_draft": draft}],
-                "quality": {"citation_issues": [original_issue]}, "recognition_key": "paid-recognition"}))
-        db.commit()
+    if cached:
+        crop = jobs.cache_key("crop", layout.page_crops(info)[0])
+        step = jobs.cache_key(key, "v1", "recognition_step", crop)
+        identity = dict(user_id="owner", paper_id="paper", document_id="doc", source_version="hash:v1",
+                        model_id="vision", created_at=1)
+        with store.db() as db:
+            db.add(store.models.LibraryArtifact(id="cached-page", kind="guide_page", cache_key=key, **identity,
+                data={"regions": [{**region, "translation": ""}], "quality": {"citation_issues": [original_issue]},
+                      "recognition_key": "paid-recognition"}))
+            db.add(store.models.LibraryArtifact(id="cached-crop", kind="guide_page_step", cache_key=step, **identity,
+                data={"regions": [raw]}))
+            db.commit()
+
+    page_reads = []
 
     async def complete(model, system, prompt, images=None):
-        assert not images, "cached page must not be recognized again"
+        if images:
+            page_reads.append(images)
+            return {"text": json.dumps({"regions": [raw]})}
         return _paper_response()
 
-    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    def provider(*args, **kwargs):
+        assert "max_output_tokens" not in kwargs, "locally verified drafts should not use the repair model"
+        return complete
+
+    monkeypatch.setattr(layout, "vision_crop", lambda *_: {"image": "page"})
+    monkeypatch.setattr(guide_citation_repair, "quote", lambda model: .02)
+    monkeypatch.setattr(jobs, "openwebui_complete", provider)
     asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), task_id))
+    assert len(page_reads) == (0 if cached else 1)
     with store.db() as db:
         job = db.get(store.models.LibraryJob, task_id)
         assert job.status == "completed", job.error
-        assert job.result["reused_pages"] == 1
-        result = db.get(store.models.LibraryArtifact, "cached-page").data
-        assert result["regions"][0]["text"] == printed
-        assert result["regions"][0]["translation"] == ""
-        assert result["quality"]["citation_issues"] == [{**original_issue, "status": "translation_mismatch"}]
+        assert job.result["reused_pages"] == int(cached)
+        assert job.result["pages_cost"] == 0
+        result = db.query(store.models.LibraryArtifact).filter_by(kind="guide_page").one().data
+        expected_source = printed if cached or verified else recognized
+        expected_translation = draft.replace(citation, "[34,35]") if verified else ""
+        assert result["regions"][0]["text"] == expected_source
+        assert result["regions"][0]["translation"] == expected_translation
+        issue = {"region_id": result["regions"][0]["region_id"],
+                 "status": "translation_mismatch" if cached else "source_unconfirmed"}
+        assert result["quality"]["citation_issues"] == ([] if verified else [issue])
         doc = db.get(store.models.LibraryDocument, "doc")
         assert doc.parse_version != "v1"
-        assert db.query(store.models.LibraryBlock).filter_by(parse_version=doc.parse_version).one().text == printed
-        assert db.query(store.models.LibraryArtifact).filter_by(kind="translation").count() == 0
+        assert db.query(store.models.LibraryBlock).filter_by(parse_version=doc.parse_version).one().text == expected_source
+        translations = db.query(store.models.LibraryArtifact).filter_by(kind="translation").all()
+        assert [row.data["translation"] for row in translations] == ([expected_translation] if verified else [])
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_citation_repair").count() == 0
         assert db.query(store.models.LibraryJob).filter_by(kind="embed").one().options["parent_job_id"] == task_id
 
 

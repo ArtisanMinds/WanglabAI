@@ -873,11 +873,13 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             return
         from open_webui.utils.library.citation_style import printed_citation_lines
         printed = await asyncio.to_thread(printed_citation_lines, path, index, styles)
+        original_regions = value["regions"]
         value["regions"], value["quality"] = guide.check_page_citations(
-            value["regions"], styles, value.get("quality", {}).get("citation_issues", ()), printed_lines=printed)
-        if not newly_read and value["quality"]["citation_issues"]:
+            original_regions, styles, value.get("quality", {}).get("citation_issues", ()), printed_lines=printed)
+        if value["quality"]["citation_issues"]:
             await asyncio.to_thread(guide.normalize_unresolved_page_citations, path, index,
-                                    value["regions"], value["quality"], styles)
+                                    original_regions, value["regions"], value["quality"], styles,
+                                    allow_source_only=not newly_read)
         if options.get("citation_repair_budget") is not None:
             await repair_citation(value, index, printed, allow_paid=bool(repair_provider and newly_read and not cache_only))
         value["regions"] = await asyncio.to_thread(guide.prepare_page_materials, path, page, value["regions"])

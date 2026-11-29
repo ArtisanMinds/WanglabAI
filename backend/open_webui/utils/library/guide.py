@@ -799,23 +799,33 @@ def check_page_citations(regions: list[dict], styles: tuple[str, ...], previous_
     return checked, {"citation_issues": issues}
 
 
-def normalize_unresolved_page_citations(path, index, regions, quality, styles):
-    """Repair source markers in cached paragraphs while keeping their translations pending."""
-    from open_webui.utils.library.citation_style import recover_printed_citations
+def normalize_unresolved_page_citations(path, index, original_regions, regions, quality, styles, *, allow_source_only):
+    """Recheck withheld drafts against the matching passage on the original page."""
+    from open_webui.utils.library.citation_style import citation_sequence, recover_printed_citations
 
     issues = {issue["region_id"]: issue for issue in quality["citation_issues"]}
-    for region in regions:
+    for original, region in zip(original_regions, regions, strict=True):
         issue = issues.get(region["region_id"])
         if (not issue or issue["status"] not in {"source_unconfirmed", "translation_mismatch"}
                 or region["kind"] != "paragraph" or region["translation"]):
             continue
+        draft = original["translation"] or original.get("citation_draft", "")
+        if not draft and not allow_source_only:
+            continue
         try:
-            recovered = recover_printed_citations(path, index, region["text"], "", styles)
+            recovered = recover_printed_citations(path, index, original["text"] if draft else region["text"], draft, styles)
         except (OSError, RuntimeError, ValueError, IndexError):
-            return
-        if recovered is not None and recovered[0] != region["text"]:
-            region["text"] = recovered[0]
+            break
+        if recovered is None:
+            continue
+        text, translation = recovered
+        if translation and citation_sequence(text, styles) == citation_sequence(translation, styles):
+            region.update(text=text, translation=translation)
+            del issues[region["region_id"]]
+        elif allow_source_only and text != region["text"]:
+            region["text"] = text
             issue["status"] = "translation_mismatch"
+    quality["citation_issues"] = list(issues.values())
 
 
 def prepare_page_materials(path, page, regions):
