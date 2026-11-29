@@ -20,9 +20,10 @@ _YEAR = re.compile(rf"\(\s*{_YEAR_ENTRY}(?:\s*;\s*{_YEAR_ENTRY})*\s*\)"
 _MONTH_YEAR = re.compile(r"\(\s*([^\W\d_]+)\s+(?:19|20)\d{2}\s*\)")
 _DATE_LABEL = re.compile(r"\b(?:published(?:\s+online)?|available\s+online|received|revised|accepted)"
                          r"(?:\s+on)?\s*:?$", re.I)
-_LOCAL_LABELS = r"eqs?|equations?|figs?|figures?|tables?|steps?|cases?|theorems?|sections?"
-_LOCAL = re.compile(rf"\b(?:{_LOCAL_LABELS}|points?|algorithms?)\.?\s*$", re.I)
-_BRACKETED_LOCAL = re.compile(rf"\b(?:{_LOCAL_LABELS})\.?\s*$", re.I)
+_LOCAL_ABBREVIATIONS = r"(?:eqs?|figs?)\.?"
+_LOCAL_LABELS = r"equations?|figures?|tables?|steps?|cases?|theorems?|sections?"
+_LOCAL = re.compile(rf"\b(?:{_LOCAL_ABBREVIATIONS}|(?:{_LOCAL_LABELS}|points?|algorithms?)\.?)\s*$", re.I)
+_BRACKETED_LOCAL = re.compile(rf"\b(?:{_LOCAL_ABBREVIATIONS}|{_LOCAL_LABELS})\s*$", re.I)
 _BRACKETED_LABEL = re.compile(r"(?:^\s*|\b(?:see|in|from)\s+)(?:algorithms?|points?)\.?\s*$|(?:^\s*|见|如|根据)算法\s*$", re.I)
 _MEMBERSHIP = r"(?:∈|\\in)\s*"
 _MEMBERSHIP_END = re.compile(rf"{_MEMBERSHIP}$")

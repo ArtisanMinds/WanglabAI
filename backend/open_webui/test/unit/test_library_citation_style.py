@@ -121,6 +121,15 @@ def test_numeric_citations_exclude_equation_lists(text):
     ("See Algorithm [1] and Point (2) for an implementation [9].",
      "See Algorithm [1] and Point (2) for an implementation [9].",
      "关于这一实现见算法 [1] 和步骤 (2) [9]。", "9"),
+    ("The simulations were based on a laminar flow model, governed by the Navier-Stokes equations.[47]",
+     "The simulations were based on a laminar flow model, governed by the Navier-Stokes equations.[47]",
+     "仿真基于层流模型，受Navier-Stokes方程控制。[47]", "47"),
+    ("See Eq. [47] and Section 2 for the calculation [16].",
+     "See Eq. [47] and Section 2 for the calculation [16].",
+     "见方程 [47] 和第 2 节所述的计算过程 [16]。", "16"),
+    ("See Equation [47] and Section [2] for the calculation [16].",
+     "See Equation [47] and Section [2] for the calculation [16].",
+     "见方程 [47] 和第 [2] 节所述的计算过程 [16]。", "16"),
 ])
 def test_guide_validates_bracketed_citations_after_prose_and_beside_intervals(source, native, translation, number):
     from open_webui.utils.library.translation_recovery import _protect
