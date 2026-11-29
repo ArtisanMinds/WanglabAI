@@ -1712,6 +1712,11 @@ async def test_group_papers_are_a_separate_collection_on_the_shared_timeline(lab
         assert [(item["action"], item.get("collection")) for item in log] == [("edited", "output"), ("requested", None), ("shared", "output")]
         assert log[0]["changes"] == {"role": ["participated", "led"], "published": ["2025-03", "2024-12"],
                                      "member_authors": [["Wang"], ["Wang", "Li"]]}
+        assert (await http.patch(output_url, json={"published": "2024-11-31"})).status_code == 422
+        precise = (await http.patch(output_url, json={"published": "2024-12-17"})).json()
+        assert (precise["published"], precise["shared_day"]) == ("2024-12-17", "2024-12-17")
+        retained = (await http.patch(output_url, json={"note": "Audited"})).json()
+        assert retained["published"] == "2024-12-17"
         assert (await http.delete(output_url)).status_code == 200
         assert (await listed("output")).json()["items"] == []
 

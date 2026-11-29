@@ -71,7 +71,7 @@ AUTHOR_POSITIONS = ("first", "co_first", "corresponding")
 OUTPUT_POSITIONS = (*AUTHOR_POSITIONS, "other")
 OUTPUT_FIELDS = ("member_authors", "role", "published")
 MAX_AFFILIATION_KEYWORDS = 10
-PUBLISHED = re.compile(r"\d{4}(-(0[1-9]|1[0-2]))?")
+PUBLISHED = re.compile(r"[0-9]{4}(?:-(?:0[1-9]|1[0-2])(?:-[0-9]{2})?)?")
 
 
 def notification_id() -> str:
@@ -1595,7 +1595,8 @@ def output_suggestion(db, user_id: str, group_id: str, paper_id: str) -> dict:
 
 
 def _published_at(published: str) -> int:
-    return int(datetime(int(published[:4]), int(published[5:7] or 1), 1, tzinfo=BEIJING).timestamp())
+    return int(datetime(int(published[:4]), int(published[5:7] or 1), int(published[8:10] or 1),
+                        tzinfo=BEIJING).timestamp())
 
 
 def output_fields(bib: dict, *, member_authors=None, role=None, published=None) -> dict:
@@ -1604,9 +1605,12 @@ def output_fields(bib: dict, *, member_authors=None, role=None, published=None) 
     timeline uses the bibliography's, once known."""
     published = published or None
     if published is not None and (not isinstance(published, str) or not PUBLISHED.fullmatch(published)):
-        raise HTTPException(422, "Enter the publication year and month")
+        raise HTTPException(422, "Enter a valid publication date")
     period = published or bib_published(bib)
-    dated_at = _published_at(period) if period else None
+    try:
+        dated_at = _published_at(period) if period else None
+    except ValueError as exc:
+        raise HTTPException(422, "Enter a valid publication date") from exc
     marks = author_marks(bib)
     if marks and member_authors:
         positions = {item["index"]: item for item in marks}

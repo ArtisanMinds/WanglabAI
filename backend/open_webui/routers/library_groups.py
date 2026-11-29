@@ -40,7 +40,7 @@ class MemberUpdate(BaseModel):
 
 Collection = Literal["shared", "output", "all"]
 OutputRole = Literal["led", "participated"]
-Published = Annotated[str, Field(pattern=r"^\d{4}(-(0[1-9]|1[0-2]))?$")]
+Published = Annotated[str, Field(pattern=f"^{groups.PUBLISHED.pattern}$")]
 
 
 class ShareTags(BaseModel):
