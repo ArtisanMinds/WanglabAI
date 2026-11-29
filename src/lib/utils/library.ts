@@ -112,8 +112,10 @@ export function libraryAuthorOrcid(value?: string): string | null {
 }
 
 export function authorAffiliations(author: LibraryAuthor, affiliations: LibraryBib['affiliations'] = []): string[] {
-	return [...new Set([...(author.affiliation ?? []),
-		...affiliations.filter((item) => item.id && author.affiliation_ids?.includes(item.id)).map((item) => item.name)]
+	const directory = new Map(affiliations.filter((item) => item.id).map((item) => [item.id, item.name]));
+	const references = author.affiliation_ids ?? [];
+	return [...new Set([...(author.affiliation ?? []).map((name) => directory.get(name) ?? (references.includes(name) ? '' : name)),
+		...references.flatMap((id) => directory.has(id) ? [directory.get(id)!] : [])]
 		.map((name) => name.trim()).filter(Boolean))];
 }
 

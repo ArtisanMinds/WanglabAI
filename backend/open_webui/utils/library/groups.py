@@ -30,7 +30,7 @@ from open_webui.models.library import (
 from open_webui.models.users import User
 from open_webui.models.library_writing import WritingBlob, WritingProject, WritingRevision
 from open_webui.utils.library import metadata, service, storage, supplements
-from open_webui.utils.library.bibliography import normalize_item_type, normalize_month, normalize_type_and_month, venue_names
+from open_webui.utils.library.bibliography import author_affiliations, normalize_item_type, normalize_month, normalize_type_and_month, venue_names
 from open_webui.utils.library.institution_names import (
     affiliation_evidence_locations, institution_key, institution_localities, institution_short_names, registered_institution,
 )
@@ -1261,6 +1261,8 @@ def _published_artifacts(db, share, source, *, paper=None):
         if generated.get("title") and "title" not in protected and share.title == source.filename[:-4]:
             share.title = generated["title"][:1000]
         if share_collection(share) == "output":
+            if not data.get("member_authors"):
+                data["member_authors"] = output_author_index(db, share.group_id, candidate={**data, "id": share.id})[share.id]
             period = _publication_period(data["bib"], data.get("published"))
             data["dated_at"] = _published_at(period) if period else None
         if not (data.get("guide") or {}).get("sections") and isinstance(record.get("guide"), list):
@@ -1479,12 +1481,6 @@ def filter_shares(db, rows, group_id: str, *, author: str | None = None, sharer:
     return rows
 
 
-def author_affiliations(author: dict, bib: dict) -> list[str]:
-    names = [*(author.get("affiliation") or []), *(item.get("name") for item in bib.get("affiliations") or []
-             if isinstance(item, dict) and item.get("id") in (author.get("affiliation_ids") or []))]
-    return list(dict.fromkeys(" ".join(name.split()) for name in names if isinstance(name, str) and name.strip()))
-
-
 def _matches(affiliation: str, keywords) -> bool:
     text = _normalized(affiliation)
     return any(keyword in text for keyword in keywords)
@@ -1505,10 +1501,16 @@ def suggest_role(bib: dict, keywords) -> str | None:
     return found
 
 
-def author_marks(bib: dict) -> list[dict]:
+def author_marks(bib: dict, *, edited=()) -> list[dict]:
     """Bibliography authors with the markers that decide a group paper's role."""
     authors = [(index, author) for index, author in enumerate((bib or {}).get("authors") or [])
                if isinstance(author, dict)]
+    if "authors" not in edited and "authors" not in ((bib or {}).get("edited") or []):
+        from open_webui.utils.library.guide import evidence_roles
+
+        authors = [(index, {**author, **{role: True for role, supported in evidence_roles(author, {}, "").items()
+                                       if supported}} if author.get("evidence") else author)
+                   for index, author in authors]
     corresponding_count = sum(bool(author.get("corresponding")) for _, author in authors)
     co_first_rank = 0
     marks = []
@@ -1529,7 +1531,7 @@ def output_member_authors(data: dict) -> list[dict]:
     if not members:
         return []
     byline = {(mark["index"], _normalized(mark["name"])): mark
-              for mark in author_marks(data.get("bib") or {})}
+              for mark in author_marks(data.get("bib") or {}, edited=data.get("bib_edited") or [])}
     return [byline.get((member["index"], _normalized(member["name"])), member) for member in members]
 
 
@@ -1545,23 +1547,33 @@ def _member_positions(member):
 
 
 def publication_positions(members):
-    by_author = {}
-    for member in members:
-        key = member["index"], _normalized(member["name"])
-        by_author.setdefault(key, set()).update(_member_positions(member))
-    for marks in by_author.values():
-        if "co_first" in marks:
-            marks.discard("first")
-    return set().union(*by_author.values()) or ({"other"} if by_author else set())
+    marks = set().union(*(_member_positions(member) for member in members))
+    return {next((key for key in AUTHOR_POSITIONS if key in marks), "other")} if members else set()
 
 
-def output_author_positions(data):
+def output_author_positions(data, roster=()):
     """Use saved member selections and their paper's author list."""
     bib = data.get("bib") or {}
-    byline = {(mark["index"], name): mark for mark in author_marks(bib) if (name := _normalized(mark["name"]))}
+    byline = {(mark["index"], name): mark for mark in author_marks(bib, edited=data.get("bib_edited") or [])
+              if (name := _normalized(mark["name"]))}
     authors = bib.get("authors") or []
+    members = data.get("member_authors") or []
+    if not members and roster:
+        from open_webui.utils.library.author_identity import _member_spellings, _tokens
+
+        names = {}
+        for member_id, spellings in roster:
+            for spelling in spellings:
+                for form in _member_spellings(spelling):
+                    names.setdefault(form, set()).add(member_id)
+        matches = {}
+        for mark in byline.values():
+            candidates = names.get(_tokens(mark["name"]), ())
+            if len(candidates) == 1:
+                matches.setdefault(next(iter(candidates)), []).append(mark)
+        members = [marks[0] for marks in matches.values() if len(marks) == 1]
     confirmed = []
-    for member in data.get("member_authors") or []:
+    for member in members:
         if not isinstance(member, dict):
             continue
         index, name = member.get("index"), _normalized(member.get("name"))
@@ -1576,6 +1588,45 @@ def output_author_positions(data):
         elif not byline and all(type(member.get(key)) is bool for key in AUTHOR_POSITIONS):
             confirmed.append(member)
     return confirmed
+
+
+def output_author_index(db, group_id, *, papers=None, candidate=None):
+    from open_webui.utils.library.author_identity import _member_spellings, _tokens
+
+    roster = group_author_roster(db, group_id)
+    if papers is None:
+        data = LibraryGroupShare.data
+        papers = [{"id": identity, "bib": {"authors": authors, "affiliations": affiliations},
+                   "member_authors": members, "bib_edited": edited}
+                  for identity, authors, affiliations, members, edited in db.query(
+                      LibraryGroupShare.id, data["bib"]["authors"], data["bib"]["affiliations"],
+                      data["member_authors"], data["bib_edited"]).filter_by(group_id=group_id, revoked_at=None)
+                      .filter(in_collection("output"))]
+    if candidate is not None:
+        papers = [paper for paper in papers if paper["id"] != candidate["id"]] + [candidate]
+    papers = [{**paper, "bib": paper.get("bib") or {}} for paper in papers]
+    recovered = {paper["id"]: output_author_positions(paper, roster) for paper in papers}
+    identities = _share_author_identities(papers, roster, {
+        paper["id"]: affiliation_institutions(paper.get("bib") or {}) for paper in papers})
+    spellings = [set().union(*(_member_spellings(name) for name in names)) for _, names in roster]
+    known = {}
+    for paper in papers:
+        if not paper.get("member_authors"):
+            continue
+        for mark in recovered[paper["id"]]:
+            identity = identities.get((paper["id"], mark["index"]))
+            if identity is None:
+                continue
+            for forms in spellings:
+                if _tokens(mark["name"]) in forms:
+                    for form in forms:
+                        known.setdefault(form, set()).add(identity.id)
+    for paper in papers:
+        if not paper.get("member_authors"):
+            recovered[paper["id"]] = [mark for mark in recovered[paper["id"]]
+                if not (matches := known.get(_tokens(mark["name"])))
+                or (identity := identities.get((paper["id"], mark["index"]))) is not None and identity.id in matches]
+    return recovered
 
 
 def bib_published(bib: dict) -> str:
@@ -1676,6 +1727,10 @@ def share_dict(db, share, *, viewer_id: str, progress=None, work=None, context=N
     files = supplements.items_of(share)
     summary = supplements.composition(files)
     collection = share_collection(share)
+    member_authors = output_member_authors(share.data or {})
+    if collection == "output" and not member_authors:
+        members = context["output_authors"] if context is not None else output_author_index(db, share.group_id)
+        member_authors = members.get(share.id, [])
     timeline_date = (share.data or {}).get("dated_at") if collection == "output" else share.created_at
     return {"id": share.id, "group_id": share.group_id, "user_id": share.user_id,
             "sharer_name": name, "title": share.title, "note": share.note,
@@ -1698,7 +1753,7 @@ def share_dict(db, share, *, viewer_id: str, progress=None, work=None, context=N
             "supplement_count": len(files), "supplement_kinds": sorted(summary["kinds"]) if summary else [],
             "supplement_summary": summary,
             "created_at": share.created_at, "updated_at": share.updated_at,
-            "member_authors": output_member_authors(share.data or {}),
+            "member_authors": member_authors,
             "shared_day": service.shanghai_day_key(timeline_date) if timeline_date is not None else None}
 
 
@@ -1738,6 +1793,8 @@ def list_shares(db, group_id: str, viewer_id: str, *, target_language: str, quer
                              paper_ids=[paper.id for paper, _ in pairs]) if pairs else {}
     identities = [share.id for share in shares]
     context = {
+        "output_authors": output_author_index(db, group_id) if any(
+            share_collection(share) == "output" and not (share.data or {}).get("member_authors") for share in shares) else {},
         "names": user_names(db, {share.user_id for share in shares}),
         "comments": dict(db.query(LibraryGroupComment.share_id, func.count(LibraryGroupComment.id)).filter(
             LibraryGroupComment.share_id.in_(identities), LibraryGroupComment.deleted_at.is_(None))
@@ -1850,6 +1907,9 @@ def share_paper(db, user_id: str, group_id: str, paper_id: str, *, note: str, in
         if origin is not None and origin.group_id == group_id and origin.revoked_at is None:
             raise HTTPException(409, "This paper came from this group")
     fields = output_fields(share_bib(paper), **(output or {})) if collection == "output" else {}
+    if collection == "output" and not fields.get("member_authors"):
+        fields["member_authors"] = output_author_index(db, group_id, candidate={
+            "id": paper.id, "bib": share_bib(paper)})[paper.id]
     # A paper may be both shared and one of the group's papers; duplicates are per collection.
     existing = db.query(LibraryGroupShare.user_id).filter_by(group_id=group_id, sha256=document.sha256, revoked_at=None).filter(
         in_collection(collection)).first()
@@ -3962,7 +4022,8 @@ def _output_coverage(db, shares):
             "neither": len(shares) - len(translated | guided)}
 
 
-def output_stats(db, group_id: str, year: int | None = None) -> dict:
+def output_stats(db, group_id: str, year: int | None = None, *, role: str | None = None,
+                 position: str | None = None, page: int = 1) -> dict:
     """The group's own papers (本组成果), all time or one publication year.
 
     Collaborating institutions are counted once per paper using its member affiliations;
@@ -3977,14 +4038,17 @@ def output_stats(db, group_id: str, year: int | None = None) -> dict:
     roster = group_author_roster(db, group_id)
     roster_names = [name for _, names in roster for name in names]
     topics_by_share, keyword_labels = _topic_index(rows)
-    member_marks = {share.id: output_author_positions(share.data or {}) for share in rows}
+    member_marks = output_author_index(db, group_id, papers=[{**(share.data or {}), "id": share.id} for share in rows])
     paper_positions = {identity: publication_positions(members) for identity, members in member_marks.items()}
+    years = sorted({int(value[:4]) for value in publication.values() if value}, reverse=True)
+    rows = [share for share in rows if (role is None or (share.data or {}).get("role") == role)
+            and (position is None or (not paper_positions[share.id] if position == "unattributed"
+                                      else position in paper_positions[share.id]))]
     all_years, year_counts = [], {}
     for share in rows:
         if published := publication[share.id]:
             published_year = int(published[:4])
-            role = (share.data or {}).get("role")
-            all_years.append((published_year, role))
+            all_years.append((published_year, (share.data or {}).get("role")))
             counts = year_counts.setdefault(_year_bucket(published_year, this_year), Counter())
             counts.update(paper_positions[share.id])
             counts["total"] += 1
@@ -4027,7 +4091,7 @@ def output_stats(db, group_id: str, year: int | None = None) -> dict:
                 author_marks_on_paper.discard("first")
             row = authors.setdefault(key, Counter())
             row["led" if author_marks_on_paper else "participated"] += 1
-            row.update(author_marks_on_paper)
+            row.update(next(([position] for position in AUTHOR_POSITIONS if position in author_marks_on_paper), []))
         types[_share_type(bib)] += 1
         published = publication[share.id]
         if len(published) >= 7:
@@ -4067,7 +4131,8 @@ def output_stats(db, group_id: str, year: int | None = None) -> dict:
                  "count": counts[key], "share": _ratio(counts[key], size)} for key in keys]
 
     return {
-        "year": year, "years": sorted({value for value, _ in all_years}, reverse=True), "configured": bool(terms),
+        "year": year, "years": years, "configured": bool(terms),
+        "page": page, "page_size": 20,
         "total": total, "led": roles["led"], "participated": roles["participated"],
         "positions": {**positions_for(positions), "co_author": roles["participated"]},
         "unattributed": positions["unattributed"],
@@ -4092,9 +4157,9 @@ def output_stats(db, group_id: str, year: int | None = None) -> dict:
                     for role, side in compare.items()},
         "latest": [{"share_id": share.id, "title": share.title, "role": (share.data or {}).get("role"),
                     "published": publication[share.id] or None,
-                    "member_authors": output_member_authors(share.data or {}),
+                    "member_authors": member_marks[share.id],
                     "venue": venue, **({"short_name": short} if short else {})}
-                   for share in selected[:5] for venue, short in [venues_by_share[share.id]]],
+                   for share in selected[(page - 1) * 20:page * 20] for venue, short in [venues_by_share[share.id]]],
     }
 
 

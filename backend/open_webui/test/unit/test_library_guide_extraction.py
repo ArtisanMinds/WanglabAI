@@ -211,7 +211,7 @@ def test_author_roles_use_printed_matching_symbols_and_validated_source_evidence
     evidence = {"page_index": 0, "region_id": statement["region_id"], "text": statement["text"]}
     value = {"authors": [
         {"id": "author-a", "name": "A. Author", "markers": ["+"], "co_first": True, "corresponding": False,
-         "affiliation": ["Example Institute"], "affiliation_ids": ["aff-1"], "evidence": [{**evidence, "role": "co_first"}]},
+         "affiliation": ["aff-1"], "affiliation_ids": ["aff-1"], "evidence": [{**evidence, "role": "co_first"}]},
         {"id": "author-b", "name": "B. Author", "markers": ["*"], "corresponding": True,
          "email": "b@example.edu", "evidence": [{**evidence, "role": "corresponding"}]},
         {"name": "Last Author", "markers": ["*"], "co_first": True, "corresponding": True},
@@ -227,6 +227,7 @@ def test_author_roles_use_printed_matching_symbols_and_validated_source_evidence
     assert not authors[2]["co_first"] and not authors[2]["corresponding"]
     assert not authors[3]["co_first"] and "evidence" not in authors[3]
     assert record["bib"]["affiliations"][0]["id"] == authors[0]["affiliation_ids"][0]
+    assert authors[0]["affiliation"] == ["Example Institute"]
     assert record["bib"]["keywords_en"] == ["shape estimation", "continuum robot"]
     assert record["bib"]["keywords_zh"] == ["形状估计", "连续体机器人"]
     assert record["graph"] == {"entities": [], "relations": []}
@@ -308,6 +309,9 @@ def test_numeric_role_marker_requires_a_printed_legend():
 
 
 @pytest.mark.parametrize(("byline", "note", "role", "authors", "expected"), [
+    ("Li Zhang, Qianqian Wang, Tiantian Xu and Ada Moore",
+     "This article was recommended by Associate Editor H. Han. (Corresponding authors: Li Zhang; Qianqian Wang; Tiantian Xu.)",
+     "corresponding", ["Li Zhang", "Qianqian Wang", "Tiantian Xu", "Ada Moore"], [True, True, True, False]),
     ("Ada Moore 1,*\nand Jules Vega 2,*", "*\nCorrespondence: ada@example.org; jules@example.org", "corresponding",
      ["Ada Moore", "Jules Vega"], [True, True]),
     ("Ada Moore 1,* and Jules Vega 2,*",

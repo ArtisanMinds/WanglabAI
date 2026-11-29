@@ -12,8 +12,9 @@ def test_published_prices_preserve_upstream_snapshot():
     assert model_prices.published_price("gpt-6.2-astra") == {"mode": "tokens", "input": 8, "output": 40}
     for retired in ("gpt-5.6-sol", "gpt-5.6-terra"):
         assert model_prices.published_price(retired) == {"mode": "unavailable"}
-    assert model_prices.published_price("gemini-4-argon") == {"mode": "tokens", "input": 2, "output": 10}
-    assert model_prices.published_price("gemini-4-carbon") == {"mode": "tokens", "input": 2, "output": 10}
+    for retired in ("gemini-3.8-flash", "gemini-4-argon", "gemini-4-carbon"):
+        assert model_prices.published_price(retired) == {"mode": "unavailable"}
+    assert model_prices.published_price("gemini-4-neon") == {"mode": "tokens", "input": 3, "output": 15}
     assert model_prices.published_price("gemini-4-hydrogen") == {"mode": "tokens", "input": 1.5, "output": 7.5}
     assert model_prices.published_price("nano-banana-2.1") == {"mode": "request", "request": 0.6}
     assert model_prices.published_price("nano-banana-pro") == {"mode": "request", "request": 0.75}
@@ -35,6 +36,7 @@ def test_published_prices_preserve_upstream_snapshot():
     assert model_prices.published_price("claude-fable-5-2") == {"mode": "tokens", "input": 8, "output": 40}
     assert model_prices.published_price("kimi-k3.1-pro") == {"mode": "tokens", "input": 13, "output": 68}
     assert model_prices.published_price("glm-5.3-flash") == {"mode": "tokens", "input": 1, "output": 3.2}
+    assert model_prices.published_price("glm-5.4") == {"mode": "tokens", "input": 8, "output": 28}
     assert model_prices.published_price("ChatGPT 4o mini") == {"mode": "tokens", "input": 0, "output": 0}
     assert model_prices.published_price("deepseek-v4-pro") == {"mode": "unavailable"}
     assert model_prices.published_price("claude-opus-4-8") == {"mode": "unavailable"}

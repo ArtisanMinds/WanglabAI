@@ -50,6 +50,19 @@ def test_affiliation_ids_and_unique_printed_markers_resolve_own_author():
     assert {resolved[raw][0] for raw in by_author[1]} == {UNKNOWN_ID}
 
 
+def test_local_affiliation_references_are_resolved_before_institution_and_author_identity():
+    address = "Department of Mechanical Engineering, National University of Singapore, Queenstown, Singapore"
+    bib = {"affiliations": [{"id": "aff-3", "name": address, "markers": ["3"]}], "authors": [
+        {"name": "Zhiqiang Tang", "affiliation": ["aff-3"], "affiliation_ids": ["aff-3"]},
+        {"name": "Another Author", "affiliation": ["aff-3", address]},
+        {"name": "Missing Address", "affiliation": ["aff-9", "3M"], "affiliation_ids": ["aff-9"]},
+    ]}
+    by_author, resolved = affiliation_institutions(bib)
+    assert by_author == [[address], [address], ["3M"]]
+    assert "aff-3" not in resolved and "aff-9" not in resolved
+    assert resolved[address][1] == "National University of Singapore"
+
+
 def test_unique_published_affiliation_resolves_short_name_without_author_link():
     bib = {"affiliations": [
         {"id": "a", "name": NANJING},

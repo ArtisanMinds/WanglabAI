@@ -224,6 +224,8 @@ claims to their stated source, and avoid inferring the original paper's findings
   Give each byline entry a local ID such as author-1. Copy each name in its printed form and
   order, including particles, initials and hyphens. Supply given/family when the source identifies
   them. Keep each author's affiliation superscripts and contribution symbols with that name.
+  Put printed institution/address names in affiliation and local address IDs only in affiliation_ids;
+  for example, aff-3 is a reference to affiliations[].id, never an institution name.
   For equal contribution or correspondence, quote the clause naming the relevant authors.
   When a footnote uses a symbol, quote both its legend and the marked author's own byline span.
   An envelope beside a name supplies correspondence evidence for that name. Keep byline order

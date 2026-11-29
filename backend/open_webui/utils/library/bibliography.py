@@ -216,6 +216,16 @@ def _affiliations(value):
     return out
 
 
+def author_affiliations(author: dict, bib: dict) -> list[str]:
+    directory = {item["id"]: item["name"] for item in bib.get("affiliations") or []
+                 if isinstance(item, dict) and item.get("id") and isinstance(item.get("name"), str)}
+    references = author.get("affiliation_ids") or []
+    names = [directory.get(name, name if name not in references else "")
+             for name in author.get("affiliation") or [] if isinstance(name, str)]
+    names.extend(directory[identity] for identity in references if identity in directory)
+    return list(dict.fromkeys(" ".join(name.split()) for name in names if name.strip()))
+
+
 def _funding(value):
     out = []
     for item in value[:100] if isinstance(value, list) else []:
@@ -305,6 +315,12 @@ def normalize(meta: dict) -> dict:
             value = _NORMALIZERS[spec](value)
         if value not in (None, "", []):
             out[field] = value
+    for author in out.get("authors", []):
+        names = author_affiliations(author, out)
+        if names:
+            author["affiliation"] = names
+        else:
+            author.pop("affiliation", None)
     return out
 
 

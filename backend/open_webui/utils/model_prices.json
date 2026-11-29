@@ -34,20 +34,10 @@
     "input": 8,
     "output": 40
   },
-  "gemini-3.8-flash": {
+  "gemini-4-neon": {
     "mode": "tokens",
-    "input": 1,
-    "output": 4
-  },
-  "gemini-4-argon": {
-    "mode": "tokens",
-    "input": 2,
-    "output": 10
-  },
-  "gemini-4-carbon": {
-    "mode": "tokens",
-    "input": 2,
-    "output": 10
+    "input": 3,
+    "output": 15
   },
   "gemini-4-hydrogen": {
     "mode": "tokens",
@@ -78,6 +68,11 @@
     "mode": "tokens",
     "input": 1,
     "output": 3.2
+  },
+  "glm-5.4": {
+    "mode": "tokens",
+    "input": 8,
+    "output": 28
   },
   "grok-4.6": {
     "mode": "tokens",

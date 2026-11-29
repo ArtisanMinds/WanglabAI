@@ -107,6 +107,17 @@ def test_metadata_doi_drops_tex_wrappers_and_author_links_are_bounded():
     assert bad == {"authors": [{"name": "Ada"}]}
 
 
+def test_affiliation_references_normalize_to_names_without_losing_links():
+    original = {"affiliations": [{"id": "aff-3", "name": "National University of Singapore"}],
+                "authors": [{"name": "Zhiqiang Tang", "affiliation": ["aff-3", "National University of Singapore"],
+                             "affiliation_ids": ["aff-3"]}]}
+    result = bib.normalize(original)
+    assert result["authors"][0]["affiliation"] == ["National University of Singapore"]
+    assert result["authors"][0]["affiliation_ids"] == ["aff-3"]
+    assert bib.normalize(result) == result
+    assert original["authors"][0]["affiliation"][0] == "aff-3"
+
+
 def test_crossref_lookup_maps_nature_machine_intelligence_record():
     seen = {}
 

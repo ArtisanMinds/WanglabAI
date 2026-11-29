@@ -5,6 +5,8 @@
 	import { toast } from 'svelte-sonner';
 	import LibraryWeekPeriod from './LibraryWeekPeriod.svelte';
 	import Selector from '$lib/components/common/Selector.svelte';
+	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
+	import Pagination from '$lib/components/common/Pagination.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import LibraryTagEditor from './LibraryTagEditor.svelte';
@@ -45,6 +47,10 @@
 	let failed = false;
 	let request = 0;
 	let outputYear = '';
+	let outputRole: 'led' | 'participated' | '' = '';
+	let outputPosition: 'first' | 'co_first' | 'corresponding' | 'other' | 'unattributed' | '' = '';
+	let outputPage = 1;
+	let previousOutputScope = '';
 	let outputs: LibraryGroupOutputStats | null = null;
 	let outputsLoading = false;
 	let outputsFailed = false;
@@ -92,12 +98,12 @@
 			if (current === request) loading = false;
 		}
 	}
-	async function loadOutputs(id: string, year: string) {
+	async function loadOutputs(id: string, year: string, role = outputRole, position = outputPosition, page = outputPage) {
 		const current = ++outputRequest;
 		outputsLoading = true;
 		outputsFailed = false;
 		try {
-			const result = await getOutputStats(localStorage.token, id, year ? Number(year) : null);
+			const result = await getOutputStats(localStorage.token, id, year ? Number(year) : null, { role, position, page });
 			if (current === outputRequest) outputs = result;
 		} catch {
 			if (current === outputRequest) outputsFailed = true;
@@ -118,7 +124,9 @@
 	}
 
 	$: void load(groupId, period, customStart, customEnd);
-	$: if (outputsVisible) void loadOutputs(groupId, outputYear);
+	$: outputScope = JSON.stringify([groupId, outputYear, outputRole, outputPosition]);
+	$: if (previousOutputScope !== outputScope) { previousOutputScope = outputScope; outputPage = 1; }
+	$: if (outputsVisible) void loadOutputs(groupId, outputYear, outputRole, outputPosition, outputPage);
 	$: if (relationVisible) void loadRelation(groupId);
 
 	async function saveKeywords() {
@@ -169,8 +177,11 @@
 	$: unknownMonths = outputs?.year ? outputs.total - outputs.by_month.reduce((n, row) => n + row.total, 0) : 0;
 	$: outputPeak = peak(...outputRows.map((row) => row.parts.reduce((sum, part) => sum + part.value, 0)));
 	$: positionRows = outputs ? positionParts.map(([key, label, color]) => ({
-		name: $i18n.t(label), count: outputs!.positions[key], color
+		key, name: $i18n.t(label), count: outputs!.positions[key], color
 	})) : [];
+	$: positionItems = [{ value: '', label: $i18n.t('All author positions') },
+		...positionParts.map(([key, label]) => ({ value: key, label: $i18n.t(label) })),
+		{ value: 'unattributed', label: $i18n.t('Author position unrecorded') }];
 </script>
 
 {#snippet retrySection(retry: () => void)}
@@ -320,6 +331,12 @@
 		<div class="flex flex-wrap items-center gap-x-3 gap-y-2">
 			<h3 id="group-outputs" class="text-base font-semibold">{$i18n.t('Group papers')}</h3>
 			<div class="w-32"><Selector bind:value={outputYear} items={yearItems} searchEnabled={false} triggerClassName="!rounded-lg !px-2.5 [&>*]:!text-xs" ariaLabel={$i18n.t('Publication year')} placeholder={$i18n.t('All years')} /></div>
+			<SegmentedControl busy={outputsLoading}>
+				{#each [['', 'All'], ['led', 'Led'], ['participated', 'Participated']] as [value, label]}
+					<button type="button" aria-pressed={outputRole === value} on:click={() => { outputRole = value as typeof outputRole; outputPosition = ''; }}>{$i18n.t(label)}</button>
+				{/each}
+			</SegmentedControl>
+			<div class="w-36"><Selector bind:value={outputPosition} items={positionItems} searchEnabled={false} triggerClassName="!rounded-lg !px-2.5 [&>*]:!text-xs" ariaLabel={$i18n.t('Member author positions')} /></div>
 			<span class="size-3.5">{#if outputsLoading}<Spinner className="size-3.5" />{/if}</span>
 			<div class="ml-auto flex min-h-7 min-w-0 flex-wrap items-center gap-1.5 text-xs text-gray-500">
 				{#if editingKeywords}
@@ -339,7 +356,7 @@
 			<div class="flex min-h-40 items-center justify-center"><Spinner /></div>
 		{:else if !outputs.total}
 			<div class="flex min-h-24 items-center justify-center rounded-xl border border-dashed border-gray-200 px-4 text-center text-xs text-gray-500 dark:border-gray-800">
-				<p>{$i18n.t('No group papers yet. Add the group’s own publications from the Papers tab.')}</p>
+				<p>{$i18n.t(outputRole || outputPosition || outputYear ? 'No results found' : 'No group papers yet. Add the group’s own publications from the Papers tab.')}</p>
 			</div>
 		{:else}
 			<div class="space-y-4 transition-opacity" class:opacity-60={outputsLoading}>
@@ -361,8 +378,8 @@
 						</div>
 						{@render columns(outputRows, outputPeak, outputs.year ? $i18n.t('By month') : $i18n.t('By year'))}
 						<dl class="mt-3 flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-gray-100 pt-2 text-xs dark:border-gray-800" aria-label={$i18n.t('Member author positions')}>
-							{#each positionRows as item (item.name)}<div class="flex gap-1.5"><dt class="text-gray-500">{item.name}</dt><dd class="tabular-nums">{item.count}</dd></div>{/each}
-							{#if outputs.unattributed}<div class="flex gap-1.5"><dt class="text-gray-500">{$i18n.t('Author position unrecorded')}</dt><dd>{outputs.unattributed}</dd></div>{/if}
+							{#each positionRows as item (item.key)}<div class="flex gap-1.5"><dt><button type="button" class="rounded px-1 hover:bg-blue-500/10 {outputPosition === item.key ? 'text-blue-600 dark:text-blue-400' : 'text-gray-500'}" aria-pressed={outputPosition === item.key} on:click={() => outputPosition = outputPosition === item.key ? '' : item.key}>{item.name}</button></dt><dd class="tabular-nums">{item.count}</dd></div>{/each}
+							{#if outputs.unattributed}<div class="flex gap-1.5"><dt><button type="button" class="rounded px-1 text-gray-500 hover:bg-blue-500/10" aria-pressed={outputPosition === 'unattributed'} on:click={() => outputPosition = outputPosition === 'unattributed' ? '' : 'unattributed'}>{$i18n.t('Author position unrecorded')}</button></dt><dd>{outputs.unattributed}</dd></div>{/if}
 							{#if unknownMonths > 0}<div class="flex gap-1.5"><dt class="text-gray-500">{$i18n.t('Month unrecorded')}</dt><dd>{unknownMonths}</dd></div>{/if}
 						</dl>
 				</div>
@@ -380,7 +397,7 @@
 									<tr class="border-b border-gray-100 dark:border-gray-850">
 										<th scope="col" rowspan="2" class="text-left">{$i18n.t('Name')}</th>
 										<th scope="colgroup" colspan="4" class="text-center">
-											<Tooltip className="inline-flex" tippyOptions={{ trigger: 'mouseenter focusin' }} content={$i18n.t('Each paper counts once for a member who is first, co-first or corresponding author. A corresponding author can also be first or co-first.')}>
+											<Tooltip className="inline-flex" tippyOptions={{ trigger: 'mouseenter focusin' }} content={$i18n.t('Each paper is counted once: first author, then co-first, corresponding, or other.')}>
 												<span tabindex="0">{$i18n.t(outputRoleLabels.led)}</span>
 											</Tooltip>
 										</th>
@@ -410,7 +427,7 @@
 						</div>
 					</div>
 					<div class="min-w-0 rounded-xl border border-gray-100 p-3 dark:border-gray-850">
-						<h4 class="text-xs font-medium text-gray-500">{$i18n.t('Latest group papers')}</h4>
+						<h4 class="text-xs font-medium text-gray-500">{$i18n.t('Group papers')} · {outputs.total}</h4>
 						<ol class="mt-2 max-h-64 overflow-auto">
 							{#each outputs.latest as paper (paper.share_id)}
 								<li>
@@ -432,6 +449,7 @@
 								</li>
 							{/each}
 						</ol>
+						{#if outputs.total > outputs.page_size}<Pagination bind:page={outputPage} count={outputs.total} perPage={outputs.page_size} compact />{/if}
 					</div>
 				</div>
 			</div>

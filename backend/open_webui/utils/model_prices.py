@@ -1,4 +1,4 @@
-"""Published New API base prices; GPT-6.2 prices synchronized on 2026-11-18."""
+"""Published New API base prices; Gemini Neon and GLM 5.4 synchronized on 2026-11-29."""
 
 import ast
 import json

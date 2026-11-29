@@ -388,11 +388,11 @@
         "UVICORN_WORKERS": "1",
         "WANGLAB_NEW_API_BILLING_RECONCILE_INTERVAL": "5",
         "WANGLAB_ENFORCE_NEW_API_CONFIG": "true",
-        "WANGLAB_MODEL_REASONING_OVERRIDES": "{\"google/gemini-3.8-flash\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"xai/grok-4.7\":{\"low\":\"low\",\"medium\":\"medium\",\"high\":\"high\",\"xhigh\":\"xhigh\"},\"google/gemini-4-argon\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"moonshotai/kimi-k3\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"moonshotai/kimi-k3.1-pro\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"None/kimi-k3.1-pro\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"zai/glm-5.3\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"zai/glm-5.3-flash\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"google/gemini-4-carbon\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"google/gemini-4-hydrogen\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"anthropic/claude-fable-5-2\":{\"low\":\"low\",\"medium\":\"medium\",\"high\":\"high\",\"xhigh\":\"xhigh\",\"max\":\"max\"}}",
+        "WANGLAB_MODEL_REASONING_OVERRIDES": "{\"xai/grok-4.7\":{\"low\":\"low\",\"medium\":\"medium\",\"high\":\"high\",\"xhigh\":\"xhigh\"},\"moonshotai/kimi-k3\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"moonshotai/kimi-k3.1-pro\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"None/kimi-k3.1-pro\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"zai/glm-5.3\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"zai/glm-5.3-flash\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"google/gemini-4-hydrogen\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"anthropic/claude-fable-5-2\":{\"low\":\"low\",\"medium\":\"medium\",\"high\":\"high\",\"xhigh\":\"xhigh\",\"max\":\"max\"},\"google/gemini-4-neon\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\",\"xhigh\":\"XHIGH\"},\"zai/glm-5.4\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"}}",
         "WANGLAB_ROLE": "control-plane",
         "WEBSOCKET_REDIS_URL": "redis://redis:6379/0",
         "WEBUI_SECRET_KEY": "${WANGLAB_WEBUI_SECRET_KEY:?required in production .env}",
-        "DEPLOYMENT_ID": "0.10.2-hotfix.12",
+        "DEPLOYMENT_ID": "0.10.2-hotfix.13",
         "ENABLE_LIBRARY": "true",
         "LIBRARY_SEMANTIC_URL": "http://host.docker.internal:5178",
         "LIBRARY_TEX_BROKER_SOCKET": "/run/wanglabai-library-tex/broker.sock",
@@ -410,7 +410,7 @@
       "extra_hosts": [
         "host.docker.internal=host-gateway"
       ],
-      "image": "wanglabai:0.10.2-hotfix.12",
+      "image": "wanglabai:0.10.2-hotfix.13",
       "networks": {
         "wanglabai": null,
         "wanglabai-data": null,

@@ -393,9 +393,95 @@ async def test_group_overview_uses_its_roster_without_affiliation_settings(lab):
 
     stats = await output_stats_for(lab)
     assert stats["configured"] is False
-    assert stats["unattributed"] == 1 and stats["led"] == 1 and stats["authors"] == []
+    assert stats["unattributed"] == 0 and stats["led"] == 1
+    assert stats["positions"]["first"] == 1 and stats["positions"]["corresponding"] == 0
+    assert {item["name"] for item in stats["authors"]} == {"Alice", "Bob"}
+    assert {item["name"] for item in stats["latest"][0]["member_authors"]} == {"Alice", "Bob"}
+    with lab.db() as db:
+        assert not db.get(models.LibraryGroupShare, "legacy-output").data.get("member_authors")
     assert {item["name"] for item in stats["institutions"]} == {
         "Secondary Institute", "Coauthor Institute", "Visiting University"}
+
+
+def test_author_positions_restore_explicit_correspondence_without_overriding_edits():
+    note = "This article was recommended by Associate Editor H. Han. (Corresponding authors: Li Zhang; Qianqian Wang; Tiantian Xu.)"
+    bib = {"authors": [{"name": name, "corresponding": False, "evidence": [
+        {"page_index": 0, "region_id": "first-page-note", "text": note, "role": "corresponding"}
+    ]} for name in ("Li Zhang", "Qianqian Wang", "Tiantian Xu", "Ada Moore")]}
+    marks = groups.author_marks(bib)
+    assert [mark["corresponding"] for mark in marks] == [True, True, True, False]
+    assert all(mark["corresponding_count"] == 3 for mark in marks)
+    assert not any(author["corresponding"] for author in bib["authors"])
+    bib["authors"][0]["evidence"].append({"page_index": 0, "text": "Legacy unanchored quotation"})
+    assert groups.author_marks(bib) == marks
+    assert not any(mark["corresponding"] for mark in groups.author_marks(bib, edited=["authors"]))
+    bib["edited"] = ["authors"]
+    assert not any(mark["corresponding"] for mark in groups.author_marks(bib))
+
+
+@pytest.mark.parametrize(("members", "expected"), [
+    ([], set()),
+    ([{"first": False}], {"other"}),
+    ([{"corresponding": True}, {"first": True, "co_first": True}], {"co_first"}),
+    ([{"first": True}, {"co_first": True, "corresponding": True}], {"first"}),
+    ([{"corresponding": True}, {"corresponding": True}], {"corresponding"}),
+])
+def test_publication_position_uses_the_highest_group_byline(members, expected):
+    assert groups.publication_positions(members) == expected
+
+
+def test_pending_output_waits_for_a_bibliography(lab):
+    with lab.db() as db:
+        assert groups.output_author_index(db, "lab", candidate={"id": "pending"})["pending"] == []
+
+
+def test_missing_member_selections_use_existing_public_roster_spellings():
+    data = {"member_authors": [], "bib": {"authors": [
+        author("Outside first", co_first=True), author("Qianqian Wang", co_first=True, corresponding=True)]}}
+    roster = [("pi", ("王乾乾",))]
+    marks = groups.output_author_positions(data, roster)
+    assert [mark["index"] for mark in marks] == [1]
+    assert groups.publication_positions(marks) == {"co_first"}
+    assert data["member_authors"] == []
+    assert groups.output_author_positions(data, [*roster, ("homonym", ("王乾乾",))]) == []
+    data["member_authors"] = [groups.author_marks(data["bib"])[0]]
+    assert [mark["index"] for mark in groups.output_author_positions(data, roster)] == [0]
+
+
+@pytest.mark.asyncio
+async def test_output_filters_show_unique_papers_and_preserve_year_choices(activity):
+    async with client(activity) as http:
+        path = "/library/groups/lab/outputs/stats"
+        led = (await http.get(path, params={"role": "led"})).json()
+        assert (led["total"], led["led"], led["participated"]) == (3, 3, 0)
+        for position in ("first",):
+            result = (await http.get(path, params={"role": "led", "position": position, "year": 2024})).json()
+            assert result["total"] == 1 and [p["share_id"] for p in result["latest"]] == ["o1"]
+            assert result["years"] == [2025, 2024, 2012]
+            assert sum(row["total"] for row in result["by_month"]) == 1
+        assert (await http.get(path, params={"position": "corresponding"})).json()["total"] == 0
+        missing = (await http.get(path, params={"position": "unattributed"})).json()
+        assert missing["total"] == missing["unattributed"] == 2
+        assert (await http.get(path, params={"role": "participated", "position": "first"})).json()["total"] == 0
+        assert (await http.get(path, params={"position": "unknown"})).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_output_paper_details_paginate_without_duplicates(lab):
+    with lab.db() as db:
+        for i in range(23):
+            identity = f"page-paper-{i:02d}"
+            db.add(models.LibraryGroupShare(id=identity, group_id="lab", user_id="alice", paper_id=identity,
+                document_id=identity, sha256=identity, title=identity, note="", created_at=i, updated_at=i,
+                data={"collection": "output", "role": "led", "published": "2024", "bib": {"authors": [author("Alice")]}}))
+        db.commit()
+    async with client(lab) as http:
+        path = "/library/groups/lab/outputs/stats"
+        first = (await http.get(path, params={"page": 1, "role": "led"})).json()
+        second = (await http.get(path, params={"page": 2, "role": "led"})).json()
+        assert first["total"] == second["total"] == 23
+        assert len(first["latest"]) == first["page_size"] == 20 and len(second["latest"]) == 3
+        assert len({p["share_id"] for p in first["latest"] + second["latest"]}) == 23
 
 
 @pytest.mark.asyncio
@@ -407,7 +493,7 @@ async def test_group_papers_by_year_month_venue_and_collaborators(activity):
         {"label": "earlier", "total": 1, "led": 1, "participated": 0, "unattributed": 1,
          "positions": {"first": 0, "co_first": 0, "corresponding": 0, "other": 0}},
         {"label": "2024", "total": 2, "led": 2, "participated": 0, "unattributed": 1,
-         "positions": {"first": 1, "co_first": 0, "corresponding": 1, "other": 0}},
+         "positions": {"first": 1, "co_first": 0, "corresponding": 0, "other": 0}},
         {"label": "2025", "total": 1, "led": 0, "participated": 1, "unattributed": 0,
          "positions": {"first": 0, "co_first": 0, "corresponding": 0, "other": 1}},
     ]
@@ -418,12 +504,12 @@ async def test_group_papers_by_year_month_venue_and_collaborators(activity):
     assert [(item["name"], item["count"]) for item in stats["institutions"]] == [
         ("MIT", 3), ("Peking University", 1), ("Stanford", 1), ("Tsinghua University", 1)]
     assert stats["coverage"] == {"translated": 1, "guided": 1, "both": 1, "translated_only": 0, "guided_only": 0, "neither": 3}
-    assert stats["positions"] == {"first": 1, "co_first": 0, "corresponding": 1, "other": 1, "co_author": 1}
+    assert stats["positions"] == {"first": 1, "co_first": 0, "corresponding": 0, "other": 1, "co_author": 1}
     assert stats["unattributed"] == 2
     led, participated = stats["by_role"]["led"], stats["by_role"]["participated"]
     assert (led["total"], participated["total"]) == (3, 1)
     assert [(item["type"], item["share"]) for item in led["types"] if item["count"]] == [("journalArticle", 0.6667), ("preprint", 0.3333)]
-    assert led["positions"] == {"first": 1, "co_first": 0, "corresponding": 1, "other": 0}
+    assert led["positions"] == {"first": 1, "co_first": 0, "corresponding": 0, "other": 0}
     assert participated["positions"] == {"first": 0, "co_first": 0, "corresponding": 0, "other": 1}
     assert [item["name"] for item in led["institutions"]] == ["MIT", "Peking University"]
     assert [item["name"] for item in participated["institutions"]] == ["MIT", "Stanford", "Tsinghua University"]
@@ -431,7 +517,7 @@ async def test_group_papers_by_year_month_venue_and_collaborators(activity):
     assert acronyms == {"Peking University": "PKU", "Tsinghua University": "THU"}
     assert [(item["name"], item["count"]) for item in led["keywords"]] == [("Own", 1), ("Workload", 1)]
     assert [item["name"] for item in led["venues"]] == ["Ergonomics"] and [item["name"] for item in participated["venues"]] == ["CHI"]
-    assert stats["authors"] == [{"name": "A", "led": 1, "participated": 0, "first": 1, "co_first": 0, "corresponding": 1},
+    assert stats["authors"] == [{"name": "A", "led": 1, "participated": 0, "first": 1, "co_first": 0, "corresponding": 0},
                                 {"name": "B", "led": 0, "participated": 1, "first": 0, "co_first": 0, "corresponding": 0}]
     assert [(item["share_id"], item["published"]) for item in stats["latest"]] == [
         ("o2", "2025"), ("o3", "2024-11"), ("o1", "2024-05"), ("o4", "2012-01")]
@@ -439,7 +525,7 @@ async def test_group_papers_by_year_month_venue_and_collaborators(activity):
     year = await output_stats_for(activity, 2024)
     assert (year["year"], year["total"], year["led"]) == (2024, 2, 2) and year["years"] == [2025, 2024, 2012]
     assert [(row["month"], row["led"]) for row in year["by_month"] if row["led"]] == [(5, 1), (11, 1)]
-    assert year["by_month"][4]["positions"] == {"first": 1, "co_first": 0, "corresponding": 1, "other": 0}
+    assert year["by_month"][4]["positions"] == {"first": 1, "co_first": 0, "corresponding": 0, "other": 0}
     assert year["by_month"][10]["unattributed"] == 1
     assert len(year["by_month"]) == 12 and [item["share_id"] for item in year["latest"]] == ["o3", "o1"]
     year_only = await output_stats_for(activity, 2025)
@@ -466,7 +552,7 @@ async def test_position_counts_are_per_member_and_per_paper_and_preserve_a_chose
         db.commit()
 
     stats = await output_stats_for(lab, 2024)
-    positions = {"first": 0, "co_first": 1, "corresponding": 1, "other": 1}
+    positions = {"first": 0, "co_first": 1, "corresponding": 0, "other": 1}
     assert stats["positions"] == {**positions, "co_author": 1}
     assert stats["total"] == 3 and stats["unattributed"] == 1
     year = next(row for row in stats["by_year"] if row["label"] == "2024")
@@ -474,7 +560,7 @@ async def test_position_counts_are_per_member_and_per_paper_and_preserve_a_chose
     assert stats["by_month"][4] == {"month": 5, **{key: value for key, value in year.items() if key != "label"}}
     scores = {row["name"]: (row["first"], row["co_first"], row["corresponding"], row["led"], row["participated"])
               for row in stats["authors"]}
-    assert scores == {"Ann": (0, 1, 1, 1, 0), "Bo": (0, 1, 0, 1, 0), "Cal": (0, 0, 1, 1, 0),
+    assert scores == {"Ann": (0, 1, 0, 1, 0), "Bo": (0, 1, 0, 1, 0), "Cal": (0, 0, 1, 1, 0),
                       "Di": (0, 0, 0, 0, 1), "Eli": (0, 0, 0, 0, 1)}
     assert {paper["share_id"]: paper["role"] for paper in stats["latest"]} == {
         "multiple": "participated", "only-other": "led", "stale-member": "led"}

@@ -48,6 +48,7 @@ def test_doubao_seed_21_lite_shares_all_seven_efforts_between_directory_and_disp
 @pytest.mark.parametrize("provider,native_id", [
     ("moonshotai", "kimi-k3"), ("moonshotai", "kimi-k3.1-pro"),
     (None, "kimi-k3.1-pro"), ("zai", "glm-5.3"), ("zai", "glm-5.3-flash"),
+    ("zai", "glm-5.4"),
 ])
 def test_chat_reasoning_levels_match_directory_and_dispatch(monkeypatch, provider, native_id):
     compose = json.loads((Path(__file__).resolve().parents[4] / "wangh/deploy/production/compose.json").read_text())
@@ -69,16 +70,16 @@ def test_production_channel_efforts_are_shared_by_directory_and_dispatch(monkeyp
     compose = json.loads((Path(__file__).resolve().parents[4] / "wangh/deploy/production/compose.json").read_text())
     configured = json.loads(compose["services"]["webui"]["environment"]["WANGLAB_MODEL_REASONING_OVERRIDES"])
     monkeypatch.setattr(model_reasoning, "MODEL_REASONING_OVERRIDES", configured)
-    model = {"id": "Gemini Flash", "catalogProvider": "google", "catalogModelId": "gemini-3.8-flash", "api_type": "gemini"}
+    model = {"id": "Gemini Hydrogen", "catalogProvider": "google", "catalogModelId": "gemini-4-hydrogen", "api_type": "gemini"}
     directory = dsh_web._managed_catalog_profile(model["id"], model)["models"][0]
     dispatched = harness_runtime._dsh_profile_overrides(model)[1]
-    assert directory["requestModelId"] == "gemini-3.8-flash"
+    assert directory["requestModelId"] == "gemini-4-hydrogen"
     assert directory["reasoningEfforts"] == dispatched["reasoningEfforts"] == {
         "low": "LOW", "medium": "MEDIUM", "high": "HIGH",
     }
-    assert gemini._gemini_thinking_config("gemini-3.8-flash", "instant") == {"thinkingLevel": "LOW"}
+    assert gemini._gemini_thinking_config("gemini-4-hydrogen", "instant") == {"thinkingLevel": "LOW"}
     with pytest.raises(HTTPException) as error:
-        gemini._gemini_thinking_config("gemini-3.8-flash", "minimal")
+        gemini._gemini_thinking_config("gemini-4-hydrogen", "minimal")
     assert error.value.status_code == 400
     assert "reasoningEfforts" not in harness_runtime._dsh_profile_overrides({
         "id": "gpt-6-astra", "catalogProvider": "openai",
@@ -120,7 +121,7 @@ def test_grok_47_uses_one_reasoning_policy_for_selection_dispatch_and_search(mon
     }
 
 
-@pytest.mark.parametrize("native_id", ["gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen"])
+@pytest.mark.parametrize("native_id", ["gemini-4-hydrogen", "gemini-4-neon"])
 def test_gemini_4_native_route_shares_the_channel_efforts_with_dispatch(monkeypatch, native_id):
     compose = json.loads((Path(__file__).resolve().parents[4] / "wangh/deploy/production/compose.json").read_text())
     configured = json.loads(compose["services"]["webui"]["environment"]["WANGLAB_MODEL_REASONING_OVERRIDES"])
@@ -135,17 +136,23 @@ def test_gemini_4_native_route_shares_the_channel_efforts_with_dispatch(monkeypa
     assert directory["api"] == "google-generative-ai"
     assert directory["baseURL"].endswith("/relay/v1beta")
     assert directory["models"][0]["requestModelId"] == native_id
-    assert directory["models"][0]["reasoningEfforts"] == dispatched["reasoningEfforts"] == {
+    expected = {
         "low": "LOW", "medium": "MEDIUM", "high": "HIGH",
     }
+    if native_id == "gemini-4-neon":
+        expected["xhigh"] = "XHIGH"
+    assert directory["models"][0]["reasoningEfforts"] == dispatched["reasoningEfforts"] == expected
     assert directory["models"][0]["input"] == ["text", "image"]
     assert "compat" not in directory["models"][0]
     assert "compat" not in dispatched
-    for effort, level in {"low": "LOW", "medium": "MEDIUM", "high": "HIGH"}.items():
+    from open_webui.utils.library.model_gateway import text_reasoning_levels
+
+    assert text_reasoning_levels(model, native_id) == tuple(expected)
+    for effort, level in expected.items():
         assert gemini._gemini_thinking_config(model["id"], effort) == {
             "includeThoughts": True, "thinkingLevel": level,
         }
-    for effort in ("off", "minimal", "xhigh", "max"):
+    for effort in set(model_reasoning.REASONING_LEVELS) - expected.keys():
         with pytest.raises(HTTPException) as error:
             gemini._gemini_thinking_config(model["id"], effort)
         assert error.value.status_code == 400
@@ -195,6 +202,7 @@ def test_fable_native_adaptive_efforts_are_shared_by_directory_and_dispatch(monk
     ("gemini-4-argon", "medium", "thinkingLevel", "MEDIUM"),
     ("gemini-4-carbon", "medium", "thinkingLevel", "MEDIUM"),
     ("gemini-4-hydrogen", "medium", "thinkingLevel", "MEDIUM"),
+    ("gemini-4-neon", "xhigh", "thinkingLevel", "XHIGH"),
     ("gemini-2.5-pro", "high", "thinkingBudget", 32768),
     ("gemini-2.5-flash-lite", "minimal", "thinkingBudget", 512),
 ])

@@ -15,7 +15,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from unicodedata import normalize
 
-from open_webui.utils.library.bibliography import _funding, normalize_type_and_month
+from open_webui.utils.library.bibliography import _funding, author_affiliations, normalize_type_and_month
 from open_webui.utils.library.metadata import typed_keywords
 from open_webui.utils.library.model_gateway import cache_key, json_response
 from open_webui.utils.library.source_text import without_nul
@@ -1013,7 +1013,7 @@ _AUTHOR_ROLE_PHRASES = {
     "corresponding": re.compile(r"(?<![^\W\d_])(?:corresponding\s+authors?|correspondence|to whom.{0,30}(?:address|direct)\w*)\b"
                                 r"|通讯作者|通訊作者|通信作者", re.I),
 }
-_AUTHOR_ROLE_CLAUSES = re.compile(r"(?<!\b[a-z0-9])(?<!\b[0-9]{2})\.(?=\s|$)|[。！；;!?]", re.I)
+_AUTHOR_ROLE_CLAUSES = re.compile(r"(?<!\b[a-z0-9])(?<!\b[0-9]{2})\.(?=\s|$)|[。！!?]", re.I)
 _AUTHOR_SYMBOLS = r"[*+†‡§¶‖✉]"
 _AUTHOR_MARK = rf"(?:{_AUTHOR_SYMBOLS}|[0-9]{{1,2}}(?![0-9])|[a-z](?![a-z]))"
 _MARK_GROUP = re.compile(r"\^\{([^{}]+)\}|<sup>([^<]+)</sup>", re.I)
@@ -1041,6 +1041,18 @@ def _author_name_pattern(name):
 
 def _normalize_author_note(text):
     return normalize("NFKC", text).replace("∗", "*").replace("−", "-")
+
+
+def _author_role_clauses(text, name):
+    for sentence in _AUTHOR_ROLE_CLAUSES.split(text):
+        parts = re.split(r"[;；]", sentence)
+        # A semicolon can separate names in one explicitly labelled author list.
+        heading = re.search(r"\bCorresponding authors?\s*[:：]", parts[0], re.I)
+        for index, part in enumerate(parts):
+            if index and heading and name.fullmatch(_normalize_author_note(part).strip(" \t\r\n().").casefold()):
+                yield sentence
+            else:
+                yield part
 
 
 def _author_byline_marks(text, name):
@@ -1115,7 +1127,7 @@ def _linked_author_roles(author, regions, byline, correspondence_sections):
                         break
                 if role in supported:
                     continue
-            for text in _AUTHOR_ROLE_CLAUSES.split(_author_note_text(region, role)):
+            for text in _author_role_clauses(_author_note_text(region, role), name):
                 if start := _AUTHOR_NOTE_START.search(text):
                     text = text[start.start():]
                 clause = _normalize_author_note(text)
@@ -1140,7 +1152,7 @@ def evidence_roles(author: dict, regions: dict, byline: str) -> dict[str, bool]:
     name = _author_name_pattern(author["name"])
     byline_marks = _author_byline_marks(byline, name)
     supported = {role: False for role in _AUTHOR_ROLE_PHRASES}
-    for evidence in author["evidence"]:
+    for evidence in _evidence(author.get("evidence")):
         region = regions.get((evidence["page_index"], evidence["region_id"]), {})
         text = _normalize_author_note(evidence["text"])
         kind = region.get("metadata_type")
@@ -1161,12 +1173,15 @@ def evidence_roles(author: dict, regions: dict, byline: str) -> dict[str, bool]:
                                              and r["text"].lstrip().startswith("*") for r in regions.values())
             if contacts == {email} and email in _EMAIL_ADDRESS.findall(text.casefold()) and not star_used_for_contribution:
                 supported["corresponding"] = True
-        for clause in _AUTHOR_ROLE_CLAUSES.split(text):
+        for clause in _author_role_clauses(text, name):
             legend = {token.casefold() for match in _MARK_LEGEND.finditer(clause) for token in match.groups() if token}
             for role, phrase in _AUTHOR_ROLE_PHRASES.items():
                 expected = "contribution" if role == "co_first" else "correspondence"
-                if (author.get(role) is True and evidence.get("role") in (None, role) and phrase.search(clause)
-                        and (name.search(clause.casefold()) or kind == expected and not legend.isdisjoint(byline_marks))):
+                match = phrase.search(clause)
+                if (evidence.get("role") in (None, role) and match
+                        and not re.search(r"\b(?:not|never|neither)\b", clause[:match.start()], re.I)
+                        and (name.search(clause.casefold()) or author.get(role) is True
+                             and kind == expected and not legend.isdisjoint(byline_marks))):
                     supported[role] = True
     return supported
 
@@ -1247,6 +1262,8 @@ def paper_record(value: dict, *, pages: dict[int, dict] | None = None) -> dict:
             item["evidence"] = evidence
         affiliations.append(item)
     bib["affiliations"] = affiliations[:100]
+    for author in authors:
+        author["affiliation"] = author_affiliations(author, bib)
     funding = []
     for item in value.get("funding") or []:
         if not isinstance(item, dict):

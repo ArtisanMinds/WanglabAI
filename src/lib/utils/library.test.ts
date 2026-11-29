@@ -71,6 +71,9 @@ describe('Library metadata', () => {
 	it('resolves each author institution by its own identity references', () => {
 		const affiliations = [{ id: 'lab-a', name: 'Lab A' }, { id: 'lab-b', name: 'Lab B' }];
 		expect(authorAffiliations({ id: 'author-a', name: 'Ada', affiliation_ids: ['lab-b'], affiliation: ['Lab B'] }, affiliations)).toEqual(['Lab B']);
+		expect(authorAffiliations({ name: 'Ada', affiliation_ids: ['lab-b'], affiliation: ['lab-b', 'Lab B'] }, affiliations)).toEqual(['Lab B']);
+		expect(authorAffiliations({ name: 'Ada', affiliation: ['lab-a'] }, affiliations)).toEqual(['Lab A']);
+		expect(authorAffiliations({ name: 'Ada', affiliation_ids: ['aff-9'], affiliation: ['aff-9', '3M'] }, affiliations)).toEqual(['3M']);
 	});
 
 	it('shows only safe author contact links and removes DOI presentation artifacts', () => {

@@ -1585,6 +1585,7 @@ def _dsh_profile_overrides(
         if (provider, native_id) in {
             ("moonshotai", "kimi-k3"), ("moonshotai", "kimi-k3.1-pro"),
             (None, "kimi-k3.1-pro"), ("zai", "glm-5.3"), ("zai", "glm-5.3-flash"),
+            ("zai", "glm-5.4"),
         } and protocol_for_model(model) == "openai-completions":
             compat = model_fields.setdefault("compat", {})
             compat.setdefault("supportsReasoningEffort", True)

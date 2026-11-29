@@ -157,6 +157,7 @@ type LibraryGroupOutputPeriod = {
 /** All time or one publication year. `by_year` labels are years or 'earlier' (older than ten years);
  * `by_month` has twelve rows when a year is selected. */
 export type LibraryGroupOutputStats = {
+	page: number; page_size: number;
 	year: number | null; years: number[]; configured: boolean; total: number; led: number; participated: number; unattributed: number;
 	by_year: ({ label: string } & LibraryGroupOutputPeriod)[];
 	by_month: ({ month: number } & LibraryGroupOutputPeriod)[];
@@ -513,8 +514,15 @@ export const decideTermProposal = (token: string, groupId: string, proposalId: s
 	request<LibraryTermProposal & { settings: LibraryGroupSettings }>(token, `/groups/${id(groupId)}/proposals/${id(proposalId)}`, { method: 'POST', body: JSON.stringify({ decision, reply }) });
 export const getOutputSuggestion = (token: string, groupId: string, paperId: string, signal?: AbortSignal) =>
 	request<{ authors: (LibraryAuthorMark & { suggested: boolean })[]; role: LibraryOutputRole | null; publication_date: string | null; configured: boolean }>(token, `/groups/${id(groupId)}/outputs/suggestion?${new URLSearchParams({ paper_id: paperId })}`, { signal });
-export const getOutputStats = (token: string, groupId: string, year: number | null = null) =>
-	request<LibraryGroupOutputStats>(token, `/groups/${id(groupId)}/outputs/stats${year ? `?year=${year}` : ''}`);
+export const getOutputStats = (token: string, groupId: string, year: number | null = null,
+	filters: { role?: LibraryOutputRole | ''; position?: keyof LibraryGroupOutputPositions | 'unattributed' | ''; page?: number } = {}) => {
+	const query = new URLSearchParams();
+	if (year) query.set('year', String(year));
+	if (filters.role) query.set('role', filters.role);
+	if (filters.position) query.set('position', filters.position);
+	if (filters.page) query.set('page', String(filters.page));
+	return request<LibraryGroupOutputStats>(token, `/groups/${id(groupId)}/outputs/stats?${query}`);
+};
 export const getGroupRelation = (token: string, groupId: string) =>
 	request<LibraryGroupRelation>(token, `/groups/${id(groupId)}/outputs/relation`);
 /** `range` (Beijing dates, inclusive) is required for the custom period. */
