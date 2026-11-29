@@ -17,13 +17,13 @@ const mocks = {
     export const pushState=(url,state)=>{history.pushState(state,'',url);sync();};
     export const replaceState=(url,state)=>{history.replaceState(state,'',url);sync();};`,
   '$app/environment': 'export const browser=true,dev=false;',
-  '$lib/stores': `import {writable} from 'svelte/store'; export const user=writable({id:'owner'}),settings=writable({}),folders=writable([]),mobile=writable(false),config=writable({default_models:'fixture-model'}),chats=writable([]),currentChatPage=writable(1);`,
+  '$lib/stores': `import {writable} from 'svelte/store'; export const user=writable({id:'owner'}),settings=writable({}),folders=writable([]),mobile=writable(false),config=writable({default_models:'fixture-model'}),chats=writable([]),currentChatPage=writable(1),chatId=writable(''),pinnedChats=writable([]),scrollPaginationEnabled=writable(false),tags=writable([]);`,
   '$lib/apis/library': `export const libraryResponse=async(_token,url,init={})=>{const r=await fetch('https://writing.invalid/api'+url,init);if(!r.ok)throw Object.assign(new Error((await r.json()).detail),{status:r.status});return r;};
 export const request=async(...args)=>(await libraryResponse(...args)).json();
 export const openPaperConversation=(token,id,model_id, fresh)=>request(token,'/papers/'+id+'/conversation',{method:'POST',body:JSON.stringify({model_id,new:fresh})});
 export const paperConversations=(token,id)=>request(token,'/papers/'+id+'/conversations');
 export const getLibraryStorage=(token,group,signal)=>request(token,'/storage'+(group?'?'+new URLSearchParams({group_id:group}):''),{signal});`,
-  '$lib/apis/chats': 'export const getChatList=async()=>[],deleteChatById=async()=>true;',
+  '$lib/apis/chats': 'export const getChatList=async()=>[],deleteChatById=async()=>true,archiveChatById=async()=>true,deleteAllChats=async()=>true,getAllTags=async()=>[];',
   '$lib/apis/users': 'export const searchUsers=()=>fetch("/api/users/search"),getUserInfoById=()=>fetch("/api/users/lookup");',
   '$lib/apis/groups': 'export const getPermissionGroups=()=>fetch("/api/groups");',
   '$lib/apis/projects': 'export const createWorkspaceDirectory=()=>{},uploadWorkspaceFile=()=>{},getWorkspaceFiles=()=>{},renameWorkspaceEntry=()=>{};',

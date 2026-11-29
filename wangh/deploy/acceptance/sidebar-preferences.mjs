@@ -10,6 +10,7 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { launchChromium } from './chromium.mjs';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
+const dependencies = fs.realpathSync(path.join(repo, 'node_modules')) + path.sep;
 const app = path.join(repo, 'src/routes/(app)');
 const actual = new Set([
   path.join(app, '+layout.svelte'),
@@ -61,7 +62,7 @@ const mocks = {
     export const chatListRequest=()=>({
       token:localStorage.token, isCurrent:()=>true, areTagsCurrent:()=>true, filter:list=>list
     });`,
-  '$lib/utils/chatState': 'export const reconcileChatStates=()=>{},withChatRecency=chats=>chats,withLocatedChat=chats=>chats;',
+  '$lib/utils/chatState': 'export const reconcileChatStates=()=>{},withChatRecency=chats=>chats,withLocatedChat=chats=>chats,isLocatedPastLoaded=()=>false;',
   '$lib/utils/load-skill-market': 'export const loadSkillMarket=async()=>null,preloadSkillMarket=()=>{};',
   'svelte-sonner': 'export const toast={error(){},warning(){}};',
 };
@@ -76,7 +77,7 @@ const bundle = await build({absWorkingDir:repo,bundle:true,write:false,platform:
       ? path.join(repo,'src/lib',args.path.slice(5)) : path.resolve(args.resolveDir,args.path)}));
     esbuild.onLoad({filter:/\.svelte$/},async ({path:filename}) => {
       const name = path.basename(filename);
-      let source = actual.has(filename) || filename.startsWith(path.join(repo,'node_modules') + path.sep)
+      let source = actual.has(filename) || filename.startsWith(dependencies)
         ? fs.readFileSync(filename,'utf8') : '';
       if (name === fixture) source = `<script>
         import {setContext} from 'svelte'; import {writable} from 'svelte/store';
