@@ -158,6 +158,12 @@ def test_guide_validates_bracketed_citations_after_prose_and_beside_intervals(so
     ("Infer user intent from gaze [23]–[25].", "从注视行为中推断用户意图 [23]–[25]。", ("23", "25")),
     ("See Fig. [2] and Table [3]. The list [11] was used.",
      "见图 [2]，参见表 [3]。采用了该列表 [11]。", ("11",)),
+    ("The Pisa/IIT SoftHand uses a single actuator to drive 19 joints [26]. "
+     "The Yale OpenHand Model T combines elastic couplings and underactuated structures [31].",
+     "Pisa/IIT SoftHand 使用单个驱动器驱动 19 个关节 [26]。"
+     "Yale OpenHand Model T 将弹性耦合和欠驱动结构相结合 [31]。", ("26", "31")),
+    ("See Section [2], Section [3] and Section [4] for the design [16].",
+     "见章节 [2]、第 [3] 节和小节 [4] 所述的设计 [16]。", ("16",)),
 ])
 def test_chinese_compounds_keep_bracketed_citations(source, translation, numbers):
     from open_webui.utils.library.translation_recovery import _citation_spans
