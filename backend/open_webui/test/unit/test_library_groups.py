@@ -1715,8 +1715,11 @@ async def test_group_papers_are_a_separate_collection_on_the_shared_timeline(lab
         assert (await http.patch(output_url, json={"published": "2024-11-31"})).status_code == 422
         precise = (await http.patch(output_url, json={"published": "2024-12-17"})).json()
         assert (precise["published"], precise["shared_day"]) == ("2024-12-17", "2024-12-17")
+        assert precise["member_authors"] == edited["member_authors"] and precise["role"] == edited["role"]
         retained = (await http.patch(output_url, json={"note": "Audited"})).json()
         assert retained["published"] == "2024-12-17"
+        cleared = (await http.patch(output_url, json={"published": None})).json()
+        assert cleared["published"] is None
         assert (await http.delete(output_url)).status_code == 200
         assert (await listed("output")).json()["items"] == []
 

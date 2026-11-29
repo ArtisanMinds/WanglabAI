@@ -86,8 +86,9 @@ def in_collection(collection: str = "shared"):
 
 
 def timeline_at():
-    """When a row sits on the group timeline: the share time, or a group paper's publication month."""
-    return func.coalesce(LibraryGroupShare.data["dated_at"].as_integer(), LibraryGroupShare.created_at)
+    """Use the share time for shared papers and the publication date for group papers."""
+    return case((in_collection("output"), LibraryGroupShare.data["dated_at"].as_integer()),
+                else_=LibraryGroupShare.created_at)
 
 
 def share_collection(share) -> str:
@@ -1599,10 +1600,7 @@ def _published_at(published: str) -> int:
                         tzinfo=BEIJING).timestamp())
 
 
-def output_fields(bib: dict, *, member_authors=None, role=None, published=None) -> dict:
-    """Validated group-paper fields. With an author list the role follows the members' positions;
-    without one (before the AI guide fills it) the member chooses it. Without a publication month the
-    timeline uses the bibliography's, once known."""
+def output_publication(bib: dict, published: str | None) -> tuple[str | None, int | None]:
     published = published or None
     if published is not None and (not isinstance(published, str) or not PUBLISHED.fullmatch(published)):
         raise HTTPException(422, "Enter a valid publication date")
@@ -1611,6 +1609,12 @@ def output_fields(bib: dict, *, member_authors=None, role=None, published=None) 
         dated_at = _published_at(period) if period else None
     except ValueError as exc:
         raise HTTPException(422, "Enter a valid publication date") from exc
+    return published, dated_at
+
+
+def output_fields(bib: dict, *, member_authors=None, role=None, published=None) -> dict:
+    """Use the members' positions for the role and the known publication date for the timeline."""
+    published, dated_at = output_publication(bib, published)
     marks = author_marks(bib)
     if marks and member_authors:
         positions = {item["index"]: item for item in marks}
@@ -1654,6 +1658,7 @@ def share_dict(db, share, *, viewer_id: str, progress=None, work=None, context=N
     bib = share_bibliography(share)
     files = supplements.items_of(share)
     summary = supplements.composition(files)
+    timeline_date = (share.data or {}).get("dated_at") if share_collection(share) == "output" else share.created_at
     return {"id": share.id, "group_id": share.group_id, "user_id": share.user_id,
             "sharer_name": name, "title": share.title, "note": share.note,
             "tags": share_tags(share), "category": (share.data or {}).get("category", ""), "bib": bib,
@@ -1675,7 +1680,7 @@ def share_dict(db, share, *, viewer_id: str, progress=None, work=None, context=N
             "supplement_summary": summary,
             "created_at": share.created_at, "updated_at": share.updated_at,
             "member_authors": output_member_authors(share.data or {}),
-            "shared_day": service.shanghai_day_key((share.data or {}).get("dated_at") or share.created_at)}
+            "shared_day": service.shanghai_day_key(timeline_date) if timeline_date is not None else None}
 
 
 def list_shares(db, group_id: str, viewer_id: str, *, target_language: str, query: str | None = None,
@@ -1697,11 +1702,12 @@ def list_shares(db, group_id: str, viewer_id: str, *, target_language: str, quer
         )
         rows = rows.filter(or_(match, LibraryGroupShare.id.in_(list(hits))))
     dated = timeline_at()
-    ordering = dated.asc() if sort == "oldest" else dated.desc()
+    ordering = (dated.asc() if sort == "oldest" else dated.desc()).nulls_last()
     bucket = service.shanghai_day_bucket(dated)
+    counts = list(rows.with_entities(bucket, func.count()).group_by(bucket))
     day_counts = {
         service.shanghai_day_key(day): count
-        for day, count in rows.with_entities(bucket, func.count()).group_by(bucket)
+        for day, count in counts if day is not None
     }
     shares = rows.order_by(ordering, LibraryGroupShare.id).offset(offset).limit(limit).all()
     pairs = db.query(LibraryPaper, LibraryDocument).join(LibraryDocument, LibraryDocument.id == LibraryPaper.document_id).filter(
@@ -1739,7 +1745,7 @@ def list_shares(db, group_id: str, viewer_id: str, *, target_language: str, quer
         "items": [{**share_dict(db, share, viewer_id=viewer_id, progress=progress.get(share.paper_id),
                                 work=group_jobs.get(share.id), context=context),
                    **({"supplement_hit": hits[share.id]} if share.id in hits else {})} for share in shares],
-        "total": sum(day_counts.values()), "day_counts": day_counts,
+        "total": sum(count for _, count in counts), "day_counts": day_counts,
     }
 
 
@@ -2065,10 +2071,15 @@ def _apply_share_changes(db, share, changes, user_id, **details):
     if output:
         if share_collection(share) != "output":
             raise HTTPException(422, "Only group papers have member authors and a publication date")
-        # New member authors re-derive the role unless a role is chosen in the same change.
-        current = {"member_authors": [item["index"] for item in data.get("member_authors") or []],
-                   "role": None if "member_authors" in output else data.get("role"), "published": data.get("published")}
-        data.update(output_fields(data.get("bib") or {}, **{**current, **output}))
+        bib = data.get("bib") or {}
+        if output.keys() == {"published"}:
+            published, dated_at = output_publication(bib, output["published"])
+            data.update(published=published, dated_at=dated_at)
+        else:
+            # New member authors re-derive the role unless a role is chosen in the same change.
+            current = {"member_authors": [item["index"] for item in data.get("member_authors") or []],
+                       "role": None if "member_authors" in output else data.get("role"), "published": data.get("published")}
+            data.update(output_fields(bib, **{**current, **output}))
     data["edit_revision"] = uuid.uuid4().hex
     share.data, share.updated_at = data, int(time.time())
     after = _share_fields(share)

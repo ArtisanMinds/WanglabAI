@@ -508,7 +508,7 @@ async def upload_to_group(request: Request, group_id: str, background_tasks: Bac
                           file: UploadFile = Depends(_composer_upload),
                           collection: Literal["shared", "output"] = "shared",
                           role: OutputRole | None = None,
-                          published: str | None = Query(None, pattern=r"^\d{4}(-(0[1-9]|1[0-2]))?$"),
+                          published: Published | None = None,
                           tags: list[str] | None = Query(None, max_length=100), tags_edited: bool = False,
                           note: str = Query("", max_length=4000),
                           sharer_id: str | None = Query(None, min_length=1, max_length=200),
@@ -689,8 +689,11 @@ async def create_share(request: Request, group_id: str, form: ShareCreate, backg
 
 @router.patch("/groups/shares/{share_id}")
 def update_share(share_id: str, form: ShareDirectUpdate, user=Depends(get_verified_user)):
+    changes = form.model_dump(exclude_none=True)
+    if "published" in form.model_fields_set:
+        changes["published"] = form.published
     with get_db() as db:
-        share = groups.update_share(db, str(user.id), share_id, form.model_dump(exclude_none=True))
+        share = groups.update_share(db, str(user.id), share_id, changes)
         db.commit()
         return {**groups.share_dict(db, share, viewer_id=str(user.id)), "bib": groups.share_bib_for_edit(share)}
 

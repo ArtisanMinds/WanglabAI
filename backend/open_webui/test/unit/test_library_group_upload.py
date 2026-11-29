@@ -413,8 +413,14 @@ async def test_group_paper_dates_by_its_bibliography_and_publishes_the_finished_
             share = (await direct_upload(http, pdf_bytes(), name="upload.pdf", collection="output", role="led",
                                          tags_edited=tags_edited)).json()
         assert share["user_id"] == (None if archive_as_group else "alice")
+        assert share["published"] is None and share["shared_day"] is None
         act(lab, "bob")
         assert (await http.get("/library/notifications")).json()["items"] == []
+        catalog = (await http.get("/library/groups/lab/shares", params={"collection": "output"})).json()
+        assert catalog["total"] == 1 and catalog["day_counts"] == {}
+        assert catalog["items"][0]["id"] == share["id"] and catalog["items"][0]["shared_day"] is None
+        recent = (await http.get("/library/groups/lab/shares", params={"collection": "output", "days": 7})).json()
+        assert recent["total"] == 0
         with lab.db() as db:
             row = db.get(models.LibraryGroupShare, share["id"])
             assert row.data["published"] is None and row.data["dated_at"] is None and row.title == "upload"
