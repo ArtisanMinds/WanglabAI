@@ -4,7 +4,7 @@ import asyncio
 import re
 
 from open_webui.models.library import LibraryArtifact, LibraryDocument
-from open_webui.utils.library import citation_style, groups, service
+from open_webui.utils.library import citation_style, groups, guide, service
 from open_webui.utils.library.model_gateway import (
     OutputTruncated, TRANSLATION_VERSION, cache_key, translate_passage, translation_key,
 )
@@ -96,6 +96,8 @@ async def run(job, document, path, blocks, *, language, glossary, instructions, 
     model_id = job["model_id"]
     styles = await asyncio.to_thread(citation_style.citation_styles, str(path), document["sha256"])
     completed, failed = 0, []
+    page_info = {page["page_index"]: page for page in (document.get("meta") or {}).get("pages", [])}
+    guide_pages = {}
 
     def progress():
         return {"completed": completed, "total": len(blocks), "failed_blocks": failed.copy(), "target_language": language}
@@ -113,16 +115,39 @@ async def run(job, document, path, blocks, *, language, glossary, instructions, 
             if saved:
                 value = saved["data"]["translation"]
             else:
-                attempt_key = cache_key(cache, "attempt", job["id"])
-                if await asyncio.to_thread(_cached, job, attempt_key):
-                    raise ValueError("translation_recovery_attempted")
-                await checkpoint(_save_artifact(job, document, attempt_key, "translation_recovery",
-                    {"status": "attempted", "block_id": block["id"], "job_id": job["id"]}, progress=progress()))
-                value = await _translate(block, source, styles, model_id=model_id, language=language, glossary=glossary,
-                    instructions=instructions, complete=complete)
+                value = None
+                index = block["page_index"]
+                if index not in guide_pages:
+                    page_key = guide.page_key(document["sha256"], model_id, language, glossary, index, instructions,
+                        reasoning_effort=(job.get("options") or {}).get("_guide_cache_effort"))
+                    page = await asyncio.to_thread(guide.find_shared, page_key, page=page_info.get(index))
+                    if page:
+                        printed = await asyncio.to_thread(citation_style.printed_citation_lines, path, index, styles)
+                        checked, _ = guide.check_page_citations(page["regions"], styles,
+                            (page.get("quality") or {}).get("citation_issues", []), printed_lines=printed)
+                        guide_pages[index] = {region["region_id"]: region for region in checked}
+                    else:
+                        guide_pages[index] = {}
+                region = guide_pages[index].get((block.get("meta") or {}).get("region_id"))
+                if region and region["text"] == block["text"] and region.get("translation"):
+                    value = {"block_id": block["id"], "page_index": index, "bbox": block.get("bbox"),
+                        "source": region["text"], "source_block_text": block["text"], "translation": region["translation"],
+                        "target_language": language, "model_id": model_id, "glossary_hash": cache_key(glossary),
+                        **({"instructions_hash": cache_key(instructions)} if instructions else {}),
+                        "formulas": [], "version": TRANSLATION_VERSION, "native_repair": True}
+                if value is None:
+                    attempt_key = cache_key(cache, "attempt", job["id"])
+                    if await asyncio.to_thread(_cached, job, attempt_key):
+                        raise ValueError("translation_recovery_attempted")
+                    await checkpoint(_save_artifact(job, document, attempt_key, "translation_recovery",
+                        {"status": "attempted", "block_id": block["id"], "job_id": job["id"]}, progress=progress()))
+                    value = await _translate(block, source, styles, model_id=model_id, language=language, glossary=glossary,
+                        instructions=instructions, complete=complete)
                 await checkpoint(_save_artifact(job, document, cache, "translation_recovery",
                     {"status": "ready", "translation": value, "block_id": block["id"], "job_id": job["id"]}, progress=progress()))
             completed += 1
+            key = translation_key({**block, "text": value["source"]}, user_id=job["user_id"], revision=document["sha256"],
+                model_id=model_id, target_language=language, glossary=glossary, instructions=instructions)
             await checkpoint(_save(job, document, key, value, progress()))
         except ValueError as error:
             if not isinstance(error, OutputTruncated) and str(error) not in {"translation_source_unconfirmed",

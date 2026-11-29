@@ -123,7 +123,7 @@ def _usable_marker(prefix, suffix, style):
         return False
     return (prefix and not (_LOCAL.search(prefix) or _STRUCTURAL.search(prefix) or _UNIT.search(prefix))
             and (re.search(r"(?:[^\W\d_]\w+|[\u3400-\u9fff]|[)\]”’$⟫])$", prefix)
-                 or style == "parenthesized" and _ET_AL_END.search(prefix))
+                 or _ET_AL_END.search(prefix))
             and not re.match(r"^(?:[+*/=<>]|(?:mm|cm|kg|Hz|kPa)\b)", suffix))
 
 

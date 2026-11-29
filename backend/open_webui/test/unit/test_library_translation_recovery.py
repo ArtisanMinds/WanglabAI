@@ -3,9 +3,10 @@ import json
 from types import SimpleNamespace
 
 import pymupdf
+import pytest
 
 from open_webui.test.unit.test_library_jobs import store
-from open_webui.utils.library import citation_style, groups, jobs, storage
+from open_webui.utils.library import citation_style, groups, guide, jobs, storage
 
 
 def _paper_with_native_lines(store, tmp_path):
@@ -27,13 +28,73 @@ def _paper_with_native_lines(store, tmp_path):
     return printed
 
 
-def _enqueue_recovery(store, *, blocks):
+def _enqueue_recovery(store, *, blocks, guide_cache_effort=None):
     with store.db() as db:
         job = store.service.enqueue_job(db, "owner", "paper", "translate", "text", {
             "block_ids": blocks, "target_language": "zh-CN", "rerecognize_source": True,
-        })
+        }, guide_cache_effort=guide_cache_effort)
         db.commit()
         return job.id
+
+
+@pytest.mark.parametrize("valid_draft", [True, False])
+def test_local_retry_reuses_verified_guide_draft_across_parse_versions(store, tmp_path, monkeypatch, valid_draft):
+    from open_webui.utils.library.model_gateway import cache_key
+
+    filename = storage.get_document_path(SimpleNamespace(storage_key="objects/" + "a" * 32 + ".pdf"))
+    filename.parent.mkdir(parents=True, exist_ok=True)
+    source = "In 2007, Clarke et al.⁶ demonstrated endoscopic implantation."
+    draft = "2007年，Clarke等" + ("⁶" if valid_draft else "⁵") + "证明了内镜植入的可行性。"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=720, height=720)
+        page.insert_htmlbox(pymupdf.Rect(40, 70, 680, 130), source.replace("⁶", "<sup>6</sup>"))
+        line = page.get_text("dict")["blocks"][0]["lines"][0]
+        bbox = [value / 720 for value in line["bbox"]]
+        plain = "".join(span["text"] for span in line["spans"])
+        pdf.save(filename)
+    region = {"region_id": "page-1-region-0123456789ab", "page_index": 0, "kind": "paragraph", "bbox_source": "text_layer",
+              "bbox": bbox, "text": source, "translation": "",
+              "source_lines": [{"text": plain, "bbox": bbox}]}
+    page_key = guide.page_key("hash", "text", "zh-CN", {}, 0, reasoning_effort="low")
+    bounds = [0, 0, 1, 1]
+    with store.db() as db:
+        document = db.get(store.models.LibraryDocument, "doc")
+        document.meta = {"pages": [{"page_index": 0, "width": 720, "height": 720}]}
+        block = db.get(store.models.LibraryBlock, "b0")
+        block.text, block.bbox = source, bbox
+        block.meta = {"region_id": "page-1-region-0123456789ab", "bbox_source": "text_layer", "source_lines": region["source_lines"]}
+        for identity, kind, key, data in [
+            ("paid-page", "guide_page", page_key, {"regions": [region], "status": "ready",
+                "quality": {"citation_issues": [{"region_id": "page-1-region-0123456789ab", "status": "translation_mismatch"}]}}),
+            ("split", "guide_page_step", cache_key(page_key, "old-parse", "recognition_step", "split"), {"bounds": [bounds]}),
+            ("paid-crop", "guide_page_step", cache_key(page_key, "old-parse", "recognition_step", cache_key("crop", bounds)),
+                {"regions": [{**region, "translation": draft}]}),
+        ]:
+            db.add(store.models.LibraryArtifact(id=identity, user_id="owner", paper_id="paper", document_id="doc",
+                kind=kind, cache_key=key, model_id="text", source_version="hash:old-parse", data=data, created_at=1))
+        db.commit()
+    calls, refreshed = [], []
+    monkeypatch.setattr(citation_style, "citation_styles", lambda *_: ("superscript",))
+
+    async def complete(model, system, prompt):
+        from open_webui.utils.library.translation_recovery import _PLACEHOLDER
+        calls.append(prompt)
+        [citation] = _PLACEHOLDER.findall(json.loads(prompt)["paragraph"])
+        return {"text": json.dumps({"translation": f"2007年，Clarke等{citation}证明了内镜植入的可行性。"})}
+
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *_args, **_kwargs: complete)
+    monkeypatch.setattr(groups, "refresh_shared_guide_evidence", lambda db, paper, doc, job, artifact: refreshed.append(artifact.id))
+    job_id = _enqueue_recovery(store, blocks=["b0"], guide_cache_effort="low")
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), job_id))
+    with store.db() as db:
+        job = db.get(store.models.LibraryJob, job_id)
+        assert job.status == "completed", (job.error, job.result)
+        saved = db.query(store.models.LibraryArtifact).filter_by(kind="translation").one()
+        assert saved.data["translation"] == "2007年，Clarke等⁶证明了内镜植入的可行性。"
+        assert saved.data["source_block_text"] == source
+        assert refreshed == [saved.id]
+        assert len(calls) == (0 if valid_draft else 1)
+        assert db.get(store.models.LibraryArtifact, "paid-crop").data["regions"][0]["translation"] == draft
 
 
 def test_translation_job_recovers_pdf_text_and_reuses_durable_receipt(store, tmp_path, monkeypatch):

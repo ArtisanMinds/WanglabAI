@@ -305,6 +305,32 @@ def test_source_number_correction_requires_matching_text_between_markers():
     assert correct_printed_citations(source, translation, native, ("parenthesized",)) == (source, translation)
 
 
+@pytest.mark.parametrize("source,draft,citations", [
+    ("In 2007, Clarke et al.⁶ demonstrated endoscopic implantation.",
+     "2007年，Clarke等⁶证明了内镜植入的可行性。", (("superscript", "6"),)),
+    ("Diagnostic capabilities⁹ were demonstrated. In 2025, Srinivasan et al.¹⁰ reported a multimodal fibre.",
+     "诊断能力⁹已获证明。2025年，Srinivasan等¹⁰报道了一种多模态纤维。",
+     (("superscript", "9"), ("superscript", "10"))),
+])
+def test_superscript_after_et_al_recovers_the_matching_paid_translation(source, draft, citations):
+    box = [0, 0, 1, .1]
+    plain = source.translate(str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789"))
+    region = {"region_id": "paragraph", "kind": "paragraph", "bbox_source": "text_layer",
+              "text": source, "translation": "", "citation_draft": draft,
+              "source_lines": [{"bbox": box, "text": plain}]}
+    issues = [{"region_id": "paragraph", "status": "translation_mismatch"}]
+    assert citation_sequence(source, ("superscript",)) == citations
+    checked, quality = guide.check_page_citations([region], ("superscript",), issues,
+                                                 printed_lines=[(box, plain, source)])
+    assert quality == {"citation_issues": []}
+    assert checked[0]["translation"] == draft
+    bad = {**region, "citation_draft": draft.replace("⁶", "⁵").replace("¹⁰", "¹¹")}
+    checked, quality = guide.check_page_citations([bad], ("superscript",), issues,
+                                                 printed_lines=[(box, plain, source)])
+    assert checked[0]["translation"] == ""
+    assert quality == {"citation_issues": issues}
+
+
 def test_source_correction_cannot_guess_where_to_restore_a_missing_adjacent_translation_marker():
     source = "Prior evidence (28)(28) supports this conclusion."
     native = "Prior evidence (18)(28) supports this conclusion."

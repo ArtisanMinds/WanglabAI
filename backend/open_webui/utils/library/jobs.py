@@ -256,6 +256,10 @@ def _save_artifact(job, document, key, kind, data, *, progress, reviewed_from=No
             exists.data = data
         elif kind == "guide_paper" and exists.kind == kind:
             updated = dict(exists.data)
+            bib = updated.get("bib") or {}
+            if not bib.get("article_type") and "article_type" not in (bib.get("edited") or []):
+                if article_type := (data.get("bib") or {}).get("article_type"):
+                    updated["bib"] = {**bib, "article_type": article_type}
             if reviewed_from is not None and updated.get("graph_model") == data.get("graph_model") \
                     and updated.get("graph") == reviewed_from:
                 updated["graph"] = data["graph"]

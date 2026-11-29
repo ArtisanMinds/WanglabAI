@@ -53,10 +53,44 @@ def enqueue(store):
         return job.id
 
 
+@pytest.mark.parametrize("saved_bib,incoming,expected", [
+    ({"title": "Original title"}, "report", "report"),
+    ({"title": "Original title", "article_type": "review"}, "report", "review"),
+    ({"title": "Original title", "article_type": "comment", "edited": ["article_type"]}, "report", "comment"),
+    ({"title": "Original title", "edited": ["article_type"]}, "report", None),
+    ({"title": "Original title"}, None, None),
+])
+def test_same_source_guide_cache_fills_only_missing_article_type(store, saved_bib, incoming, expected):
+    from open_webui.utils.library import groups, metadata
+
+    saved = {"bib": saved_bib, "guide": [{"title": "Summary", "content": "Existing guide"}],
+             "graph": {"entities": [], "relations": []}}
+    with store.db() as db:
+        db.add(store.models.LibraryArtifact(id="cached-guide", user_id="owner", paper_id="paper", document_id="doc",
+            kind="guide_paper", cache_key="cached-guide", source_version="hash:v1", model_id="model", data=saved,
+            created_at=1))
+        db.commit()
+        document = store.service.record_dict(db.get(store.models.LibraryDocument, "doc"))
+        job = {"user_id": "owner", "paper_id": "paper", "model_id": "model"}
+        update = {**saved, "bib": {"title": "New model title", "article_type": incoming}}
+        jobs._save_artifact(job, document, "cached-guide", "guide_paper", update, progress=None)(db, SimpleNamespace())
+        db.commit()
+    with store.db() as db:
+        cached = db.get(store.models.LibraryArtifact, "cached-guide")
+        assert cached.data["bib"].get("article_type") == expected
+        assert cached.data["bib"]["title"] == "Original title"
+        assert cached.data["guide"] == saved["guide"] and cached.data["graph"] == saved["graph"]
+        assert groups.shared_bib_fields(cached.data["bib"]).get("article_type") == expected
+        manual = {"article_type": "research", "edited": ["article_type"]}
+        assert metadata.merge(manual, cached.data["bib"], source="ai")["article_type"] == "research"
+        assert "article_type" not in metadata.merge({"edited": ["article_type"]}, cached.data["bib"], source="ai")
+
+
 def test_completed_guide_retry_only_queues_missing_translation_blocks(store):
     with store.db() as db:
         paper = db.get(store.models.LibraryPaper, "paper")
-        original = store.service.enqueue_job(db, "owner", paper.id, "guide", "model", {"target_language": "zh-CN"})
+        original = store.service.enqueue_job(db, "owner", paper.id, "guide", "model", {"target_language": "zh-CN"},
+                                             guide_cache_effort="low")
         original.status = "completed"
         original.result = {"recognition_complete": True, "source_version": "hash:v1"}
         paper.metadata_json = {"guide": {"job_id": original.id}}
@@ -67,6 +101,7 @@ def test_completed_guide_retry_only_queues_missing_translation_blocks(store):
         retried, created = store.service.retry_guide_job(db, "owner", original.id)
         assert created and retried.kind == "translate" and retried.options["block_ids"] == ["b1"]
         assert retried.options["rerecognize_source"] is True
+        assert retried.options["_guide_cache_effort"] == "low"
         duplicate, created = store.service.retry_guide_job(db, "owner", original.id)
         assert not created and duplicate.id == retried.id
 

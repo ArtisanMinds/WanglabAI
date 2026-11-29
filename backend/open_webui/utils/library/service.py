@@ -1066,6 +1066,7 @@ def retry_missing_translations(db, paper, document, original):
          "glossary": options.get("glossary") or {}, "instructions": options.get("instructions") or ""},
         key, payer_id=options.get("_payer_id"),
         guide_group_id=options.get("_guide_group_id") or (paper.metadata_json or {}).get("group_upload"),
+        guide_cache_effort=options.get("_guide_cache_effort"),
         reasoning_effort=options.get("_reasoning_effort"))
     return job, True
 
