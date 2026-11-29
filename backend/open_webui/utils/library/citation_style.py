@@ -32,9 +32,9 @@ _BIB_ENTRY = re.compile(r"^\s*(?:\[\d+\]|\d+\.)\s+[A-Z]")
 _WORDS = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
 _PERSON = re.compile(r"[\s,*†‡]*(?:[A-ZÀ-Þ][^\W\d_]+[ -]+){1,3}[A-ZÀ-Þ][^\W\d_]+")
 _UNIT = re.compile(r"\b(?:[mcnkµμ]?m|s|Hz|Pa|V|W|A)$")
-_STRUCTURAL_LABELS = "公式|方程|图|表|步骤|第|情形|定理|节"
-_STRUCTURAL = re.compile(rf"(?:{_STRUCTURAL_LABELS}|算法)\s*$")
-_BRACKETED_STRUCTURAL = re.compile(rf"(?:{_STRUCTURAL_LABELS})\s*$")
+_STRUCTURAL_LABELS = "公式|方程|步骤|第|情形|定理|节"
+_STRUCTURAL = re.compile(rf"(?:{_STRUCTURAL_LABELS}|图|表|算法)\s*$")
+_BRACKETED_STRUCTURAL = re.compile(rf"(?:{_STRUCTURAL_LABELS}|(?:^|[\W_]|[如见由]|参阅|参考|对照)[图表])\s*$")
 _EQUATION_REFERENCE = re.compile(
     r"(?:\b(?:eqs?|eqns?|equations?)\.?|方程|式)\s*(?:\([\d,–—−\s-]+\)\s*(?:[,、，]\s*)?(?:and\b|和|及)?\s*)*$", re.I,
 )

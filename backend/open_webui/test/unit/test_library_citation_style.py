@@ -144,6 +144,27 @@ def test_guide_validates_bracketed_citations_after_prose_and_beside_intervals(so
     assert quality["citation_issues"] == [{"region_id": "paragraph", "status": "translation_mismatch"}]
 
 
+@pytest.mark.parametrize(("source", "translation", "numbers"), [
+    ("They cannot perceive human intent [8], [9].", "它们无法感知人类意图 [8], [9]。", ("8", "9")),
+    ("Infer user intent from gaze [23]–[25].", "从注视行为中推断用户意图 [23]–[25]。", ("23", "25")),
+    ("See Fig. [2] and Table [3]. The list [11] was used.",
+     "见图 [2]，参见表 [3]。采用了该列表 [11]。", ("11",)),
+])
+def test_chinese_compounds_keep_bracketed_citations(source, translation, numbers):
+    from open_webui.utils.library.translation_recovery import _citation_spans
+
+    styles = ("bracketed",)
+    expected = tuple(("bracketed", number) for number in numbers)
+    region = {"region_id": "paragraph", "kind": "paragraph", "text": source, "translation": "",
+              "citation_draft": translation, "bbox_source": "text_layer", "source_lines": [{"text": source}]}
+    assert citation_sequence(translation, styles) == expected
+    assert [translation[start:end] for start, end in _citation_spans(translation, styles)] == [f"[{n}]" for n in numbers]
+    assert guide.check_page_citations([region], styles)[0][0]["translation"] == translation
+    wrong = {**region, "citation_draft": translation.replace(f"[{numbers[0]}]", "[99]")}
+    _, quality = guide.check_page_citations([wrong], styles)
+    assert quality["citation_issues"] == [{"region_id": "paragraph", "status": "translation_mismatch"}]
+
+
 def test_offline_recovery_requires_unique_prose_and_respects_page_boundaries(tmp_path):
     lines = [
         "The preceding study reached this conclusion.[19] Independent long-term",
