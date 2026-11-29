@@ -4023,7 +4023,7 @@ def _output_coverage(db, shares):
 
 
 def output_stats(db, group_id: str, year: int | None = None, *, role: str | None = None,
-                 position: str | None = None, page: int = 1) -> dict:
+                 position: str | list[str] | None = None, page: int = 1) -> dict:
     """The group's own papers (本组成果), all time or one publication year.
 
     Collaborating institutions are counted once per paper using its member affiliations;
@@ -4041,9 +4041,10 @@ def output_stats(db, group_id: str, year: int | None = None, *, role: str | None
     member_marks = output_author_index(db, group_id, papers=[{**(share.data or {}), "id": share.id} for share in rows])
     paper_positions = {identity: publication_positions(members) for identity, members in member_marks.items()}
     years = sorted({int(value[:4]) for value in publication.values() if value}, reverse=True)
+    selected_positions = {position} if isinstance(position, str) else set(position or [])
     rows = [share for share in rows if (role is None or (share.data or {}).get("role") == role)
-            and (position is None or (not paper_positions[share.id] if position == "unattributed"
-                                      else position in paper_positions[share.id]))]
+            and (not selected_positions or selected_positions.intersection(paper_positions[share.id])
+                 or "unattributed" in selected_positions and not paper_positions[share.id])]
     all_years, year_counts = [], {}
     for share in rows:
         if published := publication[share.id]:

@@ -424,7 +424,7 @@ def output_suggestion(group_id: str, paper_id: str = Query(min_length=1, max_len
 @router.get("/groups/{group_id}/outputs/stats")
 def output_stats(group_id: str, year: int | None = Query(None, ge=1800, le=2200),
                  role: Literal["led", "participated"] | None = None,
-                 position: Literal["first", "co_first", "corresponding", "other", "unattributed"] | None = None,
+                 position: list[Literal["first", "co_first", "corresponding", "other", "unattributed"]] | None = Query(None),
                  page: int = Query(1, ge=1), user=Depends(get_verified_user)):
     with get_db() as db:
         groups.require_member(db, str(user.id), group_id)

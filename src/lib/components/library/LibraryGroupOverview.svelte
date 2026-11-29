@@ -5,6 +5,7 @@
 	import { toast } from 'svelte-sonner';
 	import LibraryWeekPeriod from './LibraryWeekPeriod.svelte';
 	import Selector from '$lib/components/common/Selector.svelte';
+	import MultiSelect from '$lib/components/common/MultiSelect.svelte';
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
 	import Pagination from '$lib/components/common/Pagination.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
@@ -48,7 +49,7 @@
 	let request = 0;
 	let outputYear = '';
 	let outputRole: 'led' | 'participated' | '' = '';
-	let outputPosition: 'first' | 'co_first' | 'corresponding' | 'other' | 'unattributed' | '' = '';
+	let outputPositions: (typeof positionParts[number][0] | 'unattributed')[] = [];
 	let outputPage = 1;
 	let previousOutputScope = '';
 	let outputs: LibraryGroupOutputStats | null = null;
@@ -98,7 +99,7 @@
 			if (current === request) loading = false;
 		}
 	}
-	async function loadOutputs(id: string, year: string, role = outputRole, position = outputPosition, page = outputPage) {
+	async function loadOutputs(id: string, year: string, role = outputRole, position = outputPositions, page = outputPage) {
 		const current = ++outputRequest;
 		outputsLoading = true;
 		outputsFailed = false;
@@ -124,9 +125,9 @@
 	}
 
 	$: void load(groupId, period, customStart, customEnd);
-	$: outputScope = JSON.stringify([groupId, outputYear, outputRole, outputPosition]);
+	$: outputScope = JSON.stringify([groupId, outputYear, outputRole, outputPositions]);
 	$: if (previousOutputScope !== outputScope) { previousOutputScope = outputScope; outputPage = 1; }
-	$: if (outputsVisible) void loadOutputs(groupId, outputYear, outputRole, outputPosition, outputPage);
+	$: if (outputsVisible) void loadOutputs(groupId, outputYear, outputRole, outputPositions, outputPage);
 	$: if (relationVisible) void loadRelation(groupId);
 
 	async function saveKeywords() {
@@ -153,8 +154,9 @@
 	const percent = (share: number) => (share > 0 && share < 0.01 ? '<1%' : `${Math.round(share * 100)}%`);
 	const ratio = (count: number, total: number) => (total ? count / total : 0);
 	const peak = (...values: number[]) => Math.max(1, ...values);
-	const roleParts = (row: { led: number; participated: number }) =>
-		roles.map((role) => ({ name: $i18n.t(outputRoleLabels[role]), value: row[role], color: roleColors[role] }));
+	function togglePosition(position: typeof outputPositions[number]) {
+		outputPositions = outputPositions.includes(position) ? outputPositions.filter(item => item !== position) : [...outputPositions, position];
+	}
 
 	$: rangeStart = stats?.range.start_date ?? '';
 	$: rangeEnd = stats?.range.end_date ?? '';
@@ -169,9 +171,9 @@
 	$: outputRows = (outputs?.year ? outputs.by_month : outputs?.by_year ?? []).map((row): Column => {
 		const label = 'month' in row ? String(row.month) : yearLabel(row.label);
 		const title = 'month' in row ? `${outputs?.year}-${String(row.month).padStart(2, '0')}` : label;
-		const detail = positionParts.map(([key, text]) => `${$i18n.t(text)} ${row.positions[key]}`);
-		if (row.unattributed) detail.push(`${$i18n.t('Author position unrecorded')} ${row.unattributed}`);
-		return { label, title, total: row.total, parts: roleParts(row), detail: detail.join(' · '),
+		const parts = positionParts.map(([key, text, color]) => ({ name: $i18n.t(text), value: row.positions[key], color: String(color) }));
+		if (row.unattributed) parts.push({ name: $i18n.t('Author position unrecorded'), value: row.unattributed, color: 'var(--other)' });
+		return { label, title, total: row.total, parts,
 			year: 'label' in row && outputs?.years.includes(Number(row.label)) ? row.label : undefined };
 	});
 	$: unknownMonths = outputs?.year ? outputs.total - outputs.by_month.reduce((n, row) => n + row.total, 0) : 0;
@@ -179,7 +181,7 @@
 	$: positionRows = outputs ? positionParts.map(([key, label, color]) => ({
 		key, name: $i18n.t(label), count: outputs!.positions[key], color
 	})) : [];
-	$: positionItems = [{ value: '', label: $i18n.t('All author positions') },
+	$: positionItems = [
 		...positionParts.map(([key, label]) => ({ value: key, label: $i18n.t(label) })),
 		{ value: 'unattributed', label: $i18n.t('Author position unrecorded') }];
 </script>
@@ -333,10 +335,13 @@
 			<div class="w-32"><Selector bind:value={outputYear} items={yearItems} searchEnabled={false} triggerClassName="!rounded-lg !px-2.5 [&>*]:!text-xs" ariaLabel={$i18n.t('Publication year')} placeholder={$i18n.t('All years')} /></div>
 			<SegmentedControl busy={outputsLoading}>
 				{#each [['', 'All'], ['led', 'Led'], ['participated', 'Participated']] as [value, label]}
-					<button type="button" aria-pressed={outputRole === value} on:click={() => { outputRole = value as typeof outputRole; outputPosition = ''; }}>{$i18n.t(label)}</button>
+					<button type="button" aria-pressed={outputRole === value} on:click={() => { outputRole = value as typeof outputRole; outputPositions = []; }}>{$i18n.t(label)}</button>
 				{/each}
 			</SegmentedControl>
-			<div class="w-36"><Selector bind:value={outputPosition} items={positionItems} searchEnabled={false} triggerClassName="!rounded-lg !px-2.5 [&>*]:!text-xs" ariaLabel={$i18n.t('Member author positions')} /></div>
+			<div class="w-44 min-w-0"><MultiSelect value={outputPositions} controlled options={positionItems} clearable
+				ariaLabel={$i18n.t('Member author positions')} placeholder={$i18n.t('All author positions')}
+				className="h-9 w-full min-w-0 rounded-lg bg-gray-50 px-2.5 text-xs hover:bg-gray-100 dark:bg-gray-850 dark:hover:bg-gray-800"
+				contentClassName="[&_button]:text-xs" on:change={(event) => outputPositions = event.detail} /></div>
 			<span class="size-3.5">{#if outputsLoading}<Spinner className="size-3.5" />{/if}</span>
 			<div class="ml-auto flex min-h-7 min-w-0 flex-wrap items-center gap-1.5 text-xs text-gray-500">
 				{#if editingKeywords}
@@ -356,7 +361,7 @@
 			<div class="flex min-h-40 items-center justify-center"><Spinner /></div>
 		{:else if !outputs.total}
 			<div class="flex min-h-24 items-center justify-center rounded-xl border border-dashed border-gray-200 px-4 text-center text-xs text-gray-500 dark:border-gray-800">
-				<p>{$i18n.t(outputRole || outputPosition || outputYear ? 'No results found' : 'No group papers yet. Add the group’s own publications from the Papers tab.')}</p>
+				<p>{$i18n.t(outputRole || outputPositions.length || outputYear ? 'No results found' : 'No group papers yet. Add the group’s own publications from the Papers tab.')}</p>
 			</div>
 		{:else}
 			<div class="space-y-4 transition-opacity" class:opacity-60={outputsLoading}>
@@ -374,12 +379,12 @@
 				<div class="min-w-0 rounded-xl border border-gray-100 p-3 dark:border-gray-850">
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<h4 class="text-xs font-medium text-gray-500">{outputs.year ? $i18n.t('By month') : $i18n.t('By year')}</h4>
-							{@render legend(roles.map((role) => [$i18n.t(outputRoleLabels[role]), roleColors[role]]))}
+							{@render legend(positionParts.map(([, label, color]) => [$i18n.t(label), color]))}
 						</div>
 						{@render columns(outputRows, outputPeak, outputs.year ? $i18n.t('By month') : $i18n.t('By year'))}
 						<dl class="mt-3 flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-gray-100 pt-2 text-xs dark:border-gray-800" aria-label={$i18n.t('Member author positions')}>
-							{#each positionRows as item (item.key)}<div class="flex gap-1.5"><dt><button type="button" class="rounded px-1 hover:bg-blue-500/10 {outputPosition === item.key ? 'text-blue-600 dark:text-blue-400' : 'text-gray-500'}" aria-pressed={outputPosition === item.key} on:click={() => outputPosition = outputPosition === item.key ? '' : item.key}>{item.name}</button></dt><dd class="tabular-nums">{item.count}</dd></div>{/each}
-							{#if outputs.unattributed}<div class="flex gap-1.5"><dt><button type="button" class="rounded px-1 text-gray-500 hover:bg-blue-500/10" aria-pressed={outputPosition === 'unattributed'} on:click={() => outputPosition = outputPosition === 'unattributed' ? '' : 'unattributed'}>{$i18n.t('Author position unrecorded')}</button></dt><dd>{outputs.unattributed}</dd></div>{/if}
+							{#each positionRows as item (item.key)}<div class="flex gap-1.5"><dt><button type="button" class="rounded px-1 hover:bg-blue-500/10 {outputPositions.includes(item.key) ? 'text-blue-600 dark:text-blue-400' : 'text-gray-500'}" aria-pressed={outputPositions.includes(item.key)} on:click={() => togglePosition(item.key)}>{item.name}</button></dt><dd class="tabular-nums">{item.count}</dd></div>{/each}
+							{#if outputs.unattributed}<div class="flex gap-1.5"><dt><button type="button" class="rounded px-1 text-gray-500 hover:bg-blue-500/10" aria-pressed={outputPositions.includes('unattributed')} on:click={() => togglePosition('unattributed')}>{$i18n.t('Author position unrecorded')}</button></dt><dd>{outputs.unattributed}</dd></div>{/if}
 							{#if unknownMonths > 0}<div class="flex gap-1.5"><dt class="text-gray-500">{$i18n.t('Month unrecorded')}</dt><dd>{unknownMonths}</dd></div>{/if}
 						</dl>
 				</div>

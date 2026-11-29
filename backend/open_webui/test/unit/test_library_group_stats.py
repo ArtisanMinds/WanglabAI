@@ -464,6 +464,14 @@ async def test_output_filters_show_unique_papers_and_preserve_year_choices(activ
         assert missing["total"] == missing["unattributed"] == 2
         assert (await http.get(path, params={"role": "participated", "position": "first"})).json()["total"] == 0
         assert (await http.get(path, params={"position": "unknown"})).status_code == 422
+        combined = (await http.get(path, params=[("position", "first"), ("position", "other"), ("position", "first")])).json()
+        assert combined["total"] == 2
+        assert {paper["share_id"] for paper in combined["latest"]} == {"o1", "o2"}
+        assert sum(combined["positions"][key] for key in groups.OUTPUT_POSITIONS) == 2
+        selected = (await http.get(path, params=[("position", "first"), ("position", "other"), ("role", "led")])).json()
+        assert selected["total"] == 1 and selected["latest"][0]["share_id"] == "o1"
+        missing_and_other = (await http.get(path, params=[("position", "unattributed"), ("position", "other")])).json()
+        assert missing_and_other["total"] == 3 and missing_and_other["unattributed"] == 2
 
 
 @pytest.mark.asyncio

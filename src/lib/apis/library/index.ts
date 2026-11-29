@@ -515,11 +515,11 @@ export const decideTermProposal = (token: string, groupId: string, proposalId: s
 export const getOutputSuggestion = (token: string, groupId: string, paperId: string, signal?: AbortSignal) =>
 	request<{ authors: (LibraryAuthorMark & { suggested: boolean })[]; role: LibraryOutputRole | null; publication_date: string | null; configured: boolean }>(token, `/groups/${id(groupId)}/outputs/suggestion?${new URLSearchParams({ paper_id: paperId })}`, { signal });
 export const getOutputStats = (token: string, groupId: string, year: number | null = null,
-	filters: { role?: LibraryOutputRole | ''; position?: keyof LibraryGroupOutputPositions | 'unattributed' | ''; page?: number } = {}) => {
+	filters: { role?: LibraryOutputRole | ''; position?: keyof LibraryGroupOutputPositions | 'unattributed' | '' | (keyof LibraryGroupOutputPositions | 'unattributed')[]; page?: number } = {}) => {
 	const query = new URLSearchParams();
 	if (year) query.set('year', String(year));
 	if (filters.role) query.set('role', filters.role);
-	if (filters.position) query.set('position', filters.position);
+	for (const position of Array.isArray(filters.position) ? filters.position : filters.position ? [filters.position] : []) query.append('position', position);
 	if (filters.page) query.set('page', String(filters.page));
 	return request<LibraryGroupOutputStats>(token, `/groups/${id(groupId)}/outputs/stats?${query}`);
 };
