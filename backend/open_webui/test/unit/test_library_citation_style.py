@@ -108,6 +108,42 @@ def test_numeric_citations_exclude_equation_lists(text):
     assert citation_sequence(text, ("parenthesized",)) == expected
 
 
+@pytest.mark.parametrize(("source", "native", "translation", "number"), [
+    ("They combine machine learning techniques with the genetic algorithm [35].",
+     "They combine machine learning techniques with the genetic algorithm [35].",
+     "该方法将机器学习技术与遗传算法相结合 [35]。", "35"),
+    ("It tracks magnetic resonance navigation from the start point to the ending point [21].",
+     "It tracks magnetic resonance navigation from the start point to the ending point [21].",
+     "它跟踪从起点到终点的磁共振导航 [21]。", "21"),
+    (r"Set the parameters as $B \in [1, 7]$ and $f \in [0, 3]$ (see Fig. [2] and Algorithm 1) [16].",
+     "Set the parameters as B ∈[1, 7] and f ∈[0, 3] (see Fig. [2] and Algorithm 1) [16].",
+     r"将参数设置为 $B \in [1, 7]$ 与 $f \in [0, 3]$（见图 [2] 与算法 1）[16]。", "16"),
+    ("See Algorithm [1] and Point (2) for an implementation [9].",
+     "See Algorithm [1] and Point (2) for an implementation [9].",
+     "关于这一实现见算法 [1] 和步骤 (2) [9]。", "9"),
+])
+def test_guide_validates_bracketed_citations_after_prose_and_beside_intervals(source, native, translation, number):
+    from open_webui.utils.library.translation_recovery import _protect
+
+    styles = ("bracketed", "parenthesized")
+    marker = f"[{number}]"
+    expected = (("bracketed", number),)
+    assert citation_sequence(source, styles) == citation_sequence(native, styles) == expected
+    _, protected_values, protected_citations = _protect(native, styles, "paragraph")
+    assert [value for token, value in protected_values.items() if token in protected_citations] == [marker]
+    if "∈" in native:
+        assert "∈[1, 7]" in protected_values.values()
+    region = {"region_id": "paragraph", "kind": "paragraph", "text": source, "translation": "",
+              "citation_draft": translation, "bbox_source": "text_layer", "source_lines": [{"text": native}]}
+    checked, quality = guide.check_page_citations([region], styles)
+    assert checked[0]["translation"] == translation
+    assert quality["citation_issues"] == []
+    wrong = {**region, "citation_draft": translation.replace(marker, "[99]")}
+    checked, quality = guide.check_page_citations([wrong], styles)
+    assert checked[0]["translation"] == ""
+    assert quality["citation_issues"] == [{"region_id": "paragraph", "status": "translation_mismatch"}]
+
+
 def test_offline_recovery_requires_unique_prose_and_respects_page_boundaries(tmp_path):
     lines = [
         "The preceding study reached this conclusion.[19] Independent long-term",

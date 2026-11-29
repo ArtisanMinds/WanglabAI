@@ -17,12 +17,7 @@ _EQUATION_NUMBER = re.compile(r"\([1-9]\d*\)")
 
 
 def _citation_spans(text, styles):
-    normalized = text.translate(citation_style._PRINTED_CHARS).translate(citation_style._RECOVERY_CHARS)
-    spans = [(start, end) for start, end, style, _ in citation_style._recovery_markers(text, styles)
-             if style != "bracketed"]
-    if "bracketed" in styles:
-        spans.extend(match.span() for match in citation_style._MARKER.finditer(normalized)
-                     if match.lastgroup == "bracketed")
+    spans = [(start, end) for start, end, _, _ in citation_style._recovery_markers(text, styles)]
     if "author-year" in styles:
         spans.extend(match.span() for match in citation_style._YEAR.finditer(text))
     return spans
@@ -32,8 +27,13 @@ def _protect(text, styles, block_id):
     citation_spans = set(_citation_spans(text, styles))
     equations = {number.span() for item in _EQUATION_NUMBERS.finditer(text)
                  for number in _EQUATION_NUMBER.finditer(text, *item.span("numbers"))}
-    spans = sorted({*citation_spans, *(item.span() for item in citation_style._MATH.finditer(text)),
-                    *equations}, key=lambda span: (span[0], -span[1]))
+    normalized = text.translate(citation_style._PRINTED_CHARS).translate(citation_style._RECOVERY_CHARS)
+    brackets = {marker.span() for marker in citation_style._MARKER.finditer(normalized)
+                if marker.lastgroup == "bracketed"} if "bracketed" in styles else set()
+    spans = sorted({*citation_spans, *brackets, *equations,
+                    *(item.span() for item in citation_style._MATH.finditer(text)),
+                    *(item.span() for item in citation_style._MEMBERSHIP_INTERVAL.finditer(normalized))},
+                   key=lambda span: (span[0], -span[1]))
     parts, values, citations = [], {}, set()
     cursor = 0
     for start, end in spans:

@@ -17,13 +17,21 @@ _PUBLICATION_YEAR = r"(?:19|20)\d{2}[a-z]?"
 _YEAR_ENTRY = rf"{_SURNAME}{_COAUTHORS}?(?:\s*,\s*|\s+){_PUBLICATION_YEAR}"
 _YEAR = re.compile(rf"\(\s*{_YEAR_ENTRY}(?:\s*;\s*{_YEAR_ENTRY})*\s*\)"
                    rf"|(?<![^\W\d_]){_SURNAME}{_COAUTHORS}\s*,?\s*\(\s*{_PUBLICATION_YEAR}\s*\)")
-_LOCAL = re.compile(r"\b(?:eqs?|equations?|figs?|figures?|tables?|steps?|points?|cases?|theorems?|algorithms?|sections?)\.?\s*$", re.I)
+_LOCAL_LABELS = r"eqs?|equations?|figs?|figures?|tables?|steps?|cases?|theorems?|sections?"
+_LOCAL = re.compile(rf"\b(?:{_LOCAL_LABELS}|points?|algorithms?)\.?\s*$", re.I)
+_BRACKETED_LOCAL = re.compile(rf"\b(?:{_LOCAL_LABELS})\.?\s*$", re.I)
+_BRACKETED_LABEL = re.compile(r"(?:^\s*|\b(?:see|in|from)\s+)(?:algorithms?|points?)\.?\s*$|(?:^\s*|见|如|根据)算法\s*$", re.I)
+_MEMBERSHIP = r"(?:∈|\\in)\s*"
+_MEMBERSHIP_END = re.compile(rf"{_MEMBERSHIP}$")
+_MEMBERSHIP_INTERVAL = re.compile(rf"{_MEMBERSHIP}\[\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*\]")
 _ET_AL_END = re.compile(r"\bet\s+al\.$", re.I)
 _BIB_ENTRY = re.compile(r"^\s*(?:\[\d+\]|\d+\.)\s+[A-Z]")
 _WORDS = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
 _PERSON = re.compile(r"[\s,*†‡]*(?:[A-ZÀ-Þ][^\W\d_]+[ -]+){1,3}[A-ZÀ-Þ][^\W\d_]+")
 _UNIT = re.compile(r"\b(?:[mcnkµμ]?m|s|Hz|Pa|V|W|A)$")
-_STRUCTURAL = re.compile(r"(?:公式|方程|图|表|步骤|算法|第|情形|定理|节)\s*$")
+_STRUCTURAL_LABELS = "公式|方程|图|表|步骤|第|情形|定理|节"
+_STRUCTURAL = re.compile(rf"(?:{_STRUCTURAL_LABELS}|算法)\s*$")
+_BRACKETED_STRUCTURAL = re.compile(rf"(?:{_STRUCTURAL_LABELS})\s*$")
 _EQUATION_REFERENCE = re.compile(
     r"(?:\b(?:eqs?|eqns?|equations?)\.?|方程|式)\s*(?:\([\d,–—−\s-]+\)\s*(?:[,、，]\s*)?(?:and\b|和|及)?\s*)*$", re.I,
 )
@@ -102,8 +110,9 @@ def printed_citation_line(line, printed_lines, *, require_match=False):
 def _usable_marker(prefix, suffix, style):
     prefix, suffix = prefix.rstrip("*_ \t\n"), suffix.lstrip()
     if style == "bracketed":
-        # Bracketed citations can open a sentence or follow a measured quantity.
-        return not (_LOCAL.search(prefix) or _STRUCTURAL.search(prefix))
+        # Generic prose ending in "algorithm" or "point" can carry a reference.
+        return not (_BRACKETED_LOCAL.search(prefix) or _BRACKETED_STRUCTURAL.search(prefix)
+                    or _BRACKETED_LABEL.search(prefix) or _MEMBERSHIP_END.search(prefix))
     if style == "parenthesized" and _EQUATION_REFERENCE.search(prefix):
         return False
     return (prefix and not (_LOCAL.search(prefix) or _STRUCTURAL.search(prefix) or _UNIT.search(prefix))
@@ -555,7 +564,9 @@ def citation_styles(path: str, sha256: str) -> tuple[str, ...]:
                         after = prose[match.end():].lstrip()
                         # In ordinary prose, a numeric parenthesis at the start of a list
                         # or equation has much weaker evidence than a sentence-end citation.
-                        if not re.search(r"(?:[^\W\d_]{2}|[\u3400-\u9fff])$", before) or _LOCAL.search(before):
+                        if not re.search(r"(?:[^\W\d_]{2}|[\u3400-\u9fff])$", before):
+                            continue
+                        if not _usable_marker(before, after, match.lastgroup):
                             continue
                         if match.lastgroup == "parenthesized" and after and after[0] not in ".,;:，。；：":
                             continue
