@@ -3,6 +3,7 @@
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
+import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
@@ -182,6 +183,68 @@ def test_saved_next_page_caption_reuses_current_blocks_and_persists_overlay(libr
     monkeypatch.setattr(service, "settings_dict", fail)
     monkeypatch.setattr(guide, "materials", fail)
     assert service.read_material_items("paper-a", "user-a")[0] == items
+
+
+@pytest.mark.parametrize("case", ["cached", "missing", "other_region", "other_source", "manual", "located"])
+def test_material_read_restores_graphical_abstract_from_paid_page(library_db, monkeypatch, tmp_path, case):
+    import pymupdf
+    from open_webui.utils.library import guide, jobs, service, storage
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Reading a crop must not synthesize or depend on the whole-paper cache")
+
+    monkeypatch.setattr(guide, "read_page", forbidden)
+    monkeypatch.setattr(guide, "paper_key", forbidden)
+    monkeypatch.setattr(jobs, "openwebui_complete", forbidden)
+    monkeypatch.setattr(storage, "DATA_DIR", tmp_path)
+    figure_id = "page-1-region-a38677bcd79d"
+    box, thumbnail = [.2, .2, .7, .4], [.8, .82, .95, .88]
+    item = {"index": 0, "region_id": figure_id, "kind": "figure", "page_index": 0, "label": "",
+            "bbox": [0, 0, 1, 1], "bbox_source": "page", "crop_available": False,
+            "crop_repair": "figure-crops-v6"}
+    if case == "located":
+        item.update(bbox=box, bbox_source="structure", crop_available=True)
+    with library_db.db() as db:
+        paper = db.get(library_db.models.LibraryPaper, "paper-a")
+        paper.metadata_json = {**paper.metadata_json, "guide": {"job_id": "original-guide", "paper_key": "old-vocabulary"}}
+        document = db.get(library_db.models.LibraryDocument, "doc-paper-a")
+        document.meta = {"pages": [{"page_index": 0, "regions": [item], "structure_regions": [
+            {"kind": "figure", "bbox": source, "confidence": .85} for source in (box, thumbnail)]}]}
+        path = storage.get_document_path(document)
+        path.parent.mkdir(parents=True)
+        db.get(library_db.models.LibraryArtifact, "materials").data = {
+            "items": [item], **({"manually_edited": True} if case == "manual" else {})}
+        db.add(library_db.models.LibraryJob(id="original-guide", user_id="user-a", paper_id="paper-a",
+            kind="guide", model_id="m", status="completed", created_at=1, updated_at=1,
+            options={"target_language": "zh-CN", "glossary": {}, "_guide_cache_effort": "high",
+                     "_source_revision": "other" if case == "other_source" else document.sha256}))
+        if case != "missing":
+            db.add(library_db.models.LibraryArtifact(id="paid-page", user_id="user-a", paper_id="paper-a",
+                document_id=document.id, kind="guide_page", model_id="m", source_version="hash:old-parse",
+                cache_key=guide.page_key(document.sha256, "m", "zh-CN", {}, 0, reasoning_effort="high"),
+                created_at=1, data={"status": "ready", "regions": [{**item, "model_bbox": [.18, .18, .75, .37],
+                    "region_id": "different-region" if case == "other_region" else figure_id}]}))
+        db.commit()
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        image = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 20), False)
+        image.clear_with(80)
+        page.insert_image((80, 100, 280, 200), pixmap=image)
+        page.insert_image((320, 410, 380, 440), pixmap=image)
+        pdf.save(path)
+    restored, = service.read_material_items("paper-a", "user-a")[0]
+    assert restored["region_id"] == figure_id
+    assert restored["bbox"] == (box if case in {"cached", "located"} else [0, 0, 1, 1])
+    assert restored["crop_available"] == (case in {"cached", "located"})
+    if case == "manual":
+        assert restored == item
+    with library_db.db() as db:
+        assert db.get(library_db.models.LibraryArtifact, "materials").data["items"] == [item]
+        receipt = db.get(library_db.models.LibraryArtifact, "paid-page")
+        if receipt:
+            db.delete(receipt)
+            db.commit()
+    assert service.read_material_items("paper-a", "user-a")[0] == [restored]
 
 
 def test_sdk_search_invokes_shared_hybrid_executor(library_db, monkeypatch):

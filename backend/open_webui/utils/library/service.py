@@ -127,11 +127,12 @@ def guide_translation_stage(db, paper, document, language, *, covered, citation_
 
 
 def read_material_items(paper_id: str, user_id: str, index: int | None = None):
-    from open_webui.utils.library.geometry import repair_material_crops, saved_material_crops
-    from open_webui.utils.library.guide import _NEXT_PAGE_CAPTION
+    from open_webui.utils.library.geometry import FIGURE_CROP_VERSION, repair_material_crops, saved_material_crops
+    from open_webui.utils.library.guide import _NEXT_PAGE_CAPTION, page_key
 
     with get_db() as db:
-        document = require_document(db, require_paper(db, user_id, paper_id))
+        paper = require_paper(db, user_id, paper_id)
+        document = require_document(db, paper)
         row = current_artifact(db, paper_id, user_id, document, "materials")
         saved = (row.data or {}).get("items", []) if row else []
         if index is not None and not 0 <= index < len(saved):
@@ -140,7 +141,34 @@ def read_material_items(paper_id: str, user_id: str, index: int | None = None):
         path = get_document_path(document)
         pages = (document.meta or {}).get("pages", [])
         selected = items if index is None else [items[index]]
-        continued = {item["page_index"] for item in selected
+        repairable = [item for item in selected if not item.get("manually_edited")]
+        if row and (row.data or {}).get("manually_edited"):
+            return selected, path
+        unresolved = {item["page_index"] for item in repairable if item.get("kind") == "figure"
+                      and not item.get("label") and item.get("bbox_source") == "page"
+                      and item.get("crop_repair") != FIGURE_CROP_VERSION}
+        if unresolved:
+            job_id = ((paper.metadata_json or {}).get("guide") or {}).get("job_id")
+            original = db.get(LibraryJob, job_id) if job_id else None
+            options = (original.options or {}) if original else {}
+            if original and original.model_id == row.model_id and options.get("_source_revision") == document.sha256:
+                keys = {page_key(document.sha256, original.model_id,
+                    str(options.get("target_language") or "zh-CN")[:80], options.get("glossary") or {}, page,
+                    str(options.get("instructions") or "").strip()[:8000],
+                    reasoning_effort=options.get("_guide_cache_effort")): page for page in unresolved}
+                cached = db.query(LibraryArtifact.cache_key, LibraryArtifact.data).filter(
+                    LibraryArtifact.kind == "guide_page", LibraryArtifact.cache_key.in_(keys)).order_by(
+                    LibraryArtifact.created_at.desc(), LibraryArtifact.id.desc())
+                hints = {}
+                for identity, data in cached:
+                    for region in data.get("regions", []):
+                        if region.get("kind") == "figure" and region.get("model_bbox"):
+                            hints.setdefault((keys[identity], region.get("region_id")), region["model_bbox"])
+                pages = [{**page, "regions": [{**region, "model_bbox": hints[(page["page_index"], region["region_id"])]}
+                    if (page["page_index"], region.get("region_id")) in hints else region
+                    for region in page.get("regions", [])]} if page.get("page_index") in unresolved else page
+                    for page in pages]
+        continued = {item["page_index"] for item in repairable
                      if _NEXT_PAGE_CAPTION.fullmatch(item.get("caption", "").strip())}
         if continued:
             needed = continued | {page + 1 for page in continued}
@@ -164,7 +192,7 @@ def read_material_items(paper_id: str, user_id: str, index: int | None = None):
                 "material": region.get("region_id") in material_ids} for region in page.get("regions", [])]}
                 if page.get("page_index") in needed else page for page in pages]
     try:
-        repaired = repair_material_crops(path, pages, selected)
+        repaired = repair_material_crops(path, pages, repairable)
     except (OSError, RuntimeError, ValueError):
         repaired = False
     if repaired:
