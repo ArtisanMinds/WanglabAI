@@ -221,10 +221,30 @@ def test_native_math_parentheses_need_matching_prose_and_keep_missing_real_citat
     "The transform acts on Eqs. (17), (18), and (19).",
     "方程 (17, 18) 和 (19) 给出结果。此前已报告该结果 (29)。",
     "式 (17)、(18) 及 (19) 给出结果。此前已报告该结果 (29)。",
+    "由式(17)、(18)及(19)给出结果。此前已报告该结果 (29)。",
+    "结果见式（17）和（18）。此前已报告该结果 (29)。",
+    "如式(17)及(18)所示。此前已报告该结果 (29)。",
+    "公式(17)、方程式(18)给出结果。此前已报告该结果 (29)。",
 ])
 def test_numeric_citations_exclude_equation_lists(text):
     expected = (("parenthesized", "29"),) if "(29)" in text else ()
     assert citation_sequence(text, ("parenthesized",)) == expected
+
+
+@pytest.mark.parametrize("word", ["范式", "方式", "模式", "样式"])
+def test_parenthesized_citations_after_chinese_prose_ending_in_shi(word):
+    source = "Most strategies require a simplified motion paradigm (35, 36) or a discrete motion process (37–41)."
+    draft = f"大多数策略需要显著简化的运动{word} (35, 36) 或离散运动过程 (37–41)。"
+    region = {"region_id": "motion", "kind": "paragraph", "text": source, "translation": "",
+              "citation_draft": draft, "bbox_source": "text_layer", "source_lines": [{"text": source}]}
+    styles = ("parenthesized",)
+    assert citation_sequence(draft, styles) == citation_sequence(source, styles)
+    checked, quality = guide.check_page_citations([region], styles)
+    assert checked[0]["text"] == source and checked[0]["translation"] == draft
+    assert quality["citation_issues"] == []
+    missing = {**region, "citation_draft": draft.replace("(35, 36)", "")}
+    assert guide.check_page_citations([missing], styles)[1]["citation_issues"] == [
+        {"region_id": "motion", "status": "translation_mismatch"}]
 
 
 @pytest.mark.parametrize(("source", "native", "translation", "number"), [
