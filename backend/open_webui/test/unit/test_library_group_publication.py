@@ -824,6 +824,41 @@ async def test_finished_group_guide_publishes_a_frozen_snapshot_without_a_reader
             assert sorted(item["kind"] for item in row.published["published_artifacts"]) == ["graph", "guide_paper"]
 
 
+@pytest.mark.parametrize("automatic", [True, False])
+def test_finished_guide_fills_only_automatic_short_tags_on_the_same_frozen_publication(lab, monkeypatch, automatic):
+    from open_webui.utils.library import groups
+
+    monkeypatch.setattr(groups, "_notify_published_paper", lambda *args: None)
+    with lab.db() as db:
+        document = models.LibraryDocument(id="tag-doc", user_id="alice", sha256="tag-hash", storage_key="unused",
+            filename="DNA.pdf", size=1, parse_version="v1", status="ready", meta={}, created_at=1)
+        paper = models.LibraryPaper(id="tag-paper", user_id="alice", document_id=document.id, title="DNA polycubes",
+            metadata_json={}, tags=[], created_at=1, updated_at=1)
+        version = "tag-hash:v1"
+        old = {"kind": "guide_paper", "source_version": version, "data": {"bib": {}, "guide": [{"title": "Result", "content": "Preserve this guide"}]}}
+        snapshot = {"published_artifacts": [old, {"kind": "graph", "source_version": version, "data": {}}]}
+        share = models.LibraryGroupShare(id="tag-share", group_id="lab", user_id="alice", paper_id=paper.id,
+            document_id=document.id, sha256=document.sha256, title=paper.title, note="", created_at=1, updated_at=1,
+            published=snapshot, data={"published_complete": True, "parse_version": "v1", "tags": [], "bib": {},
+                                      **({"guide_tag_base": []} if automatic else {})})
+        generated = models.LibraryArtifact(id="tag-artifact", user_id="alice", paper_id=paper.id, document_id=document.id,
+            kind="guide_paper", source_version=version, cache_key="tag-result", created_at=2,
+            data={"bib": {"categories": ["DNA自组装", "逆向设计"]}, "category_evidence": {
+                "DNA自组装": {"text": "DNA polycubes"}, "逆向设计": {"text": "inverse design"}}})
+        job = models.LibraryJob(id="tag-job", user_id="alice", paper_id=paper.id, kind="guide", status="completed",
+            created_at=2, updated_at=2, options={"_source_revision": "tag-hash"}, result={"paper_key": "tag-result", "source_version": version})
+        db.add_all([document, paper, share, generated, job])
+        db.flush()
+        groups.publish_finished_guide(db, "lab", paper, job)
+        groups.publish_finished_guide(db, "lab", paper, job)
+        expected = ["DNA自组装", "逆向设计"] if automatic else []
+        assert groups.share_tags(share) == expected
+        assert share.published["published_artifacts"][0]["data"]["guide"] == old["data"]["guide"]
+        db.flush()
+        filtered = groups.filter_shares(db, db.query(models.LibraryGroupShare), "lab", tags=["DNA自组装"])
+        assert filtered.count() == int(automatic)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("publication_scope", ["owner", "archive", "historical", "unattributed-shared", "other-group-archive", "opt-out", "old-version", "other-owner"])
 async def test_verified_translation_projects_only_into_its_publication(lab, publication_scope):

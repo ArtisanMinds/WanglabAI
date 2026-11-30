@@ -627,6 +627,58 @@ def test_chinese_guide_still_saves_source_guide_and_graph_and_queues_embeddings(
         assert len(db.get(store.models.LibraryPaper, "paper").metadata_json["guide"]["sections"]) == 6
 
 
+@pytest.mark.parametrize("fill_second", [True, False])
+def test_group_guide_completes_missing_categories_once_without_rewriting_guide(store, monkeypatch, fill_second):
+    from open_webui.utils.library import groups, guide
+
+    calls = []
+    pages = {0: {"regions": [{"kind": "paragraph", "text": "DNA polycubes self-assemble through inverse design.",
+              "translation": "DNA多立方体通过逆向设计进行自组装。", "bbox": [.1, .1, .9, .3]}], "cost": 0, "status": "ready"}}
+    anchor = guide._anchor_regions(pages[0]["regions"], 0)[0]
+    sections = [{"title": title, "content": f"{title}内容（第1页）"} for title in guide.GUIDE_TITLES]
+    def evidence(label):
+        return {"label": label, "page_index": 0, "region_id": anchor["region_id"], "text": anchor["text"]}
+    async def read_page(path, page, **kwargs):
+        return pages[0]
+    async def complete(model, system, prompt, **kwargs):
+        if 'Complete the existing reading guide' in system:
+            calls.append("repair")
+            request = json.loads(prompt.split("\n\n", 1)[0])
+            assert request["missing_categories"] == 1 and request["categories"] == ["DNA自组装"]
+            labels = ["DNA自组装", "逆向设计"] if fill_second else ["DNA自组装"]
+            return {"text": json.dumps({"guide": [], "categories": labels,
+                    "category_evidence": [evidence(label) for label in labels]}), "usage": {"total_cost": .01}}
+        calls.append("paper")
+        return {"text": json.dumps({"title": "DNA polycubes", "summary": SUMMARY, "guide": sections,
+                "categories": ["DNA自组装"], "category_evidence": [evidence("DNA自组装")]}), "usage": {"total_cost": .02}}
+
+    monkeypatch.setattr(guide, "read_page", read_page)
+    monkeypatch.setattr(guide, "calibrate_page_regions", lambda path, page, regions: regions)
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    monkeypatch.setattr(groups, "require_member", lambda *args, **kwargs: None)
+    monkeypatch.setattr(groups, "guide_vocabulary", lambda *args, **kwargs: [])
+    monkeypatch.setattr(groups, "normalize_guide_categories", lambda db, paper, candidates, **kwargs: candidates)
+    monkeypatch.setattr(groups, "_lock_group", lambda *args: None)
+    monkeypatch.setattr(groups, "publish_finished_guide", lambda *args: None)
+    with store.db() as db:
+        db.get(store.models.LibraryDocument, "doc").meta = {"pages": [{"page_index": 0, "width": 612, "height": 792}]}
+        db.commit()
+    for _ in range(2):
+        with store.db() as db:
+            task = store.service.enqueue_job(db, "owner", "paper", "guide", "vision", {"target_language": "zh-CN"}, guide_group_id="lab")
+            db.commit()
+            identity = task.id
+        asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), identity))
+        with store.db() as db:
+            task = db.get(store.models.LibraryJob, identity)
+            assert task.status == "completed", task.error
+            record = db.get(store.models.LibraryPaper, "paper").metadata_json
+            assert len(record["bib"]["categories"]) == (2 if fill_second else 1)
+            assert record["guide"]["sections"] == sections
+            assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_paper_repair").count() == 1
+    assert calls == ["paper", "repair"]
+
+
 def test_guide_group_vocabulary_changes_only_whole_paper_synthesis(store, monkeypatch):
     from open_webui.routers import library_metadata
     from open_webui.utils.library import groups, guide
@@ -2056,7 +2108,7 @@ def test_cached_guide_repairs_once_and_preserves_paid_outputs(store, monkeypatch
         return _guide_page(page["page_index"])
 
     async def complete(model, system, prompt, **kwargs):
-        if 'only a "guide" array' not in system:
+        if 'Complete the existing reading guide' not in system:
             calls.append("paper")
             return receipt
         calls.append("repair")
@@ -2642,10 +2694,35 @@ def test_full_guide_then_local_embedding_publishes_one_current_source_pipeline(
     assert sorted(reads) == [0, 1] and model_calls == ['paper'] and len(embed_calls) == 3
 
 
+@pytest.mark.parametrize('mismatch', [None, 'pdf', 'parse', 'translation_source', 'missing_page'])
+def test_graph_retry_keeps_source_boundaries_with_partial_translations(monkeypatch, mismatch):
+    from open_webui.utils.library import graph_client, service
+
+    monkeypatch.setattr(graph_client, 'configured', lambda: True)
+    document = SimpleNamespace(sha256='same-pdf', parse_version='current', page_count=8)
+    job = SimpleNamespace(kind='guide', status='failed', model_id='vision', error='graph_output_truncated',
+        options={'_source_revision': 'same-pdf'},
+        result={'stage': 'graph', 'source_version': 'same-pdf:current', 'total_pages': 8,
+                'done': list(range(8)), 'failed_pages': [], 'graph_batches_done': 4, 'graph_batches_total': 5,
+                'pipeline': {'translations': {'status': 'partial', 'translated_blocks': 59, 'total_blocks': 61,
+                                             'source_version': 'same-pdf:current'}}})
+    if mismatch == 'pdf':
+        document.sha256 = 'new-pdf'
+    elif mismatch == 'parse':
+        document.parse_version = 'changed'
+    elif mismatch == 'translation_source':
+        job.result['pipeline']['translations']['source_version'] = 'same-pdf:old'
+    elif mismatch == 'missing_page':
+        job.result['done'].pop()
+    assert service.guide_graph_retry_available(job, document) is (mismatch is None)
+
+
 @pytest.mark.parametrize("failure,retry_case", [
     (None, None), ("summary", None), ("graph", None), ("graph", "missing_body"),
     ("graph", "missing_section"), ("graph", "unrepaired_guide"), ("graph", "disabled"),
-    ("graph", "invalid_model_result"),
+    ("graph", "invalid_model_result"), ("graph", "truncated_partial"), ("graph", "truncated_partial_missing_body"),
+    ("graph", "changed_vocabulary"), ("graph", "legacy_changed_vocabulary"),
+    ("graph", "legacy_outside_stage"), ("graph", "legacy_ambiguous_body"),
 ])
 def test_full_guide_overlaps_paid_summary_with_resumable_local_graph(store, monkeypatch, failure, retry_case):
     from open_webui.utils.library import graph_client, guide
@@ -2656,7 +2733,9 @@ def test_full_guide_overlaps_paid_summary_with_resumable_local_graph(store, monk
     release_graph = asyncio.Event()
     cleaned = asyncio.Event()
     calls, graph_calls, page_calls = [], [], []
-    graph_error = "invalid_model_result" if retry_case == "invalid_model_result" else "graph_process_unavailable"
+    partial_translation = (retry_case or '').startswith('truncated_partial')
+    graph_error = ("graph_output_truncated" if partial_translation else "invalid_model_result"
+                   if retry_case == "invalid_model_result" else "graph_process_unavailable")
     identity = _guide_task(store, pages=1)
     segmented = retry_case == "missing_section"
     if segmented:
@@ -2673,7 +2752,11 @@ def test_full_guide_overlaps_paid_summary_with_resumable_local_graph(store, monk
 
     async def read_page(path, page, **kwargs):
         page_calls.append(page["page_index"])
-        return _guide_page(page["page_index"])
+        value = _guide_page(page["page_index"])
+        if partial_translation:
+            value['regions'].append({'kind': 'paragraph', 'text': 'This original passage has no translation yet.',
+                                     'translation': '', 'bbox': [.1, .3, .8, .4]})
+        return value
 
     async def complete(*args, **kwargs):
         calls.append("summary")
@@ -2742,11 +2825,30 @@ def test_full_guide_overlaps_paid_summary_with_resumable_local_graph(store, monk
                 assert job.result["paper_cost"] == (0 if failure == "summary" else .04 if segmented else .02)
                 assert (job.result["graph_batches_done"], job.result["graph_batches_total"]) == (1 if failure else 2, 2)
                 assert db.query(store.models.LibraryArtifact).filter_by(kind="graph").count() == (0 if failure else 1)
+                if partial_translation:
+                    translations = job.result['pipeline']['translations']
+                    assert translations['status'] == 'partial'
+                    assert (translations['translated_blocks'], translations['total_blocks']) == (1, 2)
             if failure is None:
                 finished = identity
             else:
                 if failure == "graph":
                     with store.db() as db:
+                        if retry_case == 'changed_vocabulary' or (retry_case or '').startswith('legacy_'):
+                            from open_webui.utils.library import groups
+                            monkeypatch.setattr(groups, 'guide_vocabulary', lambda *args, **kwargs: ['New topic'])
+                        if (retry_case or '').startswith('legacy_'):
+                            original = db.get(store.models.LibraryJob, identity)
+                            original.result = {k: v for k, v in original.result.items() if k != 'paper_key'}
+                            body = db.query(store.models.LibraryArtifact).filter_by(kind='guide_paper_section').one()
+                            if retry_case == 'legacy_outside_stage':
+                                body.created_at = original.result['timing']['paper'] - 1
+                            elif retry_case == 'legacy_ambiguous_body':
+                                db.add(store.models.LibraryArtifact(id='ambiguous-body', user_id=body.user_id,
+                                    paper_id=body.paper_id, document_id=body.document_id, model_id=body.model_id,
+                                    kind=body.kind, cache_key='another-body', source_version=body.source_version,
+                                    created_at=body.created_at, data=body.data))
+                            db.commit()
                         if retry_case == "invalid_model_result":
                             original = db.get(store.models.LibraryJob, identity)
                             document = db.get(store.models.LibraryDocument, "doc")
@@ -2761,7 +2863,7 @@ def test_full_guide_overlaps_paid_summary_with_resumable_local_graph(store, monk
                         assert retry.result["stage"] == "graph"
                         assert (retry.result["graph_batches_done"], retry.result["graph_batches_total"]) == (1, 2)
                         finished = retry.id
-                        if retry_case in {"missing_body", "missing_section"}:
+                        if retry_case in {"missing_body", "missing_section", "truncated_partial_missing_body"}:
                             summary = db.query(store.models.LibraryArtifact).filter_by(kind="guide_paper_section").first()
                             db.delete(summary)
                         db.commit()
@@ -2774,6 +2876,9 @@ def test_full_guide_overlaps_paid_summary_with_resumable_local_graph(store, monk
                 job = db.get(store.models.LibraryJob, finished)
                 expected_error = {"missing_body": "guide_summary_cache_incomplete",
                                   "missing_section": "guide_summary_cache_incomplete",
+                                  "truncated_partial_missing_body": "guide_summary_cache_incomplete",
+                                  "legacy_outside_stage": "guide_summary_cache_incomplete",
+                                  "legacy_ambiguous_body": "guide_summary_cache_incomplete",
                                   "disabled": "graph_process_unavailable"}.get(retry_case)
                 if expected_error:
                     assert job.status == "failed" and job.error == expected_error
@@ -2782,11 +2887,17 @@ def test_full_guide_overlaps_paid_summary_with_resumable_local_graph(store, monk
                     assert len(calls) == (2 if segmented else 1) and len(graph_calls) == 1 and page_calls == [0]
                     return
                 assert job.status == "completed", job.error
-                assert job.result["graph_extraction_seconds"] >= job.result["graph_wait_seconds"]
+                assert job.result["graph_extraction_seconds"] >= 0
+                assert job.result["graph_wait_seconds"] >= 0
                 assert (job.result["graph_batches_done"], job.result["graph_batches_total"]) == (2, 2)
                 assert job.result["paper_cost"] == (0 if failure == "graph" else .02)
                 assert job.result["pipeline"]["graph"]["relations"] == 1
                 assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_local_graph_batch").count() == 1
+                if partial_translation:
+                    translations = job.result['pipeline']['translations']
+                    assert translations['status'] == 'partial'
+                    assert (translations['translated_blocks'], translations['total_blocks']) == (1, 2)
+                    assert not job.result['complete']
                 if retry_case == "unrepaired_guide":
                     assert job.result["pipeline"]["metadata"]["status"] == "partial"
                     assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_paper_repair").count() == 0

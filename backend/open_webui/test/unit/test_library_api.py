@@ -707,14 +707,16 @@ async def test_graph_retry_is_exposed_only_for_complete_saved_work_at_current_so
 
         assert await availability() == (True, True)
         for changes in ({"source_version": "previous"}, {"done": [0]},
-                        {"pipeline": {"translations": {"status": "partial", "source_version": source_version}}}):
+                        {"pipeline": {"translations": {"status": "partial", "source_version": "previous"}}}):
             with setup.db() as db:
                 db.get(models.LibraryJob, job.id).result = {**saved, **changes}
                 db.commit()
             assert await availability() == (None, None)
         with setup.db() as db:
-            db.get(models.LibraryJob, job.id).result = saved
+            db.get(models.LibraryJob, job.id).result = {
+                **saved, "pipeline": {"translations": {"status": "partial", "source_version": source_version}}}
             db.commit()
+        assert await availability() == (True, True)
         reply = await client.post(f"/library/jobs/{job.id}/retry")
         assert reply.status_code == 200, reply.text
         retry = reply.json()

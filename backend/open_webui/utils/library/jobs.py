@@ -272,6 +272,21 @@ def _save_artifact(job, document, key, kind, data, *, progress, reviewed_from=No
             if not bib.get("article_type") and "article_type" not in (bib.get("edited") or []):
                 if article_type := (data.get("bib") or {}).get("article_type"):
                     updated["bib"] = {**bib, "article_type": article_type}
+            if "categories" not in (bib.get("edited") or []):
+                incoming_categories = (data.get("bib") or {}).get("categories") or []
+                saved_categories = bib.get("categories") or []
+                saved_evidence = set(saved_categories) & (updated.get("category_evidence") or {}).keys()
+                incoming_evidence = set(incoming_categories) & (data.get("category_evidence") or {}).keys()
+                if ((len(saved_categories) < 2 and len(incoming_categories) > len(saved_categories))
+                        or len(saved_evidence) < 2 and len(incoming_evidence) > len(saved_evidence)):
+                    updated["bib"] = {**(updated.get("bib") or {}), "categories": incoming_categories}
+                    if data.get("category_evidence"):
+                        updated["category_evidence"] = data["category_evidence"]
+            if "categories" not in (bib.get("edited") or []) and data.get("category_evidence"):
+                evidence = {label: proof for label, proof in data["category_evidence"].items()
+                            if label in ((updated.get("bib") or {}).get("categories") or [])}
+                if evidence:
+                    updated["category_evidence"] = {**(updated.get("category_evidence") or {}), **evidence}
             if reviewed_from is not None and updated.get("graph_model") == data.get("graph_model") \
                     and updated.get("graph") == reviewed_from:
                 updated["graph"] = data["graph"]
@@ -1171,9 +1186,12 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
         result["paper_output_policy"] = paper_policy
         await checkpoint(staged("graph" if graph_only else "paper"))
 
+        categories_edited = False
         def read_vocabulary():
+            nonlocal categories_edited
             with get_db() as db:
                 paper = require_paper(db, job["user_id"], job["paper_id"])
+                categories_edited = "categories" in (((paper.metadata_json or {}).get("bib") or {}).get("edited") or [])
                 group_id = options.get("_guide_group_id")
                 if group_id:
                     groups.require_member(db, paper.user_id, group_id)
@@ -1190,12 +1208,50 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                               vocabulary=vocabulary)
         if local_graph:
             key = cache_key(key, graph_client.MODEL, graph_client.REVISION, GRAPH_VERSION)
+        paid_body = None
+        if graph_only:
+            def original_summary():
+                from open_webui.models.library import LibraryArtifact, LibraryJob
+
+                with get_db() as db:
+                    original = db.query(LibraryJob).filter_by(id=retry_key.removeprefix(GUIDE_RETRY_KEY),
+                        user_id=job["user_id"], paper_id=job["paper_id"], kind="guide", model_id=model_id).first()
+                    prior = (original.result or {}) if original else {}
+                    version = f"{document['sha256']}:{document['parse_version']}"
+                    if prior.get("source_version") != version:
+                        raise ValueError("document_revision_changed")
+                    if prior.get("paper_key"):
+                        return prior["paper_key"], None
+                    timing = prior.get("timing") or {}
+                    start, end = timing.get("paper"), timing.get("graph")
+                    if not (isinstance(start, (int, float)) and isinstance(end, (int, float)) and start <= end):
+                        raise ValueError("guide_summary_cache_incomplete")
+                    sections = db.query(LibraryArtifact.data).filter_by(user_id=job["user_id"],
+                        paper_id=job["paper_id"], document_id=document["id"], model_id=model_id,
+                        source_version=version, kind="guide_paper_section").filter(
+                            LibraryArtifact.created_at >= start, LibraryArtifact.created_at <= end).all()
+                    if segmented or len(sections) != 1:
+                        raise ValueError("guide_summary_cache_incomplete")
+                    return key, guide.require_paper_output("paper", sections[0][0])
+
+            key, paid_body = await asyncio.to_thread(original_summary)
+        result["paper_key"] = key
+        await checkpoint(staged("graph" if graph_only else "paper", paper_key=key))
 
         def read_record():
             owned = _cached(job, key)
             return owned["data"] if owned else guide.find_shared(key)
 
         record = await asyncio.to_thread(read_record)
+        if (record is not None and options.get("_guide_group_id") and not categories_edited
+                and len(record["bib"].get("categories") or []) < 2):
+            for section_key in (cache_key(key, "body-record"), cache_key(key, guide.PAPER_OUTPUT_POLICY, "paper_guide")):
+                raw = await asyncio.to_thread(guide.find_shared, section_key)
+                if raw is not None and "categories" in raw:
+                    restored = guide.paper_record(raw, pages=done)
+                    record = {**record, "bib": {**record["bib"], "categories": restored["bib"].get("categories", [])},
+                              "category_evidence": restored.get("category_evidence", {})}
+                    break
         source = {**document, "parse_version": result["parse_version"]}
         reviewed_from = None
         if record is None:
@@ -1220,7 +1276,9 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                 if not segmented:
                     try:
                         body_key = cache_key(key, "body-record")
-                        combined = await asyncio.to_thread(guide.find_shared, body_key) if local_graph else None
+                        combined = paid_body
+                        if combined is None and local_graph:
+                            combined = await asyncio.to_thread(guide.find_shared, body_key)
                         if combined is None:
                             combined = await synthesize("paper", text)
                             if local_graph:
@@ -1293,11 +1351,15 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             progress={**result, **progress()}, reviewed_from=reviewed_from, verified_doi=verified_doi))
         sections = guide.normalize_guide_sections(record["guide"], language)
         quality = guide.metadata_stage(record["bib"], sections, language, pages=done)
+        supported_categories = [label for label in record["bib"].get("categories") or []
+                                if label in vocabulary or label in (record.get("category_evidence") or {})]
+        missing_categories = bool(options.get("_guide_group_id") and not categories_edited and len(supported_categories) < 2)
         if (quality["sections"] != len(guide.GUIDE_TITLES) or quality["missing_sections"]
-                or quality["invalid_section_pages"] or any(not section["title"].strip() for section in sections)):
+                or quality["invalid_section_pages"] or any(not section["title"].strip() for section in sections) or missing_categories):
             # Normalization may be published even when the repair is rejected.
             # Use the normalized input so its next run has the same identity.
-            repair_key = cache_key("guide-paper-repair-v1", key, sections)
+            repair_key = cache_key("guide-paper-repair-v1", key, sections,
+                                   *([{"categories": True}] if missing_categories else []))
             cached = await asyncio.to_thread(_cached, job, repair_key)
             repair = cached["data"] if cached else None
             if repair is None and not graph_only:
@@ -1307,13 +1369,26 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                                                 progress={**result, **progress()}))
                 await ensure_active()
                 draft = json.dumps({"guide": sections, "missing_sections": quality["missing_sections"],
-                                    "invalid_section_pages": quality["invalid_section_pages"]}, ensure_ascii=False)
+                                    "invalid_section_pages": quality["invalid_section_pages"],
+                                    **({"missing_categories": 2 - len(supported_categories), "categories": supported_categories}
+                                       if missing_categories else {})}, ensure_ascii=False)
                 error_code = None
+                category_update = {}
                 try:
-                    receipt = await complete(model_id, guide.prompt("paper_guide_repair", target_language=language),
+                    receipt = await complete(model_id, guide.prompt("paper_guide_repair", target_language=language, vocabulary=vocabulary),
                                              draft + "\n\n" + guide.paper_text(done, bounded=True), paper=True)
-                    proposed = guide.merge_guide_repair(sections, json_response(receipt["text"]).get("guide"),
-                                                       quality["invalid_section_pages"], language)
+                    response = json_response(receipt["text"])
+                    proposed = (sections if not quality["missing_sections"] and not quality["invalid_section_pages"]
+                                and quality["sections"] == len(guide.GUIDE_TITLES) else
+                                guide.merge_guide_repair(sections, response.get("guide"), quality["invalid_section_pages"], language))
+                    if missing_categories:
+                        candidates = guide.paper_record(response, pages=done)
+                        evidence = {**(record.get("category_evidence") or {}), **candidates.get("category_evidence", {})}
+                        categories = list(dict.fromkeys([*supported_categories,
+                            *(label for label in candidates["bib"].get("categories", []) if label in vocabulary or label in evidence)]))[:3]
+                        category_update = {"categories": categories, "category_evidence": evidence}
+                        if len(categories) < 2:
+                            log.warning("AI guide task %s retained %s supported categories after its repair", job["id"], len(categories))
                     if guide.metadata_stage(record["bib"], proposed, language, pages=done)["status"] != "ready":
                         error_code = "invalid_guide_repair"
                 except (ValueError, HTTPException, TimeoutError, ClientConnectionError, ClientPayloadError, ConnectionError) as error:
@@ -1325,13 +1400,17 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                         error_code = str(error)
                     if error_code is None:
                         raise
-                repair = {"status": "failed", "error": error_code} if error_code else {"status": "ready", "guide": proposed}
+                repair = {"status": "failed", "error": error_code} if error_code else {"status": "ready", "guide": proposed, **category_update}
                 await checkpoint(_save_artifact(job, source, repair_key, "guide_paper_repair", repair,
                                                 progress={**result, **progress()}))
             if repair is not None:
                 result["guide_repair"] = {field: repair[field] for field in ("status", "error") if field in repair}
                 if repair["status"] == "ready":
                     sections = repair["guide"]
+                    if "categories" in repair:
+                        record = {**record, "bib": {**record["bib"], "categories": repair["categories"]},
+                                  "category_evidence": repair.get("category_evidence", {})}
+                        await checkpoint(_save_artifact(job, source, key, "guide_paper", record, progress={**result, **progress()}))
         result["paper_key"] = key
     result.update(costs())
 
@@ -1368,6 +1447,10 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                 citation_issues=pipeline.get("translations", {}).get("citation_issues", 0)), "source_version": version}
             saved_record = db.query(LibraryArtifact).filter_by(user_id=job["user_id"], paper_id=job["paper_id"],
                 kind="guide_paper", cache_key=result["paper_key"]).with_for_update().one()
+            if not categories_edited and "categories" in incoming:
+                saved_record.data = {**saved_record.data,
+                    "bib": {**saved_record.data["bib"], "categories": record["bib"].get("categories", [])},
+                    **({"category_evidence": record["category_evidence"]} if record.get("category_evidence") else {})}
             if saved_record.data["guide"] == record["guide"] and sections != record["guide"]:
                 saved_record.data = {**saved_record.data, "guide": sections}
             state["sections"] = saved_record.data["guide"]

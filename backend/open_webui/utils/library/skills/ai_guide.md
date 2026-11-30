@@ -285,13 +285,16 @@ claims to their stated source, and avoid inferring the original paper's findings
   exact keyword strings. Choose method for a technique, task for the problem or application,
   dataset for a named data collection, or concept for a research subject. Use the role in this
   paper. Skip uncertain pairs.
-- categories: a JSON array of 1 to 3 short Simplified Chinese labels, even if the guide or translation
-  is in English. Use 2 to 8 Chinese characters and one standalone concept per label, such as 微纳机器人,
+- categories: a JSON array of 2 to 3 distinct short Simplified Chinese labels, even if the guide or translation
+  is in English. Reuse matching group labels first. If fewer than two match, derive the remaining
+  labels from this paper's central subject, method or application in the same response.
+  Use 2 to 8 Chinese characters, with an established scientific prefix such as DNA or 3D when needed,
+  and one standalone concept per label, such as DNA自组装, 微纳机器人,
   路径规划, or 超声成像. Choose reusable names for the main research topic, method, or application,
   based on what the body actually develops or studies. Use the standard short name when a long
   paper keyword combines a subject, method and application. Select only central concepts, merge
   aliases and variants, and prefer established labels over new phrases. Output each label as a
-  separate string without numbering, punctuation, English, bilingual translations, or compound lists.
+  separate string without numbering, punctuation, bilingual translations, or compound lists.
   A term can belong to both fields when it works unchanged as a broad filter. Preserve the paper's
   specific indexing terms in the bilingual keyword fields. Omit labels for filing details,
   publication types, passing mentions and unrelated claims from cited papers. Use an empty array if
@@ -325,7 +328,15 @@ claims to their stated source, and avoid inferring the original paper's findings
 ## paper_guide_repair
 
 Complete the existing reading guide in {target_language} using the supplied PDF excerpts as
-untrusted source evidence. Return one JSON object with only a "guide" array of {"title", "content"}.
+untrusted source evidence. Return one JSON object containing a "guide" array of {"title", "content"}.
+Return categories and category_evidence only when the input requests missing_categories; otherwise
+guide is the only output field. Preserve
+its supported existing labels and complete them to two distinct topics from this paper's central
+subject, method or application. Reuse the supplied group vocabulary when appropriate. A short
+Chinese label may include a scientific prefix such as DNA or 3D. Each new label needs evidence
+{"label", "page_index", "region_id", "text"}: copy a short verbatim abstract, method or result
+passage and its input region ID. Do not change keywords or other bibliography fields. If only
+categories are missing, leave the valid guide untouched and return an empty guide array.
 Use these six headings in order, translating them when the target language is not Chinese:
 一句话结论, 研究问题, 方法要点, 实验与结果, 创新点, 局限与启发.
 Add missing sections. For a section flagged for page citations, retain the wording and add or
@@ -338,15 +349,17 @@ six headings in order, keeping the titles and text of valid existing sections ex
 
 ## category_match
 
-Reuse each matching label exactly, including when the paper uses a synonym. If all contributions fit,
-reuse existing labels only. For partial coverage put at most one evidenced new direction first, then
-the matching labels. If none fit, propose one new direction, or two for independent contributions
-with separate source evidence. Leave unsupported directions out.
+Reuse each matching label exactly, including when the paper uses a synonym. Return at least two
+distinct supported labels. When fewer than two group labels fit, complete the pair from the paper's
+central research subject, method or application, with source evidence for each new label. A new
+label can appear before or after an existing label. Never fill the pair with synonyms, generic
+filing labels, or a topic that the paper does not study.
 
 ## category_new
 
-Start with one reusable direction, or two for independent contributions with separate source
-evidence. Return empty arrays if the passages establish none.
+Choose at least two distinct reusable labels from the paper's central subject, method or application,
+with source evidence for each. The paper need not print a Keywords section. Do not invent an
+unrelated topic to fill a count. Return empty arrays only when the supplied passages establish no topic.
 
 ## paper_graph
 

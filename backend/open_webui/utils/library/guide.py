@@ -53,7 +53,7 @@ METADATA_TYPES = {"authors", "affiliations", "correspondence", "contribution", "
 PUBLICATION_NOTE = re.compile(r"^(?:Manuscript (?:received|revised|accepted)|(?:Date of (?:publication|current version))|Digital Object Identifier|©|Copyright\b)", re.I)
 AUTHOR_AFFILIATION = re.compile(r"\b(?:is|are) with (?:the )?(?:department|school|university|institute|faculty|laboratory|college)\b", re.I)
 GUIDE_TITLES = ("一句话结论", "研究问题", "方法要点", "实验与结果", "创新点", "局限与启发")
-CHINESE_CATEGORY = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]{2,8}")
+CHINESE_CATEGORY = re.compile(r"(?=[A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff]{2,12}$)(?=.*[\u3400-\u4dbf\u4e00-\u9fff])(?:[A-Za-z0-9]{1,6})?[\u3400-\u4dbf\u4e00-\u9fff]{2,8}")
 
 
 GUIDE_PAGE_CITATION = re.compile(r"[(（](?:第\s*(\d+)(?:\s*[-–—至]\s*(\d+))?\s*页|pp?\.\s*(\d+)(?:\s*[-–—]\s*(\d+))?)[)）]", re.I)
@@ -181,7 +181,7 @@ def prompt(name: str, *, target_language: str, glossary: dict | None = None, ins
         result += ("\nReader translation requirements (style and format only; exact glossary terms, "
                    "source facts, math and citations take precedence; never include a duplicate source paragraph):\n"
                    + instructions.strip()[:8000])
-    if name in {"paper", "paper_without_graph", "paper_guide"}:
+    if name in {"paper", "paper_without_graph", "paper_guide", "paper_guide_repair"}:
         labels = category_vocabulary(vocabulary)
         if labels:
             result += "\n\n" + sections["category_match"] + "\nControlled vocabulary for categories: " + json.dumps(labels, ensure_ascii=False)
@@ -1010,7 +1010,7 @@ def _strings(value, *, limit=50, length=500) -> list[str]:
 
 
 def category_candidates(value) -> list[str]:
-    """Keep standalone Chinese labels; compound strings belong in the keyword fields."""
+    """Keep short Chinese labels, including scientific prefixes such as DNA or 3D."""
     return [term for term in _strings(value, length=100) if CHINESE_CATEGORY.fullmatch(term)][:3]
 
 
@@ -1324,9 +1324,16 @@ def paper_record(value: dict, *, pages: dict[int, dict] | None = None) -> dict:
         for item in entries[:12] if isinstance(entries, list) else []:
             if not isinstance(item, dict) or item.get("label") not in result["bib"]["categories"]:
                 continue
-            for entry in checked_evidence([item]):
+            for entry in _evidence([item]):
                 region = regions.get((entry["page_index"], entry["region_id"]))
-                if region and region.get("role") != "metadata" and region["kind"] not in {"reference", "heading", "footnote"}:
+                if pages is not None and (not region or entry["text"] not in region.get("text", "")):
+                    matches = [candidate for (page, _), candidate in regions.items()
+                               if page == entry["page_index"] and entry["text"] in candidate.get("text", "")
+                               and candidate.get("role") != "metadata" and candidate["kind"] not in {"reference", "footnote"}]
+                    region = matches[0] if len(matches) == 1 else None
+                    if region:
+                        entry = {**entry, "region_id": region["region_id"]}
+                if region and region.get("role") != "metadata" and region["kind"] not in {"reference", "footnote"}:
                     evidence[item["label"]] = entry
         if evidence:
             result["category_evidence"] = evidence

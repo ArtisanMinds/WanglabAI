@@ -918,3 +918,20 @@ def test_category_candidates_are_short_chinese_labels_and_leave_paper_keywords_i
     assert record["bib"]["categories"] == ["超声导航", "路径规划", "强化学习"]
     assert record["bib"]["keywords_zh"] == ["路径规划、强化学习", "基于深度强化学习的实时路径规划"]
     assert record["bib"]["keywords_en"][0] == "Planning and reinforcement learning"
+
+
+def test_category_evidence_keeps_scientific_prefix_and_recovers_unique_quote_on_its_original_page():
+    heading = {"kind": "heading", "text": "Submucosal electronics for diagnosis", "bbox": [.1, .05, .9, .1]}
+    body = {"kind": "paragraph", "text": "DNA self-assembly is controlled by an in-plane strain gradient.", "bbox": [.1, .2, .9, .3]}
+    pages = {0: {"regions": [heading, body]}}
+    title, paragraph = guide._anchor_regions(pages[0]["regions"], 0)
+    value = {"categories": ["DNA自组装", "黏膜下电子", "应变梯度"], "category_evidence": [
+        {"label": "DNA自组装", "page_index": 0, "region_id": title["region_id"], "text": "DNA self-assembly"},
+        {"label": "黏膜下电子", "page_index": 0, "region_id": title["region_id"], "text": heading["text"]},
+        {"label": "应变梯度", "page_index": 1, "region_id": "wrong-page", "text": "in-plane strain gradient"},
+    ]}
+    record = guide.paper_record(value, pages=pages)
+    assert record["bib"]["categories"] == value["categories"]
+    assert list(record["category_evidence"]) == ["DNA自组装", "黏膜下电子"]
+    assert record["category_evidence"]["DNA自组装"]["region_id"] == paragraph["region_id"]
+    assert guide.category_candidates(["3D打印", "DNA折纸", "RNA递送", "DNA", "标签、标签", "123"]) == ["3D打印", "DNA折纸", "RNA递送"]

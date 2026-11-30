@@ -911,10 +911,6 @@ def normalize_guide_categories(db, paper, candidates, *, group_id: str | None = 
     if not vocabulary and verified_labels is None:
         return clean
     aliases = _category_aliases(settings, vocabulary)
-    # A paper entering a wholly new field can seed two directions, even in an established group.
-    # Fixed positions keep retries from promoting the next unaccepted term.
-    overlap = any(term in vocabulary or len(aliases.get(term, ())) == 1 for term in clean)
-    eligible = clean[:1] if overlap else clean[:2]
     labels = []
     for term in clean:
         if term in vocabulary:
@@ -922,8 +918,16 @@ def normalize_guide_categories(db, paper, candidates, *, group_id: str | None = 
         elif term in aliases:
             if len(aliases[term]) == 1:
                 labels.append(next(iter(aliases[term])))
-        elif verified_labels is not None and term in eligible and term in verified_labels:
+    for term in clean:
+        if len(set(labels)) >= 2:
+            break
+        if term not in vocabulary and term not in aliases and verified_labels is not None and term in verified_labels:
             labels.append(term)
+    order = {term: index for index, term in enumerate(clean)}
+    for term in clean:
+        if term in aliases and len(aliases[term]) == 1:
+            order.setdefault(next(iter(aliases[term])), order[term])
+    labels.sort(key=order.__getitem__)
     if additions := set(labels) - vocabulary:
         save_group_settings(db, group_id, paper.user_id, {"guide_vocabulary": sorted(vocabulary | additions)})
     return list(dict.fromkeys(labels))
@@ -1332,6 +1336,20 @@ def publish_finished_guide(db, group_id, paper, job):
             kinds = {item["kind"] for item in artifacts if item["source_version"] == version}
             older_guide = data.get("parse_version") != source.parse_version and any(
                 item["kind"] == "guide_paper" for item in artifacts)
+            if not older_guide and "guide_tag_base" in data and len(share_tags(share)) < 2:
+                generated = db.query(LibraryArtifact).filter_by(paper_id=paper.id, user_id=paper.user_id,
+                    document_id=source.id, source_version=version, kind="guide_paper",
+                    cache_key=job.result["paper_key"]).first()
+                categories = normalize_guide_categories(db, paper, ((generated.data if generated else {}).get("bib") or {}).get("categories"),
+                    group_id=group_id, verified_labels=(generated.data if generated else {}).get("category_evidence"))
+                if categories:
+                    data = {**data, "bib": {**(data.get("bib") or {}), "categories": categories},
+                            "tags": list(dict.fromkeys([*data["guide_tag_base"], *categories]))[:100]}
+                    share.data = data
+                    share.published = {**published_of(share), "published_artifacts": [
+                        {**item, "data": {**item["data"], "bib": {**(item["data"].get("bib") or {}), "categories": categories}}}
+                        if item["kind"] == "guide_paper" and item["source_version"] == version else item
+                        for item in artifacts]}
             if older_guide or {"graph", "guide_paper"} <= kinds:
                 share.data = {**data, "settled_guide_job": job.id}
                 if not older_guide:

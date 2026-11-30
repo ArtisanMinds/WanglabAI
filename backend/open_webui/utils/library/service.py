@@ -907,7 +907,8 @@ def _guide_retry_attempt(db, job):
 
 _GRAPH_PROGRESS_FIELDS = ("_graph_batch_plan", "graph_batches_done", "graph_batches_total")
 _LOCAL_GRAPH_RETRY_ERRORS = {"local_graph_queue_timeout", "local_graph_run_timeout", "graph_queue_expired",
-                             "graph_inference_timeout", "graph_process_unavailable", "invalid_model_result"}
+                             "graph_inference_timeout", "graph_process_unavailable", "graph_output_truncated",
+                             "invalid_model_result"}
 
 
 def guide_graph_retry_available(job, document):
@@ -922,7 +923,7 @@ def guide_graph_retry_available(job, document):
     translations = (result.get("pipeline") or {}).get("translations") or {}
     if (result.get("stage") != "graph" or options.get("_source_revision") != document.sha256
             or result.get("source_version") != version or translations.get("source_version") != version
-            or translations.get("status") != "ready" or type(count) is not int or count < 1
+            or type(count) is not int or count < 1
             or result.get("total", result.get("total_pages", count)) != count
             or result.get("failed") or result.get("failed_pages")):
         return False

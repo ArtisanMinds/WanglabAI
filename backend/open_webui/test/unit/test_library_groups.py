@@ -699,7 +699,13 @@ async def test_guides_grow_group_vocabulary_from_paper_evidence(lab):
                                                         verified_labels=set(candidates)) == ["强化学习", "声学导航"]
             db.commit()
         with lab.db() as db:
+            paper = db.get(models.LibraryPaper, paper_id)
+            assert groups.normalize_guide_categories(db, paper, ["声波导航", "DNA自组装"], group_id="lab",
+                verified_labels={"DNA自组装"}) == ["声学导航", "DNA自组装"]
+            db.rollback()
+        with lab.db() as db:
             assert set(groups.guide_vocabulary_terms(db, "lab")) == {"声学导航", "强化学习"}
+            paper = db.get(models.LibraryPaper, paper_id)
             saved = groups.save_group_settings(db, "lab", "root", {"guide_vocabulary_base": ["声学导航"],
                                                                    "guide_vocabulary": ["超声成像"]})
             assert set(saved["guide_vocabulary"]) == {"超声成像", "强化学习"}
