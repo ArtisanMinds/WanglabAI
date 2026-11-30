@@ -19,6 +19,7 @@ from open_webui.utils.library.bibliography import _funding, author_affiliations,
 from open_webui.utils.library.metadata import typed_keywords
 from open_webui.utils.library.model_gateway import cache_key, json_response
 from open_webui.utils.library.source_text import without_nul
+from open_webui.utils.library.translation_source import same_language
 
 GUIDE_VERSION = "ai-guide-v8"
 CROP_SPLIT_DEPTH = 3
@@ -275,7 +276,8 @@ def _metadata_type(region: dict, text: str, position) -> str | None:
     return None
 
 
-def page_regions(value: dict, crop, *, ordered: bool = True, require_translation: bool = False) -> list[dict]:
+def page_regions(value: dict, crop, *, ordered: bool = True, require_translation: bool = False,
+                 target_language: str = "zh-CN") -> list[dict]:
     """Validate one image crop and keep every source box in normalized page coordinates."""
     if value.get("unreadable"):
         raise ValueError("recognition_page_unreadable")
@@ -300,12 +302,18 @@ def page_regions(value: dict, crop, *, ordered: bool = True, require_translation
         metadata_type = _metadata_type(region, text, position)
         if kind in {"formula", "reference"}:
             translation = text if kind == "formula" else ""
-        if (require_translation and text and not translation and not metadata_type
+        language = str(region.get("language") or "").strip()[:20]
+        original_language = same_language(language, target_language)
+        if original_language:
+            translation = ""
+        if (require_translation and text and not translation and not metadata_type and not original_language
                 and kind not in {"reference", "figure", "header", "metadata"}):
             raise ValueError("guide_translation_missing")
         item = {"kind": kind, "text": text, "translation": translation,
                 "bbox": position or [round(x, 6) for x in crop],
                 "bbox_source": "model" if position else "page"}
+        if language:
+            item["language"] = language
         if metadata_type:
             item.update(role="metadata", metadata_type=metadata_type, translation="")
         elif kind == "paragraph" and isinstance(region.get("paragraph_start"), bool):
@@ -356,6 +364,7 @@ def _label_key(label: str) -> str:
 
 
 _MATERIAL_LABEL = re.compile(r"^(?:(?:Extended Data|Supplementary)\s+)?(?:Fig(?:ure)?\.?|Tab\.|Table|Algorithm)\s*(?:[A-Z]?\d+[a-z]?|[IVXLCDM]+)\b", re.I)
+_NEXT_PAGE_CAPTION = re.compile(r"\(?caption on (?:the )?next page\)?\.?", re.I)
 _SUPPLEMENT_DIRECTORY = re.compile(r"^supplement(?:al|ary)\s+(?:information|materials?)\s+(?:includes?|contents?)\s*:?$", re.I)
 _SUPPLEMENT_LIST_ENTRY = re.compile(
     r"^(?P<kind>Fig(?:ure)?\.?|Tab\.|Table|Algorithm)\s*S(?P<first>\d{1,4})"
@@ -382,10 +391,21 @@ def _anchor_regions(regions: list[dict], page_index: int) -> list[dict]:
 
 def _caption_for(region: dict, index: int, pages: dict[int, list[dict]]) -> tuple[int, dict] | None:
     label = _label_key(region.get("label", ""))
+    local = pages.get(index, [])
+    if (not label and any(item["kind"] == "caption" and _NEXT_PAGE_CAPTION.fullmatch(item["text"].strip())
+                          for item in local)
+            and sum(item["kind"] == region["kind"] and item.get("material") for item in local) == 1):
+        following = [item for item in pages.get(index + 1, []) if item["kind"] == "caption"
+                     and (printed := _MATERIAL_LABEL.match(item.get("label") or item["text"]))
+                     and _label_key(printed[0]).startswith({"figure": "fig", "table": "table", "algorithm": "algorithm"}.get(region["kind"], "!"))]
+        if len(following) == 1:
+            return index + 1, following[0]
     candidates = []
     for page_index in (index, index - 1, index + 1):
         for caption in pages.get(page_index, []):
             if caption["kind"] != "caption":
+                continue
+            if _NEXT_PAGE_CAPTION.fullmatch(caption["text"].strip()):
                 continue
             caption_label = caption.get("label", "")
             if not caption_label:
@@ -424,7 +444,7 @@ def materials(pages: dict[int, dict]) -> list[dict]:
             caption = match[1] if match else None
             items.append({"index": len(items), "id": region["region_id"], "region_id": region["region_id"],
                           "page_id": region["page_id"], "page_index": index, "kind": region["kind"],
-                          "label": region.get("label", ""), "bbox": region["bbox"], "text": region["text"],
+                          "label": region.get("label") or (caption.get("label", "") if caption else ""), "bbox": region["bbox"], "text": region["text"],
                           "bbox_source": region.get("bbox_source", "model"),
                           "crop_available": region.get("crop_available", region.get("bbox_source") != "page"),
                           **({"geometry_version": region["geometry_version"], "geometry_status": region["geometry_status"]}
@@ -433,6 +453,8 @@ def materials(pages: dict[int, dict]) -> list[dict]:
                           "translation": region["translation"] if region["kind"] in {"table", "algorithm", "formula"} else "",
                           "caption": caption["text"] if caption else "",
                           "caption_translation": caption["translation"] if caption else "",
+                          **({"language": region["language"]} if region.get("language") else {}),
+                          **({"caption_language": caption["language"]} if caption and caption.get("language") else {}),
                           **({"caption_region_id": caption["region_id"], "caption_page_index": match[0],
                               "caption_bbox": caption["bbox"]} if caption else {}),
                           **({"heading_id": region["heading_id"]} if region.get("heading_id") else {})})
@@ -576,7 +598,8 @@ def reference_stage(items: list[dict], *, path=None, sha256: str = "", recogniti
 
 
 async def _read(path, page, crops, *, model_id: str, system: str, complete, receipts: list,
-                columns: bool = False, context: str = "", load_step=None, save_step=None) -> list[dict]:
+                columns: bool = False, context: str = "", load_step=None, save_step=None,
+                target_language: str = "zh-CN") -> list[dict]:
     from open_webui.utils.library.layout import vision_crop, merge_crop_regions
     from open_webui.utils.library.model_gateway import OutputTruncated
 
@@ -626,7 +649,8 @@ async def _read(path, page, crops, *, model_id: str, system: str, complete, rece
                 return
             receipts.append({key: value for key, value in receipt.items() if key != "text"})
             try:
-                recognized = page_regions(json_response(receipt["text"]), bounds, ordered=False, require_translation=True)
+                recognized = page_regions(json_response(receipt["text"]), bounds, ordered=False,
+                                          require_translation=True, target_language=target_language)
             except ValueError as error:
                 if attempt or str(error) == "guide_translation_missing":
                     raise
@@ -714,7 +738,7 @@ def two_columns(blocks: list[dict], page_index: int) -> bool:
 
 
 async def read_page(path, page: dict, *, model_id: str, system: str, complete, columns: bool = False,
-                    context: str = "", load_step=None, save_step=None) -> dict:
+                    context: str = "", load_step=None, save_step=None, target_language: str = "zh-CN") -> dict:
     """Read a page and reuse each completed crop, subdividing only answers cut off by the model."""
     from open_webui.utils.library.layout import page_crops
 
@@ -723,7 +747,8 @@ async def read_page(path, page: dict, *, model_id: str, system: str, complete, c
     split = await load_step("split") if load_step else None
     bounds = split["bounds"] if split is not None else page_crops(page)
     regions = await _read(path, page, bounds, model_id=model_id, system=system, complete=complete, receipts=receipts,
-                          columns=columns, context=context, load_step=load_step, save_step=save_step)
+                          columns=columns, context=context, load_step=load_step, save_step=save_step,
+                          target_language=target_language)
     regions = await asyncio.to_thread(calibrate_page_regions, path, page, regions)
     return {"regions": regions, "cost": sum(map(cost_of, receipts)),
             "tokens": sum(map(tokens_of, receipts)), "status": "ready"}
@@ -792,7 +817,7 @@ def check_page_citations(regions: list[dict], styles: tuple[str, ...], previous_
         if native and citation_sequence(native, region_styles) != expected:
             issues.append({"region_id": region["region_id"], "status": "source_unconfirmed"})
             translation = ""
-        elif citation_sequence(translation, region_styles) != expected:
+        elif Counter(citation_sequence(translation, region_styles)) != Counter(expected):
             issues.append({"region_id": region["region_id"], "status": "translation_mismatch"})
             translation = ""
         checked.append({**region, "text": text, "translation": translation})
@@ -819,7 +844,7 @@ def normalize_unresolved_page_citations(path, index, original_regions, regions, 
         if recovered is None:
             continue
         text, translation = recovered
-        if translation and citation_sequence(text, styles) == citation_sequence(translation, styles):
+        if translation and Counter(citation_sequence(text, styles)) == Counter(citation_sequence(translation, styles)):
             region.update(text=text, translation=translation)
             del issues[region["region_id"]]
         elif allow_source_only and text != region["text"]:
@@ -853,7 +878,8 @@ def _restore_page_drafts(db, saved, value, page):
     parse_version = saved.source_version.partition(":")[2]
 
     def step_key(step):
-        return cache_key(saved.cache_key, parse_version, "recognition_step", step)
+        identity = (saved.cache_key, parse_version, "recognition_step", step)
+        return cache_key(*identity, value["job_id"]) if value.get("job_id") else cache_key(*identity)
 
     split = receipts.filter_by(cache_key=step_key("split")).scalar()
     bounds = split["bounds"] if split is not None else page_crops(page)
@@ -889,7 +915,8 @@ def find_shared(key: str, *, page=None):
 
     with get_db() as db:
         row = db.query(LibraryArtifact).filter(LibraryArtifact.cache_key == key,
-                                              LibraryArtifact.kind.in_(("guide_page", "guide_paper", "guide_paper_section"))).first()
+                                              LibraryArtifact.kind.in_(("guide_page", "guide_paper", "guide_paper_section"))).order_by(
+                                                  LibraryArtifact.created_at.desc(), LibraryArtifact.id.desc()).first()
         if row is None:
             return None
         value = dict(row.data)
@@ -926,7 +953,7 @@ def recognized(document: dict, pages: dict[int, dict], model_id: str) -> dict:
                                     "region_id": region["region_id"], "page_id": region["page_id"],
                                     "bbox_source": region.get("bbox_source", "model"),
                                     **{key: region[key] for key in ("geometry_version", "geometry_status", "source_rects",
-                                                                  "source_lines", "source_text_extraction", "paragraph_start") if key in region},
+                                                                  "source_lines", "source_text_extraction", "paragraph_start", "language") if key in region},
                                     **({"label": region["label"]} if region.get("label") else {}),
                                     **({"heading_id": region["heading_id"]} if region.get("heading_id") else {}),
                                     **({"material_region_ids": caption_materials[region["region_id"]]}
@@ -956,7 +983,8 @@ def paper_text(pages: dict[int, dict], *, bounded: bool = False, bibliography: b
         regions = [region for region in _anchor_regions(pages[index]["regions"], index)
                    if region["text"] and region["kind"] != "reference"]
         if bibliography:
-            regions.sort(key=lambda region: region.get("metadata_type") not in metadata_types)
+            title = next((region for region in regions if region["kind"] == "heading"), None) if index == 0 else None
+            regions.sort(key=lambda region: (region is not title, region.get("metadata_type") not in metadata_types))
         lines = []
         budget = page_limit
         for region in regions:

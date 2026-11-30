@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getGroupStats, listGroupMembers, listGroupShares, listPapers, memberIdentities, paperVersionUrl, replacePaperPdf, searchLibrary, userTagGroups } from './index';
+import { getLibraryGraph, getLibraryGraphIndexStatus, getOutputStats, getGroupStats, listGroupMembers, listGroupShares, listPapers, memberIdentities, paperVersionUrl, replacePaperPdf, searchLibrary, userTagGroups } from './index';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -69,6 +69,31 @@ describe('Research group membership', () => {
 		await getGroupStats('token', 'lab');
 		expect(fetchMock.mock.calls.map(([url]) => new URL(url, 'http://synthetic.test').searchParams.get('period')))
 			.toEqual(['last_week', 'last_week', '1w']);
+	});
+
+	it('combines article type with overview dates, positions and pagination', async () => {
+		const fetchMock = vi.fn().mockImplementation(async () => new Response('{}'));
+		vi.stubGlobal('fetch', fetchMock);
+		await getOutputStats('token', 'lab', 2024, {role:'led', position:['first','corresponding'],page:2,article_type:'review'});
+		const query = new URL(fetchMock.mock.calls[0][0], 'http://synthetic.test').searchParams;
+		expect(query.get('article_type')).toBe('review');
+		expect(query.getAll('position')).toEqual(['first','corresponding']);
+		expect(query.get('year')).toBe('2024');
+		expect(query.get('role')).toBe('led');
+		expect(query.get('page')).toBe('2');
+		await getGroupStats('token', 'lab', 'custom_weeks', {start:'2026-W40',end:'2026-W44'}, 'report');
+		const sharing = new URL(fetchMock.mock.calls[1][0], 'http://synthetic.test').searchParams;
+		expect(Object.fromEntries(sharing)).toEqual({period:'custom_weeks',start_week:'2026-W40',end_week:'2026-W44',article_type:'report'});
+	});
+
+	it('keeps graph contents and index status in the selected article type', async () => {
+		const fetchMock = vi.fn().mockImplementation(async () => new Response('{}'));
+		vi.stubGlobal('fetch', fetchMock);
+		const scope = {group_id:'lab',collection:'output' as const,article_type:'review' as const,tags:['robotics']};
+		await getLibraryGraph('token', [], scope);
+		await getLibraryGraphIndexStatus('token', [], scope);
+		expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({...scope,paper_ids:[],include_semantic_index:false});
+		expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({...scope,paper_ids:[]});
 	});
 
 	it('finds groups named in the user overview 分组, ignoring a declined marker', () => {

@@ -1,4 +1,5 @@
 import type { LibraryMaterial } from '$lib/apis/library';
+import { translationUsesSource } from './libraryTranslation';
 import type { LibraryPassage } from '$lib/utils/libraryConversation';
 import { pdfSourceTextRect, pdfTextColumns, type PdfMaterialRegion } from '$lib/utils/pdfReader';
 type Translate = (key: string, options?: Record<string, unknown>) => string;
@@ -17,9 +18,11 @@ export const materialRegionId = (item: LibraryMaterial) => item.region_id || ite
 const tableNumber = /^(?:table\s*|表\s*)([A-Za-z]?\d+(?:[.-]\d+)*[a-z]?|[IVXLCDM]+)(?=\s|[.\u3002:：、–—-]|$)/iu;
 
 /** Hide repeated table labels and isolated page furniture in the translated display. */
-export function translatedTableDisplay(item: LibraryMaterial): { label: LibraryMaterial; text: string; caption: string } {
-	const originalCaption = item.caption_translation?.trim() || item.caption?.trim() || '';
-	if (item.kind !== 'table') return { label: item, text: item.translation ?? '', caption: originalCaption };
+export function translatedTableDisplay(item: LibraryMaterial, targetLanguage = '', sourceLanguage = ''): { label: LibraryMaterial; text: string; caption: string } {
+	const originalCaption = translationUsesSource({language:item.caption_language}, targetLanguage, sourceLanguage, {source:item.caption, translation:item.caption_translation})
+		? item.caption?.trim() || '' : item.caption_translation?.trim() || item.caption?.trim() || '';
+	const text = translationUsesSource(item, targetLanguage, sourceLanguage, {source:item.text, translation:item.translation}) ? item.text : item.translation;
+	if (item.kind !== 'table') return { label: item, text: text ?? '', caption: originalCaption };
 	const labelNumber = item.label?.match(tableNumber)?.[1] ?? /^([A-Za-z]?\d+(?:[.-]\d+)*[a-z]?|[IVXLCDM]+)$/iu.exec(item.label?.trim() ?? '')?.[1];
 	const stripLabel = (value: string, match: RegExpMatchArray) => value.slice(match[0].length).replace(/^[\s.\u3002:：、–—-]+/u, '');
 	const heading = item.label?.match(tableNumber);
@@ -34,7 +37,7 @@ export function translatedTableDisplay(item: LibraryMaterial): { label: LibraryM
 		return caption || !rest ? rest : line;
 	}).join('\n').trim();
 	return { label: labelNumber ? { ...item, label: `Table ${labelNumber}` } : item,
-		text: clean(item.translation?.trim() || item.text || ''),
+		text: clean(text?.trim() || item.text || ''),
 		caption: clean(originalCaption, true) || (heading ? stripLabel(item.label, heading) : '') };
 }
 

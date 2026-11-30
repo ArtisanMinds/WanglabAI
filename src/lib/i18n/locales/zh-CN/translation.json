@@ -2955,6 +2955,7 @@
 	"Edit saved translation": "编辑已校订的译文",
 	"Translation changed; reload the latest translation before saving": "译文已在其他位置修改，请刷新获取最新译文后再保存。当前草稿已保留。",
 	"Translation not found": "译文已失效或无权访问，请刷新后重试。当前草稿已保留。",
+	"No translation needed": "无需翻译",
 	"A paper can keep up to 20 links": "每篇文献最多保存 20 个链接",
 	"A read-only key with library and file access is enough.": "只需一个具有文库和文件访问权限的只读密钥。",
 	"A research group needs at least one manager": "课题组至少需要一名管理员",

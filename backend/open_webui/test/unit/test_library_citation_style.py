@@ -76,11 +76,46 @@ def test_verified_pdf_source_preserves_printed_citations_when_restoring_inline_m
     assert verified_pdf_source(path, block, ("bracketed",)) == printed.replace("t = 8", "$t = 8$")
 
 
+def test_verified_pdf_source_restores_symbol_only_charge_at_its_printed_position(tmp_path):
+    printed = "The measurements indicate the coexistence of Cu+ and Cu2+ (26, 27) across all samples in this experiment."
+    source = printed.replace("Cu+", "Cu$^+$").replace("Cu2+", "Cu$^{2+}$")
+    path = _recovery_pdf(tmp_path, [printed])
+    assert verified_pdf_source(path, _native_paragraph(path, source), ("parenthesized",)) == source
+    assert verified_pdf_source(path, _native_paragraph(path, source.replace("$^+$", "$^-$")), ("parenthesized",)) is None
+
+
+def test_author_year_missing_printed_closer_does_not_swallow_following_prose(tmp_path):
+    printed = "For instance, an insect-style robot (Chukewad et al., 2021 is parachute stable."
+    draft_source = printed.replace("2021 is", "2021) is")
+    path = _recovery_pdf(tmp_path, [printed])
+    verified = verified_pdf_source(path, _native_paragraph(path, draft_source), ("author-year",))
+    assert verified == printed
+    assert citation_sequence(verified, ("author-year",)) == citation_sequence(draft_source, ("author-year",))
+    from open_webui.utils.library.translation_recovery import _protect
+    protected, values, _ = _protect(verified, ("author-year",), "paragraph")
+    assert list(values.values()) == ["(Chukewad et al., 2021"]
+    assert protected.endswith(" is parachute stable.")
+    assert citation_sequence("(Received in 2021 is the publication record.", ("author-year",)) == ()
+
+
+def test_verified_pdf_source_composes_a_printed_accent_across_a_hyphenated_name(tmp_path):
+    path = _recovery_pdf(tmp_path, [
+        "Previous flight studies follow Iriarte-",
+        "D´iaz et al. (2011) and the published description of the inertial dynamics.",
+    ])
+    source = "Previous flight studies follow Iriarte-Diaz et al. (2011) and the published description of the inertial dynamics."
+    verified = verified_pdf_source(path, _native_paragraph(path, source), ("author-year",))
+    assert "Iriarte-Díaz et al. (2011)" in verified
+    assert citation_sequence(verified, ("author-year",)) == (("author-year", "iriarte-diazetal.(2011)"),)
+    assert citation_sequence(verified, ("author-year",)) == citation_sequence(source, ("author-year",))
+    assert citation_sequence(verified, ("author-year",)) != citation_sequence(source.replace("Diaz", "Dias"), ("author-year",))
+
+
 def test_author_year_citations_keep_latin_diacritics_and_publisher_punctuation():
     assert citation_sequence(
         "Prior work (Żuk et al., 2021; Guo et al., 2000). Nieuwdorp et al., (2008) agrees.",
         ("author-year",),
-    ) == (("author-year", "(żuketal.,2021;guoetal.,2000)"), ("author-year", "nieuwdorpetal.,(2008)"))
+    ) == (("author-year", "(zuketal.,2021;guoetal.,2000)"), ("author-year", "nieuwdorpetal.,(2008)"))
 
 
 def test_parenthesized_citations_after_et_al_pass_translation_check(tmp_path):
@@ -95,6 +130,59 @@ def test_parenthesized_citations_after_et_al_pass_translation_check(tmp_path):
     checked, quality = guide.check_page_citations([region], styles)
     assert checked == [region]
     assert quality["citation_issues"] == []
+
+
+@pytest.mark.parametrize(("source", "translation", "number"), [
+    ("The threshold was measured at 300 Hz (35).", "阈值在300 Hz下测得（35）。", "35"),
+    ("Prototypes had diameters from 0.1 to 1 m (53).", "样机直径为0.1到1米（53）。", "53"),
+    ("Absorption was minimal at 780 nm (52).", "在780纳米处吸收极小（52）。", "52"),
+    ("Interaction speeds reached 3.0 m/s (4).", "交互速度达到3.0米每秒（4）。", "4"),
+    ("Some groups used metal- (36) or polymer-tipped cannulas.", "一些组使用金属（36）或聚合物尖端套管。", "36"),
+    ("Motion changes across two bifurcation points (118).", "运动跨越两个分岔点后发生变化（118）。", "118"),
+    ("Copper valence is between +1 and +2 (28).", "铜的价态介于+1和+2之间（28）。", "28"),
+])
+def test_parenthesized_citations_after_units_numbers_and_prose(source, translation, number):
+    from open_webui.utils.library.translation_recovery import _protect
+
+    styles = ("parenthesized",)
+    expected = (("parenthesized", number),)
+    assert citation_sequence(source, styles) == citation_sequence(translation, styles) == expected
+    _, values, protected = _protect(source, styles, "paragraph")
+    assert [value for token, value in values.items() if token in protected] == [f"({number})"]
+    region = {"region_id": "paragraph", "kind": "paragraph", "text": source, "translation": "",
+              "citation_draft": translation, "bbox_source": "text_layer", "source_lines": [{"text": source}]}
+    checked, quality = guide.check_page_citations([region], styles)
+    assert checked[0]["translation"] == translation
+    assert quality["citation_issues"] == []
+    wrong = {**region, "citation_draft": translation.replace(number, "99")}
+    assert guide.check_page_citations([wrong], styles)[0][0]["translation"] == ""
+
+
+@pytest.mark.parametrize("translation", [
+    "它们通过自推进 (4)、捕获食物 (5, 6) 等功能，对生物系统[包括人类 (3)]的生存至关重要。",
+    "它们通过自推进 (4)、捕获食物 (5, 6) 等功能，对生物系统的生存至关重要。",
+    "它们通过自推进 (4)、捕获食物 (5, 6) 等功能，对人类 (3) 和其他人类 (3) 的生存至关重要。",
+    "它们通过自推进 (4)、捕获食物 (5, 7) 等功能，对人类 (3) 的生存至关重要。",
+    "它们通过自推进 (4)、捕获食物 (5)(6) 等功能，对人类 (3) 的生存至关重要。",
+    "它们通过自推进及捕获食物 (4, 5, 6) 等功能，对人类 (3) 的生存至关重要。",
+])
+def test_translation_citations_allow_clause_order_but_preserve_groups_and_counts(translation):
+    source = "They are crucial to biological systems [including human beings (3)] by performing self-propulsion (4) and food capture (5, 6)."
+    region = {"region_id": "cilia", "kind": "paragraph", "text": source, "translation": translation,
+              "bbox_source": "text_layer", "source_lines": [{"text": source}]}
+    checked, quality = guide.check_page_citations([region], ("parenthesized",))
+    valid = "生物系统[包括人类" in translation
+    assert bool(checked[0]["translation"]) is valid
+    assert bool(quality["citation_issues"]) is not valid
+
+
+def test_source_citations_still_follow_original_pdf_order():
+    source = "First result (Smith et al., 2001) and second result (Jones et al., 2002)."
+    native = "Second result (Jones et al., 2002) and first result (Smith et al., 2001)."
+    region = {"region_id": "original", "kind": "paragraph", "text": source, "translation": source,
+              "bbox_source": "text_layer", "source_lines": [{"text": native}]}
+    assert guide.check_page_citations([region], ("author-year",))[1]["citation_issues"] == [
+        {"region_id": "original", "status": "source_unconfirmed"}]
 
 
 @pytest.mark.parametrize("text", [
@@ -370,12 +458,11 @@ def test_page_ignores_native_math_exponents_and_keeps_neighboring_citations(cita
 
 
 @pytest.mark.parametrize("translation", [
-    "结果见²，现场见¹，补充说明见¹。",
     "结果见¹，现场见²，补充说明。",
     "结果见［1］，现场见²，补充说明见¹。",
     "结果见¹，现场见²，补充说明见¹²。",
 ])
-def test_page_rejects_changed_citation_order_count_and_style(translation):
+def test_page_rejects_changed_citation_count_and_style(translation):
     region = {"region_id": "paragraph", "kind": "paragraph",
               "text": "The result¹, the field observation², and the additional detail¹.",
               "translation": translation}

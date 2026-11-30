@@ -10,7 +10,7 @@
 	import MessageSquare from '$lib/components/icons/ChatBubbleOval.svelte';
 	import NotebookPen from '$lib/components/icons/BookOpen.svelte';
 	import { normalizeMath } from '$lib/utils/libraryMath';
-	import { bibliographyText, pageNoteText, pageTranslationContent, pageTranslationFlow, translatedNoteText, translationFragmentText, translationParagraph, type TranslationFragment } from '$lib/utils/libraryTranslation';
+	import { bibliographyText, pageNoteText, pageTranslationContent, pageTranslationFlow, translatedNoteText, translationFragmentText, translationParagraph, translationUsesSource, type TranslationFragment } from '$lib/utils/libraryTranslation';
 	import LibraryAlgorithm from './LibraryAlgorithm.svelte';
 	import LibraryMaterialCard from './LibraryMaterialCard.svelte';
 	import { confirmedMaterialRegion, materialRegionId } from '$lib/utils/libraryMaterials';
@@ -29,6 +29,8 @@
 	export let pageCount = 1;
 	export let blocks: LibraryBlock[] = [];
 	export let translations: LibraryArtifact[] = [];
+	export let targetLanguage = '';
+	export let sourceLanguage = '';
 	export let loading = false;
 	export let dirty = false;
 	export let readingMode: 'continuous' | 'page' = 'continuous';
@@ -116,7 +118,7 @@
 	// Original figure/table crops and stored LaTeX share the materials panel's renderer.
 	const kindOf = (block: LibraryBlock) => block.kind ?? '';
 	const chineseBody = (parts: TranslationFragment[], artifacts: Map<string, LibraryArtifact>) => parts.some(({ block }) =>
-		translationParagraph(block) && /^zh/i.test(String(artifacts.get(block.id)?.data.target_language ?? '')));
+		translationParagraph(block) && /^zh/i.test(String(targetLanguage || artifacts.get(block.id)?.data.target_language || '')));
 	const captionKey = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 160);
 	function placeFigures(number: number, pageBlocks: LibraryBlock[], items: LibraryMaterial[]) {
 		const byBlock = new Map<string, LibraryMaterial[]>(); const rest: LibraryMaterial[] = []; const hidden = new Set<string>();
@@ -303,8 +305,11 @@
 
 {#snippet translationBlock(fragment: TranslationFragment, showSource = false)}
 	{@const block = fragment.block}
-	{@const translated = translationByBlock.get(block.id)}
-	{@const text = block.kind === 'footnote' ? translatedNoteText(translated?.data.translation ?? '', block.meta?.label) : translated?.data.translation ?? ''}
+	{@const saved = translationByBlock.get(block.id)}
+	{@const original = translationUsesSource(block.meta, targetLanguage, sourceLanguage, {source:block.text, translation:saved?.data.translation})}
+	{@const translated = original ? undefined : saved}
+	{@const displayText = original ? block.text : translated?.data.translation ?? ''}
+	{@const text = block.kind === 'footnote' ? translatedNoteText(displayText, block.meta?.label) : displayText}
 	<section data-translation-block={block.id} data-region-id={block.meta?.region_id} class="translation-block text-sm leading-7" class:section-heading={block.kind === 'heading'} data-source-page={fragment.page}>
 		<div class="block-actions" role="group" aria-label={$i18n.t('Source')}>
 			<Tooltip content={$i18n.t('Locate in original')} placement="left"><button class="pane-action" aria-label={$i18n.t('Locate in original')} on:click={() => onLocate(fragment.page, block.bbox, block.id)}><DocumentPage className="w-[14px] h-[14px]" /></button></Tooltip>
@@ -320,12 +325,12 @@
 					<button type="submit" class="pane-action pane-save gap-1 bg-gray-900 px-3 text-xs text-white dark:bg-white dark:text-gray-900" disabled={saving || !draft.trim()}>{#if saving}<Spinner className="size-3" />{:else}<Check className="w-[14px] h-[14px]" />{/if}{$i18n.t('Save')}</button>
 				</div>
 			</form>
-		{:else if translated && ['algorithm', 'pseudocode'].includes(kindOf(block))}
+		{:else if (translated || original) && ['algorithm', 'pseudocode'].includes(kindOf(block))}
 			<LibraryAlgorithm {text} showNumberInTitle />
-		{:else if translated}
+		{:else if translated || original}
 			<!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
 			<div class="translation-content min-w-0" on:pointerover={openCitation} on:focusin={openCitation} on:click|capture={openCitation}>
-				{#await import('$lib/components/chat/Messages/Markdown.svelte')}<p class="whitespace-pre-wrap">{text}</p>{:then module}<svelte:component this={module.default} content={translationWithCitations(translationFragmentText(text, fragment.runIn, translationParagraph(block)), translated.data.source ?? block.text, kindOf(block), knownReferences, references, citationStyles)} scientificText={true} preview={true} />{/await}
+				{#await import('$lib/components/chat/Messages/Markdown.svelte')}<p class="whitespace-pre-wrap">{text}</p>{:then module}<svelte:component this={module.default} content={translationWithCitations(translationFragmentText(text, fragment.runIn, translationParagraph(block)), translated?.data.source ?? block.text, kindOf(block), knownReferences, references, citationStyles)} scientificText={true} preview={true} />{/await}
 			</div>
 		{:else if showSource}<p class="whitespace-pre-line break-words">{pageNoteText(block)}</p>
 		{:else if block.kind === 'reference'}<p class="select-text break-words text-sm leading-6">{bibliographyText(block)}</p>
@@ -336,7 +341,7 @@
 {#snippet translationMaterial(item: LibraryMaterial)}
 	{@const id = materialRegionId(item)}
 	<div class="mb-6" data-translation-material={id}>
-		<LibraryMaterialCard {paperId} {item} {onLocate} contentLanguage="translation" pageAspect={pageAspects[item.page_index + 1]}
+		<LibraryMaterialCard {paperId} {item} {onLocate} contentLanguage="translation" {targetLanguage} {sourceLanguage} pageAspect={pageAspects[item.page_index + 1]}
 			onSelect={() => activeMaterial = activeMaterial === id ? '' : id} selected={activeMaterial === id}
 			onAsk={() => { if (confirmedMaterialRegion(item, $i18n.t)) onAskMaterial(item); }} asking={askingMaterial === id} askDisabled={materialAskDisabled || !!askingMaterial} />
 	</div>

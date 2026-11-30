@@ -1,9 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import type { LibraryBlock } from '$lib/apis/library';
-import { bibliographyText, libraryTranslationFlow, pageTranslationContent, pageTranslationFlow, translatedNoteText, translationFragmentText } from './libraryTranslation';
+import { bibliographyText, libraryTranslationFlow, pageTranslationContent, pageTranslationFlow, translatedNoteText, translationFragmentText, translationUsesSource } from './libraryTranslation';
 const block = (id: string, kind: string, text: string, bbox: [number, number, number, number], page = 1): LibraryBlock => ({ id, kind, text, bbox, page, page_index: page - 1, paper_id: 'synthetic', source_id: id });
 
 describe('source-preserving translation flow', () => {
+	it('uses declared paragraph language before the paper language without guessing from characters', () => {
+		const chinese = {...block('zh', 'paragraph', '中文原文 with English terms.', [.1,.2,.5,.3]), meta:{language:'zh'}};
+		const english = {...chinese, id:'en', text:'An English abstract.', meta:{language:'en'}};
+		expect(translationUsesSource(chinese.meta, 'zh-CN', 'en')).toBe(true);
+		expect(translationUsesSource(english.meta, 'zh-CN', 'zh')).toBe(false);
+		expect(translationUsesSource({}, 'zh-CN', 'zh')).toBe(true);
+		expect(translationUsesSource({}, 'zh-CN')).toBe(false);
+		expect(translationUsesSource(chinese.meta, 'en', 'zh')).toBe(false);
+		const note = pageTranslationContent(1, [], [{id:'note',page_index:0,kind:'footnote',text:'原文脚注',language:'zh'}]).footnotes[0];
+		expect(translationUsesSource(note.meta, 'zh-CN', 'en')).toBe(true);
+	});
+
+	it('keeps an existing distinct translation when legacy paragraphs lack their own language', () => {
+		const saved = {source:'English abstract.',translation:'英文摘要。'};
+		expect(translationUsesSource(undefined, 'zh-CN', 'zh', saved)).toBe(false);
+		expect(translationUsesSource({language:'zh'}, 'zh-CN', 'zh', saved)).toBe(true);
+		expect(translationUsesSource(undefined, 'zh-CN', 'zh', {source:'中文正文',translation:' 中文正文 '})).toBe(true);
+		expect(translationUsesSource(undefined, 'zh-CN', 'zh', {source:'中文正文',translation:' '})).toBe(true);
+	});
 	it('formats the printed footnote marker and preserves math inside the translation', () => {
 		expect(translatedNoteText('$^{12}$C++ 计算 $x^{2}$')).toBe('¹² C++ 计算 $x^{2}$');
 		expect(translatedNoteText('$^2$对齐')).toBe('² 对齐');

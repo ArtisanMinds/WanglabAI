@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+from collections import Counter
 
 from open_webui.models.library import LibraryArtifact, LibraryDocument
 from open_webui.utils.library import citation_style, groups, guide, service
@@ -54,12 +55,12 @@ def _protect(text, styles, block_id):
 async def _translate(block, source, styles, *, model_id, language, glossary, instructions, complete):
     protected, values, citations = _protect(source, styles, block["id"])
     guidance = " ".join(filter(None, (instructions,
-        "Preserve the order of citation placeholders and keep each placeholder with its original claim. "
+        "Keep each citation placeholder with its original claim and preserve every citation number. "
         "Translate every sentence and keep scientific terms and units precise.")))
     value, receipt = await translate_passage(protected, model_id=model_id, target_language=language,
         glossary=glossary, instructions=guidance, kind=block["kind"], complete=complete, allow_split=False)
     markers = _PLACEHOLDER.findall(value)
-    if ([item for item in markers if item in citations] != [item for item in values if item in citations]
+    if (Counter(item for item in markers if item in citations) != Counter(item for item in values if item in citations)
             or _citation_spans(_PLACEHOLDER.sub("", value), styles)):
         raise ValueError("translation_citations_changed")
     return {"block_id": block["id"], "page_index": block["page_index"], "bbox": block.get("bbox"),
@@ -125,24 +126,41 @@ async def run(job, document, path, blocks, *, language, glossary, instructions, 
                         printed = await asyncio.to_thread(citation_style.printed_citation_lines, path, index, styles)
                         checked, _ = guide.check_page_citations(page["regions"], styles,
                             (page.get("quality") or {}).get("citation_issues", []), printed_lines=printed)
-                        guide_pages[index] = {region["region_id"]: region for region in checked}
+                        guide_pages[index] = {region["region_id"]: {**region,
+                            "citation_draft": original.get("citation_draft", "")}
+                            for original, region in zip(page["regions"], checked, strict=True)}
                     else:
                         guide_pages[index] = {}
                 region = guide_pages[index].get((block.get("meta") or {}).get("region_id"))
-                if region and region["text"] == block["text"] and region.get("translation"):
+                draft = (region.get("translation") or region.get("citation_draft")) if region else None
+                if (region and region["text"] == block["text"] and draft
+                        and Counter(citation_style.citation_sequence(source, styles))
+                        == Counter(citation_style.citation_sequence(draft, styles))):
                     value = {"block_id": block["id"], "page_index": index, "bbox": block.get("bbox"),
-                        "source": region["text"], "source_block_text": block["text"], "translation": region["translation"],
+                        "source": source, "source_block_text": block["text"], "translation": draft,
                         "target_language": language, "model_id": model_id, "glossary_hash": cache_key(glossary),
                         **({"instructions_hash": cache_key(instructions)} if instructions else {}),
                         "formulas": [], "version": TRANSLATION_VERSION, "native_repair": True}
                 if value is None:
                     attempt_key = cache_key(cache, "attempt", job["id"])
-                    if await asyncio.to_thread(_cached, job, attempt_key):
+                    attempt = await asyncio.to_thread(_cached, job, attempt_key)
+                    if attempt and not attempt["data"].get("receipt"):
                         raise ValueError("translation_recovery_attempted")
-                    await checkpoint(_save_artifact(job, document, attempt_key, "translation_recovery",
-                        {"status": "attempted", "block_id": block["id"], "job_id": job["id"]}, progress=progress()))
+                    if not attempt:
+                        await checkpoint(_save_artifact(job, document, attempt_key, "translation_recovery",
+                            {"status": "attempted", "block_id": block["id"], "job_id": job["id"]}, progress=progress()))
+
+                    async def recover_complete(*args, **kwargs):
+                        if attempt:
+                            return attempt["data"]["receipt"]
+                        receipt = await complete(*args, **kwargs)
+                        await checkpoint(_save_artifact(job, document, attempt_key, "translation_recovery",
+                            {"status": "attempted", "block_id": block["id"], "job_id": job["id"],
+                             "receipt": receipt}, progress=progress()))
+                        return receipt
+
                     value = await _translate(block, source, styles, model_id=model_id, language=language, glossary=glossary,
-                        instructions=instructions, complete=complete)
+                        instructions=instructions, complete=recover_complete)
                 await checkpoint(_save_artifact(job, document, cache, "translation_recovery",
                     {"status": "ready", "translation": value, "block_id": block["id"], "job_id": job["id"]}, progress=progress()))
             completed += 1

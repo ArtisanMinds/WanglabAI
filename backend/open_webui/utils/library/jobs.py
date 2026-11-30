@@ -25,6 +25,7 @@ from open_webui.utils.library.model_gateway import (
 )
 from open_webui.utils.library.parse import parse_pdf_isolated
 from open_webui.utils.library.source_text import without_nul as _without_nul
+from open_webui.utils.library.translation_source import same_language
 
 log = logging.getLogger(__name__)
 _CPU_SLOTS = asyncio.Semaphore(1)
@@ -96,7 +97,7 @@ def _source(job):
             job["shared_reader_payer"] = payer
         resuming_guide = job["kind"] == "guide" and options.get("_guide_resume")
         if (resuming_guide or (job["kind"] == "guide" and (job.get("idempotency_key") or "").startswith((GUIDE_RETRY_KEY, LEGACY_GUIDE_RETRY_KEY)))
-                or (job["kind"] == "translate" and options.get("rerecognize_source") is True)):
+                or (job["kind"] in {"translate", "guide"} and options.get("rerecognize_source") is True)):
             require_guide_retry_payer(db, paper, document, options)
         if document.sha256 != options["_source_revision"]:
             raise ValueError("document_revision_changed")
@@ -118,7 +119,8 @@ def _source(job):
         data = [record_dict(row) for row in blocks.order_by(LibraryBlock.page_index, LibraryBlock.block_index).all()]
         if requested_ids is not None and set(requested_ids) != {b["id"] for b in data}:
             raise ValueError("source_block_not_found")
-        return record_dict(document), get_document_path(document), data
+        source_language = ((paper.metadata_json or {}).get("bib") or {}).get("language")
+        return {**record_dict(document), "source_language": source_language}, get_document_path(document), data
 
 
 def _cached(job, key):
@@ -225,13 +227,20 @@ def _save_artifact(job, document, key, kind, data, *, progress, reviewed_from=No
                 raise ValueError("translation_revision_changed")
         existing = db.query(LibraryArtifact).filter_by(user_id=job["user_id"], paper_id=job["paper_id"], cache_key=key)
         exists = (existing.with_for_update() if kind == "translation" else existing).first()
+        corrected_page = (kind == "guide_page" and (job.get("options") or {}).get("rerecognize_source") is True
+                          and data.get("job_id") == job["id"])
+        created_at = int(time.time())
+        if corrected_page:
+            latest = db.query(LibraryArtifact.created_at).filter_by(kind=kind, cache_key=key).order_by(
+                LibraryArtifact.created_at.desc()).first()
+            created_at = max(created_at, latest[0] + 1) if latest else created_at
         if exists is None:
             db.add(LibraryArtifact(id=str(uuid.uuid4()), user_id=job["user_id"], paper_id=job["paper_id"],
                                   document_id=document["id"], kind=kind, cache_key=key,
                                   model_id=data.get("model_id") if kind == "pdf_export" else job["model_id"],
                                   source_version=source_version,
                                   data={"revision": 1, **data} if kind == "translation" else data,
-                                  created_at=int(time.time())))
+                                  created_at=created_at))
         elif kind == "translation" and exists.kind == kind and exists.document_id == source.id and exists.source_version == source_version:
             # A retry can fill a blank or withheld cache entry. A concurrent edit wins.
             previous = exists.data
@@ -248,6 +257,9 @@ def _save_artifact(job, document, key, kind, data, *, progress, reviewed_from=No
         elif kind == "guide_page":
             # Page caches contain AI source data, never a reader's manual edits.
             exists.data = data
+            if corrected_page:
+                exists.source_version = source_version
+                exists.created_at = created_at
         elif kind in {"guide_paper_repair", "guide_citation_repair", "translation_recovery"} and exists.data["status"] == "attempted":
             exists.data = data
         elif kind == "guide_paper" and (exists.document_id != source.id or exists.source_version != source_version):
@@ -682,6 +694,8 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
     repair_provider = (completion("off", max_output_tokens=guide_citation_repair.MAX_OUTPUT_TOKENS)
                        if repair_quote is not None and repair_quote <= repair_budget else None)
     requested = options.get("page_indices")
+    if options.get("rerecognize_source") is True and requested is None:
+        raise ValueError("invalid_page_selection")
     if requested is not None:
         if (not isinstance(requested, list) or not requested or any(type(index) is not int
                 or index < 0 or index >= everything for index in requested)):
@@ -828,6 +842,9 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
         key = guide.page_key(document["sha256"], model_id, language, glossary, index, instructions,
                              reasoning_effort=cache_effort)
         value = await asyncio.to_thread(guide.find_shared, key, page=page)
+        rerecognize = options.get("rerecognize_source") is True and not (cache_only or cached_pages_only)
+        if rerecognize and (not value or value.get("job_id") != job["id"]):
+            value = None
         newly_read = value is None
         if value:
             # Geometry repairs reuse the billed recognition and its paper record.
@@ -839,7 +856,8 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             return
         if not value:
             def step_key(step):
-                return cache_key(key, step_parse_version, "recognition_step", step)
+                identity = (key, step_parse_version, "recognition_step", step)
+                return cache_key(*identity, job["id"]) if rerecognize else cache_key(*identity)
 
             async def load_step(step):
                 saved = await asyncio.to_thread(_cached, job, step_key(step))
@@ -863,9 +881,11 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                     context = body[-1]["text"][-600:] if body else page_tails.get(index - 1, "")
                     value = await guide.read_page(path, page, model_id=model_id, system=system, complete=complete,
                                                   columns=guide.two_columns(blocks, index), context=context,
-                                                  load_step=load_step, save_step=save_step)
+                                                  load_step=load_step, save_step=save_step, target_language=language)
                     spent["cost"] += value.get("cost", 0)
                     spent["tokens"] += value.get("tokens", 0)
+                    if rerecognize:
+                        value["job_id"] = job["id"]
                 value.setdefault("recognition_key", cache_key(value["regions"]))
                 reuse_saved_page = options.get("_guide_resume") and not newly_read
                 resolved, changed = await byline.resolve(path, index, value["regions"],
@@ -894,9 +914,19 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
             return
         from open_webui.utils.library.citation_style import printed_citation_lines
         printed = await asyncio.to_thread(printed_citation_lines, path, index, styles)
+        original_language_ids = set()
+        for region in value["regions"]:
+            source_language = region.get("language") or document.get("source_language")
+            if source_language:
+                region["language"] = source_language
+            if same_language(source_language, language):
+                region["translation"] = ""
+                region.pop("citation_draft", None)
+                original_language_ids.add(region.get("region_id"))
         original_regions = value["regions"]
         value["regions"], value["quality"] = guide.check_page_citations(
-            original_regions, styles, value.get("quality", {}).get("citation_issues", ()), printed_lines=printed)
+            original_regions, styles, [issue for issue in value.get("quality", {}).get("citation_issues", ())
+                                      if issue.get("region_id") not in original_language_ids], printed_lines=printed)
         if value["quality"]["citation_issues"]:
             await asyncio.to_thread(guide.normalize_unresolved_page_citations, path, index,
                                     original_regions, value["regions"], value["quality"], styles,
@@ -911,6 +941,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
         failed.pop(index, None)
         await checkpoint(_save_artifact(job, document, key, "guide_page",
                                         {"regions": value["regions"], "recognition_key": value["recognition_key"],
+                                         **({"job_id": value["job_id"]} if value.get("job_id") else {}),
                                          "quality": value["quality"], "status": "ready"}, progress=progress()))
 
     if requested is not None and not cached_pages_only:
@@ -936,6 +967,8 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
     if not done:
         raise ValueError(next((code for code in failed.values() if code in GUIDE_AUTO_RETRY_PAGE_ERRORS),
                               next(iter(failed.values()), "recognition_no_text")))
+    if options.get("rerecognize_source") is True and failed:
+        raise ValueError("recognition_incomplete")
     await ensure_active()
     record = None
 
@@ -1304,7 +1337,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
 
     def apply(db, current):
         from open_webui.models.library import LibraryArtifact, LibraryBlock, LibraryDocument
-        from open_webui.utils.library.service import record_dict
+        from open_webui.utils.library.service import guide_translation_stage, record_dict
         from open_webui.utils.library.graph_index import graph_from_guide
 
         paper = require_paper(db, job["user_id"], job["paper_id"], lock=True)
@@ -1330,6 +1363,9 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                     saved = {key: value for key, value in saved.items() if key != "categories"}
             bib = metadata.apply_native_doi(metadata.merge(saved, incoming, source="ai"), verified_doi)
             metadata.store(paper, source, bib)
+            pipeline["translations"] = {**guide_translation_stage(db, paper, source, language,
+                covered=pipeline.get("recognition", {}).get("status") == "ready",
+                citation_issues=pipeline.get("translations", {}).get("citation_issues", 0)), "source_version": version}
             saved_record = db.query(LibraryArtifact).filter_by(user_id=job["user_id"], paper_id=job["paper_id"],
                 kind="guide_paper", cache_key=result["paper_key"]).with_for_update().one()
             if saved_record.data["guide"] == record["guide"] and sections != record["guide"]:
@@ -1636,6 +1672,14 @@ async def run_job(request, user, job_id: str) -> None:
                 language = str(job["options"].get("target_language") or "zh-CN")
                 glossary = job["options"].get("glossary") or {}
                 instructions = str(job["options"].get("instructions") or "")[:8000]
+                source_count = len(blocks)
+                blocks = [block for block in blocks if not same_language(
+                    (block.get("meta") or {}).get("language") or document.get("source_language"), language)]
+                if not blocks:
+                    await asyncio.to_thread(service.finish_job, job_id, str(user.id), token, "completed",
+                        {"completed": 0, "total": 0, "failed_blocks": [], "target_language": language,
+                         "source_language": document.get("source_language"), "not_required": bool(source_count), "cost": 0})
+                    return
                 if job["options"].get("rerecognize_source") is True:
                     from open_webui.utils.library import translation_recovery
 

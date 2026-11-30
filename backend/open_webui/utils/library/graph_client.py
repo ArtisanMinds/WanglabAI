@@ -314,8 +314,20 @@ async def from_pages(pages, *, scope, language, read_cache, write_cache, report_
 
     async with _client() as client:
         async def extract_split(batch, *, final):
-            middle = len(batch) // 2
-            left, right = batch[:middle], batch[middle:]
+            if len(batch) == 1:
+                item, = batch
+                sentences = list(_sentences(item["text"]))
+                if len(sentences) < 2:
+                    raise ValueError("graph_output_truncated")
+                boundary = 0
+                for sentence in sentences[:len(sentences) // 2]:
+                    boundary = item["text"].index(sentence, boundary) + len(sentence)
+                left, right = ([{**item, "id": f"{item['id']}-segment-{start}", "text": text}]
+                               for start, text in ((0, item["text"][:boundary]),
+                                                   (boundary, item["text"][boundary:])))
+            else:
+                middle = len(batch) // 2
+                left, right = batch[:middle], batch[middle:]
             return [*await extract(left, batch_key(left), final=False),
                     *await extract(right, batch_key(right), final=final)]
 
@@ -336,7 +348,8 @@ async def from_pages(pages, *, scope, language, read_cache, write_cache, report_
                 if not all(isinstance(response.get(field), list) for field in ("entities", "relations")):
                     raise ValueError("invalid_model_result")
             except ValueError as error:
-                if str(error) not in {"invalid_model_result", "graph_output_truncated", "graph_context_too_long"} or len(batch) < 2:
+                if (str(error) not in {"invalid_model_result", "graph_output_truncated", "graph_context_too_long"}
+                        or (len(batch) == 1 and len(list(_sentences(batch[0]["text"]))) < 2)):
                     raise
                 await write_cache(key, {"split": True})
                 return await extract_split(batch, final=final)

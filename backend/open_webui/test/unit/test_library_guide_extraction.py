@@ -16,6 +16,26 @@ def region(kind, text, bbox, **extra):
     return {"kind": kind, "text": text, "translation": f"译文：{text}" if text else "", "bbox": bbox, **extra}
 
 
+def test_same_language_regions_preserve_source_while_mixed_language_abstract_still_translates():
+    source = {"regions": [
+        region("heading", "磁吸附爬壁机器人研究进展", [50, 50, 950, 100], language="zh", translation=""),
+        region("paragraph", "这是论文原文，不应重新改写。", [50, 110, 950, 200], language="zh-CN", translation="错误改写"),
+        region("paragraph", "This review covers climbing robots.", [50, 210, 950, 300], language="en", translation="本综述涵盖爬壁机器人。"),
+    ]}
+    regions = guide.page_regions(source, [0, 0, 1, 1], require_translation=True, target_language="zh-CN")
+    assert [(r["language"], r["translation"]) for r in regions] == [
+        ("zh", ""), ("zh-CN", ""), ("en", "本综述涵盖爬壁机器人。")]
+    blocks = guide.recognized({"id": "doc", "user_id": "owner", "sha256": "hash"},
+                              {0: {"regions": regions}}, "vision")["blocks"]
+    assert [block["meta"]["language"] for block in blocks] == ["zh", "zh-CN", "en"]
+    source["regions"][-1]["translation"] = ""
+    with pytest.raises(ValueError, match="guide_translation_missing"):
+        guide.page_regions(source, [0, 0, 1, 1], require_translation=True, target_language="zh-CN")
+    source["regions"][-1].pop("language")
+    with pytest.raises(ValueError, match="guide_translation_missing"):
+        guide.page_regions(source, [0, 0, 1, 1], require_translation=True, target_language="zh-CN")
+
+
 def test_two_column_body_is_continuous_while_publication_and_affiliation_notes_are_metadata():
     source = {"regions": [
         region("heading", "Paper title", [70, 30, 930, 90]),
@@ -524,6 +544,25 @@ def test_material_stage_pairs_caption_inventory_and_requires_verified_crops():
     assert guide.material_stage([*items, table], range(2), covered=True, pages=pages)["status"] == "ready"
 
 
+def test_material_caption_on_next_page_uses_printed_caption_and_keeps_missing_figures():
+    figure = region("figure", "", [.1, .1, .9, .85], material=True,
+                    geometry_status="verified", crop_available=True)
+    pointer = region("caption", "(caption on next page)", [.8, .86, .95, .9])
+    caption = region("caption", "Fig. 1. Promotion of neuronal differentiation.", [.1, .05, .9, .2], label="Fig. 1")
+    missing = region("caption", "Fig. 2. A figure absent from recognized regions.", [.1, .05, .9, .2], label="Fig. 2")
+    pages = {0: {"regions": [figure, pointer]}, 1: {"regions": [caption]}, 2: {"regions": [missing]}}
+    item, = guide.materials(pages)
+    assert item["label"] == "Fig. 1" and item["caption"] == caption["text"]
+    assert item["caption_translation"] == caption["translation"] and item["caption_page_index"] == 1
+    assert item["page_index"] == 0 and item["bbox"] == figure["bbox"]
+    checked = [{"page_index": index, "regions": guide._anchor_regions(page["regions"], index)} for index, page in pages.items()]
+    assert [entry["label"] for entry in guide.unmatched_material_captions([item], checked)] == ["Fig. 2"]
+    pages[0]["regions"] = [figure]
+    assert guide.materials(pages)[0]["caption"] == ""
+    pages[0]["regions"] = [figure, {**figure, "bbox": [.1, .1, .4, .4]}, pointer]
+    assert all(item["caption"] == "" for item in guide.materials(pages))
+
+
 def test_material_inventory_checks_printed_supplement_directory_numbers(tmp_path, monkeypatch):
     import pymupdf
 
@@ -829,6 +868,22 @@ def test_segmented_synthesis_keeps_all_source_when_it_fits(monkeypatch):
     assert len(full) < guide.PAPER_SECTION_LENGTH
     assert "The primary result is 12.4 mm." in full
     assert guide.paper_text(pages, bounded=True) == full
+
+
+def test_long_review_bibliography_keeps_the_printed_title_before_metadata():
+    title = "Soft Materials and Devices Enabling Sensorimotor Functions in Soft Robots"
+    pages = {index: {"regions": [region("paragraph", "Research evidence. " * 200, None)]}
+             for index in range(130)}
+    pages[0] = {"regions": [region("heading", title, None),
+        {**region("metadata", "Jiangtao Su, Ke He, Yanzhen Li, Jiaqi Tu, and Xiaodong Chen", None),
+         "role": "metadata", "metadata_type": "authors"},
+        *[{**region("metadata", "Received and accepted publication information. " * 10, None),
+           "role": "metadata", "metadata_type": "publication"} for _ in range(4)]]}
+    prompt = guide.paper_text(pages, bounded=True, bibliography=True)
+    assert title in prompt
+    assert "Jiangtao Su" in prompt
+    assert prompt.index(title) < prompt.index("Jiangtao Su")
+    assert "[Page 130]" in prompt
 
 
 def test_paper_summary_version_refreshes_only_paper_cache(monkeypatch):

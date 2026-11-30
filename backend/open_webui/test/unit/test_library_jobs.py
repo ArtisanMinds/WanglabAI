@@ -53,6 +53,45 @@ def enqueue(store):
         return job.id
 
 
+@pytest.mark.parametrize("mixed", [False, True])
+def test_same_language_translation_is_not_billed_and_mixed_abstract_uses_explicit_block_language(store, monkeypatch, mixed):
+    from open_webui.utils.library import groups
+
+    calls = []
+    async def complete(model, system, prompt):
+        calls.append(json.loads(prompt)["paragraph"])
+        return {"text": '{"translation":"这是英文摘要的译文。"}', "usage": {"total_tokens": 10}}
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    with store.db() as db:
+        paper = db.get(store.models.LibraryPaper, "paper")
+        paper.metadata_json = {"bib": {"language": "zh"}}
+        first = db.get(store.models.LibraryBlock, "b0")
+        first.text = "从机器人到微纳机器人：改变的不止是尺寸。"
+        second = db.get(store.models.LibraryBlock, "b1")
+        second.text = "This is an English abstract." if mixed else "磁吸附爬壁机器人研究进展及其应用探索。"
+        if mixed:
+            second.meta = {"language": "en"}
+        db.commit()
+        document = db.get(store.models.LibraryDocument, "doc")
+        stage = store.service.guide_translation_stage(db, paper, document, "zh-CN", covered=True)
+        assert stage["total_blocks"] == int(mixed)
+        assert stage["not_required"] is not mixed and stage["source_language"] == "zh"
+        assert stage["missing_block_ids"] == (["b1"] if mixed else [])
+        progress = groups.translation_progress(db, "owner", [(paper, document)], target_language="zh-CN", group_id="group")[paper.id]
+        assert progress["total"] == int(mixed) and progress["not_required"] is not mixed
+    job_id = enqueue(store)
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), job_id))
+    assert calls == (["This is an English abstract."] if mixed else [])
+    with store.db() as db:
+        task = db.get(store.models.LibraryJob, job_id)
+        assert task.status == "completed", task.error
+        assert task.result["total"] == int(mixed)
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="translation").count() == int(mixed)
+        stage = store.service.guide_translation_stage(db, db.get(store.models.LibraryPaper, "paper"),
+            db.get(store.models.LibraryDocument, "doc"), "zh-CN", covered=True)
+        assert stage["status"] == "ready" and not stage["missing_block_ids"]
+
+
 @pytest.mark.parametrize("saved_bib,incoming,expected", [
     ({"title": "Original title"}, "report", "report"),
     ({"title": "Original title", "article_type": "review"}, "report", "review"),
@@ -543,6 +582,49 @@ def test_ai_guide_reads_pages_in_parallel_merges_translations_and_reuses_identic
         repaired = db.query(store.models.LibraryArtifact).filter_by(kind="guide_page", user_id="other").all()
         assert all(item.data["recognition_key"] and item.data["regions"][0]["bbox_source"] == "text_layer" for item in repaired)
         assert "group" not in json.dumps(job.result) and db.get(store.models.LibraryPaper, "paper2").metadata_json["bib"]["title"]
+
+
+def test_chinese_guide_still_saves_source_guide_and_graph_and_queues_embeddings(store, monkeypatch):
+    from open_webui.utils.library import guide, metadata
+
+    with store.db() as db:
+        document = db.get(store.models.LibraryDocument, "doc")
+        document.meta = {"pages": [{"page_index": 0, "width": 612, "height": 792}]}
+        db.commit()
+
+    async def read_page(path, page, **kwargs):
+        assert kwargs["target_language"] == "zh-CN"
+        return {"regions": guide.page_regions({"regions": [
+            {"kind": "heading", "language": "zh", "text": "磁吸附爬壁机器人研究进展", "translation": "", "bbox": [50, 50, 950, 150]},
+            {"kind": "paragraph", "language": "zh", "text": "本文总结磁吸附爬壁机器人的运动控制与应用。", "translation": "", "bbox": [50, 200, 950, 500]},
+        ]}, [0, 0, 1, 1], require_translation=True), "cost": .01, "status": "ready"}
+
+    async def complete(model, system, prompt, images=None):
+        return {"text": json.dumps({"title": "磁吸附爬壁机器人研究进展", "language": "zh", "article_type": "review",
+            "summary": SUMMARY, "guide": [{"title": title, "content": f"{title}的说明（第1页）"} for title in guide.GUIDE_TITLES]}),
+            "usage": {"total_cost": .02}}
+
+    monkeypatch.setattr(guide, "read_page", read_page)
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    monkeypatch.setattr(metadata, "lookup", lambda *args, **kwargs: None)
+    with store.db() as db:
+        job = store.service.enqueue_job(db, "owner", "paper", "guide", "vision", {"target_language": "zh-CN"})
+        db.commit()
+        job_id = job.id
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), job_id))
+    with store.db() as db:
+        job = db.get(store.models.LibraryJob, job_id)
+        assert job.status == "completed", job.error
+        stage = job.result["pipeline"]["translations"]
+        assert stage["status"] == "ready" and stage["not_required"] and stage["total_blocks"] == 0
+        assert stage["source_language"] == "zh"
+        document = db.get(store.models.LibraryDocument, "doc")
+        blocks = db.query(store.models.LibraryBlock).filter_by(parse_version=document.parse_version).all()
+        assert len(blocks) == 2 and all(block.meta["language"] == "zh" for block in blocks)
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="translation").count() == 0
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="graph").count() == 1
+        assert db.query(store.models.LibraryJob).filter_by(kind="embed", status="queued").count() == 1
+        assert len(db.get(store.models.LibraryPaper, "paper").metadata_json["guide"]["sections"]) == 6
 
 
 def test_guide_group_vocabulary_changes_only_whole_paper_synthesis(store, monkeypatch):
@@ -1376,7 +1458,8 @@ def guide_clock(store, monkeypatch):
     return clock
 
 
-def test_segmented_guide_resumes_from_saved_sections_with_original_reasoning(store, monkeypatch, guide_clock):
+@pytest.mark.parametrize("failure", ["timeout", "invalid_model_result"])
+def test_segmented_guide_resumes_from_saved_sections_with_original_reasoning(store, monkeypatch, guide_clock, failure):
     from open_webui.utils.library import guide
 
     calls = []
@@ -1396,7 +1479,9 @@ def test_segmented_guide_resumes_from_saved_sections_with_original_reasoning(sto
             if section == "paper":
                 return {"text": "invalid JSON", "usage": {"total_cost": .03, "completion_tokens": 100}}
             if calls == ["paper", "paper_bibliography", "paper_guide"]:
-                raise TimeoutError
+                if failure == "timeout":
+                    raise TimeoutError
+                raise ValueError("invalid_model_result")
             return _paper_response()
         return complete
 
@@ -1414,15 +1499,22 @@ def test_segmented_guide_resumes_from_saved_sections_with_original_reasoning(sto
     asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), original_id))
     with store.db() as db:
         original = db.get(store.models.LibraryJob, original_id)
-        assert (original.status, original.error) == ("failed", "guide_summary_timeout")
+        assert (original.status, original.error) == ("failed", "guide_summary_timeout" if failure == "timeout" else failure)
         assert original.result["paper_output_policy"] == guide.PAPER_OUTPUT_POLICY
         assert original.result["paper_output_fallback"] == "invalid_model_result"
         assert original.result["pages_cost"] == .02 and original.result["paper_cost"] == .05
         assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_paper_section").count() == 1
-        retry_id = original.result["automatic_retry_id"]
-        retry = db.get(store.models.LibraryJob, retry_id)
+        if failure == "timeout":
+            retry_id = original.result["automatic_retry_id"]
+            retry = db.get(store.models.LibraryJob, retry_id)
+            assert retry.options["_guide_auto_retry_attempt"] == 1
+        else:
+            assert "automatic_retry_id" not in original.result
+            retry, created = store.service.retry_guide_job(db, "owner", original_id)
+            assert created and "_guide_auto_retry_attempt" not in retry.options
+            db.commit()
+            retry_id = retry.id
         assert retry.status == "queued" and retry.options["_guide_cache_only"] and retry.options["_guide_segmented"]
-        assert retry.options["_guide_auto_retry_attempt"] == 1
 
     guide_clock.now += 5
     asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), retry_id))
@@ -2816,6 +2908,125 @@ def test_failed_page_never_synthesizes_a_full_record_and_retry_reuses_successful
         completed = db.get(store.models.LibraryJob, retry).result
         assert completed['reused_pages'] == 1 and completed['recognition_complete'] is True
         assert completed['pipeline']['metadata']['status'] == completed['pipeline']['graph']['status'] == 'ready'
+
+
+@pytest.mark.parametrize('fail_first', [False, True])
+def test_explicit_source_correction_replaces_only_selected_page_and_stays_latest(store, monkeypatch, fail_first):
+    from copy import deepcopy
+    from open_webui.utils.library import guide
+
+    reads, paper_calls = [], []
+    correcting, failing = False, fail_first
+    bounds = [0, 0, 1, 1]
+
+    async def read_page(path, page, *, load_step, save_step, **kwargs):
+        index = page['page_index']
+        reads.append(index)
+        value = _guide_page(index)
+        if correcting:
+            assert index == 1
+            assert await load_step('split') is None
+            assert await load_step(jobs.cache_key('crop', bounds)) is None
+            value['regions'][0]['text'] += ' Corrected formula x_1 and x_N.'
+            value['regions'][0]['translation'] += ' 修正公式x_1与x_N。'
+            await save_step('split', {'bounds': [bounds]})
+            await save_step(jobs.cache_key('crop', bounds), {'regions': value['regions']})
+            if failing:
+                raise ValueError('recognition_page_unreadable')
+        return value
+
+    async def complete(*args, **kwargs):
+        paper_calls.append('paper')
+        return _paper_response()
+
+    monkeypatch.setattr(guide, 'read_page', read_page)
+    monkeypatch.setattr(guide, 'calibrate_page_regions', lambda path, page, regions: regions)
+    monkeypatch.setattr(jobs, 'openwebui_complete', lambda *args, **kwargs: complete)
+    user = SimpleNamespace(id='owner')
+    asyncio.run(jobs.run_job(None, user, _guide_task(store)))
+    key = guide.page_key('hash', 'vision', 'zh-CN', {}, 1)
+    with store.db() as db:
+        original = db.query(store.models.LibraryArtifact).filter_by(kind='guide_page', cache_key=key).one()
+        saved_id, previous = original.id, deepcopy(original.data)
+        db.add(store.models.LibraryArtifact(id='other-library-stale', user_id='other', paper_id='other-paper',
+            document_id='other-document', kind='guide_page', cache_key=key, model_id='vision',
+            source_version='hash:v1', data=previous, created_at=original.created_at + 10))
+        document = db.get(store.models.LibraryDocument, 'doc')
+        before_document = (document.parse_version, deepcopy(document.meta), document.status)
+        before_guide = deepcopy(db.get(store.models.LibraryPaper, 'paper').metadata_json['guide'])
+        for step, data in [('split', {'bounds': [bounds]}),
+                           (jobs.cache_key('crop', bounds), {'regions': previous['regions']})]:
+            db.add(store.models.LibraryArtifact(id=f'old-step-{step}', user_id='owner', paper_id='paper',
+                document_id='doc', kind='guide_page_step',
+                cache_key=jobs.cache_key(key, document.parse_version, 'recognition_step', step), model_id='vision',
+                source_version=f'hash:{document.parse_version}', data=data, created_at=1))
+        db.commit()
+
+    def enqueue(options):
+        with store.db() as db:
+            task = store.service.enqueue_job(db, 'owner', 'paper', 'guide', 'vision', options)
+            db.commit()
+            return task.id
+
+    correcting = True
+    if fail_first:
+        failed_id = enqueue({'rerecognize_source': True, 'page_indices': [1]})
+        asyncio.run(jobs.run_job(None, user, failed_id))
+        with store.db() as db:
+            task = db.get(store.models.LibraryJob, failed_id)
+            assert task.status == 'failed' and task.error == 'recognition_incomplete'
+            assert db.get(store.models.LibraryArtifact, saved_id).data == previous
+            document = db.get(store.models.LibraryDocument, 'doc')
+            assert (document.parse_version, document.meta, document.status) == before_document
+            assert db.get(store.models.LibraryPaper, 'paper').metadata_json['guide'] == before_guide
+        assert guide.find_shared(key)['regions'] == previous['regions']
+        assert paper_calls == ['paper']
+        failing = False
+
+    corrected_id = enqueue({'rerecognize_source': True, 'page_indices': [1]})
+    asyncio.run(jobs.run_job(None, user, corrected_id))
+    with store.db() as db:
+        task = db.get(store.models.LibraryJob, corrected_id)
+        assert task.status == 'completed', task.error
+        assert task.result['reused_pages'] == 1 and task.result['pages_cost'] == .01
+        saved = db.get(store.models.LibraryArtifact, saved_id)
+        stale = db.get(store.models.LibraryArtifact, 'other-library-stale')
+        assert saved.data['job_id'] == corrected_id and saved.created_at > stale.created_at
+        assert saved.data['recognition_key'] != previous['recognition_key']
+        assert saved.source_version == f'hash:{before_document[0]}'
+        assert 'Corrected formula' in saved.data['regions'][0]['text']
+        assert stale.data == previous
+        document = db.get(store.models.LibraryDocument, 'doc')
+        blocks = db.query(store.models.LibraryBlock).filter_by(document_id='doc', parse_version=document.parse_version).all()
+        assert 'Corrected formula' in next(block.text for block in blocks if block.page_index == 1)
+    assert guide.find_shared(key)['job_id'] == corrected_id
+    assert reads == [0, 1, *([1] if fail_first else []), 1]
+    assert paper_calls == ['paper', 'paper']
+
+    for options in ({}, {'page_indices': [1]}):
+        followup = enqueue(options)
+        asyncio.run(jobs.run_job(None, user, followup))
+        with store.db() as db:
+            task = db.get(store.models.LibraryJob, followup)
+            assert task.status == 'completed' and task.result['reused_pages'] == 2 and task.result['cost'] == 0
+        assert guide.find_shared(key)['job_id'] == corrected_id
+    assert reads == [0, 1, *([1] if fail_first else []), 1]
+    assert paper_calls == ['paper', 'paper']
+
+
+def test_source_correction_requires_explicit_page_selection(store, monkeypatch):
+    from open_webui.utils.library import guide
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail('source correction must name the pages before any paid work')
+
+    monkeypatch.setattr(guide, 'read_page', unexpected)
+    task_id = _guide_task(store, options={'rerecognize_source': True})
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id='owner'), task_id))
+    with store.db() as db:
+        task = db.get(store.models.LibraryJob, task_id)
+        assert task.status == 'failed' and task.error == 'invalid_page_selection'
+        assert db.query(store.models.LibraryArtifact).count() == 0
 
 
 def test_failed_paper_call_retains_reader_text_and_free_index_continuation(store, monkeypatch):

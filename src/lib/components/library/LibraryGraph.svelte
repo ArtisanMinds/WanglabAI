@@ -56,7 +56,6 @@
 	const categoryOrder = ['concepts', 'methods', 'data', 'other', 'led', 'participated', 'paper', 'author', 'institution'];
 	const typeLabels: Record<string, string> = { concept: 'Concept', method: 'Method', task: 'Task', dataset: 'Dataset', material: 'Material', metric: 'Metric', paper: 'Paper', author: 'Author', institution: 'Institution' };
 	const edgeLabels: Record<string, string> = { authorship: 'Author', affiliation: 'Institution', citation: 'Reference' };
-	const MAX_3D = 1500;
 	const FONT = 'Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
 
 	let data: LibraryGraphData | null = null;
@@ -152,7 +151,7 @@
 		.filter(item => item.other).sort((a, b) => b.edge.weight - a.edge.weight).slice(0, 8) : [];
 	$: proofs = [...selected?.evidence ?? [], ...selectedEdge?.sources ?? []];
 	$: quotes = proofs.filter(proof => proof.quote);
-	$: relatedPapers = (selectedNode?.paper_ids ?? []).map(id => paperById.get(id)).filter(paper => paper !== undefined).slice(0, 8);
+	$: relatedPapers = (selectedNode?.paper_ids ?? []).map(id => paperById.get(id)).filter(paper => paper !== undefined);
 
 	const link = (url: string) => originGroup ? `${url}${url.includes('?') ? '&' : '?'}group=${encodeURIComponent(originGroup)}` : url;
 	const href = (target: Target) => target.share_id ? `/library?group=${encodeURIComponent(groupId)}` : link(target.viewer_url || target.url || '');
@@ -484,7 +483,6 @@
 	}
 	async function enter3d() {
 		const canvas = document.createElement('canvas');
-		if (rendered.length > MAX_3D) { toast.info($i18n.t('This graph is too large for 3D. Showing it in 2D.')); return; }
 		if (!(canvas.getContext('webgl2') ?? canvas.getContext('webgl'))) { toast.info($i18n.t('3D needs WebGL, which this browser has turned off. Showing the graph in 2D.')); return; }
 		solid = true; activeTheme = null; hovered = ''; tip = null;
 		try {
@@ -560,7 +558,7 @@
 	<div class="flex flex-wrap items-center gap-x-4 gap-y-2">
 		<SegmentedControl>{#each Object.entries(modes) as [value, label]}<button aria-pressed={mode === value} on:click={() => setMode(value as Mode)}>{$i18n.t(label)}</button>{/each}</SegmentedControl>
 		{#if data}<dl class="flex flex-wrap items-center gap-1.5 text-xs">
-			<div class="flex items-baseline gap-1.5 rounded-lg bg-gray-50 px-2.5 py-1 dark:bg-gray-850"><dt class="text-gray-500">{$i18n.t('Papers')}</dt><dd class="font-medium tabular-nums text-gray-900 dark:text-gray-100">{data.summary.shown_papers}</dd></div>
+			<div class="flex items-baseline gap-1.5 rounded-lg bg-gray-50 px-2.5 py-1 dark:bg-gray-850"><dt class="text-gray-500">{$i18n.t('Papers')}</dt><dd class="font-medium tabular-nums text-gray-900 dark:text-gray-100">{data.summary.shown_papers}{#if data.summary.shown_papers < data.summary.total_papers}<span class="text-gray-400">/{data.summary.total_papers}</span>{/if}</dd></div>
 			<div class="flex items-baseline gap-1.5 rounded-lg bg-gray-50 px-2.5 py-1 dark:bg-gray-850"><dt class="text-gray-500">{$i18n.t('Knowledge graph')}</dt><dd class="font-medium tabular-nums text-gray-900 dark:text-gray-100">{data.summary.graph_papers}<span class="text-gray-400">/{data.summary.shown_papers}</span></dd></div>
 			{#if indexStatus}<div class="flex items-baseline gap-1.5 rounded-lg bg-gray-50 px-2.5 py-1 dark:bg-gray-850"><dt class="text-gray-500">{$i18n.t('Semantic index')}</dt><dd class="font-medium tabular-nums text-gray-900 dark:text-gray-100">{indexStatus.indexed_blocks.toLocaleString()}<span class="text-gray-400">/{indexStatus.total_blocks.toLocaleString()}</span></dd></div>{/if}
 		</dl>{/if}

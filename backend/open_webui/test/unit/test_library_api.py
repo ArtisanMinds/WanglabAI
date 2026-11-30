@@ -765,7 +765,7 @@ async def test_guide_summary_retry_rejects_missing_cache_and_invalid_task_state(
                 job.result = {**job.result, "paper_output_policy": guide.PAPER_OUTPUT_POLICY}
                 db.commit()
             response = await client.post(endpoint)
-            assert response.status_code == 409 and "no eligible saved work" in response.json()["detail"]
+            assert response.status_code == 409 and "saved guide pages" in response.json()["detail"]
         for status, kind in (("paused", "guide"), ("running", "guide"), ("failed", "translate")):
             with setup.db() as db:
                 job = db.get(models.LibraryJob, original.id)
@@ -1364,6 +1364,35 @@ def test_saved_glossary_and_export_payload_match_worker_supported_limits():
     ids = [f"00000000-0000-0000-0000-{index:012d}" for index in range(20_000)]
     form = library.JobCreate(kind="render", options={"translation_artifact_ids": ids})
     assert len(form.options["translation_artifact_ids"]) == 20_000
+
+
+@pytest.mark.asyncio
+async def test_reader_reuses_chinese_original_without_rewriting_old_guide_or_manual_translation(setup):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        paper = await upload(client)
+        with setup.db() as db:
+            document = db.get(models.LibraryDocument, paper["document_id"])
+            document.status, document.parse_version = "ready", "chinese-v1"
+            version = f"{document.sha256}:chinese-v1"
+            saved = db.get(models.LibraryPaper, paper["id"])
+            saved.metadata_json = {"bib": {"language": "zh"}, "guide": {"source_version": version,
+                "target_language": "zh-CN", "pipeline": {"recognition": {"status": "ready"},
+                    "translations": {"status": "partial", "citation_issues": 1}}}}
+            db.add(models.LibraryBlock(id="chinese", document_id=document.id, user_id="alice", page_index=0,
+                block_index=0, kind="paragraph", text="磁吸附爬壁机器人研究进展。", parse_version="chinese-v1"))
+            db.add(models.LibraryArtifact(id="manual-chinese", document_id=document.id, user_id="alice", paper_id=paper["id"],
+                kind="translation", cache_key="manual-chinese", source_version=version, created_at=1,
+                data={"block_id": "chinese", "source": "磁吸附爬壁机器人研究进展。", "translation": "人工保留的内容。",
+                      "target_language": "zh-CN", "manually_edited": True}))
+            db.commit()
+        response = await client.get(f"/library/papers/{paper['id']}", params={"reader": "true"})
+        assert response.status_code == 200, response.text
+        stage = response.json()["metadata"]["guide"]["pipeline"]["translations"]
+        assert stage["not_required"] and stage["status"] == "ready" and stage["total_blocks"] == 0
+        with setup.db() as db:
+            saved = db.get(models.LibraryPaper, paper["id"])
+            assert saved.metadata_json["guide"]["pipeline"]["translations"]["status"] == "partial"
+            assert db.get(models.LibraryArtifact, "manual-chinese").data["translation"] == "人工保留的内容。"
 
 
 @pytest.mark.asyncio

@@ -122,6 +122,7 @@
 	let graphTags: string[] = [];
 	let graphFavorite = false;
 	let graphQuery = '';
+	let graphArticleType: LibraryArticleType | '' = '';
 	let tags: { name: string; count: number }[] = [];
 	let selectedTags: string[] = [];
 	let favoriteOnly = false;
@@ -210,11 +211,11 @@
 		groupTab = requested === 'overview' || requested === 'members' || requested === 'terms' || requested === 'requests'
 			? requested : 'papers';
 	}
-	$: graphScope = { folder_id: graphFolder === '@all' ? null : graphFolder, tags: graphTags, ...(graphFavorite ? { favorite: true } : {}), ...(graphQuery ? { query: graphQuery } : {}) };
+	$: graphScope = { folder_id: graphFolder === '@all' ? null : graphFolder, tags: graphTags, ...(graphFavorite ? { favorite: true } : {}), ...(graphQuery ? { query: graphQuery } : {}), ...(graphArticleType ? {article_type: graphArticleType} : {}) };
 	$: graphBookshelves = [{ value: '@all', label: $i18n.t('All papers') }, ...rows.map((row) => ({ value: row.folder.id, label: row.path.join(' / ') }))];
 	function openGraph() {
 		graphFolder = folderId ?? '@all'; graphPaperIds = [...selected]; graphTags = [...selectedTags];
-		graphFavorite = favoriteOnly; graphQuery = query.trim(); showGraph = true;
+		graphFavorite = favoriteOnly; graphQuery = query.trim(); graphArticleType = articleType; showGraph = true;
 	}
 	function openTags(paper: LibraryPaper) { tagging = { ...paper, tags: libraryPaperTags(paper) }; showTags = true; }
 	function selectGroup(id: string | null) {

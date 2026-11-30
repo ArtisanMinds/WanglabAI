@@ -16,6 +16,7 @@ _COAUTHORS = rf"(?:\s+et\s+al\.|\s+(?:and|&)\s+{_SURNAME})"
 _PUBLICATION_YEAR = r"(?:19|20)\d{2}[a-z]?"
 _YEAR_ENTRY = rf"{_SURNAME}{_COAUTHORS}?(?:\s*,\s*|\s+){_PUBLICATION_YEAR}"
 _YEAR = re.compile(rf"\(\s*{_YEAR_ENTRY}(?:\s*;\s*{_YEAR_ENTRY})*\s*\)"
+                   rf"|\(\s*{_SURNAME}{_COAUTHORS}(?:\s*,\s*|\s+){_PUBLICATION_YEAR}(?=\s+[a-z])"
                    rf"|(?<![^\W\d_]){_SURNAME}{_COAUTHORS}\s*,?\s*\(\s*{_PUBLICATION_YEAR}\s*\)")
 _MONTH_YEAR = re.compile(r"\(\s*([^\W\d_]+)\s+(?:19|20)\d{2}\s*\)")
 _DATE_LABEL = re.compile(r"\b(?:published(?:\s+online)?|available\s+online|received|revised|accepted)"
@@ -114,7 +115,8 @@ def printed_citation_line(line, printed_lines, *, require_match=False):
 
 
 def _usable_marker(prefix, suffix, style):
-    prefix, suffix = prefix.rstrip("*_ \t\n"), suffix.lstrip()
+    separated = bool(prefix and prefix[-1].isspace())
+    prefix, suffix = prefix.replace("\u00ad", "").rstrip("*_ \t\n"), suffix.lstrip()
     if style == "bracketed":
         # Generic prose ending in "algorithm" or "point" can carry a reference.
         return not (_BRACKETED_LOCAL.search(prefix) or _BRACKETED_STRUCTURAL.search(prefix)
@@ -122,10 +124,14 @@ def _usable_marker(prefix, suffix, style):
     if style == "parenthesized" and _EQUATION_REFERENCE.search(prefix):
         return False
     local = (_BRACKETED_LOCAL.search(prefix) or _BRACKETED_STRUCTURAL.search(prefix) or _BRACKETED_LABEL.search(prefix)
-             if style == "superscript" else _LOCAL.search(prefix) or _STRUCTURAL.search(prefix))
-    return (prefix and not (local or _UNIT.search(prefix))
+             if style in {"superscript", "parenthesized"} else _LOCAL.search(prefix) or _STRUCTURAL.search(prefix))
+    if style == "parenthesized":
+        local = local or re.search(r"\b(?:Point|Algorithm)s?\.?\s*$", prefix) or _STRUCTURAL.search(prefix)
+    return (prefix and not (local or (style == "superscript" and _UNIT.search(prefix)))
             and (re.search(r"(?:[^\W\d_]\w+|[\u3400-\u9fff]|[)\]”’$⟫])$", prefix)
-                 or _ET_AL_END.search(prefix))
+                 or _ET_AL_END.search(prefix)
+                 or (style == "parenthesized" and separated
+                     and (_UNIT.search(prefix) or re.search(r"(?:\d|[^\W\d_]\w*[-‐–])$", prefix))))
             and not re.match(r"^(?:[+*/=<>]|(?:mm|cm|kg|Hz|kPa)\b)", suffix))
 
 
@@ -167,7 +173,10 @@ def _citation_markers(text, styles):
                 continue
             start, end = enclosing.span()
         if style == "author-year":
-            yield match, style, re.sub(r"\s+", "", match[0].replace("’", "'").casefold())
+            identity = match[0] + (")" if match[0].startswith("(") and not match[0].endswith(")") else "")
+            identity = "".join(character for character in unicodedata.normalize("NFKD", identity)
+                               if not unicodedata.combining(character))
+            yield match, style, re.sub(r"\s+", "", identity.replace("’", "'").casefold())
         elif ((previous_end is not None and not normalized[previous_end:start].strip())
               or _usable_marker(normalized[:start], normalized[end:], style)):
             yield match, style, re.sub(r"\s+", "", match[match.lastgroup].translate(_LOWER))
@@ -466,11 +475,11 @@ def recover_printed_citations(path, page_index, source, translation, styles):
     corrected_sequence = [item[3:] for item in corrected_positions]
     if not missing and corrected_sequence != verified_sequence:
         return None
-    if "author-year" in styles and citation_sequence(source, ("author-year",)) != citation_sequence(translation, ("author-year",)):
+    if "author-year" in styles and Counter(citation_sequence(source, ("author-year",))) != Counter(citation_sequence(translation, ("author-year",))):
         return source, ""
     translated = list(_recovery_markers(translation, styles))
     translated_sequence = [(style, number) for _, _, style, number in translated]
-    if translated_sequence == corrected_sequence:
+    if Counter(translated_sequence) == Counter(corrected_sequence):
         return source, translation
     if missing or translated_sequence != original_sequence:
         return source, ""
@@ -497,7 +506,21 @@ def _restore_inline_math(source, native, alignment):
     for formula in formulas:
         start, end = (len(_key(source[:offset])) for offset in formula.span())
         if start == end:
-            return None
+            symbol = re.fullmatch(r"\^?\{?([+−±-]+)\}?", formula[0].strip("$"))
+            offsets = {b + start - a for a, b, count in matches
+                       if a <= max(0, start - 8) and min(len(_key(source)), end + 8) <= a + count}
+            if not symbol or len(offsets) != 1:
+                return None
+            offset = offsets.pop()
+            left = native_offsets[offset - 1] + 1 if offset else 0
+            right = native_offsets[offset] if offset < len(native_offsets) else len(native)
+            literal = native[left:right]
+            if literal.strip() != symbol[1]:
+                return None
+            left += len(literal) - len(literal.lstrip())
+            right -= len(literal) - len(literal.rstrip())
+            replacements.append((left, right, formula[0]))
+            continue
         starts = [b + start - a for a, b, count in matches if count and a <= start <= a + count]
         ends = [b + end - a for a, b, count in matches if count and a <= end <= a + count]
         if not starts or not ends or not 0 <= min(starts) < max(ends) <= len(native_offsets):
@@ -546,6 +569,9 @@ def verified_pdf_source(path, block, styles):
         return None
     native = unicodedata.normalize("NFC", join_lines(lines).replace("\u00ad", ""))
     native = re.sub(r"˙([A-Za-z])", lambda match: unicodedata.normalize("NFC", match[1] + "\u0307"), native)
+    native = re.sub(r"´([A-Za-zı])", lambda match: unicodedata.normalize("NFC", match[1].replace("ı", "i") + "\u0301"), native)
+    if "author-year" in styles:
+        native = re.sub(rf"(?<=[^\W\d_])-\s+(?={_SURNAME}\s+(?:et\s+al\.|and\b|&|[,\s]+{_PUBLICATION_YEAR}))", "-", native)
     source = block["text"]
     source_key, native_key = _key(source), _key(native)
     if not source_key or not native_key:

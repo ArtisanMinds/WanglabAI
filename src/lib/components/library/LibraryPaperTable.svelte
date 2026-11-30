@@ -177,6 +177,7 @@
 						</div>
 					{:else if column.key === 'translation'}
 						{#if paper.translation?.active_job}<Tooltip content={$i18n.t('Processing PDF')}><Spinner className="size-3.5" /></Tooltip>
+						{:else if paper.translation?.not_required}<Tooltip content={$i18n.t('Original')}><Language className="size-4 text-gray-600 dark:text-gray-300" /></Tooltip>
 						{:else if isTranslated(paper)}<Tooltip content={$i18n.t('Translated')}><Language className="size-4 text-gray-600 dark:text-gray-300" /></Tooltip>
 						{:else}<Tooltip content={$i18n.t('Not translated yet')}><Language className="size-4 text-gray-300 dark:text-gray-700" /></Tooltip>{/if}
 					{:else if column.key === 'pages'}<span class="tabular-nums">{paper.page_count ?? '–'}</span>

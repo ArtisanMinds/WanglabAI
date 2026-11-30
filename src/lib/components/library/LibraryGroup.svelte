@@ -102,6 +102,7 @@
 	let graphAuthor = '';
 	let graphSharers: string[] = [];
 	let graphQuery = '';
+	let graphArticleType: LibraryArticleType | '' = '';
 	let graphDays: number | null = null;
 	let graphCollection: LibraryGroupCollection = 'shared';
 	let graphRole: LibraryOutputRole | '' = '';
@@ -253,6 +254,7 @@
 	$: graphScope = graphShare ? { group_id: groupId, collection: 'all' as const } : {
 		group_id: groupId, tags: graphTags, ...(graphQuery ? { query: graphQuery } : {}), ...(graphDays ? { days: graphDays } : {}),
 		...(graphAuthor ? { author: graphAuthor } : {}), ...(graphSharers.length ? { sharer: graphSharers } : {}),
+		...(graphArticleType ? { article_type: graphArticleType } : {}),
 		collection: graphCollection, ...(graphCollection !== 'shared' && graphRole ? { role: graphRole } : {})
 	};
 
@@ -503,7 +505,7 @@
 	}
 	function openGraph(share: LibraryGroupShare | null = null) {
 		graphShare = share; graphTags = [...selectedTags]; graphAuthor = author; graphSharers = [...sharers];
-		graphQuery = appliedQuery; graphDays = days; showGraph = true;
+		graphQuery = appliedQuery; graphDays = days; graphArticleType = articleType; showGraph = true;
 		graphCollection = collection || 'all'; graphRole = role;
 	}
 	function countSupplements(id: string, items: LibrarySupplement[]) {

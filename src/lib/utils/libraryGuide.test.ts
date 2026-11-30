@@ -9,7 +9,7 @@ describe('Library reading guide progress', () => {
 	const embed: LibraryJob = { ...guide, id: 'embed', kind: 'embed', status: 'queued', result: null };
 
 	it.each([
-		['pages', 'Reading and translating pages'],
+		['pages', 'Recognizing text'],
 		['references', 'Collecting reference abstracts'],
 		['saving_pages', 'Saving...'],
 		['paper', 'Writing the record, summary and guide'],

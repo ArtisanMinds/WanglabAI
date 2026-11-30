@@ -38,7 +38,8 @@ def _enqueue_recovery(store, *, blocks, guide_cache_effort=None):
 
 
 @pytest.mark.parametrize("valid_draft", [True, False])
-def test_local_retry_reuses_verified_guide_draft_across_parse_versions(store, tmp_path, monkeypatch, valid_draft):
+@pytest.mark.parametrize("corrected_page", [False, True])
+def test_local_retry_reuses_verified_guide_draft_across_parse_versions(store, tmp_path, monkeypatch, valid_draft, corrected_page):
     from open_webui.utils.library.model_gateway import cache_key
 
     filename = storage.get_document_path(SimpleNamespace(storage_key="objects/" + "a" * 32 + ".pdf"))
@@ -57,6 +58,7 @@ def test_local_retry_reuses_verified_guide_draft_across_parse_versions(store, tm
               "source_lines": [{"text": plain, "bbox": bbox}]}
     page_key = guide.page_key("hash", "text", "zh-CN", {}, 0, reasoning_effort="low")
     bounds = [0, 0, 1, 1]
+    correction = ("source-correction-job",) if corrected_page else ()
     with store.db() as db:
         document = db.get(store.models.LibraryDocument, "doc")
         document.meta = {"pages": [{"page_index": 0, "width": 720, "height": 720}]}
@@ -65,9 +67,10 @@ def test_local_retry_reuses_verified_guide_draft_across_parse_versions(store, tm
         block.meta = {"region_id": "page-1-region-0123456789ab", "bbox_source": "text_layer", "source_lines": region["source_lines"]}
         for identity, kind, key, data in [
             ("paid-page", "guide_page", page_key, {"regions": [region], "status": "ready",
+                **({"job_id": correction[0]} if correction else {}),
                 "quality": {"citation_issues": [{"region_id": "page-1-region-0123456789ab", "status": "translation_mismatch"}]}}),
-            ("split", "guide_page_step", cache_key(page_key, "old-parse", "recognition_step", "split"), {"bounds": [bounds]}),
-            ("paid-crop", "guide_page_step", cache_key(page_key, "old-parse", "recognition_step", cache_key("crop", bounds)),
+            ("split", "guide_page_step", cache_key(page_key, "old-parse", "recognition_step", "split", *correction), {"bounds": [bounds]}),
+            ("paid-crop", "guide_page_step", cache_key(page_key, "old-parse", "recognition_step", cache_key("crop", bounds), *correction),
                 {"regions": [{**region, "translation": draft}]}),
         ]:
             db.add(store.models.LibraryArtifact(id=identity, user_id="owner", paper_id="paper", document_id="doc",
@@ -135,7 +138,7 @@ def test_translation_job_recovers_pdf_text_and_reuses_durable_receipt(store, tmp
         assert db.get(store.models.LibraryBlock, "b0").text == saved.data["source_block_text"]
 
 
-def test_explicit_retry_can_retranslate_reordered_citations(store, tmp_path, monkeypatch):
+def test_explicit_retry_can_retranslate_added_citations(store, tmp_path, monkeypatch):
     _paper_with_native_lines(store, tmp_path)
     monkeypatch.setattr(citation_style, "citation_styles", lambda *_: ("bracketed",))
     calls = []
@@ -145,9 +148,8 @@ def test_explicit_retry_can_retranslate_reordered_citations(store, tmp_path, mon
 
         first, second = _PLACEHOLDER.findall(json.loads(prompt)["paragraph"])
         calls.append(prompt)
-        if len(calls) == 1:
-            first, second = second, first
-        return {"text": json.dumps({"translation": f"第一项结果{first}，独立结果{second}。"})}
+        added = "额外引用[99]。" if len(calls) == 1 else ""
+        return {"text": json.dumps({"translation": f"第一项结果{first}，独立结果{second}。{added}"})}
 
     monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
     task = _enqueue_recovery(store, blocks=["b0"])
@@ -157,9 +159,62 @@ def test_explicit_retry_can_retranslate_reordered_citations(store, tmp_path, mon
         job = db.get(store.models.LibraryJob, task)
         assert job.status == "failed" and job.result["failed_blocks"][0]["error"] == "translation_citations_changed"
         assert db.query(store.models.LibraryArtifact).filter_by(kind="translation").count() == 0
+        attempt = db.query(store.models.LibraryArtifact).filter_by(kind="translation_recovery").one()
+        assert "第一项结果" in json.loads(attempt.data["receipt"]["text"])["translation"]
+        assert attempt.data["status"] == "attempted"
     retry = _enqueue_recovery(store, blocks=["b0"])
     asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), retry))
     with store.db() as db:
         assert db.get(store.models.LibraryJob, retry).status == "completed"
         assert db.query(store.models.LibraryArtifact).filter_by(kind="translation").count() == 1
     assert len(calls) == 2
+
+
+def test_translation_recovery_resumes_paid_output_before_validation(store, tmp_path, monkeypatch):
+    from open_webui.utils.library import translation_recovery
+
+    _paper_with_native_lines(store, tmp_path)
+    monkeypatch.setattr(citation_style, "citation_styles", lambda *_: ("bracketed",))
+    calls = []
+
+    async def complete(model, system, prompt):
+        first, second = translation_recovery._PLACEHOLDER.findall(json.loads(prompt)["paragraph"])
+        calls.append(prompt)
+        return {"text": json.dumps({"translation": f"第一项结果{first}，独立结果{second}。"})}
+
+    original = translation_recovery._translate
+
+    async def interrupted(*args, **kwargs):
+        await original(*args, **kwargs)
+        raise RuntimeError("interrupted after paid receipt")
+
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    monkeypatch.setattr(translation_recovery, "_translate", interrupted)
+    task = _enqueue_recovery(store, blocks=["b0"])
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), task))
+    with store.db() as db:
+        job = db.get(store.models.LibraryJob, task)
+        assert job.status == "failed"
+        job.status = "queued"
+        db.commit()
+    monkeypatch.setattr(translation_recovery, "_translate", original)
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), task))
+    with store.db() as db:
+        assert db.get(store.models.LibraryJob, task).status == "completed"
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="translation").one().data["translation"] == "第一项结果[3]，独立结果[9]。"
+    assert len(calls) == 1
+
+
+def test_recovery_keeps_citations_with_claims_after_clause_reordering():
+    from open_webui.utils.library import translation_recovery
+
+    source = "Biological systems [including humans (3)] survive by self-propulsion (4) and food capture (5, 6)."
+    block = {"id": "cilia", "page_index": 0, "kind": "paragraph", "text": source}
+
+    async def complete(model, system, prompt):
+        humans, movement, food = translation_recovery._PLACEHOLDER.findall(json.loads(prompt)["paragraph"])
+        return {"text": json.dumps({"translation": f"通过自推进{movement}及捕获食物{food}，生物系统[包括人类{humans}]得以生存。"})}
+
+    result = asyncio.run(translation_recovery._translate(block, source, ("parenthesized",), model_id="text",
+        language="zh-CN", glossary={}, instructions="", complete=complete))
+    assert result["translation"] == "通过自推进(4)及捕获食物(5, 6)，生物系统[包括人类(3)]得以生存。"

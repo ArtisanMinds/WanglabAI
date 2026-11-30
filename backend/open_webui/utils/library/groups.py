@@ -773,28 +773,38 @@ def active_work(db, *, user_id=None, group_id=None, paper_ids=None):
 
 def translation_progress(db, user_id: str, pairs, *, target_language: str, group_id=None) -> dict:
     """Return per-paper {completed,total} for current revisions; pairs are (paper, document)."""
+    from open_webui.utils.library.translation_source import translation_required
+
     if not pairs:
         return {}
-    documents = {document.id: document for _, document in pairs}
-    totals = dict(db.query(LibraryBlock.document_id, func.count(LibraryBlock.id)).join(
-        LibraryDocument, LibraryDocument.id == LibraryBlock.document_id).filter(
-        LibraryBlock.document_id.in_(list(documents)), LibraryBlock.parse_version == LibraryDocument.parse_version,
-        LibraryBlock.kind != "reference",
-    ).group_by(LibraryBlock.document_id).all())
     owners = {paper.id: paper.user_id for paper, _ in pairs}
+    source_language = func.coalesce(func.nullif(LibraryBlock.meta["language"].as_string(), ""),
+        LibraryPaper.metadata_json["bib"]["language"].as_string())
+    required = translation_required(source_language, target_language)
+    totals = {paper_id: (total, source_total) for paper_id, total, source_total in db.query(
+        LibraryPaper.id, func.sum(case((required, 1), else_=0)), func.count(LibraryBlock.id)).select_from(LibraryBlock).join(
+        LibraryPaper, and_(LibraryPaper.document_id == LibraryBlock.document_id,
+                           LibraryPaper.user_id == LibraryBlock.user_id)).join(
+        LibraryDocument, LibraryDocument.id == LibraryBlock.document_id).filter(
+        LibraryPaper.id.in_(owners), LibraryBlock.parse_version == LibraryDocument.parse_version,
+        LibraryBlock.kind.notin_(("reference", "formula")),
+    ).group_by(LibraryPaper.id).all()}
     current = [(paper.user_id, paper.id, f"{document.sha256}:{document.parse_version}") for paper, document in pairs]
     legacy = service.legacy_translation_ids(db, pairs, target_language)
     completed = dict(db.query(LibraryArtifact.paper_id, func.count(func.distinct(
         LibraryBlock.id))).select_from(LibraryArtifact).join(LibraryBlock, service.translation_block_match(legacy)).join(
-        LibraryDocument, LibraryDocument.id == LibraryBlock.document_id).filter(
+        LibraryDocument, LibraryDocument.id == LibraryBlock.document_id).join(
+        LibraryPaper, LibraryPaper.id == LibraryArtifact.paper_id).filter(
         tuple_(LibraryArtifact.user_id, LibraryArtifact.paper_id, LibraryArtifact.source_version).in_(current),
         LibraryArtifact.kind == "translation", LibraryBlock.parse_version == LibraryDocument.parse_version,
-        LibraryBlock.kind != "reference",
+        LibraryBlock.kind.notin_(("reference", "formula")), required,
         LibraryArtifact.data["target_language"].as_string() == target_language,
     ).group_by(LibraryArtifact.paper_id).all())
     active = {} if group_id else active_work(db, user_id=user_id, paper_ids=list(owners))
-    return {paper.id: {"completed": min(completed.get(paper.id, 0), totals.get(document.id, 0)),
-                       "total": totals.get(document.id, 0), "target_language": target_language,
+    return {paper.id: {"completed": min(completed.get(paper.id, 0), totals.get(paper.id, (0, 0))[0]),
+                       "total": totals.get(paper.id, (0, 0))[0], "target_language": target_language,
+                       "not_required": totals.get(paper.id, (0, 0))[1] > 0 and totals[paper.id][0] == 0,
+                       "source_language": ((paper.metadata_json or {}).get("bib") or {}).get("language"),
                        "active_job": active.get(paper.id)} for paper, document in pairs}
 
 
@@ -1012,6 +1022,7 @@ def _public_guide(guide):
     if isinstance(guide.get("pipeline"), dict):
         result["pipeline"] = {name: {key: value for key, value in stage.items() if key in {
             "status", "source_version", "indexed_blocks", "total_blocks", "entities", "relations",
+            "not_required", "source_language",
             "done_pages", "total_pages", "translated_blocks", "items", "unlocated", "citation_issues", "sections",
             "expected_numbered", "missing_numbers", "duplicate_numbers", "coverage_source", "abstracts", "missing_abstracts",
             "missing_fields", "missing_sections", "invalid_section_pages", "missing_pages", "unverified_locations", "missing_materials",
@@ -2725,14 +2736,14 @@ def refresh_shared_guide_evidence(db, paper, document, job, artifact):
         return
     owner_scope = LibraryGroupShare.user_id == paper.user_id
     if (paper.metadata_json or {}).get("group_upload") == group_id:
-        owner_scope = or_(owner_scope, and_(LibraryGroupShare.user_id.is_(None), in_collection("output")))
+        owner_scope = true()
     for share in db.query(LibraryGroupShare).filter_by(group_id=group_id, paper_id=paper.id,
             document_id=document.id, sha256=document.sha256, revoked_at=None).filter(owner_scope):
         _publish_verified_translation(db, share, paper, document, block, artifact, stage)
 
 
 def _publish_verified_translation(db, share, paper, document, block, artifact, owner_stage):
-    from open_webui.utils.library.translation_source import saved_source
+    from open_webui.utils.library.translation_source import saved_source, translation_required
 
     values = share.data or {}
     snapshot = published_of(share)
@@ -2756,8 +2767,12 @@ def _publish_verified_translation(db, share, paper, document, block, artifact, o
     share.published = {**snapshot, "published_parse": {**parse, "meta": meta}, "published_artifacts": items}
 
     state = values.get("guide") or {}
+    source_language = (values.get("bib") or {}).get("language")
     required = dict(db.query(LibraryBlock.id, LibraryBlock.text).filter_by(user_id=paper.user_id,
-        document_id=document.id, parse_version=document.parse_version).filter(LibraryBlock.kind != "reference"))
+        document_id=document.id, parse_version=document.parse_version).filter(
+            LibraryBlock.kind.notin_(("reference", "formula")),
+            translation_required(func.coalesce(func.nullif(LibraryBlock.meta["language"].as_string(), ""),
+                                                source_language), language)))
     readable = {item["data"]["block_id"] for item in items if item["kind"] == "translation"
                 and item["source_version"] == version and item["data"].get("block_id") in required
                 and item["data"].get("target_language") == language and not item["data"].get("translation_stale")
@@ -2765,7 +2780,8 @@ def _publish_verified_translation(db, share, paper, document, block, artifact, o
                 and saved_source(item["data"]) == required[item["data"]["block_id"]]}
     issues = _translation_citation_issues(meta)
     stage = {"status": "ready" if owner_stage["status"] == "ready" and required.keys() <= readable and not issues else "partial",
-             "source_version": version, "total_blocks": len(required), "translated_blocks": len(readable), "citation_issues": issues}
+             "source_version": version, "total_blocks": len(required), "translated_blocks": len(readable), "citation_issues": issues,
+             "not_required": bool(owner_stage.get("not_required")), "source_language": source_language}
     if not state.get("pipeline") and state.get("source_version") == version:
         owner_state = _public_guide((paper.metadata_json or {}).get("guide") or {})
         if owner_state.get("source_version") == version and state.get("sections") == owner_state.get("sections"):
@@ -3733,7 +3749,8 @@ def _date_range(window) -> dict:
     return {"start_date": start.isoformat(), "end_date": (end - timedelta(days=1)).isoformat(), "days": (end - start).days}
 
 
-def group_stats(db, group_id: str, period: str = "1w", start=None, end=None, start_week=None, end_week=None) -> dict:
+def group_stats(db, group_id: str, period: str = "1w", start=None, end=None, start_week=None, end_week=None,
+                *, article_type=None) -> dict:
     """What was shared in one window of Beijing calendar days, read from the shares only.
 
     A "share" value is a fraction of the papers shared in the window.
@@ -3746,6 +3763,8 @@ def group_stats(db, group_id: str, period: str = "1w", start=None, end=None, sta
     if period == "custom_weeks":
         start, end = parse_stats_weeks(today, start_week, end_week)
     window = stats_window(today, period, start, end, _beijing_day(rows[-1].created_at) if rows else today)
+    if article_type:
+        rows = [share for share in rows if ((share.data or {}).get("bib") or {}).get("article_type") == article_type]
     weekly = period in ("2w", "4w", "all", "custom_weeks")
     step = 7 if weekly else 1
     counts = {window[0] + timedelta(days=offset): 0
@@ -3988,7 +4007,7 @@ def _output_institutions(bib: dict, members: list[dict], _terms: list[str], *, r
 
 
 def _output_coverage(db, shares):
-    from open_webui.utils.library.translation_source import TRANSLATION_WHITESPACE
+    from open_webui.utils.library.translation_source import TRANSLATION_WHITESPACE, same_language
 
     snapshot = LibraryGroupShare.published["published_parse"]
     parser = func.coalesce(snapshot["parse_version"].as_string(), LibraryGroupShare.data["parse_version"].as_string())
@@ -4007,16 +4026,28 @@ def _output_coverage(db, shares):
         if processing_state({"source_version": version, **guide}, None, version) == "done":
             guided.add(share.id)
         recognition = (guide.get("pipeline") or {}).get("recognition") or {}
-        if (data.get("include_translations") and parse_status in {None, "ready"}
+        if (parse_status in {None, "ready"}
                 and not (recognition.get("source_version") == version and recognition.get("status") != "ready")):
             candidates[share.id] = (share.document_id, parse)
 
-    translated = set()
+    translated, not_required = set(), set()
     if candidates:
-        totals = {(doc, parse): total for doc, parse, total in db.query(
-            LibraryBlock.document_id, LibraryBlock.parse_version, func.count(LibraryBlock.id)).filter(
+        totals = {}
+        block_language = LibraryBlock.meta["language"].as_string()
+        for doc, parse, language, total in db.query(
+            LibraryBlock.document_id, LibraryBlock.parse_version, block_language, func.count(LibraryBlock.id)).filter(
                 tuple_(LibraryBlock.document_id, LibraryBlock.parse_version).in_(set(candidates.values())),
-                LibraryBlock.kind != "reference").group_by(LibraryBlock.document_id, LibraryBlock.parse_version)}
+                LibraryBlock.kind.notin_(("reference", "formula"))).group_by(
+                    LibraryBlock.document_id, LibraryBlock.parse_version, block_language):
+            totals.setdefault((doc, parse), {})[language] = total
+        sources = {share.id: ((share.data or {}).get("bib") or {}).get("language") for share in shares}
+        for share in shares:
+            if share.id not in candidates:
+                continue
+            languages = totals.get(candidates[share.id], {})
+            target = ((share.data or {}).get("guide") or {}).get("target_language") or "zh-CN"
+            if languages and all(same_language(language or sources[share.id], target) for language in languages):
+                not_required.add(share.id)
         publications = db.query(LibraryGroupShare.id, LibraryGroupShare.document_id, LibraryGroupShare.published,
             parser.label("parse_version"), (LibraryGroupShare.sha256 + ":" + parser).label("source_version")).filter(
                 LibraryGroupShare.id.in_(candidates)).cte().prefix_with("MATERIALIZED", dialect="postgresql")
@@ -4032,11 +4063,21 @@ def _output_coverage(db, shares):
                 trans["target_language"].as_string() != "", trans["translation_stale"].as_boolean().is_not(True),
                 func.length(func.trim(trans["translation"].as_string(), TRANSLATION_WHITESPACE)) > 0
             ).cte().prefix_with("MATERIALIZED", dialect="postgresql")
-        counts = db.query(saved.c.share_id, saved.c.language, func.count(func.distinct(LibraryBlock.id))).join(
+        counts = db.query(saved.c.share_id, saved.c.language, block_language,
+                         func.count(func.distinct(LibraryBlock.id))).join(
             LibraryBlock, LibraryBlock.id == saved.c.block_id).filter(LibraryBlock.document_id == saved.c.document_id,
-                LibraryBlock.parse_version == saved.c.parse_version, LibraryBlock.kind != "reference",
-                LibraryBlock.text == saved.c.source_text).group_by(saved.c.share_id, saved.c.language)
-        translated = {share_id for share_id, _, n in counts if n == totals.get(candidates[share_id])}
+                LibraryBlock.parse_version == saved.c.parse_version, LibraryBlock.kind.notin_(("reference", "formula")),
+                LibraryBlock.text == saved.c.source_text).group_by(saved.c.share_id, saved.c.language, block_language)
+        completed = Counter()
+        enabled = {share.id for share in shares if (share.data or {}).get("include_translations")}
+        for share_id, language, source, count in counts:
+            if not same_language(source or sources[share_id], language):
+                completed[share_id, language] += count
+        for (share_id, language), count in completed.items():
+            total = sum(n for source, n in totals.get(candidates[share_id], {}).items()
+                        if not same_language(source or sources[share_id], language))
+            if share_id in enabled and total and count == total and share_id not in not_required:
+                translated.add(share_id)
     if translated:
         # Verified repairs update the frozen recognition metadata and its translations together.
         if db.get_bind().dialect.name == "sqlite":
@@ -4047,13 +4088,14 @@ def _output_coverage(db, shares):
             unresolved = db.query(LibraryGroupShare.id).filter(func.jsonb_path_exists(
                 snapshot, "$.meta.pages[*].guide.quality.citation_issues[*]"))
         translated.difference_update(share_id for share_id, in unresolved.filter(LibraryGroupShare.id.in_(translated)))
-    return {"translated": len(translated), "guided": len(guided), "both": len(translated & guided),
-            "translated_only": len(translated - guided), "guided_only": len(guided - translated),
-            "neither": len(shares) - len(translated | guided)}
+    readable = translated | not_required
+    return {"translated": len(translated), "not_required": len(not_required), "guided": len(guided),
+            "both": len(readable & guided), "translated_only": len(readable - guided),
+            "guided_only": len(guided - readable), "neither": len(shares) - len(readable | guided)}
 
 
 def output_stats(db, group_id: str, year: int | None = None, *, role: str | None = None,
-                 position: str | list[str] | None = None, page: int = 1) -> dict:
+                 position: str | list[str] | None = None, page: int = 1, article_type=None) -> dict:
     """The group's own papers (本组成果), all time or one publication year.
 
     Collaborating institutions are counted once per paper using its member affiliations;
@@ -4072,7 +4114,8 @@ def output_stats(db, group_id: str, year: int | None = None, *, role: str | None
     paper_positions = {identity: publication_positions(members) for identity, members in member_marks.items()}
     years = sorted({int(value[:4]) for value in publication.values() if value}, reverse=True)
     selected_positions = {position} if isinstance(position, str) else set(position or [])
-    rows = [share for share in rows if (role is None or (share.data or {}).get("role") == role)
+    rows = [share for share in rows if (not article_type or ((share.data or {}).get("bib") or {}).get("article_type") == article_type)
+            and (role is None or (share.data or {}).get("role") == role)
             and (not selected_positions or selected_positions.intersection(paper_positions[share.id])
                  or "unattributed" in selected_positions and not paper_positions[share.id])]
     all_years, year_counts = [], {}

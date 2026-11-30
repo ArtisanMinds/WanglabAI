@@ -53,6 +53,7 @@ export type LibraryWorkItem = {
 };
 export type LibraryTranslationProgress = {
 	completed: number; total: number; target_language: string; active_job: LibraryWorkItem | null;
+	not_required?: boolean; source_language?: string | null;
 };
 export type LibraryWork = Record<string, LibraryWorkItem>;
 export const libraryProcessing = (token: string, groupId: string, signal: AbortSignal) =>
@@ -167,7 +168,7 @@ export type LibraryGroupOutputStats = {
 	types: LibraryGroupTypeSplit; venues: LibraryGroupRanked[]; institutions: LibraryGroupRanked[];
 	keywords: (LibraryGroupRanked & Pick<LibraryGroupKeyword, 'translation'>)[];
 	positions: LibraryGroupOutputPositions & { co_author: number };
-	coverage: { translated: number; guided: number; both: number; translated_only: number; guided_only: number; neither: number };
+	coverage: { translated: number; not_required?: number; guided: number; both: number; translated_only: number; guided_only: number; neither: number };
 	by_role: Record<LibraryOutputRole, {
 		total: number; types: LibraryGroupTypeSplit; positions: LibraryGroupOutputPositions;
 		venues: LibraryGroupRanked[]; institutions: LibraryGroupRanked[]; keywords: LibraryGroupRanked[];
@@ -267,10 +268,10 @@ export type LibraryBlock = {
 	id: string; paper_id: string; source_id: string; page_index: number; page: number; text: string;
 	bbox?: [number, number, number, number];
 	kind?: string;
-	meta?: { region_id?: string; page_id?: string; label?: string; heading_id?: string; material_region_id?: string; paragraph_start?: boolean; [key: string]: unknown };
+	meta?: { language?: string; region_id?: string; page_id?: string; label?: string; heading_id?: string; material_region_id?: string; paragraph_start?: boolean; [key: string]: unknown };
 };
 export type LibraryPageNote = {
-	id: string; page_index: number; kind: 'footnote' | 'metadata'; text: string;
+	id: string; page_index: number; kind: 'footnote' | 'metadata'; text: string; language?: string;
 	bbox?: LibraryBlock['bbox'] | null; marker?: string; metadata_type?: string;
 };
 export type LibraryArtifact = {
@@ -520,10 +521,11 @@ export const decideTermProposal = (token: string, groupId: string, proposalId: s
 export const getOutputSuggestion = (token: string, groupId: string, paperId: string, signal?: AbortSignal) =>
 	request<{ authors: (LibraryAuthorMark & { suggested: boolean })[]; role: LibraryOutputRole | null; publication_date: string | null; configured: boolean }>(token, `/groups/${id(groupId)}/outputs/suggestion?${new URLSearchParams({ paper_id: paperId })}`, { signal });
 export const getOutputStats = (token: string, groupId: string, year: number | null = null,
-	filters: { role?: LibraryOutputRole | ''; position?: keyof LibraryGroupOutputPositions | 'unattributed' | '' | (keyof LibraryGroupOutputPositions | 'unattributed')[]; page?: number } = {}) => {
+	filters: { role?: LibraryOutputRole | ''; position?: keyof LibraryGroupOutputPositions | 'unattributed' | '' | (keyof LibraryGroupOutputPositions | 'unattributed')[]; page?: number; article_type?: LibraryArticleType | '' } = {}) => {
 	const query = new URLSearchParams();
 	if (year) query.set('year', String(year));
 	if (filters.role) query.set('role', filters.role);
+	if (filters.article_type) query.set('article_type', filters.article_type);
 	for (const position of Array.isArray(filters.position) ? filters.position : filters.position ? [filters.position] : []) query.append('position', position);
 	if (filters.page) query.set('page', String(filters.page));
 	return request<LibraryGroupOutputStats>(token, `/groups/${id(groupId)}/outputs/stats?${query}`);
@@ -531,8 +533,11 @@ export const getOutputStats = (token: string, groupId: string, year: number | nu
 export const getGroupRelation = (token: string, groupId: string) =>
 	request<LibraryGroupRelation>(token, `/groups/${id(groupId)}/outputs/relation`);
 /** `range` (Beijing dates, inclusive) is required for the custom period. */
-export const getGroupStats = (token: string, groupId: string, period: LibraryGroupStatsPeriod = '1w', range?: { start: string; end: string }) =>
-	request<LibraryGroupStats>(token, `/groups/${id(groupId)}/stats?${statsPeriodQuery(period, range)}`);
+export const getGroupStats = (token: string, groupId: string, period: LibraryGroupStatsPeriod = '1w', range?: { start: string; end: string }, articleType?: LibraryArticleType | '') => {
+	const query = statsPeriodQuery(period, range);
+	if (articleType) query.set('article_type', articleType);
+	return request<LibraryGroupStats>(token, `/groups/${id(groupId)}/stats?${query}`);
+};
 export const listGroupTags = (token: string, groupId: string, signal?: AbortSignal) =>
 	request<Items<{ name: string; count: number }>>(token, `/groups/${id(groupId)}/tags`, { signal });
 /** Labels the group's papers carry that its reading guide vocabulary lacks; managers only. */
@@ -785,6 +790,7 @@ export const estimateGuide = (token: string, paperId: string, options: {
 export type LibraryMaterial = {
 	index: number; page_index: number; kind: 'figure' | 'table' | 'algorithm' | 'formula'; label: string;
 	bbox: number[]; text: string; translation: string; caption: string; caption_translation: string;
+	language?: string; caption_language?: string;
 	id?: string; region_id?: string; page_id?: string; caption_region_id?: string;
 	caption_bbox?: number[]; caption_page_index?: number; crop_available?: boolean;
 	bbox_source?: string; geometry_version?: string; geometry_status?: 'verified' | 'page_only';
@@ -822,7 +828,7 @@ export const getPaperCitation = (token: string, paperId: string, signal?: AbortS
 export const refreshBibliography = (token: string, paperId: string) =>
 	request<{ found: boolean; source: string | null; changed: string[]; paper: LibraryPaper }>(token, `/papers/${id(paperId)}/bibliography/refresh`, { method: 'POST' });
 export type LibraryGraphScope = { folder_id?: string | null; group_id?: string; tags?: string[]; favorite?: boolean; query?: string;
-	author?: string; sharer?: string[]; days?: number | null; collection?: LibraryGroupCollection; role?: LibraryOutputRole };
+	author?: string; sharer?: string[]; days?: number | null; collection?: LibraryGroupCollection; role?: LibraryOutputRole; article_type?: LibraryArticleType };
 /** With `group_id` the graph maps the group's active shares: `paper_ids` are share IDs and items
  * carry `share_id` with an empty `viewer_url`, because they open through the share. */
 export type LibraryGraphProof = { source_id: string; paper_id: string; share_id?: string; title: string; page: number; quote: string; viewer_url: string };

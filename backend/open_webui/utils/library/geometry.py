@@ -12,8 +12,8 @@ import re
 import unicodedata
 
 GEOMETRY_VERSION = "source-geometry-v6"
-FIGURE_CROP_VERSION = "figure-crops-v6"
-PREVIOUS_FIGURE_CROP_VERSIONS = ("figure-crops-v3", "figure-crops-v4", "figure-crops-v5")
+FIGURE_CROP_VERSION = "figure-crops-v7"
+PREVIOUS_FIGURE_CROP_VERSIONS = ("figure-crops-v3", "figure-crops-v4", "figure-crops-v5", "figure-crops-v6")
 ALGORITHM_CROP_VERSION = "algorithm-crops-v3"
 FORMULA_CROP_VERSION = "formula-crops-v2"
 MATERIAL_KINDS = {"figure", "table", "formula", "algorithm"}
@@ -347,6 +347,10 @@ def _figure_match(page, region, caption, structural, images, peers, sources=()):
                                  _intersection_fraction(item["bbox"], candidate["bbox"])) >= .85 for item in images)]
             if len(supported) == 1:
                 return supported[0]
+            if region.get("region_id") == peers[0].get("region_id") and (hint := peers[0].get("model_bbox")):
+                overlapping = [candidate for candidate in supported if _intersection_fraction(candidate["bbox"], hint) > 0]
+                if len(overlapping) == 1:
+                    return overlapping[0]
             # When layout detection misses a graphic, a close match to one
             # native image verifies the region and supplies its PDF coordinates.
             if region.get("region_id") == peers[0].get("region_id") and (hint := peers[0].get("model_bbox")):
@@ -593,9 +597,22 @@ def _saved_figure_caption(figure, sources, page_info):
 def repair_material_crops(path, pages, items) -> bool:
     """Recheck saved crops against the original PDF once per crop version."""
     from collections import defaultdict
+    from open_webui.utils.library.guide import _NEXT_PAGE_CAPTION, materials as page_materials
 
     import pymupdf
 
+    continued = [item for item in items if _NEXT_PAGE_CAPTION.fullmatch(item.get("caption", "").strip())]
+    repaired_captions = False
+    if continued:
+        needed = {index for item in continued for index in (item["page_index"], item["page_index"] + 1)}
+        rebuilt = {item["region_id"]: item for item in page_materials(
+            {page["page_index"]: page for page in pages if page.get("page_index") in needed and "regions" in page})}
+        for item in continued:
+            candidate = rebuilt.get(item["region_id"])
+            if candidate and candidate.get("caption_page_index") == item["page_index"] + 1:
+                item.update({key: candidate[key] for key in ("label", "caption", "caption_translation",
+                    "caption_region_id", "caption_page_index", "caption_bbox")})
+                repaired_captions = True
     missing = defaultdict(list)
     for item in items:
         if not (type(item.get("page_index")) is int and item["page_index"] >= 0):
@@ -612,7 +629,7 @@ def repair_material_crops(path, pages, items) -> bool:
               and item.get("crop_repair") != FORMULA_CROP_VERSION and _EQUATION_LABEL.fullmatch(item.get("label") or "")):
             missing[item["page_index"]].append(item)
     if not missing:
-        return False
+        return repaired_captions
 
     page_info = {page["page_index"]: page for page in pages if "page_index" in page}
     with pymupdf.open(path) as document:

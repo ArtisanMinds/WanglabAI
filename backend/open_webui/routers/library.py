@@ -656,8 +656,9 @@ def clear_orphaned_corrections(paper_id: str, user=Depends(get_verified_user)):
 @router.get("/papers/{paper_id}")
 def get_paper(paper_id: str, user=Depends(get_verified_user), reader: bool = False):
     from open_webui.utils.library.groups import (
-        _public_guide, linked_guide_state, own_shared_groups, sync_reader_published_translations,
+        _guide_translation_status, _public_guide, linked_guide_state, own_shared_groups, sync_reader_published_translations,
     )
+    from open_webui.utils.library.translation_source import same_language
 
     with get_db() as db:
         paper = service.require_paper(db, str(user.id), paper_id)
@@ -671,6 +672,16 @@ def get_paper(paper_id: str, user=Depends(get_verified_user), reader: bool = Fal
         # Older publications store the parse version only inside the complete
         # source identity. Recover it only for this exact PDF and parse revision.
         guide = result["metadata"].get("guide")
+        if isinstance(guide, dict) and guide.get("source_version") == result["source_version"]:
+            language = guide.get("target_language") or "zh-CN"
+            if same_language((result["metadata"].get("bib") or {}).get("language"), language):
+                pipeline = guide.get("pipeline") or {}
+                stage = {**service.guide_translation_stage(db, paper, document, language,
+                    covered=pipeline.get("recognition", {}).get("status") == "ready",
+                    citation_issues=pipeline.get("translations", {}).get("citation_issues", 0)),
+                    "source_version": result["source_version"]}
+                guide = _guide_translation_status(guide, result["source_version"], language, stage)
+                result["metadata"]["guide"] = guide
         if isinstance(guide, dict) and "parse_version" not in guide and guide.get("source_version") == result["source_version"]:
             result["metadata"]["guide"] = {**guide, "parse_version": document.parse_version}
         if reader:
@@ -1509,7 +1520,7 @@ async def get_paper_graph(paper_id: str, user=Depends(get_verified_user)):
 
 
 class GraphScope(PaperFilters):
-    paper_ids: list[str] = Field(default_factory=list, max_length=100)
+    paper_ids: list[str] = Field(default_factory=list)
     query: str | None = Field(None, max_length=1000)
     tags: list[str] = Field(default_factory=list, max_length=MAX_FILTER_TAGS)
     group_id: str | None = Field(None, max_length=200)

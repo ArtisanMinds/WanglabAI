@@ -3,6 +3,21 @@
 TRANSLATION_WHITESPACE = " \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 
 
+def same_language(source_language, target_language):
+    source = (source_language or "").strip().lower().replace("_", "-").split("-", 1)[0]
+    target = (target_language or "").strip().lower().replace("_", "-").split("-", 1)[0]
+    return bool(source and source == target)
+
+
+def translation_required(source_language, target_language):
+    """SQL equivalent of the saved source/target language comparison; unknown needs translation."""
+    from sqlalchemy import func, or_
+
+    source = func.lower(func.replace(func.trim(source_language), "_", "-"))
+    target = (target_language or "").strip().lower().replace("_", "-").split("-", 1)[0]
+    return func.coalesce(~or_(source == target, source.like(target + "-%")), True)
+
+
 def saved_source(data):
     return data.get("source_block_text", data.get("source"))
 

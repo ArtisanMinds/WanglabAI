@@ -32,6 +32,9 @@ const realComponents = new Set([
 	'Badge.svelte', 'Checkbox.svelte', 'MultiSelect.svelte', 'SegmentedControl.svelte', 'Selector.svelte', 'Tooltip.svelte'
 ]);
 const stubs = {
+	'Modal.svelte': '<script>export let show=false;</script>{#if show}<div role="dialog"><slot /></div>{/if}',
+	'LibraryGraph.svelte': '<script>export let scope={};export let paperIds=[];</script><div data-test-graph-scope={JSON.stringify(scope)}></div>',
+
 	'LibraryGroupAnalysis.svelte': '<script module>export const openAnalysis = () => {};</script>',
 	'LibraryGroupLog.svelte': '<script module>export const logFieldLabels = {}; export const logValue = String;</script>',
 	'LibrarySupplementBadge.svelte': '<script module>export const summarize = () => {};</script>',
@@ -436,6 +439,15 @@ try {
 	assert.equal(await groupView.locator('span.rounded-md').filter({hasText:/^Review article$/}).count(),1);
 	assert.deepEqual(errors, []);
 	console.log('PASS: personal and group article type selectors preserve the actual type independently of topic tags');
+
+	await catalog.getByRole('button',{name:'Graph',exact:true}).click();
+	const graphDialog = page.getByRole('dialog');
+	assert.equal(JSON.parse(await graphDialog.locator('[data-test-graph-scope]').getAttribute('data-test-graph-scope')).article_type,'review');
+	await graphDialog.getByRole('button',{name:'Close',exact:true}).click();
+	await groupView.getByRole('button',{name:'Graph',exact:true}).click();
+	assert.equal(JSON.parse(await page.locator('[data-test-graph-scope]').getAttribute('data-test-graph-scope')).article_type,'review');
+	assert.deepEqual(errors, []);
+	console.log('PASS: opening personal and group graphs preserves the selected article type');
 
 } finally {
 	await browser.close();

@@ -825,7 +825,7 @@ async def test_finished_group_guide_publishes_a_frozen_snapshot_without_a_reader
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("publication_scope", ["owner", "archive", "opt-out", "old-version", "other-owner"])
+@pytest.mark.parametrize("publication_scope", ["owner", "archive", "historical", "unattributed-shared", "other-group-archive", "opt-out", "old-version", "other-owner"])
 async def test_verified_translation_projects_only_into_its_publication(lab, publication_scope):
     from open_webui.utils.library import groups, guide, service
 
@@ -842,7 +842,8 @@ async def test_verified_translation_projects_only_into_its_publication(lab, publ
                      "sections": [{"title": "Overview", "content": "Existing review"}], "pipeline": pipeline,
                      "status": "partial", "complete": False, "pages": [0, 1]}
             owner.metadata_json = {**owner.metadata_json, "guide": state,
-                                   **({"group_upload": "lab"} if publication_scope == "archive" else {})}
+                                   **({"group_upload": "lab"} if publication_scope in {"archive", "historical", "unattributed-shared"} else {}),
+                                   **({"group_upload": "another-lab"} if publication_scope == "other-group-archive" else {})}
             doc.meta = {**doc.meta, "pages": [{"page_index": 0}, {"page_index": 1, "guide": {
                 "target_language": "zh-CN", "quality": {"citation_issues": [{"region_id": "region-b1", "status": "source_unconfirmed"}]}}}]}
             block = db.get(models.LibraryBlock, "b1")
@@ -863,6 +864,11 @@ async def test_verified_translation_projects_only_into_its_publication(lab, publ
             if publication_scope == "archive":
                 share.user_id = None
                 share.data = {**share.data, "collection": "output"}
+            if publication_scope in {"historical", "other-group-archive"}:
+                share.user_id = "bob"
+                share.data = {**share.data, "sharer_name": "Historical sharer"}
+            if publication_scope == "unattributed-shared":
+                share.user_id = None
             if publication_scope == "opt-out":
                 share.data = {**share.data, "include_translations": False}
             if publication_scope == "old-version":
@@ -884,7 +890,7 @@ async def test_verified_translation_projects_only_into_its_publication(lab, publ
             assert owner.metadata_json["guide"]["status"] == "ready"
             assert db.get(models.LibraryJob, "old-guide").result["status"] == "ready"
             assert doc.meta["pages"][1]["guide"]["quality"]["citation_issues"] == []
-            if publication_scope in {"owner", "archive"}:
+            if publication_scope in {"owner", "archive", "historical", "unattributed-shared"}:
                 assert share.data["guide"]["status"] == "ready"
                 assert [item["id"] for item in share.published["published_artifacts"]] == ["t0", repaired.id]
                 groups.refresh_shared_guide_evidence(db, owner, doc, job, repaired)
@@ -892,7 +898,7 @@ async def test_verified_translation_projects_only_into_its_publication(lab, publ
             else:
                 assert share.published == before
             db.commit()
-        if publication_scope not in {"owner", "archive"}:
+        if publication_scope not in {"owner", "archive", "historical", "unattributed-shared"}:
             return
         act(lab, "bob")
         assert (await http.post(f"/library/groups/shares/{share_id}/library")).json()["id"] == entry_id

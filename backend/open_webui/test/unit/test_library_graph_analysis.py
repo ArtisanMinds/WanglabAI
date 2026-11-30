@@ -9,7 +9,7 @@ import pytest
 from test_library_api import setup
 from test_library_management import _paper, _folder
 from test_library_groups import act, client, lab, parsed_paper  # noqa: F401
-from open_webui.models.library import LibraryPaper, LibraryBlock, LibraryDocument, LibraryArtifact
+from open_webui.models.library import LibraryPaper, LibraryBlock, LibraryDocument, LibraryArtifact, LibraryGroupShare
 from open_webui.utils.library import groups
 from open_webui.utils.library.graph_analysis import graph_evidence
 
@@ -279,24 +279,23 @@ def test_institution_names_use_the_shared_registry_without_group_settings():
         '03dbr7087', '03dbr7087', '01tmp8f25', '01tmp8f25', '0161xgx34', '0161xgx34')]
 
 
-def test_institution_limit_prioritizes_connections_to_visible_authors(monkeypatch):
+def test_all_author_affiliations_remain_visible(monkeypatch):
     from open_webui.utils.library import graph_analysis
 
-    # One institution and two authors fit in this view. The chosen authors
-    # each have several affiliations and are ranked by their total degree.
     authors = [{'name': f'Early {i}', 'affiliation': ['Early Institute']} for i in range(4)]
     authors += [{'name': f'Connected {i}', 'affiliation': ['Linked University', f'Individual Institute {i}']}
                 for i in range(2)]
     paper = {'id': 'paper', 'title': 'Paper', 'url': '/paper', 'bib': {'authors': authors}}
-    monkeypatch.setattr(graph_analysis, 'MAX_NODES', 4)
     monkeypatch.setattr(graph_analysis, '_personal_scope',
                         lambda *args, **kwargs: (1, [paper],
                             {'entities': [], 'relations': [], 'indexed_papers': []}, {}, None))
     graph = graph_analysis.analyze(None, 'alice')
-    assert graph['summary']['truncated']
-    institution, = [node for node in graph['nodes'] if node['kind'] == 'institution']
-    assert institution['name'] == 'Linked University'
-    assert sum(edge['target'] == institution['id'] for edge in graph['edges']) == 2
+    assert not graph['summary']['truncated']
+    institutions = {node['name']: node['id'] for node in graph['nodes'] if node['kind'] == 'institution'}
+    assert set(institutions) == {'Early Institute', 'Linked University', 'Individual Institute 0', 'Individual Institute 1'}
+    assert sum(edge['target'] == institutions['Linked University'] for edge in graph['edges']) == 2
+    assert sum(edge['target'] == institutions['Early Institute'] for edge in graph['edges']) == 4
+    assert len([node for node in graph['nodes'] if node['kind'] == 'author']) == len(authors)
 
 
 @pytest.mark.asyncio
@@ -325,7 +324,7 @@ async def test_relation_keeps_its_distinct_current_source_block(setup):
 
 
 @pytest.mark.asyncio
-async def test_dense_knowledge_graph_preserves_all_three_views_with_accurate_truncation(setup, monkeypatch):
+async def test_dense_knowledge_graph_preserves_all_nodes_and_relations_in_every_view(setup, monkeypatch):
     from open_webui.utils.library import graph_analysis
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url='http://library') as client:
@@ -345,14 +344,15 @@ async def test_dense_knowledge_graph_preserves_all_three_views_with_accurate_tru
                             {'entities': entities, 'relations': relations, 'indexed_papers': [p['id'] for p in papers]})
         result = (await client.post('/library/graph', json={})).json()
         kinds = Counter(node['kind'] for node in result['nodes'])
-        # Each view keeps its own budget: the dense knowledge map fills its own and nothing else's.
-        assert kinds == {'knowledge': 800, 'paper': len(papers), 'author': len(papers), 'institution': 1}
+        assert kinds == {'knowledge': len(entities), 'paper': len(papers), 'author': len(papers), 'institution': 1}
         links = Counter(edge['kind'] for edge in result['edges'])
-        assert links['knowledge'] == 1500 and links['citation'] == len(papers)
+        assert links['knowledge'] == len(relations) and links['citation'] == len(papers)
         assert links['authorship'] == len(papers) and links['affiliation'] == len(papers)
-        assert result['summary']['truncated'] is True
-        assert result['summary']['total_nodes'] > len(result['nodes'])
-        assert result['summary']['total_edges'] > len(result['edges'])
+        assert result['summary']['truncated'] is False
+        assert result['summary']['total_nodes'] == len(result['nodes'])
+        assert result['summary']['total_edges'] == len(result['edges'])
+        assert {edge[end] for edge in result['edges'] for end in ('source', 'target')} <= {
+            node['id'] for node in result['nodes']}
 
 
 def _graph_artifact(db, paper, document, entities, relations, *, artifact_id, created_at=1):
@@ -530,3 +530,70 @@ async def test_explicit_scope_checks_every_paper_in_one_query(setup):
         assert len((await client.post('/library/graph', json={'paper_ids': papers})).json()['papers']) == 3
         missing = await client.post('/library/graph', json={'paper_ids': [*papers, 'absent']})
         assert missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_graph_and_index_status_include_every_authorized_paper_above_one_hundred(lab):
+    async with client(lab) as http:
+        act(lab, 'alice')
+        papers = [await _paper(http, lab, f'Bulk {index}', favorite=True) for index in range(105)]
+        outside = await _paper(http, lab, 'Outside type')
+        with lab.db() as db:
+            for index, paper in enumerate([*papers, outside]):
+                row = db.get(LibraryPaper, paper['id'])
+                row.metadata_json = {'bib': {'article_type': 'review' if index < len(papers) else 'research'}}
+                row.updated_at = index
+                document = db.get(LibraryDocument, paper['document_id'])
+                db.add(LibraryGroupShare(id=f'bulk-{index}', group_id='lab', user_id='alice', paper_id=row.id,
+                    document_id=document.id, sha256=document.sha256, title=row.title, note='',
+                    created_at=index, updated_at=index,
+                    data={'bib': row.metadata_json['bib'], 'published_complete': True,
+                          'parse_version': document.parse_version}))
+            for identity, group_id, revoked in (('foreign', 'other-group', None), ('revoked', 'lab', 1)):
+                db.add(LibraryGroupShare(id=identity, group_id=group_id, user_id='alice', paper_id=row.id,
+                    document_id=document.id, sha256=document.sha256, title=row.title, note='',
+                    created_at=1000, updated_at=1000, revoked_at=revoked,
+                    data={'bib': {'article_type': 'review'}, 'published_complete': True,
+                          'parse_version': document.parse_version}))
+            db.commit()
+
+        for group_scope in (False, True):
+            act(lab, 'bob' if group_scope else 'alice')
+            selected = [f'bulk-{index}' for index in range(len(papers))] if group_scope else [p['id'] for p in papers]
+            base = {'group_id': 'lab'} if group_scope else {}
+            for scope in ({**base, 'article_type': 'review'}, {**base, 'paper_ids': selected}):
+                response = await http.post('/library/graph', json=scope)
+                assert response.status_code == 200, response.text
+                graph = response.json()
+                assert {paper['id'] for paper in graph['papers']} == set(selected)
+                assert graph['summary']['total_papers'] == graph['summary']['shown_papers'] == len(papers)
+                assert graph['summary']['truncated'] is False
+                assert graph['summary']['semantic_index']['total_blocks'] == len(papers)
+                coverage = await http.post('/library/graph/index-status', json=scope)
+                assert coverage.status_code == 200, coverage.text
+                assert coverage.json() == graph['summary']['semantic_index']
+            filtered = (await http.post('/library/graph', json={**base, 'article_type': 'research'})).json()
+            assert len(filtered['papers']) == 1
+
+        act(lab, 'carol')
+        assert (await http.post('/library/graph', json={'group_id': 'lab'})).status_code == 404
+        assert (await http.post('/library/graph/index-status', json={'group_id': 'lab'})).status_code == 404
+        assert (await http.post('/library/graph', json={'paper_ids': [p['id'] for p in papers]})).status_code == 404
+
+
+def test_every_theme_can_be_selected_above_forty_communities(monkeypatch):
+    from open_webui.utils.library import graph_analysis
+
+    papers = [{'id': f'paper-{index}', 'title': f'Theme {index}', 'url': '', 'bib': {}} for index in range(45)]
+    saved = _saved(*[(paper['id'], [(f'Topic {index}', 'concept', []), (f'Method {index}', 'method', [])],
+                     [(f'Topic {index}', f'Method {index}', 'uses')]) for index, paper in enumerate(papers)])
+    monkeypatch.setattr(graph_analysis, '_personal_scope',
+                        lambda *args, **kwargs: (len(papers), papers, saved, {}, None))
+    graph = graph_analysis.analyze(None, 'alice')
+    assert len(graph['communities']) == len(papers)
+    knowledge = [node for node in graph['nodes'] if node['kind'] == 'knowledge']
+    assert {node['community'] for node in knowledge} == {theme['id'] for theme in graph['communities']}
+    for theme in graph['communities']:
+        members = [node for node in knowledge if node['community'] == theme['id']]
+        assert len(members) == theme['size'] == 2
+        assert {node['id'] for node in members} == set(theme['entities'])

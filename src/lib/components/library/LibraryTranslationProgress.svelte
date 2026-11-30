@@ -46,6 +46,8 @@
 			</span>
 		{/if}
 	</span>
+{:else if !activeOnly && progress?.not_required}
+	<span class="text-xs text-gray-500">{$i18n.t('Original')}</span>
 {:else if !activeOnly && progress?.total && progress.completed}
 	<span class="flex shrink-0 items-center gap-1.5 text-xs text-gray-500" title={$i18n.t('{{completed}} of {{total}} passages translated', { completed: progress.completed, total: progress.total })}>
 		<span class="h-1 w-10 overflow-hidden rounded-full bg-gray-100 dark:bg-gray-800"><span class="block h-full rounded-full {percent >= 100 ? 'bg-emerald-500' : 'bg-gray-400'}" style:width={`${percent}%`}></span></span>

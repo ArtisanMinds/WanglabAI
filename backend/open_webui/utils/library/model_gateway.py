@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import json
 import re
+from collections import Counter
 from collections.abc import Awaitable, Callable
 
 from open_webui.utils.model_reasoning import REASONING_LEVELS, model_reasoning_efforts
@@ -418,7 +419,7 @@ async def translate_block(block: dict, *, model_id: str, target_language: str,
     if citation_styles and block.get("kind") not in {"table", "formula"}:
         from open_webui.utils.library.citation_style import citation_sequence
 
-        if citation_sequence(text, citation_styles) != citation_sequence(value, citation_styles):
+        if Counter(citation_sequence(text, citation_styles)) != Counter(citation_sequence(value, citation_styles)):
             raise ValueError("translation_citations_changed")
     for token, original in formulas.items():
         value = value.replace(token, original)

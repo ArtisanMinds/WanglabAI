@@ -12,6 +12,8 @@
 	export let paperId: string;
 	export let item: LibraryMaterial;
 	export let contentLanguage: 'original' | 'translation' = 'original';
+	export let targetLanguage = '';
+	export let sourceLanguage = '';
 	export let onLocate: (page: number, bbox?: number[]) => void = () => {};
 	export let onSelect: (() => void) | undefined = undefined;
 	export let selected = false;
@@ -25,7 +27,7 @@
 	let imageError = false;
 	let imageRequest: Promise<string> | null = null;
 	const controller = new AbortController();
-	$: display = contentLanguage === 'translation' ? translatedTableDisplay(item) : { label: item, text: item.text, caption: item.caption };
+	$: display = contentLanguage === 'translation' ? translatedTableDisplay(item, targetLanguage, sourceLanguage) : { label: item, text: item.text, caption: item.caption };
 	$: label = materialLabel(display.label, $i18n.t);
 	$: content = item.kind === 'formula' ? item.text : display.text;
 	$: caption = display.caption;

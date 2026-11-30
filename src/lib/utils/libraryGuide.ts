@@ -11,7 +11,7 @@ export function libraryGuideStageLabel(stage: unknown): string {
 		case 'saving_pages': return 'Saving...';
 		case 'paper': return 'Writing the record, summary and guide';
 		case 'graph': return 'Building the knowledge graph for research';
-		default: return 'Reading and translating pages';
+		default: return 'Recognizing text';
 	}
 }
 

@@ -19,7 +19,7 @@ from open_webui.utils.library import guide
 from open_webui.utils.library.embedding_profiles import EMBEDDING_PROFILES, validate_vector
 from open_webui.utils.library.graph_index import normalize_term
 from open_webui.utils.library.storage import get_document_path
-from open_webui.utils.library.translation_source import TRANSLATION_WHITESPACE, matches_printed_source, saved_source
+from open_webui.utils.library.translation_source import TRANSLATION_WHITESPACE, matches_printed_source, same_language, saved_source
 
 ARTIFACTS = ("materials", "references", "printed_references", "graph", "guide_paper", "translation")
 
@@ -162,7 +162,12 @@ def audit_paper(db, tables, share, profile):
         duplicate_numbers=duplicates, coverage_source="printed" if printed else ref_receipt.get("coverage_source"),
         missing_abstracts=sum(not item.get("abstract") for item in references))
 
-    text_blocks = {row.id for row in block_rows if row.kind != "reference"}
+    source_blocks = [row for row in block_rows if row.kind not in {"reference", "formula"}]
+    original_regions = {(row.meta or {}).get("region_id") for row in source_blocks
+                        if same_language((row.meta or {}).get("language") or bib.get("language"), language)} - {None}
+    text_blocks = {row.id for row in source_blocks
+                   if not same_language((row.meta or {}).get("language") or bib.get("language"), language)}
+    not_required = bool(source_blocks) and not text_blocks
     translated, mismatched = set(), set()
     printed_pages = {}
     # Compare frozen translations to the original blocks with the reader's current matching rules.
@@ -180,10 +185,11 @@ def audit_paper(db, tables, share, profile):
                              "reason": "source_mismatch" if key in mismatched else "no_saved_translation"}
                             for key in sorted(text_blocks - translated)]
     citation_issues = [{"page_index": index, "region_id": issue.get("region_id"), "status": issue.get("status")}
-                       for index in sorted(covered) for issue in (pages[index].get("guide") or {}).get("quality", {}).get("citation_issues", [])]
+                       for index in sorted(covered) for issue in (pages[index].get("guide") or {}).get("quality", {}).get("citation_issues", [])
+                       if issue.get("region_id") not in original_regions]
     verified_citations = covered and all("citation_issues" in (pages[index].get("guide") or {}).get("quality", {}) for index in covered)
     translation_receipt = receipt("translations")
-    citation_checks = verified_citations or (translation_receipt.get("citation_issues") == 0 and
+    citation_checks = not_required or verified_citations or (translation_receipt.get("citation_issues") == 0 and
                                                translation_receipt.get("status") == "ready")
     stages["translations"] = stage(translation_receipt,
         (["missing_translation_blocks"] if language and missing_translations else []) +
@@ -191,6 +197,7 @@ def audit_paper(db, tables, share, profile):
         (["target_language_unverified"] if not language else []) + (["citation_checks_unverified"] if not citation_checks else []) +
         (["translation_block_inventory_unverified"] if not block_rows else []),
         target_language=language, language_source=language_source, saved_languages=saved_languages,
+        not_required=not_required, source_language=bib.get("language"),
         translated_blocks=len(translated), total_blocks=len(text_blocks),
         missing_blocks=missing_translations if language else [], citation_issues=citation_issues)
 

@@ -246,6 +246,32 @@ def test_legacy_translation_coverage_uses_one_language_and_the_frozen_blocks(act
         assert groups._output_coverage(db, [share])["translated"] == 1
 
 
+@pytest.mark.parametrize("mixed", [False, True])
+def test_chinese_original_counts_as_not_required_but_english_abstract_needs_translation(activity, mixed):
+    with activity.db() as db:
+        share = db.get(models.LibraryGroupShare, "o2")
+        share.data = {**share.data, "bib": {"language": "zh"}, "include_translations": True, "parse_version": "zh-v1",
+            "guide": {"source_version": "o2:zh-v1", "target_language": "zh-CN", "sections": [{"title": "导读", "content": "已保存导读"}]}}
+        share.published = {"published_parse": {"parse_version": "zh-v1", "status": "ready"}}
+        db.add(models.LibraryBlock(id="original-zh", document_id=share.document_id, user_id="bob", parse_version="zh-v1",
+            page_index=0, block_index=0, kind="paragraph", text="磁吸附爬壁机器人研究进展。"))
+        db.add(models.LibraryBlock(id="original-formula", document_id=share.document_id, user_id="bob", parse_version="zh-v1",
+            page_index=0, block_index=1, kind="formula", text="F=ma"))
+        if mixed:
+            db.add(models.LibraryBlock(id="original-en", document_id=share.document_id, user_id="bob", parse_version="zh-v1",
+                page_index=0, block_index=2, kind="paragraph", text="A review of climbing robots.", meta={"language": "en"}))
+        db.flush()
+        coverage = groups._output_coverage(db, [share])
+        assert coverage["not_required"] == int(not mixed) and coverage["translated"] == 0
+        assert coverage["both"] == int(not mixed) and coverage["guided_only"] == int(mixed)
+        if mixed:
+            share.published = {**share.published, "published_artifacts": [{"kind": "translation", "source_version": "o2:zh-v1", "data": {
+                "block_id": "original-en", "source": "A review of climbing robots.", "translation": "爬壁机器人综述。", "target_language": "zh-CN"}}]}
+            db.flush()
+            coverage = groups._output_coverage(db, [share])
+            assert coverage["translated"] == coverage["both"] == 1 and coverage["not_required"] == 0
+
+
 @pytest.mark.asyncio
 async def test_output_coverage_compares_the_same_frozen_publication(activity):
     sections = [{"title": "Aim", "content": "Text"}]
@@ -273,14 +299,14 @@ async def test_output_coverage_compares_the_same_frozen_publication(activity):
             page_index=0, block_index=1, kind="reference", text="Reference"))
         db.commit()
     coverage = (await output_stats_for(activity))["coverage"]
-    assert coverage == {"translated": 2, "guided": 2, "both": 1, "translated_only": 1, "guided_only": 1, "neither": 1}
+    assert coverage == {"translated": 2, "not_required": 0, "guided": 2, "both": 1, "translated_only": 1, "guided_only": 1, "neither": 1}
     with activity.db() as db:
         share = db.get(models.LibraryGroupShare, "o3")
         issues = {"pages": [{"guide": {"quality": {"citation_issues": [{"region_id": "o3-block"}]}}}]}
         share.published = {**share.published, "published_parse": {**frozen_parse, "meta": issues}}
         db.commit()
     coverage = (await output_stats_for(activity))["coverage"]
-    assert coverage == {"translated": 1, "guided": 2, "both": 1, "translated_only": 0, "guided_only": 1, "neither": 2}
+    assert coverage == {"translated": 1, "not_required": 0, "guided": 2, "both": 1, "translated_only": 0, "guided_only": 1, "neither": 2}
 
 
 @pytest.mark.asyncio
@@ -475,6 +501,40 @@ async def test_output_filters_show_unique_papers_and_preserve_year_choices(activ
 
 
 @pytest.mark.asyncio
+async def test_article_type_combines_with_overview_period_role_and_positions(activity):
+    with activity.db() as db:
+        for identity, article_type in (("o1", "review"), ("o2", "research"), ("o3", "review"),
+                                       ("s1", "review"), ("s2", "research"), ("elsewhere", "review"),
+                                       ("withdrawn", "review")):
+            share = db.get(models.LibraryGroupShare, identity)
+            share.data = {**share.data, "bib": {**share.data.get("bib", {}), "article_type": article_type}}
+        db.commit()
+    async with client(activity) as http:
+        path = "/library/groups/lab/outputs/stats"
+        review = (await http.get(path, params={"article_type": "review"})).json()
+        assert review["total"] == review["led"] == 2
+        assert {item["share_id"] for item in review["latest"]} == {"o1", "o3"}
+        assert sum(row["total"] for row in review["by_year"]) == 2
+        assert review["years"] == [2025, 2024, 2012]
+        assert sum(item["count"] for item in review["venues"]) == 2
+        selected = (await http.get(path, params=[("article_type", "review"), ("role", "led"),
+            ("year", 2024), ("position", "first"), ("position", "corresponding")])).json()
+        assert selected["total"] == 1 and selected["latest"][0]["share_id"] == "o1"
+        assert sum(row["total"] for row in selected["by_month"]) == 1
+        assert selected["positions"]["first"] == 1 and selected["positions"]["corresponding"] == 0
+        assert selected["coverage"]["both"] == 1
+        assert sum(item["count"] for item in selected["venues"]) == 1
+        assert (await http.get(path, params={"article_type": "comment"})).json()["total"] == 0
+        assert (await http.get(path, params={"article_type": "invalid"})).status_code == 422
+        sharing = (await http.get("/library/groups/lab/stats", params={"period": "all", "article_type": "review"})).json()
+        assert sharing["shares"] == sharing["sharers"] == 1
+        assert sum(row["shares"] for row in sharing["weekly"]) == 1
+        assert sharing["sharing_members"][0]["name"] == "Alice"
+        assert sharing["journals"][0]["count"] == 1
+        assert (await http.get("/library/groups/lab/stats", params={"article_type": "review"})).json()["shares"] == 0
+
+
+@pytest.mark.asyncio
 async def test_output_paper_details_paginate_without_duplicates(lab):
     with lab.db() as db:
         for i in range(23):
@@ -511,7 +571,7 @@ async def test_group_papers_by_year_month_venue_and_collaborators(activity):
     # Only a confirmed group lead author's primary institution is excluded on that paper.
     assert [(item["name"], item["count"]) for item in stats["institutions"]] == [
         ("MIT", 3), ("Peking University", 1), ("Stanford", 1), ("Tsinghua University", 1)]
-    assert stats["coverage"] == {"translated": 1, "guided": 1, "both": 1, "translated_only": 0, "guided_only": 0, "neither": 3}
+    assert stats["coverage"] == {"translated": 1, "not_required": 0, "guided": 1, "both": 1, "translated_only": 0, "guided_only": 0, "neither": 3}
     assert stats["positions"] == {"first": 1, "co_first": 0, "corresponding": 0, "other": 1, "co_author": 1}
     assert stats["unattributed"] == 2
     led, participated = stats["by_role"]["led"], stats["by_role"]["participated"]

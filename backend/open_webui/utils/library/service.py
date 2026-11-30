@@ -26,7 +26,7 @@ from open_webui.utils.library.metadata import (
 )
 from open_webui.utils.library.search import canonical, entity_keys, mentions, search_term, stem
 from open_webui.utils.library.storage import StoredPDF, discard_staged_pdf, get_document_path, link_pdf
-from open_webui.utils.library.translation_source import TRANSLATION_WHITESPACE
+from open_webui.utils.library.translation_source import TRANSLATION_WHITESPACE, translation_required
 
 GUIDE_RETRY_KEY = "guide-retry:"
 GUIDE_RETRY_DELAY = 5
@@ -108,18 +108,27 @@ def guide_translation_stage(db, paper, document, language, *, covered, citation_
     translated = db.query(LibraryArtifact.id).filter(translation_block_match(legacy_translation_ids(db, [(paper, document)], language)),
         LibraryArtifact.paper_id == paper.id, LibraryArtifact.source_version == version,
         LibraryArtifact.kind == "translation", LibraryArtifact.data["target_language"].as_string() == language).exists()
-    rows = db.query(LibraryBlock.id, LibraryBlock.page_index, translated).filter_by(
+    source_language = ((paper.metadata_json or {}).get("bib") or {}).get("language")
+    required = translation_required(func.coalesce(func.nullif(LibraryBlock.meta["language"].as_string(), ""),
+                                                   source_language), language)
+    source_rows = db.query(LibraryBlock.id, LibraryBlock.page_index, translated, required).filter_by(
         user_id=paper.user_id, document_id=document.id, parse_version=document.parse_version
-    ).filter(LibraryBlock.kind != "reference").order_by(LibraryBlock.page_index, LibraryBlock.block_index).all()
+    ).filter(LibraryBlock.kind.notin_(("reference", "formula"))).order_by(LibraryBlock.page_index, LibraryBlock.block_index).all()
+    rows = [(block_id, page, found) for block_id, page, found, needed in source_rows if needed]
     missing = [(block_id, page) for block_id, page, found in rows if not found]
+    not_required = bool(source_rows) and not rows
+    if not_required:
+        citation_issues = 0
     return {"status": "ready" if covered and not missing and not citation_issues else "partial",
             "translated_blocks": len(rows) - len(missing), "total_blocks": len(rows),
+            "not_required": not_required, "source_language": source_language,
             "missing_block_ids": [block for block, _ in missing],
             "missing_pages": sorted({page for _, page in missing}), "citation_issues": citation_issues}
 
 
 def read_material_items(paper_id: str, user_id: str, index: int | None = None):
     from open_webui.utils.library.geometry import repair_material_crops, saved_material_crops
+    from open_webui.utils.library.guide import _NEXT_PAGE_CAPTION
 
     with get_db() as db:
         document = require_document(db, require_paper(db, user_id, paper_id))
@@ -130,7 +139,30 @@ def read_material_items(paper_id: str, user_id: str, index: int | None = None):
         items, key = saved_material_crops(db, row)
         path = get_document_path(document)
         pages = (document.meta or {}).get("pages", [])
-    selected = items if index is None else [items[index]]
+        selected = items if index is None else [items[index]]
+        continued = {item["page_index"] for item in selected
+                     if _NEXT_PAGE_CAPTION.fullmatch(item.get("caption", "").strip())}
+        if continued:
+            needed = continued | {page + 1 for page in continued}
+            language = settings_dict(db, user_id)["target_language"]
+            captions = db.query(LibraryBlock, LibraryArtifact).outerjoin(LibraryArtifact, and_(
+                translation_block_match(), LibraryArtifact.paper_id == paper_id,
+                LibraryArtifact.source_version == row.source_version, LibraryArtifact.kind == "translation",
+                LibraryArtifact.data["target_language"].as_string() == language,
+            )).filter(LibraryBlock.user_id == user_id, LibraryBlock.document_id == document.id,
+                LibraryBlock.parse_version == document.parse_version, LibraryBlock.page_index.in_(needed),
+                LibraryBlock.kind == "caption").order_by(
+                    case((LibraryArtifact.data["manually_edited"].as_boolean().is_(True), 0), else_=1),
+                    LibraryArtifact.created_at.desc(), LibraryArtifact.id).all()
+            texts = {}
+            for block, translation in captions:
+                texts.setdefault((block.meta or {}).get("region_id"), {"text": block.text,
+                    "translation": (translation.data or {}).get("translation", "") if translation else ""})
+            material_ids = {item.get("region_id") for item in items}
+            pages = [{**page, "regions": [{"text": "", "translation": "", **region,
+                **texts.get(region.get("region_id"), {}),
+                "material": region.get("region_id") in material_ids} for region in page.get("regions", [])]}
+                if page.get("page_index") in needed else page for page in pages]
     try:
         repaired = repair_material_crops(path, pages, selected)
     except (OSError, RuntimeError, ValueError):
@@ -948,7 +980,8 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
     split_retry = (not graph_retry and original.error in guide.PAPER_SPLIT_RETRY_ERRORS
                    and result.get("paper_output_policy") != guide.PAPER_OUTPUT_POLICY)
     summary = graph_retry or (original.status == "failed" and result.get("stage") == "paper"
-               and (split_retry or original.error in GUIDE_TRANSIENT_SUMMARY_ERRORS | {"library_task_failed", "task_failed"})
+               and (split_retry or original.error in GUIDE_TRANSIENT_SUMMARY_ERRORS | guide.PAPER_SPLIT_RETRY_ERRORS
+                    | {"library_task_failed", "task_failed"})
                and done == pages and not result.get("failed") and not result.get("failed_pages"))
     errors = result.get("errors") or {}
     retryable = GUIDE_AUTO_RETRY_PAGE_ERRORS

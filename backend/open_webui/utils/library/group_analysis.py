@@ -23,7 +23,7 @@ from open_webui.internal.db import get_db
 from open_webui.models.library import LibraryGroupSetting, LibraryGroupShare
 from open_webui.utils.library import groups, metadata
 from open_webui.utils.library.bibliography import CAS_YEAR, IMPACT_FACTOR_YEAR, clean_doi
-from open_webui.utils.library.graph_analysis import MAX_PAPERS, _communities, _concepts, _group_scope
+from open_webui.utils.library.graph_analysis import _communities, _concepts, _group_scope
 from open_webui.utils.library.guide import cost_of
 from open_webui.utils.library.model_gateway import OutputTruncated, json_response, openwebui_complete
 from open_webui.utils.library.references import normalize_title
@@ -39,6 +39,7 @@ HORIZONS = ("near", "mid")
 # Everything but the time range: reports with equal values are compared with each other.
 CONDITIONS = ("collection", "role", "members", "tags", "authors", "types", "entities")
 MAX_REPORTS, MAX_ROWS = 30, 200
+MAX_PAPERS = 100  # Published graph reads per batch; all batches are combined.
 STALE_SECONDS = 30 * 60
 SECTION_CONCURRENCY = 4
 SECTION_TOKENS = 3800  # with the trajectory's larger share, the signals stay within about 30k tokens

@@ -18,12 +18,9 @@ from open_webui.utils.library.graph_index import MAX_ALIASES, is_locator
 from open_webui.utils.library.institution_names import institution_localities
 from open_webui.utils.user_memory.text import normalize_term
 
-MAX_PAPERS, MAX_NODES, MAX_EDGES = 100, 800, 1500  # nodes and edges per view
-NODE_VIEWS = (("knowledge",), ("paper", "author", "institution"))
-EDGE_VIEWS = (("knowledge",), ("authorship", "affiliation"), ("citation",), ("co_citation",))
 # A merged relation keeps a few quotes; the reader opens the rest from the papers.
 MAX_EDGE_EVIDENCE, MAX_NODE_EVIDENCE, MAX_QUOTE = 6, 3, 300
-MAX_COMMUNITIES, MAX_COMMUNITY_ENTITIES = 40, 12
+MAX_COMMUNITY_ENTITIES = 12
 REFERENCE_FIELDS = ("doi", "title", "year", "page_index")  # what the map and group analysis read
 PROOF_KEYS = ("source_id", "paper_id", "share_id", "title", "page", "viewer_url")
 
@@ -148,7 +145,7 @@ def _personal_papers(db, user_id, *, paper_ids, query, folder_id, tags, favorite
             tags=tags, favorite=favorite)
     if article_type:
         selection = selection.filter(LibraryPaper.metadata_json["bib"]["article_type"].as_string() == article_type)
-    return selection, selection.order_by(LibraryPaper.updated_at.desc(), LibraryPaper.id).limit(MAX_PAPERS)
+    return selection, selection.order_by(LibraryPaper.updated_at.desc(), LibraryPaper.id)
 
 
 def _personal_scope(db, user_id, *, paper_ids, query, folder_id, tags, favorite, include_semantic_index, article_type=None):
@@ -256,7 +253,7 @@ def _group_scope(db, user_id, group_id, *, share_ids, query, tags, author, share
     rows = _group_shares(db, user_id, group_id, share_ids=share_ids, query=query, tags=tags, author=author,
                          sharer=sharer, days=days, collection=collection, role=role, article_type=article_type)
     total = rows.count()
-    chosen = [identity for identity, in rows.with_entities(LibraryGroupShare.id).limit(MAX_PAPERS)]
+    chosen = [identity for identity, in rows.with_entities(LibraryGroupShare.id)]
     if chosen and not published_only:
         groups._settle_legacy_guides(db, group_id, chosen)
         groups.settle_publications(db, group_id, chosen)
@@ -326,7 +323,7 @@ def index_status(db, user_id, *, paper_ids=None, query=None, folder_id=None, tag
     if group_id:
         rows = _group_shares(db, user_id, group_id, share_ids=paper_ids, query=query, tags=tags, author=author,
                              sharer=sharer, days=days, collection=collection, role=role, settle_tags=False, article_type=article_type)
-        chosen = [identity for identity, in rows.with_entities(LibraryGroupShare.id).limit(MAX_PAPERS)]
+        chosen = [identity for identity, in rows.with_entities(LibraryGroupShare.id)]
         return _published_readiness(db, [source for _, source in _group_sources(db, chosen)
                                          if source is not None and source.parse_version])
     _, chosen = _personal_papers(db, user_id, paper_ids=paper_ids, query=query, folder_id=folder_id,
@@ -539,45 +536,15 @@ def analyze(db, user_id, *, paper_ids=None, query=None, folder_id=None, tags=Non
     degree = Counter(endpoint for item in all_edges for endpoint in (item["source"], item["target"]))
     all_nodes = list(nodes.values())
 
-    def balanced(items, limit, kinds, rank):
-        """Share the cap across views; a dense knowledge graph cannot consume every slot.
-
-        Within a view the best connected items come first, so truncation keeps the backbone.
-        """
-        buckets = [sorted((item for item in items if item["kind"] == kind), key=rank) for kind in kinds]
-        kept, position = [], 0
-        while len(kept) < limit:
-            available = [bucket[position] for bucket in buckets if position < len(bucket)]
-            if not available:
-                break
-            kept.extend(available[:limit - len(kept)])
-            position += 1
-        return kept
-
-    # Each view draws only its own kinds, so each view has its own budget: authors and
-    # institutions never take the knowledge map's places, and the knowledge map never theirs.
-    kept = [item for kinds in NODE_VIEWS for item in balanced(
-        all_nodes, MAX_NODES, kinds, lambda item: -degree[item["id"]])]
-    if len(kept) < len(all_nodes):
-        authors = {item["id"] for item in kept if item["kind"] == "author"}
-        institutions = Counter(item["target"] for item in all_edges
-                               if item["kind"] == "affiliation" and item["source"] in authors)
-        ranked_institutions = iter(sorted((item for item in all_nodes if item["kind"] == "institution"),
-            key=lambda item: (-institutions[item["id"]], -degree[item["id"]])))
-        kept = [next(ranked_institutions) if item["kind"] == "institution" else item for item in kept]
-    allowed = {n["id"] for n in kept}
-    linked = [e for e in all_edges if e["source"] in allowed and e["target"] in allowed]
-    visible_edges = [item for kinds in EDGE_VIEWS for item in balanced(
-        linked, MAX_EDGES, kinds, lambda item: -(item.get("weight") or 1))]
     graph_papers = set(saved["indexed_papers"])
-    communities = _communities(nodes, all_edges, passages, degree, allowed, ids)
-    return {"nodes": kept, "edges": visible_edges, "communities": communities,
+    communities = _communities(nodes, all_edges, passages, degree, set(nodes), ids)
+    return {"nodes": all_nodes, "edges": all_edges, "communities": communities,
             "papers": [{**work, "graph_ready": work["id"] in graph_papers} for work in works.values()],
             "summary": {"total_papers": total, "shown_papers": len(papers),
                         "graph_papers": len(graph_papers),
                         **({"semantic_index": indexed} if indexed is not None else {}),
                         "total_nodes": len(all_nodes), "total_edges": len(all_edges),
-                        "truncated": total > len(papers) or len(all_nodes) > len(kept) or len(all_edges) > len(visible_edges)}}
+                        "truncated": False}}
 
 
 def _concepts(entities):
@@ -627,7 +594,7 @@ def _communities(nodes, edges, passages, degree, visible, paper_order):
     found.sort(key=lambda members: (-len(members), members[0]))
     order = {paper_id: index for index, paper_id in enumerate(paper_order)}
     result = []
-    for number, members in enumerate(found[:MAX_COMMUNITIES]):
+    for number, members in enumerate(found):
         ranked = sorted(members, key=lambda identity: (-degree[identity], nodes[identity]["name"].casefold()))
         for identity in members:
             nodes[identity]["community"] = number

@@ -180,6 +180,64 @@ def test_graph_segments_keep_each_quoted_clause_and_rebind_to_the_original_regio
     asyncio.run(exercise())
 
 
+def test_graph_single_region_truncation_splits_sentences_and_resumes_cached_evidence(monkeypatch):
+    first = "Fluorescence microscopy measures the sample."
+    last = "Finite element analysis estimates thermal diffusion."
+    region = {"kind": "paragraph", "bbox": None, "text": first + "\n\n" + last}
+    pages = {0: {"regions": [region]}}
+    source_id = guide._anchor_regions([region], 0)[0]["region_id"]
+    cache, requests, progress = {}, [], []
+    monkeypatch.setenv("LIBRARY_GRAPH_URL", "http://unused")
+    monkeypatch.setenv("LIBRARY_SEMANTIC_TOKEN", "test-token")
+
+    async def generate(client, scope, system, prompt, *, request_id):
+        passage, = json.loads(prompt)
+        requests.append(passage["text"])
+        if passage["text"] == region["text"]:
+            raise ValueError("graph_output_truncated")
+        if last in passage["text"] and request_id == "first":
+            raise ValueError("graph_process_unavailable")
+        source, target, quote = (("Fluorescence microscopy", "sample", first)
+                                if first in passage["text"] else
+                                ("Finite element analysis", "thermal diffusion", last))
+        return {"entities": [{"name": name, "type": "concept", "source_ids": [passage["id"]]}
+                             for name in (source, target)],
+                "relations": [{"source": source, "target": target, "predicate": "measures",
+                               "evidence": [{"source_id": passage["id"], "quote": quote}]}]}
+
+    async def read(key):
+        return cache.get(key)
+
+    async def write(key, data):
+        cache[key] = data
+
+    async def report(plan, done, total, *, artifact):
+        progress.append((done, total))
+        if artifact:
+            await write(*artifact)
+
+    monkeypatch.setattr(graph_client, "generate", generate)
+
+    async def exercise():
+        options = dict(scope="user:test", language="en", read_cache=read, write_cache=write,
+                       report_progress=report)
+        with pytest.raises(ValueError, match="graph_process_unavailable"):
+            await graph_client.from_pages(pages, **options, request_id="first")
+        assert requests == [region["text"], first, "\n\n" + last]
+        assert progress == [(0, 1)]
+        graph = await graph_client.from_pages(pages, **options, request_id="resume")
+        assert requests == [region["text"], first, "\n\n" + last, "\n\n" + last]
+        assert progress[-1] == (1, 1)
+        assert len(graph["entities"]) == 4
+        assert all(entity["source_ids"] == [source_id] for entity in graph["entities"])
+        assert [edge["evidence"] for edge in graph["relations"]] == [
+            [{"source_id": source_id, "quote": quote}] for quote in (first, last)]
+        assert await graph_client.from_pages(pages, **options, request_id="repeat") == graph
+        assert len(requests) == 4
+
+    asyncio.run(exercise())
+
+
 def test_graph_progress_resumes_split_and_coalesces_cached_batches(monkeypatch):
     regions = [{"kind": "paragraph", "bbox": None, "text": label * size}
                for label, size in zip("abcde", [5500, 5500, 4000, 4000, 5500], strict=True)]

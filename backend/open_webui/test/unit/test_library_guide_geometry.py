@@ -631,6 +631,44 @@ def test_uncaptioned_figure_uses_single_native_image_with_matching_recognition_b
     assert restored["bbox"] == ([.2, .2, .7, .4] if verified else [0, 0, 1, 1])
 
 
+@pytest.mark.parametrize("hint, verified", [([.18, .18, .75, .37], True), ([0, 0, 1, 1], False)])
+def test_graphical_abstract_is_not_confused_with_disjoint_journal_thumbnail(tmp_path, hint, verified):
+    path = tmp_path / "graphical-abstract.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        image = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 20), False)
+        image.clear_with(80)
+        page.insert_image((80, 100, 280, 200), pixmap=image)
+        page.insert_image((320, 410, 380, 440), pixmap=image)
+        pdf.save(path)
+    layout = [{"kind": "figure", "bbox": [.2, .2, .7, .4], "confidence": .85},
+              {"kind": "figure", "bbox": [.8, .82, .95, .88], "confidence": .7}]
+    fresh = _align(path, [_region("figure", "", bbox=hint)], layout)
+    assert fresh[0]["crop_available"] is verified
+    saved = {**fresh[0], "bbox": [0, 0, 1, 1], "bbox_source": "page", "geometry_status": "page_only",
+             "crop_available": False, "crop_repair": "figure-crops-v6"}
+    restored, = guide.prepare_page_materials(path, {"page_index": 0, "structure_regions": layout}, [saved])
+    assert restored["region_id"] == saved["region_id"] and restored["crop_available"] is verified
+    assert restored["bbox"] == ([.2, .2, .7, .4] if verified else [0, 0, 1, 1])
+
+
+def test_saved_material_uses_next_page_caption_without_changing_crop_or_item_order():
+    pages = [{"page_index": 0, "regions": guide._anchor_regions([
+        {**_region("figure", "", bbox=[.1, .1, .9, .8]), "material": True, "geometry_status": "verified"},
+        _region("caption", "(caption on next page)", bbox=[.7, .82, .95, .86]),
+    ], 0)}, {"page_index": 1, "regions": guide._anchor_regions([
+        _region("caption", "Fig. 1. Scientific results.", label="Fig. 1", bbox=[.1, .1, .9, .2]),
+    ], 1)}]
+    current, = guide.materials({page["page_index"]: page for page in pages})
+    saved = {**current, "label": "", "caption": "(caption on next page)", "caption_page_index": 0,
+             "caption_region_id": pages[0]["regions"][1]["region_id"], "crop_repair": "figure-crops-v6"}
+    assert repair_material_crops("unused.pdf", pages, [saved])
+    assert saved["region_id"] == current["region_id"] and saved["bbox"] == current["bbox"]
+    assert saved["label"] == "Fig. 1" and saved["caption"] == "Fig. 1. Scientific results."
+    assert saved["caption_page_index"] == 1 and saved["caption_region_id"] == current["caption_region_id"]
+    assert not repair_material_crops("unused.pdf", pages, [saved])
+
+
 def test_text_alignment_uses_unrotated_cropbox_coordinates(tmp_path):
     path = tmp_path / "rotated.pdf"
     with pymupdf.open() as pdf:

@@ -49,7 +49,7 @@ export function pageTranslationContent(page: number, blocks: LibraryBlock[], not
 			id: note.id, source_id: source?.source_id ?? note.id, paper_id: source?.paper_id ?? '',
 			page, page_index: note.page_index, kind: note.kind, text: note.text,
 			bbox: note.bbox ?? source?.bbox,
-			meta: { ...source?.meta, label: note.marker ?? source?.meta?.label, metadata_type: note.metadata_type }
+			meta: { ...source?.meta, language: note.language ?? source?.meta?.language, label: note.marker ?? source?.meta?.label, metadata_type: note.metadata_type }
 		});
 	}
 	for (const block of blocks) {
@@ -61,6 +61,13 @@ export function pageTranslationContent(page: number, blocks: LibraryBlock[], not
 		footnotes: pageNotes.filter(block => noteKind(block) === 'footnote'),
 		metadata: pageNotes.filter(block => noteKind(block) === 'metadata')
 	};
+}
+
+export function translationUsesSource(region: { language?: string } | undefined, targetLanguage: string, sourceLanguage = '',
+	saved?: { source?: string; translation?: string }): boolean {
+	if (!region?.language && saved?.translation?.trim() && saved.translation.trim() !== saved.source?.trim()) return false;
+	const source = (region?.language || sourceLanguage).toLowerCase().split('-')[0];
+	return Boolean(source && source === targetLanguage.toLowerCase().split('-')[0]);
 }
 
 export function translationParagraph(block: LibraryBlock) {

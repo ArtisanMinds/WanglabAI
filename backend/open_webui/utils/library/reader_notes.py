@@ -36,7 +36,7 @@ def _metadata_kind(text):
     return None
 
 
-def _note(identity, page_index, text, *, kind="footnote", bbox=None, metadata_type=None, marker=None):
+def _note(identity, page_index, text, *, kind="footnote", bbox=None, metadata_type=None, marker=None, language=None):
     note = dict(id=identity, page_index=page_index, kind=kind, text=text)
     if bbox and list(bbox) != [0, 0, 1, 1]:
         note["bbox"] = bbox
@@ -44,6 +44,8 @@ def _note(identity, page_index, text, *, kind="footnote", bbox=None, metadata_ty
         note["metadata_type"] = metadata_type
     if marker:
         note["marker"] = marker
+    if language:
+        note["language"] = language
     return note
 
 
@@ -148,7 +150,8 @@ def partition_page(document, page_index, blocks, page_meta):
         identity = region.get("region_id") or region.get("id")
         if kind in AUTHOR_METADATA and identity and isinstance(text, str) and text.strip():
             bbox = region.get("bbox") if region.get("bbox_source") in {"text_layer", "ocr"} else None
-            metadata.append(_note(identity, page_index, text.strip(), kind="metadata", bbox=bbox, metadata_type=kind))
+            metadata.append(_note(identity, page_index, text.strip(), kind="metadata", bbox=bbox, metadata_type=kind,
+                                  language=region.get("language")))
 
     body, stored_notes, matched = [], [], set()
     blocks = list(blocks)
@@ -178,7 +181,8 @@ def partition_page(document, page_index, blocks, page_meta):
             continue
         if block.kind == "footnote" or note:
             bbox = note.get("bbox") if note else block.bbox if (block.meta or {}).get("bbox_source") != "page" else None
-            stored_notes.append(_note(block.id, page_index, text, bbox=bbox, marker=(note or {}).get("marker") or label))
+            stored_notes.append(_note(block.id, page_index, text, bbox=bbox, marker=(note or {}).get("marker") or label,
+                                      language=(block.meta or {}).get("language")))
             if note:
                 matched.add(note["id"])
         else:

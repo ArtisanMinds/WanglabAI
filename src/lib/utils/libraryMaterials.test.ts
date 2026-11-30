@@ -11,6 +11,15 @@ const material: LibraryMaterial = {
 };
 
 describe('confirmed PDF material selection', () => {
+	it('keeps source-language material and independently translates its foreign caption', () => {
+		const bilingual = {...material,kind:'algorithm' as const,language:'zh',caption_language:'en',text:'原文算法',translation:'过期的重复译稿',caption:'English caption',caption_translation:'中文图注'};
+		expect(translatedTableDisplay(bilingual, 'zh-CN', 'zh')).toMatchObject({text:'原文算法',caption:'中文图注'});
+		expect(translatedTableDisplay({...bilingual,caption_language:'zh',caption:'原文图注'}, 'zh-CN')).toMatchObject({text:'原文算法',caption:'原文图注'});
+	});
+	it('keeps saved translations of legacy English materials inside a Chinese paper', () => {
+		const legacy = {...material,kind:'algorithm' as const,text:'English algorithm',translation:'中文算法',caption:'English caption',caption_translation:'中文图注'};
+		expect(translatedTableDisplay(legacy, 'zh-CN', 'zh')).toMatchObject({text:'中文算法',caption:'中文图注'});
+	});
 	it('keeps source geometry and stable evidence identity on its original page', () => {
 		expect(confirmedMaterialRegion(material, translate)).toEqual({
 			id: 'page-5/eq-6', page: 5, label: 'Eq. (6)',

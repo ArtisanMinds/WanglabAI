@@ -137,6 +137,53 @@ def test_sdk_paper_repairs_figures_before_opening_the_reader(library_db, monkeyp
         assert db.get(library_db.models.LibraryArtifact, "materials").data == {"items": [item]}
 
 
+def test_saved_next_page_caption_reuses_current_blocks_and_persists_overlay(library_db, monkeypatch):
+    from open_webui.utils.library import guide, service
+
+    monkeypatch.setattr(service, "settings_dict", lambda *_: {"target_language": "zh-CN"})
+    figure = {"region_id": "page-1-region-111111111111", "kind": "figure", "bbox": [.1, .1, .9, .8],
+              "bbox_source": "structure"}
+    pointer = {"region_id": "page-1-region-222222222222", "kind": "caption", "bbox": [.7, .82, .95, .86]}
+    caption = {"region_id": "page-2-region-333333333333", "kind": "caption", "label": "Fig. 1",
+               "bbox": [.1, .1, .9, .2]}
+    item = {**figure, "index": 0, "page_index": 0, "label": "", "text": "", "crop_repair": "figure-crops-v6",
+            "caption": "(caption on next page)", "caption_page_index": 0, "caption_bbox": pointer["bbox"],
+            "caption_region_id": pointer["region_id"]}
+    with library_db.db() as db:
+        document = db.get(library_db.models.LibraryDocument, "doc-paper-a")
+        document.meta = {"pages": [{"page_index": 0, "regions": [figure, pointer]},
+                                   {"page_index": 1, "regions": [caption]}]}
+        db.get(library_db.models.LibraryArtifact, "materials").data = {"items": [item]}
+        for page, region, text in ((0, pointer, item["caption"]), (1, caption, "Fig. 1. Scientific results.")):
+            db.add(library_db.models.LibraryBlock(id=f"caption-{page}", user_id="user-a", document_id=document.id,
+                page_index=page, block_index=0, text=text, kind="caption", bbox=region["bbox"], meta=region,
+                parse_version="v1"))
+        for identity, version, edited, text in (("original", "hash:v1", False, "旧译文"),
+                ("edited", "hash:v1", True, "图 1. 科学结果。"), ("stale", "hash:old", True, "错误旧版本")):
+            db.add(library_db.models.LibraryArtifact(id=identity, user_id="user-a", paper_id="paper-a",
+                document_id=document.id, kind="translation", cache_key=identity, source_version=version,
+                created_at=2, data={"block_id": "caption-1", "source_block_text": "Fig. 1. Scientific results.",
+                    "translation": text, "manually_edited": edited, "target_language": "zh-CN"}))
+        db.commit()
+
+    items, _ = service.read_material_items("paper-a", "user-a", 0)
+    assert len(items) == 1
+    assert items[0]["region_id"] == figure["region_id"] and items[0]["bbox"] == figure["bbox"]
+    assert items[0]["label"] == "Fig. 1" and items[0]["caption"] == "Fig. 1. Scientific results."
+    assert items[0]["caption_translation"] == "图 1. 科学结果。"
+    assert items[0]["caption_page_index"] == 1 and items[0]["caption_region_id"] == caption["region_id"]
+    with library_db.db() as db:
+        assert db.get(library_db.models.LibraryArtifact, "materials").data == {"items": [item]}
+        assert db.query(library_db.models.LibraryArtifact).filter_by(kind="material_crops").count() == 1
+
+    def fail(*args, **kwargs):
+        raise AssertionError("A repeated read must reuse the saved caption repair")
+
+    monkeypatch.setattr(service, "settings_dict", fail)
+    monkeypatch.setattr(guide, "materials", fail)
+    assert service.read_material_items("paper-a", "user-a")[0] == items
+
+
 def test_sdk_search_invokes_shared_hybrid_executor(library_db, monkeypatch):
     from open_webui.utils.library import service
     called = []

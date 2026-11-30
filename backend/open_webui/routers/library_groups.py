@@ -410,10 +410,11 @@ def decide_proposal(group_id: str, proposal_id: str, form: ProposalDecision, use
 def group_stats(group_id: str, period: Literal["1w", "last_week", "2w", "4w", "all", "custom_weeks", "7d", "14d", "30d", "last_month", "custom"] = "1w",
                 start: date | None = None, end: date | None = None,
                 start_week: str | None = Query(None, pattern=r"^\d{4}-W\d{2}$"),
-                end_week: str | None = Query(None, pattern=r"^\d{4}-W\d{2}$"), user=Depends(get_verified_user)):
+                end_week: str | None = Query(None, pattern=r"^\d{4}-W\d{2}$"),
+                article_type: bibliography.ArticleType | None = None, user=Depends(get_verified_user)):
     with get_db() as db:
         groups.require_member(db, str(user.id), group_id)
-        return groups.group_stats(db, group_id, period, start, end, start_week, end_week)
+        return groups.group_stats(db, group_id, period, start, end, start_week, end_week, article_type=article_type)
 
 
 @router.get("/groups/{group_id}/outputs/suggestion")
@@ -426,10 +427,11 @@ def output_suggestion(group_id: str, paper_id: str = Query(min_length=1, max_len
 def output_stats(group_id: str, year: int | None = Query(None, ge=1800, le=2200),
                  role: Literal["led", "participated"] | None = None,
                  position: list[Literal["first", "co_first", "corresponding", "other", "unattributed"]] | None = Query(None),
+                 article_type: bibliography.ArticleType | None = None,
                  page: int = Query(1, ge=1), user=Depends(get_verified_user)):
     with get_db() as db:
         groups.require_member(db, str(user.id), group_id)
-        return groups.output_stats(db, group_id, year, role=role, position=position, page=page)
+        return groups.output_stats(db, group_id, year, role=role, position=position, page=page, article_type=article_type)
 
 
 @router.get("/groups/{group_id}/outputs/relation")

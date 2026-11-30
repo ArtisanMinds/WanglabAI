@@ -16,6 +16,7 @@
 	import LibraryKeywordGraph from './LibraryKeywordGraph.svelte';
 	import {
 		getGroupRelation, getGroupStats, getOutputStats, saveGroupSettings, type LibraryGroupKeyword,
+		libraryArticleTypes, type LibraryArticleType,
 		type LibraryGroupOutputStats, type LibraryGroupRelation, type LibraryGroupSettings,
 		type LibraryGroupShareType, type LibraryGroupStats, type LibraryGroupStatsPeriod, type LibraryGroupTypeSplit
 	} from '$lib/apis/library';
@@ -43,11 +44,13 @@
 	let period: import('$lib/apis/library').WeekPeriod = '1w';
 	let customStart = '';
 	let customEnd = '';
+	let sharingArticleType: LibraryArticleType | '' = '';
 	let stats: LibraryGroupStats | null = null;
 	let loading = false;
 	let failed = false;
 	let request = 0;
 	let outputYear = '';
+	let outputArticleType: LibraryArticleType | '' = '';
 	let outputRole: 'led' | 'participated' | '' = '';
 	let outputPositions: (typeof positionParts[number][0] | 'unattributed')[] = [];
 	let outputPage = 1;
@@ -81,7 +84,7 @@
 		return { destroy: () => observer.disconnect() };
 	}
 
-	async function load(id: string, value: LibraryGroupStatsPeriod, start: string, end: string) {
+	async function load(id: string, value: LibraryGroupStatsPeriod, start: string, end: string, articleType = sharingArticleType) {
 		const current = ++request;
 		if (value === 'custom_weeks' && !(start && end && start <= end)) {
 			loading = false; stats = null; failed = false;
@@ -90,7 +93,7 @@
 		loading = true;
 		failed = false;
 		try {
-			const result = await getGroupStats(localStorage.token, id, value, { start, end });
+			const result = await getGroupStats(localStorage.token, id, value, { start, end }, articleType);
 			if (current === request) stats = result;
 		} catch (error) {
 			console.error(error);
@@ -99,12 +102,12 @@
 			if (current === request) loading = false;
 		}
 	}
-	async function loadOutputs(id: string, year: string, role = outputRole, position = outputPositions, page = outputPage) {
+	async function loadOutputs(id: string, year: string, role = outputRole, position = outputPositions, page = outputPage, articleType = outputArticleType) {
 		const current = ++outputRequest;
 		outputsLoading = true;
 		outputsFailed = false;
 		try {
-			const result = await getOutputStats(localStorage.token, id, year ? Number(year) : null, { role, position, page });
+			const result = await getOutputStats(localStorage.token, id, year ? Number(year) : null, { role, position, page, article_type: articleType });
 			if (current === outputRequest) outputs = result;
 		} catch {
 			if (current === outputRequest) outputsFailed = true;
@@ -124,10 +127,10 @@
 		}
 	}
 
-	$: void load(groupId, period, customStart, customEnd);
-	$: outputScope = JSON.stringify([groupId, outputYear, outputRole, outputPositions]);
+	$: void load(groupId, period, customStart, customEnd, sharingArticleType);
+	$: outputScope = JSON.stringify([groupId, outputYear, outputRole, outputPositions, outputArticleType]);
 	$: if (previousOutputScope !== outputScope) { previousOutputScope = outputScope; outputPage = 1; }
-	$: if (outputsVisible) void loadOutputs(groupId, outputYear, outputRole, outputPositions, outputPage);
+	$: if (outputsVisible) void loadOutputs(groupId, outputYear, outputRole, outputPositions, outputPage, outputArticleType);
 	$: if (relationVisible) void loadRelation(groupId);
 
 	async function saveKeywords() {
@@ -168,6 +171,7 @@
 		: (stats?.daily ?? []).map(day => ({ label: day.date, count: day.shares }));
 	$: trendPeak = peak(...trend.map((item) => item.count));
 	$: yearItems = [{ value: '', label: $i18n.t('All years') }, ...(outputs?.years ?? []).map((year) => ({ value: String(year), label: String(year) }))];
+	$: articleTypeItems = [{ value: '', label: $i18n.t('All article types') }, ...Object.entries(libraryArticleTypes).map(([value, label]) => ({ value, label: $i18n.t(label) }))];
 	$: outputRows = (outputs?.year ? outputs.by_month : outputs?.by_year ?? []).map((row): Column => {
 		const label = 'month' in row ? String(row.month) : yearLabel(row.label);
 		const title = 'month' in row ? `${outputs?.year}-${String(row.month).padStart(2, '0')}` : label;
@@ -270,6 +274,7 @@
 		<div class="flex flex-wrap items-center gap-x-3 gap-y-2">
 			<h3 id="group-sharing" class="text-base font-semibold">{$i18n.t('Sharing')}</h3>
 			<LibraryWeekPeriod bind:period bind:customStart bind:customEnd {rangeStart} {rangeEnd} busy={loading} />
+			<div class="w-36"><Selector bind:value={sharingArticleType} items={articleTypeItems} searchEnabled={false} triggerClassName="!rounded-lg !px-2.5 [&>*]:!text-xs" ariaLabel={$i18n.t('Article type')} /></div>
 			<span class="size-3.5">{#if loading}<Spinner className="size-3.5" />{/if}</span>
 		</div>
 		{#if period === 'custom_weeks' && !(customStart && customEnd && customStart <= customEnd)}
@@ -333,6 +338,7 @@
 		<div class="flex flex-wrap items-center gap-x-3 gap-y-2">
 			<h3 id="group-outputs" class="text-base font-semibold">{$i18n.t('Group papers')}</h3>
 			<div class="w-32"><Selector bind:value={outputYear} items={yearItems} searchEnabled={false} triggerClassName="!rounded-lg !px-2.5 [&>*]:!text-xs" ariaLabel={$i18n.t('Publication year')} placeholder={$i18n.t('All years')} /></div>
+			<div class="w-36"><Selector bind:value={outputArticleType} items={articleTypeItems} searchEnabled={false} triggerClassName="!rounded-lg !px-2.5 [&>*]:!text-xs" ariaLabel={$i18n.t('Article type')} /></div>
 			<SegmentedControl busy={outputsLoading}>
 				{#each [['', 'All'], ['led', 'Led'], ['participated', 'Participated']] as [value, label]}
 					<button type="button" aria-pressed={outputRole === value} on:click={() => { outputRole = value as typeof outputRole; outputPositions = []; }}>{$i18n.t(label)}</button>
@@ -361,7 +367,7 @@
 			<div class="flex min-h-40 items-center justify-center"><Spinner /></div>
 		{:else if !outputs.total}
 			<div class="flex min-h-24 items-center justify-center rounded-xl border border-dashed border-gray-200 px-4 text-center text-xs text-gray-500 dark:border-gray-800">
-				<p>{$i18n.t(outputRole || outputPositions.length || outputYear ? 'No results found' : 'No group papers yet. Add the group’s own publications from the Papers tab.')}</p>
+				<p>{$i18n.t(outputRole || outputPositions.length || outputYear || outputArticleType ? 'No results found' : 'No group papers yet. Add the group’s own publications from the Papers tab.')}</p>
 			</div>
 		{:else}
 			<div class="space-y-4 transition-opacity" class:opacity-60={outputsLoading}>
@@ -372,7 +378,7 @@
 					{/each}
 					<div class="ml-auto text-xs tabular-nums text-gray-500">
 						<Tooltip allowHTML={false} tippyOptions={{ trigger: 'mouseenter focusin' }} content={`${$i18n.t('Both complete')} ${outputs.coverage.both} · ${$i18n.t('Translation only')} ${outputs.coverage.translated_only} · ${$i18n.t('AI guide only')} ${outputs.coverage.guided_only} · ${$i18n.t('Neither complete')} ${outputs.coverage.neither}`}>
-							<span tabindex="0">{$i18n.t('Fully translated')} {outputs.coverage.translated}/{outputs.total} · {$i18n.t('AI guide')} {outputs.coverage.guided}/{outputs.total}</span>
+							<span tabindex="0">{#if outputs.total > (outputs.coverage.not_required ?? 0)}{$i18n.t('Fully translated')} {outputs.coverage.translated}/{outputs.total - (outputs.coverage.not_required ?? 0)} · {/if}{#if outputs.coverage.not_required}{$i18n.t('No translation needed')} {outputs.coverage.not_required} · {/if}{$i18n.t('AI guide')} {outputs.coverage.guided}/{outputs.total}</span>
 						</Tooltip>
 					</div>
 				</div>
