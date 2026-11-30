@@ -124,6 +124,39 @@ def test_graph_queue_fails_and_withdraws_a_task_that_runs_past_its_deadline():
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize('heading', ['作者简介：', 'Author biographies', 'About the authors:'])
+def test_graph_omits_only_standalone_author_heading_batches_without_changing_paid_batches(monkeypatch, heading):
+    regions = [{'kind': 'paragraph', 'bbox': None, 'text': f'Method {index} measures force.'} for index in range(20)]
+    pages = {0: {'regions': [*regions, {'kind': 'heading', 'bbox': None, 'text': heading}]}}
+    original = list(graph_client._source_batches(pages))
+    assert len(original) == 2
+    assert list(graph_client.batches(pages)) == original[:1]
+    mixed = {0: {'regions': [regions[0], {'kind': 'heading', 'bbox': None, 'text': heading}]}}
+    assert list(graph_client.batches(mixed)) == list(graph_client._source_batches(mixed))
+    body = {0: {'regions': [{'kind': 'paragraph', 'bbox': None, 'text': heading}]}}
+    assert list(graph_client.batches(body)) == list(graph_client._source_batches(body))
+    scope, language = 'user:test', 'zh-CN'
+    system = guide.skill()['local_graph'].replace('{target_language}', language)
+    key = graph_client.cache_key('graph-regions', scope, graph_client.REVISION, graph_client.GRAPH_VERSION, system,
+        json.dumps([{field: item[field] for field in ('id', 'kind', 'text')} for item in original[0]], ensure_ascii=False))
+    seen, progress = [], []
+    async def read(cache_key):
+        assert cache_key == key
+        seen.append(cache_key)
+        return {'entities': [], 'relations': []}
+    async def unexpected(*args, **kwargs):
+        pytest.fail('all research batches are already saved')
+    async def report(plan, done, total, **kwargs):
+        progress.append((done, total))
+    monkeypatch.setenv('LIBRARY_GRAPH_URL', 'http://unused')
+    monkeypatch.setenv('LIBRARY_SEMANTIC_TOKEN', 'test-token')
+    monkeypatch.setattr(graph_client, 'generate', unexpected)
+    result = asyncio.run(graph_client.from_pages(pages, scope=scope, language=language,
+        read_cache=read, write_cache=unexpected, report_progress=report))
+    assert result == {'entities': [], 'relations': []}
+    assert seen == [key] and progress == [(1, 1)]
+
+
 def test_graph_segments_keep_each_quoted_clause_and_rebind_to_the_original_region(monkeypatch):
     first = "Finite element analysis estimates stress concentration."
     last = "A numerical mesh resolves the displacement field."

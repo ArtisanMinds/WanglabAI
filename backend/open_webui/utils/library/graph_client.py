@@ -120,7 +120,10 @@ def _source_batches(pages):
 def batches(pages):
     # Preserve the prompt and cache key of every batch that contains research evidence.
     for batch in _source_batches(pages):
-        if not all(is_reference_heading(item["text"]) for item in batch):
+        if not all(is_reference_heading(item["text"]) or (
+                item["kind"] == "heading" and normalize_term(item["text"]).strip(" .:：") in {
+                    "作者简介", "作者介绍", "作者信息", "author biography", "author biographies", "about the authors",
+                }) for item in batch):
             yield batch
 
 

@@ -283,6 +283,7 @@ def test_clean_abstract_strips_jats_and_rejects_placeholders():
 @pytest.mark.asyncio
 async def test_hover_abstract_endpoint_is_owned_bounded_and_persists_cache(lib, monkeypatch):
     asked = []
+    monkeypatch.setattr(library_metadata, "REFERENCE_WAIT", None)
 
     async def fill(items):
         asked.append(items)
