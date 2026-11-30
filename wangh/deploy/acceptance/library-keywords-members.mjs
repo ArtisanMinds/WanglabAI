@@ -14,7 +14,7 @@ const sourceDir = path.join(repo, 'src');
 const tailwind = await compileTailwind(fs.readFileSync(path.join(sourceDir, 'tailwind.css'), 'utf8'), {
 	base: sourceDir, onDependency() {}
 });
-const graphTheme = tailwind.build(['text-gray-700', 'dark:text-gray-300', 'w-3.5', 'h-3.5']);
+const graphTheme = tailwind.build(['text-gray-700', 'dark:text-gray-300', 'w-3.5', 'h-3.5', 'w-full', 'table-fixed', 'min-w-[44rem]', 'w-32', 'w-28', 'w-40', 'overflow-x-auto', 'inline-flex', 'max-w-full', 'items-center', 'gap-1', 'shrink-0', 'invisible', 'size-3', 'pr-3', 'text-left', 'text-right', 'flex-wrap', 'truncate']);
 const mocks = {
 	'$app/navigation': 'export const goto = async () => {};',
 	'$app/stores': "import { writable } from 'svelte/store'; export const page = writable({url: new URL(window.location.href)});",
@@ -195,9 +195,12 @@ try {
 	assert.equal(await lastWeek.getAttribute('aria-pressed'), 'true');
 	assert.deepEqual(memberPeriods, ['1w', 'last_week']);
 	const order = () => rows.locator('td:first-child .truncate').allTextContents();
+	const columns = () => page.locator('#group thead th').evaluateAll(cells => cells.map(cell => {const {left,width}=cell.getBoundingClientRect();return [left - cell.closest('table').getBoundingClientRect().left,width];}));
+	let columnBounds = await columns();
 	const checkSort = async (name, direction, expected) => {
 		assert.equal(await page.getByRole('columnheader', {name}).getAttribute('aria-sort'), direction);
 		assert.deepEqual(await order(), expected);
+		assert.deepEqual(await columns(), columnBounds, 'Sorting must preserve column boundaries');
 	};
 	const clickSort = name => page.getByRole('columnheader',{name}).getByRole('button').click();
 	assert.equal((await rows.filter({hasText:'Amir'}).locator('td:nth-child(2) button').innerText()).trim(), 'Unassigned');
@@ -216,6 +219,27 @@ try {
 		await checkSort(name, secondDirection, secondOrder);
 	}
 	console.log('PASS: Unassigned identity, identity default sorting, both directions for all five member columns');
+	for (const width of [390, 1440]) {
+		await page.setViewportSize({width,height:700});
+		columnBounds = await columns();
+		for (const name of ['Name','Identity','Shared paper count','Top topics','Last share']) {
+			await clickSort(name);
+			assert.deepEqual(await columns(),columnBounds, `Stable columns at ${width}px: ${name}`);
+			await clickSort(name);
+			assert.deepEqual(await columns(),columnBounds);
+		}
+		const layout = await page.locator('#group table').evaluate(table => ({table:table.getBoundingClientRect().width,container:table.parentElement.getBoundingClientRect().width,layout:getComputedStyle(table).tableLayout,overflow:getComputedStyle(table.parentElement).overflowX}));
+		assert.equal(layout.layout,'fixed');
+		assert.equal(layout.overflow,'auto');
+		assert.ok(layout.container <= width);
+		assert.equal(await page.getByRole('columnheader',{name:'Name',exact:true}).evaluate(cell=>getComputedStyle(cell).textAlign),'left');
+		assert.equal(await page.getByRole('columnheader',{name:'Identity',exact:true}).evaluate(cell=>getComputedStyle(cell).textAlign),'left');
+		assert.equal(await page.getByRole('columnheader',{name:'Shared paper count',exact:true}).evaluate(cell=>getComputedStyle(cell).textAlign),'left');
+		assert.equal(await rows.first().locator('td').nth(2).evaluate(cell=>getComputedStyle(cell).textAlign),'left');
+	}
+	await page.setViewportSize({width:1000,height:700});
+	columnBounds = await columns();
+	console.log('PASS: all member sorting preserves every column boundary at desktop and 390px; narrow overflow stays inside the existing table container');
 
 	await page.evaluate(({keywords,edges}) => window.mountGraph(keywords, edges), {keywords,edges});
 	await page.waitForFunction(() => window.chart()?.getOption()?.series?.[0]?.data?.length === 4, null, {timeout:5000});
@@ -429,12 +453,12 @@ try {
 	console.log('PASS: the personal timeline shows the full 54-paper month on a 30-paper page');
 	await catalog.getByRole('combobox',{name:'Article type'}).click();
 	await Promise.all([page.waitForResponse(response => new URL(response.url()).searchParams.get('article_type') === 'review'),
-		page.locator('#' + await catalog.getByRole('combobox',{name:'Article type'}).getAttribute('aria-controls')).getByRole('option',{name:'Review article',exact:true}).click()]);
+		page.locator('[id="' + await catalog.getByRole('combobox',{name:'Article type'}).getAttribute('aria-controls') + '"]').getByRole('option',{name:'Review article',exact:true}).click()]);
 	assert.deepEqual(articleRequests.at(-1),{scope:'personal',type:'review'});
 	const groupView = page.locator('#group');
 	await groupView.getByRole('combobox',{name:'Article type'}).click();
 	await Promise.all([page.waitForResponse(response => response.url().includes('/groups/other/shares') && new URL(response.url()).searchParams.get('article_type') === 'review'),
-		page.locator('#' + await groupView.getByRole('combobox',{name:'Article type'}).getAttribute('aria-controls')).getByRole('option',{name:'Review article',exact:true}).click()]);
+		page.locator('[id="' + await groupView.getByRole('combobox',{name:'Article type'}).getAttribute('aria-controls') + '"]').getByRole('option',{name:'Review article',exact:true}).click()]);
 	assert.deepEqual(articleRequests.at(-1),{scope:'other',type:'review'});
 	assert.equal(await groupView.locator('span.rounded-md').filter({hasText:/^Review article$/}).count(),1);
 	assert.deepEqual(errors, []);

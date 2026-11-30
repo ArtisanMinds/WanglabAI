@@ -185,6 +185,37 @@ def test_source_citations_still_follow_original_pdf_order():
         {"region_id": "original", "status": "source_unconfirmed"}]
 
 
+@pytest.mark.parametrize("native_marker", ["(2)", "(3)"])
+def test_page_excludes_explicit_math_parentheses_with_damaged_font_glyphs(native_marker):
+    source = r"We recover the $\mathrm{SE}(2)$ state of any point along the path, as previously reported (2)."
+    native = f"We recover the 핊피 {native_marker} state of any point along the path, as previously reported (2)."
+    draft = r"我们恢复路径上任意点的 $\mathrm{SE}(2)$ 状态，如先前报道 (2)。"
+    region = {"region_id": "state", "kind": "paragraph", "text": source, "translation": "",
+              "citation_draft": draft, "bbox_source": "text_layer", "source_lines": [{"text": native}]}
+    checked, quality = guide.check_page_citations([region], ("parenthesized",))
+    if native_marker == "(2)":
+        assert checked[0]["translation"] == draft
+        assert quality["citation_issues"] == []
+    else:
+        assert checked[0]["translation"] == ""
+        assert quality["citation_issues"] == [{"region_id": "state", "status": "source_unconfirmed"}]
+
+
+def test_native_math_parentheses_need_matching_prose_and_keep_missing_real_citations():
+    from open_webui.utils.library.citation_style import native_citation_text
+
+    source = r"Use the $\mathrm{SE}(2)$ state of a point as previously reported (2)."
+    native = "Use the 핊피 (2) elsewhere with no matching prose as previously reported (2)."
+    assert native_citation_text(source, native) == native
+    native = "Use the 핊피 (2) state of a point as previously reported (2)."
+    draft = r"采用点的 $\mathrm{SE}(2)$ 状态。"
+    region = {"region_id": "state", "kind": "paragraph", "text": source, "translation": draft,
+              "bbox_source": "text_layer", "source_lines": [{"text": native}]}
+    checked, quality = guide.check_page_citations([region], ("parenthesized",))
+    assert checked[0]["translation"] == ""
+    assert quality["citation_issues"] == [{"region_id": "state", "status": "translation_mismatch"}]
+
+
 @pytest.mark.parametrize("text", [
     "Substituting Eqn (9) into Eqns (4) and (5) yields the result.",
     "The transform acts on Eqs. (17), (18), and (19).",

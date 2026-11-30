@@ -203,9 +203,9 @@ def numeric_citations(text: str, styles: tuple[str, ...]):
 
 
 def native_citation_text(source: str, native: str) -> str:
-    """Remove raised typography from native digits aligned to explicit source math."""
+    """Exclude native numeric glyphs aligned to explicit source math from citations."""
     math = [span for span in _MATH.finditer(source) if not _bare_superscript(span[0])]
-    if not math or not any(character in native for character in _DIGITS):
+    if not math:
         return native
     from open_webui.utils.library.geometry import _key
 
@@ -226,7 +226,29 @@ def native_citation_text(source: str, native: str) -> str:
         index = len(_key(native[:match.start()]))
         if any(start <= index < end for start, end in native_math):
             glyphs[match.start()] = match[0].translate(_LOWER)
-    return "".join(glyphs)
+    marked = "".join(glyphs)
+    native_markers = list(_MARKER.finditer(native.translate(_PRINTED_CHARS).translate(_ID_SEPARATORS)))
+    protected = set()
+    for span in math:
+        math_start, math_end = len(_key(source[:span.start()])), len(_key(source[:span.end()]))
+        for marker in _MARKER.finditer(source.translate(_PRINTED_CHARS).translate(_ID_SEPARATORS), *span.span()):
+            start, end = len(_key(source[:marker.start()])), len(_key(source[:marker.end()]))
+            for a, b, size in aligned:
+                if not (a <= start < end <= a + size and (
+                        math_start >= 8 and a <= math_start - 8
+                        or math_end + 8 <= len(source_key) and math_end + 8 <= a + size)):
+                    continue
+                candidates = [item for item in native_markers
+                              if len(_key(native[:item.start()])) == start + b - a
+                              and len(_key(native[:item.end()])) == end + b - a
+                              and item.lastgroup == marker.lastgroup
+                              and re.sub(r"\s+", "", item[0]) == re.sub(r"\s+", "", marker[0])]
+                if len(candidates) == 1:
+                    protected.add(candidates[0].span())
+                break
+    for start, end in sorted(protected, reverse=True):
+        marked = marked[:start] + "$" + marked[start:end] + "$" + marked[end:]
+    return marked
 
 
 def _replace_markers(text, markers, replacements):

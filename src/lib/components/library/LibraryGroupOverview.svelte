@@ -18,7 +18,7 @@
 		getGroupRelation, getGroupStats, getOutputStats, saveGroupSettings, type LibraryGroupKeyword,
 		libraryArticleTypes, type LibraryArticleType,
 		type LibraryGroupOutputStats, type LibraryGroupRelation, type LibraryGroupSettings,
-		type LibraryGroupShareType, type LibraryGroupStats, type LibraryGroupStatsPeriod, type LibraryGroupTypeSplit
+		type LibraryGroupShareType, type LibraryGroupStats, type LibraryGroupStatsPeriod
 	} from '$lib/apis/library';
 
 	export let groupId: string;
@@ -31,8 +31,6 @@
 	const roles = ['led', 'participated'] as const;
 	const typeLabels: Record<LibraryGroupShareType, string> = { journalArticle: 'Journal', conferencePaper: 'Conference', preprint: 'Preprint', other: 'Other' };
 	const typeColors: Record<LibraryGroupShareType, string> = { journalArticle: 'var(--journal)', conferencePaper: 'var(--conference)', preprint: 'var(--preprint)', other: 'var(--other)' };
-	// Labels inside a filled block take white or near-black by the fill's lightness.
-	const typeInk: Record<LibraryGroupShareType, string> = { journalArticle: 'text-white', conferencePaper: 'text-white', preprint: 'text-gray-900', other: 'text-gray-900' };
 	const positionParts = [['first', 'First author', 'var(--journal)'], ['co_first', 'Co-first author', 'var(--preprint)'],
 		['corresponding', 'Corresponding author', 'var(--conference)'], ['other', 'Other position', 'var(--other)']] as const;
 	const roleColors = { led: 'var(--led)', participated: 'var(--participated)' } as const;
@@ -166,9 +164,16 @@
 	$: venuePeak = peak(...[...(stats?.journals ?? []), ...(stats?.conferences ?? [])].map((item) => item.count));
 	$: yearRows = (stats?.years ?? []).map((row) => ({ label: yearLabel(row.label), title: `${yearLabel(row.label)} · ${row.count} · ${percent(row.share)}`,
 		parts: [{ name: $i18n.t('Shared paper count'), value: row.count, color: 'var(--papers)' }] }));
-	$: weekly = Boolean(stats?.weekly?.length);
-	$: trend = weekly ? stats!.weekly!.map(week => ({ label: `${week.start} – ${week.end}`, count: week.shares }))
-		: (stats?.daily ?? []).map(day => ({ label: day.date, count: day.shares }));
+	$: trendGranularity = stats?.trend?.granularity ?? (stats?.weekly?.length ? 'week' : 'day');
+	$: trendTitle = $i18n.t({ day: 'Shares per day', week: 'Shares per week', month: 'By month', year: 'By year' }[trendGranularity]);
+	$: trend = (stats?.trend?.items ?? (stats?.weekly?.length ? stats.weekly
+		: (stats?.daily ?? []).map(day => ({ start: day.date, end: day.date, shares: day.shares }))))
+		.map(item => ({ ...item, label: item.start === item.end ? item.start : `${item.start} – ${item.end}`, count: item.shares }));
+	$: trendCrossesYear = trend.length > 1 && trend[0].start.slice(0, 4) !== trend[trend.length - 1].end.slice(0, 4);
+	$: trendTicks = [...new Set(Array.from({ length: Math.min(4, trend.length) }, (_, index) => Math.round(index * (trend.length - 1) / Math.max(1, Math.min(4, trend.length) - 1))))]
+		.map(index => ({ index, label: trendGranularity === 'year' ? trend[index].start.slice(0, 4)
+			: trendGranularity === 'month' ? trend[index].start.slice(0, 7)
+			: trendCrossesYear ? trend[index].start : trend[index].start.slice(5) }));
 	$: trendPeak = peak(...trend.map((item) => item.count));
 	$: yearItems = [{ value: '', label: $i18n.t('All years') }, ...(outputs?.years ?? []).map((year) => ({ value: String(year), label: String(year) }))];
 	$: articleTypeItems = [{ value: '', label: $i18n.t('All article types') }, ...Object.entries(libraryArticleTypes).map(([value, label]) => ({ value, label: $i18n.t(label) }))];
@@ -198,14 +203,14 @@
 {/snippet}
 
 <!-- Ranked horizontal bars: one series on a shared scale, the count and share at the tip. -->
-{#snippet bars(title: string, items: { name: string; short_name?: string; count: number; share?: number; rank?: number }[], color: string, scale: number, empty: string)}
-	<div class="overview-card rounded-xl border border-gray-100 p-3 dark:border-gray-850">
+{#snippet bars(title: string, items: { name: string; short_name?: string; count: number; share?: number; rank?: number; color?: string }[], color: string, scale: number, empty: string, embedded = false)}
+	<div class={embedded ? 'mt-3 flex min-h-0 flex-1 flex-col' : 'overview-card rounded-xl border border-gray-100 p-3 dark:border-gray-850'}>
 		<h4 class="text-xs font-medium text-gray-500">{title}</h4>
-		<ol class="mt-3 min-h-0 flex-1 space-y-2 overflow-y-auto">
+		<ol class="mt-3 min-h-0 flex-1 space-y-2 overflow-y-auto" aria-label={title}>
 			{#each items as item, index (index)}
 				<li class="grid min-h-4 grid-cols-[minmax(0,2fr)_minmax(0,3fr)_4.5rem] items-center gap-2 text-xs">
 					<span class="truncate text-gray-800 dark:text-gray-200" title={item.name}>{#if item.rank}<span class="mr-2 inline-block min-w-4 text-right tabular-nums text-gray-500">{item.rank}</span>{/if}{item.short_name || item.name || $i18n.t('Unknown user')}</span>
-					<span class="h-2" aria-hidden="true"><span class="block h-full rounded-r" style:background-color={color} style:width={`${(item.count / scale) * 100}%`}></span></span>
+					<span class="h-2" aria-hidden="true"><span class="block h-full rounded-r" style:background-color={item.color ?? color} style:width={`${(item.count / scale) * 100}%`}></span></span>
 					<span class="text-right tabular-nums text-gray-700 dark:text-gray-300">{item.count}{#if item.share !== undefined}<span class="ml-1.5 inline-block w-8 text-gray-400">{percent(item.share)}</span>{/if}</span>
 				</li>
 			{:else}
@@ -236,32 +241,6 @@
 			<li class="flex h-full flex-1 items-center justify-center text-gray-400">{$i18n.t('No papers yet.')}</li>
 		{/each}
 	</ol>
-{/snippet}
-<!-- A whole split into parts: each part's share inside when it fits, counts in the legend. -->
-{#snippet split(types: LibraryGroupTypeSplit, label: string, compact: boolean)}
-	<div class="flex {compact ? 'h-5' : 'h-7'} gap-[2px]" role="img" aria-label={`${label}: ${types.map((item) => `${$i18n.t(typeLabels[item.type])} ${item.count} (${percent(item.share)})`).join(', ')}`}>
-		{#each types.filter((item) => item.count) as item (item.type)}
-			<div class="h-full min-w-0" style:flex={`${item.count} 1 0`}>
-				<Tooltip className="block h-full" content={`${$i18n.t(typeLabels[item.type])} · ${item.count} · ${percent(item.share)}`}>
-					<span class="flex h-full items-center rounded px-1.5 text-[11px] font-medium {typeInk[item.type]}" style:background-color={typeColors[item.type]}>{item.share >= 0.12 ? percent(item.share) : ''}</span>
-				</Tooltip>
-			</div>
-		{:else}
-			<span class="h-full flex-1 rounded bg-gray-100 dark:bg-gray-850"></span>
-		{/each}
-	</div>
-{/snippet}
-{#snippet typeLegend(types: LibraryGroupTypeSplit)}
-	<ul class="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
-		{#each types as item (item.type)}
-			<li class="flex items-center gap-1.5">
-				<span class="size-2.5 shrink-0 rounded-sm" style:background-color={typeColors[item.type]}></span>
-				<span class="text-gray-700 dark:text-gray-300">{$i18n.t(typeLabels[item.type])}</span>
-				<span class="ml-auto tabular-nums text-gray-700 dark:text-gray-300">{item.count}</span>
-				<span class="w-9 text-right tabular-nums text-gray-400">{percent(item.share)}</span>
-			</li>
-		{/each}
-	</ul>
 {/snippet}
 {#snippet legend(items: [string, string][])}
 	<ul class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500">
@@ -296,23 +275,25 @@
 							<div><span class="text-2xl font-semibold tabular-nums">{stats.shares}</span><span class="ml-1 text-xs text-gray-500">{$i18n.t('papers shared')}</span></div>
 							<div><span class="text-2xl font-semibold tabular-nums">{stats.sharers}</span><span class="ml-1 text-xs text-gray-500">{$i18n.t('members shared')}</span></div>
 						</div>
-						<h4 class="mb-2 mt-5 text-xs font-medium text-gray-500">{$i18n.t('Venue type')}</h4>
-						{@render split(stats.types, $i18n.t('Venue type'), false)}
-						{@render typeLegend(stats.types)}
+						{@render bars($i18n.t('Venue type'), stats.types.map(item => ({ name: $i18n.t(typeLabels[item.type]), count: item.count, share: item.share, color: typeColors[item.type] })), 'var(--papers)', peak(...stats.types.map(item => item.count)), $i18n.t('No shares in this period'), true)}
 					</div>
 					{@render bars($i18n.t('Sharing leaderboard'), stats.sharing_members, 'var(--papers)', stats.sharing_members[0]?.count || 1, $i18n.t('No shares in this period'))}
 					<div class="overview-card rounded-xl border border-gray-100 p-3 dark:border-gray-850">
-						<h4 class="text-xs font-medium text-gray-500">{$i18n.t(weekly ? 'Shares per week' : 'Shares per day')}</h4>
-						<ol class="mt-3 flex min-h-0 flex-1 items-end gap-[2px]" aria-label={$i18n.t(weekly ? 'Shares per week' : 'Shares per day')}>
+						<h4 class="text-xs font-medium text-gray-500">{trendTitle}</h4>
+						<ol class="mt-3 flex min-h-0 flex-1 items-end gap-[2px]" aria-label={trendTitle}>
 							{#each trend as item (item.label)}
 								<li class="h-full min-w-0 flex-1">
-									<Tooltip className="flex h-full items-end" content={`${item.label} · ${item.count}`} allowHTML={false}>
-										<span class="mx-auto block w-3/4 max-w-7 rounded-t {item.count ? '' : 'bg-gray-100 dark:bg-gray-850'}" style:background-color={item.count ? 'var(--papers)' : undefined} style:height={item.count ? `${(item.count / trendPeak) * 90}%` : '2px'}></span>
+									<Tooltip className="flex h-full items-end" content={`${item.label} · ${item.count}`} allowHTML={false} tippyOptions={{ trigger: 'mouseenter focusin' }}>
+										<span tabindex="0" aria-label={`${item.label} · ${item.count}`} class="mx-auto block w-3/4 max-w-7 rounded-t {item.count ? '' : 'bg-gray-100 dark:bg-gray-850'}" style:background-color={item.count ? 'var(--papers)' : undefined} style:height={item.count ? `${(item.count / trendPeak) * 90}%` : '2px'}></span>
 									</Tooltip>
 								</li>
 							{/each}
 						</ol>
-						<div class="mt-1 flex justify-between text-[10px] tabular-nums text-gray-400"><span>{stats.range.start_date.slice(5)}</span><span>{stats.range.end_date.slice(5)}</span></div>
+						<div class="relative mt-1 h-4 text-[10px] tabular-nums text-gray-400">
+							{#each trendTicks as tick, index (tick.index)}
+								<span class="absolute whitespace-nowrap" style:left={index === 0 ? '0' : index === trendTicks.length - 1 ? undefined : `${(tick.index + 0.5) / trend.length * 100}%`} style:right={index === trendTicks.length - 1 && index > 0 ? '0' : undefined} style:transform={index > 0 && index < trendTicks.length - 1 ? 'translateX(-50%)' : undefined}>{tick.label}</span>
+							{/each}
+						</div>
 					</div>
 				</div>
 				<div class="grid gap-4 lg:grid-cols-2">

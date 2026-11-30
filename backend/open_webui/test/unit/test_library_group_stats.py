@@ -318,6 +318,8 @@ async def test_seven_days_of_sharing(activity):
     assert stats["range"] == {"start_date": "2026-02-26", "end_date": "2026-03-04", "days": 7}
     assert [day["date"] for day in stats["daily"]][::6] == ["2026-02-26", "2026-03-04"]
     assert [day["shares"] for day in stats["daily"]] == [1, 0, 0, 0, 0, 0, 1]
+    assert stats['trend'] == {'granularity': 'day', 'items': [
+        {'start': row['date'], 'end': row['date'], 'shares': row['shares']} for row in stats['daily']]}
     pairs = {frozenset((edge["source"], edge["target"])): edge["count"] for edge in stats["keyword_edges"]}
     assert pairs[frozenset(("Trust", "Workload"))] == 1
     assert frozenset(("Trust", "Driving")) not in pairs
@@ -395,6 +397,70 @@ async def test_custom_range_includes_both_dates(activity):
     assert stats["range"] == {"start_date": "2026-02-24", "end_date": "2026-02-26", "days": 3}
     assert [day["date"] for day in stats["daily"]] == ["2026-02-24", "2026-02-25", "2026-02-26"]
     assert stats["shares"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('start,granularity', [('2026-02-19', 'day'), ('2026-02-18', 'week'),
+                                               ('2025-12-05', 'week'), ('2025-12-04', 'month')])
+async def test_share_trend_adapts_to_selected_span_and_clips_calendar_edges(activity, start, granularity):
+    async with client(activity) as http:
+        response = await http.get('/library/groups/lab/stats',
+            params={'period': 'custom', 'start': start, 'end': '2026-03-04'})
+    assert response.status_code == 200, response.text
+    stats = response.json()
+    trend = stats['trend']
+    assert trend['granularity'] == granularity
+    assert trend['items'][0]['start'] == start and trend['items'][-1]['end'] == '2026-03-04'
+    assert sum(item['shares'] for item in trend['items']) == stats['shares']
+    for previous, following in zip(trend['items'], trend['items'][1:]):
+        assert (date.fromisoformat(following['start']) - date.fromisoformat(previous['end'])).days == 1
+
+
+@pytest.mark.asyncio
+async def test_long_share_trend_uses_actual_beijing_months_with_empty_months_and_type_filter(lab, monkeypatch):
+    monkeypatch.setattr(groups.time, 'time', lambda: stamp('2026-03-04T10:00:00+08:00'))
+    dates = ['2024-01-31T15:59:59+00:00', '2024-01-31T16:00:00+00:00',
+             '2024-02-29T23:59:59+08:00', '2025-01-01T00:00:00+08:00', '2026-03-04T09:00:00+08:00']
+    with lab.db() as db:
+        for index, when in enumerate(dates):
+            db.add(models.LibraryGroupShare(id=f'trend-{index}', group_id='lab', user_id='alice',
+                paper_id=f'trend-{index}', document_id=f'trend-{index}', sha256=f'trend-{index}', title='Paper',
+                note='', created_at=stamp(when), updated_at=stamp(when),
+                data={'bib': {'article_type': 'review' if index < 2 else 'research'}}))
+        db.commit()
+    stats = await stats_for(lab, 'all')
+    trend = stats['trend']
+    assert trend['granularity'] == 'month' and len(trend['items']) == 27
+    months = {item['start'][:7]: item for item in trend['items']}
+    assert months['2024-01'] == {'start': '2024-01-29', 'end': '2024-01-31', 'shares': 1}
+    assert months['2024-02'] == {'start': '2024-02-01', 'end': '2024-02-29', 'shares': 2}
+    assert months['2024-03']['shares'] == months['2024-12']['shares'] == 0
+    assert months['2025-01']['shares'] == 1
+    assert months['2026-03'] == {'start': '2026-03-01', 'end': '2026-03-04', 'shares': 1}
+    assert sum(item['shares'] for item in trend['items']) == stats['shares'] == 5
+    assert sum(item['shares'] for item in stats['weekly']) == 5
+    async with client(lab) as http:
+        filtered = (await http.get('/library/groups/lab/stats',
+            params={'period': 'all', 'article_type': 'review'})).json()
+    assert filtered['trend']['granularity'] == 'month'
+    assert sum(item['shares'] for item in filtered['trend']['items']) == filtered['shares'] == 2
+    assert [item['shares'] for item in filtered['trend']['items'][:2]] == [1, 1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('first,granularity,length', [('2024-01-01', 'month', 36), ('2023-12-25', 'year', 4)])
+async def test_share_trend_switches_from_calendar_months_to_years(lab, monkeypatch, first, granularity, length):
+    monkeypatch.setattr(groups.time, 'time', lambda: stamp('2026-12-31T12:00:00+08:00'))
+    with lab.db() as db:
+        for index, day in enumerate((first, '2026-12-31')):
+            db.add(models.LibraryGroupShare(id=f'year-{index}', group_id='lab', user_id='alice',
+                paper_id=f'year-{index}', document_id=f'year-{index}', sha256=f'year-{index}', title='Paper',
+                note='', created_at=stamp(day + 'T10:00:00+08:00'), updated_at=1, data={}))
+        db.commit()
+    stats = await stats_for(lab, 'all')
+    assert stats['trend']['granularity'] == granularity and len(stats['trend']['items']) == length
+    assert [item['shares'] for item in stats['trend']['items']] == [1, *([0] * (length - 2)), 1]
+    assert stats['trend']['items'][-1]['end'] == '2026-12-31'
 
 
 async def output_stats_for(lab, year=None):

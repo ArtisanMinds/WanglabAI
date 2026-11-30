@@ -3785,8 +3785,14 @@ def group_stats(db, group_id: str, period: str = "1w", start=None, end=None, sta
         rows = [share for share in rows if ((share.data or {}).get("bib") or {}).get("article_type") == article_type]
     weekly = period in ("2w", "4w", "all", "custom_weeks")
     step = 7 if weekly else 1
+    visible_end = min(window[1], today + timedelta(days=1))
+    span = (visible_end - window[0]).days
+    last_day = visible_end - timedelta(days=1)
+    months = (last_day.year - window[0].year) * 12 + last_day.month - window[0].month + 1
+    granularity = "day" if span <= 14 else "week" if span <= 90 else "month" if months <= 36 else "year"
+    trend_counts = Counter()
     counts = {window[0] + timedelta(days=offset): 0
-              for offset in range(0, (min(window[1], today + timedelta(days=1)) - window[0]).days, step)}
+              for offset in range(0, span, step)}
     sharers = Counter()
     topics, venue_labels, venue_short_names = Counter(), {}, {}
     topics_by_share, topic_labels = _topic_index(rows)
@@ -3801,6 +3807,9 @@ def group_stats(db, group_id: str, period: str = "1w", start=None, end=None, sta
         sharers[share.user_id or (share.data or {}).get("sharer_name")] += 1
         bucket = day - timedelta(days=day.weekday()) if weekly else day
         counts[bucket] += 1
+        trend_bucket = (day if granularity == "day" else day - timedelta(days=day.weekday()) if granularity == "week"
+                        else day.replace(day=1) if granularity == "month" else day.replace(month=1, day=1))
+        trend_counts[trend_bucket] += 1
         topics.update(shared_topics)
         paper_topics.append(shared_topics)
         bib = (share.data or {}).get("bib") or {}
@@ -3828,12 +3837,28 @@ def group_stats(db, group_id: str, period: str = "1w", start=None, end=None, sta
     for index, member in enumerate(sharing_members):
         previous = sharing_members[index - 1] if index else None
         member["rank"] = previous["rank"] if previous and previous["count"] == member["count"] else index + 1
+    first = window[0]
+    cursor = (first if granularity == "day" else first - timedelta(days=first.weekday()) if granularity == "week"
+              else first.replace(day=1) if granularity == "month" else first.replace(month=1, day=1))
+    trend = []
+    while cursor < visible_end:
+        if granularity in {"day", "week"}:
+            following = cursor + timedelta(days=1 if granularity == "day" else 7)
+        elif granularity == "month":
+            following = date(cursor.year + (cursor.month == 12), cursor.month % 12 + 1, 1)
+        else:
+            following = date(cursor.year + 1, 1, 1)
+        trend.append({"start": max(cursor, first).isoformat(),
+                      "end": (min(following, visible_end) - timedelta(days=1)).isoformat(),
+                      "shares": trend_counts[cursor]})
+        cursor = following
     return {
         "period": period, "range": _date_range(window), "shares": shares, "sharers": len(sharers),
         "sharing_members": sharing_members,
         "daily": [] if weekly else [{"date": day.isoformat(), "shares": count} for day, count in counts.items()],
         "weekly": [{"start": day.isoformat(), "end": (day + timedelta(days=6)).isoformat(), "shares": count}
                    for day, count in counts.items()] if weekly else [],
+        "trend": {"granularity": granularity, "items": trend},
         "types": _type_split(types, shares),
         "journals": _ranked(journals, venue_labels, shares, 10, venue_short_names),
         "conferences": _ranked(conferences, venue_labels, shares, 10, venue_short_names),

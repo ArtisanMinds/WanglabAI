@@ -187,6 +187,7 @@ export type LibraryGroupStats = {
 	period: LibraryGroupStatsPeriod; range: LibraryGroupDateRange; shares: number; sharers: number;
 	daily: { date: string; shares: number }[];
 	weekly?: { start: string; end: string; shares: number }[];
+	trend?: { granularity: 'day' | 'week' | 'month' | 'year'; items: { start: string; end: string; shares: number }[] };
 	types: LibraryGroupTypeSplit;
 	journals: LibraryGroupRanked[]; conferences: LibraryGroupRanked[];
 	years: { label: string; count: number; share: number }[];
