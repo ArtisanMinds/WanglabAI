@@ -730,11 +730,12 @@ def pdf_two_columns(path, page_index: int) -> bool:
 
 
 def two_columns(blocks: list[dict], page_index: int) -> bool:
-    """Text-layer boxes show a left and a right column; costs no tokens."""
+    """Split vertically only when the middle of the page contains no text."""
     boxes = [b.get("bbox") for b in blocks if b["page_index"] == page_index and b.get("bbox")]
     left = sum(1 for box in boxes if box[2] - box[0] < 0.55 and box[2] <= 0.53)
     right = sum(1 for box in boxes if box[2] - box[0] < 0.55 and box[0] >= 0.47)
-    return left >= 2 and right >= 2
+    spanning = any(box[0] < .47 and box[2] > .53 for box in boxes)
+    return left >= 2 and right >= 2 and not spanning
 
 
 async def read_page(path, page: dict, *, model_id: str, system: str, complete, columns: bool = False,

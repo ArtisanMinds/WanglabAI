@@ -8,7 +8,7 @@ import re
 import unicodedata
 
 
-_NUMBERS = r"[1-9]\d{0,2}(?:\s*[,;–—−-]\s*[1-9]\d{0,2})*"
+_NUMBERS = r"[1-9](?:\s*\d){0,2}(?:\s*[,;–—−-]\s*[1-9](?:\s*\d){0,2})*"
 _MARKER = re.compile(rf"\[\s*(?P<bracketed>{_NUMBERS})\s*\]|\(\s*(?P<parenthesized>{_NUMBERS})\s*\)")
 _LATIN_UPPERCASE = "".join(chr(code) for code in range(0x100, 0x250) if chr(code).isupper())
 _SURNAME = rf"[A-ZÀ-ÖØ-Þ{_LATIN_UPPERCASE}][^\W\d_]*(?:['’-][^\W\d_]+)*"
@@ -33,7 +33,7 @@ _ET_AL_END = re.compile(r"\bet\s+al\.$", re.I)
 _BIB_ENTRY = re.compile(r"^\s*(?:\[\d+\]|\d+\.)\s+[A-Z]")
 _WORDS = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
 _PERSON = re.compile(r"[\s,*†‡]*(?:[A-ZÀ-Þ][^\W\d_]+[ -]+){1,3}[A-ZÀ-Þ][^\W\d_]+")
-_UNIT = re.compile(r"(?:\b(?:[mcnkµμ]?m|s|Hz|Pa|V|W|A)|°[CF]|[℃℉])$")
+_UNIT = re.compile(r"(?:\b(?:[mcnkµμ]?m|s|Hz|Pa|V|W|A|T)|°[CF]|[℃℉])$")
 _STRUCTURAL_LABELS = "公式|方程|步骤|第|情形|定理"
 _STRUCTURAL = re.compile(rf"(?:{_STRUCTURAL_LABELS}|图|表|节|算法)\s*$")
 _BRACKETED_STRUCTURAL = re.compile(
@@ -132,7 +132,7 @@ def _usable_marker(prefix, suffix, style):
             and (re.search(r"(?:[^\W\d_]\w+|[\u3400-\u9fff]|[)\]”’$⟫])$", prefix)
                  or _ET_AL_END.search(prefix)
                  or (style == "parenthesized" and separated
-                     and (_UNIT.search(prefix) or re.search(r"(?:\d|[^\W\d_]\w*[-‐–])$", prefix))))
+                     and (_UNIT.search(prefix) or re.search(r"(?:\d|\b[^\W\d_]|[^\W\d_]\w*[-‐–])$", prefix))))
             and not re.match(r"^(?:[+*/=<>]|(?:mm|cm|kg|Hz|kPa)\b)", suffix))
 
 
@@ -590,7 +590,12 @@ def verified_pdf_source(path, block, styles):
     lines = [printed_citation_line(anchor, printed_lines, require_match=True) for anchor in anchors]
     if any(line is None for line in lines):
         return None
-    native = unicodedata.normalize("NFC", join_lines(lines).replace("\u00ad", ""))
+    from open_webui.utils.library.layout import reading_order
+
+    ordered = reading_order([{"text": text, "bbox": [anchor["bbox"][0], anchor["bbox"][3],
+        anchor["bbox"][2], anchor["bbox"][3]]} for anchor, text in zip(anchors, lines, strict=True)],
+        separate_footers=False)
+    native = unicodedata.normalize("NFC", join_lines([line["text"] for line in ordered]).replace("\u00ad", ""))
     native = re.sub(r"˙([A-Za-z])", lambda match: unicodedata.normalize("NFC", match[1] + "\u0307"), native)
     native = re.sub(r"´([A-Za-zı])", lambda match: unicodedata.normalize("NFC", match[1].replace("ı", "i") + "\u0301"), native)
     if "author-year" in styles:

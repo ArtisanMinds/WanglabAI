@@ -134,6 +134,9 @@ def test_parenthesized_citations_after_et_al_pass_translation_check(tmp_path):
 
 @pytest.mark.parametrize(("source", "translation", "number"), [
     ("The threshold was measured at 300 Hz (35).", "阈值在300 Hz下测得（35）。", "35"),
+    ("Magnetic resonance systems with field strengths up to 8 T (1).", "场强高达 8 T 的磁共振系统 (1)。", "1"),
+    ("A magnetic field strength of approximately 1.5 T (31).", "最低磁场强度约为 1.5 T (31)。", "31"),
+    ("The increased length at that specific time t (74).", "该特定时间 t 的增长长度 (74)。", "74"),
     ("Prototypes had diameters from 0.1 to 1 m (53).", "样机直径为0.1到1米（53）。", "53"),
     ("Absorption was minimal at 780 nm (52).", "在780纳米处吸收极小（52）。", "52"),
     ("Interaction speeds reached 3.0 m/s (4).", "交互速度达到3.0米每秒（4）。", "4"),
@@ -642,3 +645,35 @@ def test_bracketed_citation_restores_printed_notation_without_rewriting_equation
     checked, quality = guide.check_page_citations([region], styles)
     assert checked[0]["text"] == source and not checked[0]["translation"]
     assert quality["citation_issues"] == [{"region_id": "paragraph", "status": "source_unconfirmed"}]
+
+
+def test_verified_source_reads_same_baseline_fragments_before_joining_hyphens(tmp_path):
+    path = tmp_path / 'fragmented-reference.pdf'
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=720, height=720)
+        page.insert_text((40, 70), 'The material will expand or con-')
+        page.insert_text((350, 90), '170] allowing the material to adjust.')
+        page.insert_text((40, 90), 'tract upon contact with a solvent,[169,')
+        pdf.save(path)
+    source = 'The material will expand or contract upon contact with a solvent,[169, 170] allowing the material to adjust.'
+    block = _native_paragraph(path, source)
+    block['meta']['source_lines'].sort(key=lambda line: (line['bbox'][1], -line['bbox'][0]))
+    assert verified_pdf_source(path, block, ('bracketed',)) == source
+
+
+def test_native_citation_digits_split_by_font_spacing_remain_one_reference(tmp_path):
+    source = 'The coated microparticles [4 8 ] will be expelled from the body through metabolic processes.'
+    path = _recovery_pdf(tmp_path, [source])
+    corrected = verified_pdf_source(path, _native_paragraph(path, source.replace('[4 8 ]', '[48]')), ('bracketed',))
+    assert citation_sequence(corrected, ('bracketed',)) == (('bracketed', '48'),)
+    assert citation_sequence('微粒[48]经代谢排出。', ('bracketed',)) == (('bracketed', '48'),)
+
+
+def test_verified_source_restores_latex_zeta_from_native_greek(tmp_path):
+    path = tmp_path / 'native-zeta.pdf'
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_htmlbox(pymupdf.Rect(40, 60, 550, 120), 'The damping ratio ζ controls the relaxation time of the system [12].')
+        pdf.save(path)
+    source = r'The damping ratio $\zeta$ controls the relaxation time of the system [12].'
+    assert verified_pdf_source(path, _native_paragraph(path, source), ('bracketed',)) == source

@@ -25,7 +25,7 @@ _ALGORITHM_SETUP = re.compile(r"^(?:inputs?|outputs?|initial(?:i[sz]ation)?|requ
 def _key(text):
     text = unicodedata.normalize("NFKC", text).casefold()
     text = re.sub(r"```[^\n]*\n?|```", "", text)
-    greek = {"alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε", "varepsilon": "ε",
+    greek = {"alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε", "varepsilon": "ε", "zeta": "ζ",
              "theta": "θ", "vartheta": "θ", "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ", "pi": "π",
              "rho": "ρ", "sigma": "σ", "tau": "τ", "phi": "φ", "varphi": "φ", "psi": "ψ", "omega": "ω"}
     def command(match):

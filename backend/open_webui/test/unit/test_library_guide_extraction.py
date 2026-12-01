@@ -125,6 +125,38 @@ def test_only_truncated_crop_is_subdivided_and_replayed_after_interruption(monke
     assert replayed == {**completed, "cost": 0, "tokens": 0}
 
 
+@pytest.mark.parametrize("spanning", ["third-column", "wide-heading"])
+def test_truncated_multicolumn_page_keeps_text_across_the_middle(tmp_path, monkeypatch, spanning):
+    import pymupdf
+
+    path = tmp_path / "columns.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=600, height=800)
+        for x in [40, 410]:
+            for y in [160, 220]:
+                page.insert_text((x, y), "A complete column line.", fontsize=10)
+        if spanning == "third-column":
+            page.insert_text((230, 160), "Middle column must stay complete.", fontsize=10)
+        else:
+            page.insert_text((40, 70), "A heading extending across the middle of the research page", fontsize=16)
+        pdf.save(path)
+    assert not guide.pdf_two_columns(path, 0)
+    requests = []
+
+    async def complete(_model, _system, _payload, *, images):
+        bounds = json.loads(images[0])
+        requests.append(bounds)
+        if len(requests) == 1:
+            raise OutputTruncated({})
+        return {"text": json.dumps({"regions": [region("paragraph", "Complete passage", [100, 100, 900, 900])]})}
+
+    monkeypatch.setattr(layout, "vision_crop", lambda _path, _index, bounds: {"image": json.dumps(bounds)})
+    monkeypatch.setattr(guide, "calibrate_page_regions", lambda _path, _page, regions: regions)
+    asyncio.run(guide.read_page(path, {"page_index": 0, "width": 600, "height": 800},
+                               model_id="test", system="test", complete=complete))
+    assert requests == [[0, 0, 1, 1], [0, 0, 1, .53], [0, .47, 1, 1]]
+
+
 def test_repeatedly_truncated_crop_stops_at_depth_limit(monkeypatch):
     page = {"page_index": 0, "width": 612, "height": 792}
     requests = []

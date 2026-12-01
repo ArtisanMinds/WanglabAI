@@ -218,3 +218,24 @@ def test_recovery_keeps_citations_with_claims_after_clause_reordering():
     result = asyncio.run(translation_recovery._translate(block, source, ("parenthesized",), model_id="text",
         language="zh-CN", glossary={}, instructions="", complete=complete))
     assert result["translation"] == "通过自推进(4)及捕获食物(5, 6)，生物系统[包括人类(3)]得以生存。"
+
+
+@pytest.mark.parametrize(("source", "translation"), [
+    ("Errors reach 5 mm in many cases (6).", "在许多情况下误差达到 5 mm {number}。"),
+    ("This was adopted in the 1960s (20).", "该技术在 20 世纪 60 年代被采用{number}。"),
+    ("The forces are described by the following equations (55, 56).", "力由以下方程描述{number}。"),
+    ("Substituting Eq. (9) gives the result.", "代入式{number}得到结果。"),
+])
+def test_recovery_preserves_ambiguous_numbers_even_when_translation_moves_them(source, translation):
+    from open_webui.utils.library import translation_recovery
+
+    block = {"id": "numbered", "page_index": 0, "kind": "paragraph", "text": source}
+
+    async def complete(model, system, prompt):
+        [number] = translation_recovery._PLACEHOLDER.findall(json.loads(prompt)["paragraph"])
+        return {"text": json.dumps({"translation": translation.format(number=number)})}
+
+    result = asyncio.run(translation_recovery._translate(block, source, ("parenthesized",), model_id="text",
+        language="zh-CN", glossary={}, instructions="", complete=complete))
+    number = citation_style._MARKER.search(source)[0]
+    assert result["translation"] == translation.format(number=number)

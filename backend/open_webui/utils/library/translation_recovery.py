@@ -29,9 +29,9 @@ def _protect(text, styles, block_id):
     equations = {number.span() for item in _EQUATION_NUMBERS.finditer(text)
                  for number in _EQUATION_NUMBER.finditer(text, *item.span("numbers"))}
     normalized = text.translate(citation_style._PRINTED_CHARS).translate(citation_style._RECOVERY_CHARS)
-    brackets = {marker.span() for marker in citation_style._MARKER.finditer(normalized)
-                if marker.lastgroup == "bracketed"} if "bracketed" in styles else set()
-    spans = sorted({*citation_spans, *brackets, *equations,
+    numbered = {marker.span() for marker in citation_style._MARKER.finditer(normalized)
+                if marker.lastgroup in styles}
+    spans = sorted({*citation_spans, *numbered, *equations,
                     *(item.span() for item in citation_style._MATH.finditer(text)),
                     *(item.span() for item in citation_style._MEMBERSHIP_INTERVAL.finditer(normalized))},
                    key=lambda span: (span[0], -span[1]))
