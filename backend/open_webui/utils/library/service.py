@@ -31,6 +31,7 @@ from open_webui.utils.library.translation_source import TRANSLATION_WHITESPACE, 
 GUIDE_RETRY_KEY = "guide-retry:"
 GUIDE_RETRY_DELAY = 5
 GUIDE_RETRY_LIMIT = 5
+GUIDE_CONCURRENCY = 3
 GUIDE_TRANSIENT_PAGE_ERRORS = {"guide_page_timeout", "guide_page_disconnected", "guide_page_unavailable"}
 GUIDE_PAGE_TRANSLATION_ERROR = "guide_translation_missing"
 GUIDE_AUTO_RETRY_PAGE_ERRORS = GUIDE_TRANSIENT_PAGE_ERRORS | {GUIDE_PAGE_TRANSLATION_ERROR}
@@ -987,7 +988,7 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
     if db.query(LibraryJob.id).filter_by(user_id=user_id, paper_id=paper.id, kind="guide").filter(
             LibraryJob.status.in_(("queued", "running", "paused"))).first():
         raise HTTPException(409, "A guide task already exists for this PDF")
-    if original.error == "interrupted" and not automatic:
+    if original.error in {"interrupted", "library_provider_insufficient_quota"} and not automatic:
         _queue_interrupted_guide(db, original, int(time.time()), automatic=False)
         return original, True
 
@@ -1201,6 +1202,21 @@ def cancel_job(db, user_id: str, job_id: str):
     return job
 
 
+def scoped_jobs(db):
+    share_id = func.coalesce(LibraryPaper.metadata_json["group_share_id"].as_string(),
+        LibraryPaper.metadata_json["supplement_of"]["share_id"].as_string())
+    group = case(
+        (LibraryPaper.metadata_json["supplement_copy"].as_string().is_not(None), None),
+        (and_(share_id.is_not(None), LibraryGroupShare.id.is_(None)), None),
+        else_=func.coalesce(LibraryGroupShare.group_id, LibraryPaper.metadata_json["group_upload"].as_string(),
+                            LibraryJob.options["_guide_group_id"].as_string()))
+    scope = func.coalesce("group:" + group, "user:" + LibraryJob.user_id)
+    return db.query(LibraryJob.id, LibraryJob.user_id, LibraryJob.kind, LibraryJob.status,
+        LibraryJob.lease_until, LibraryJob.created_at, LibraryJob.updated_at, LibraryPaper.document_id,
+        scope.label("scope")).join(LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).outerjoin(
+            LibraryGroupShare, and_(LibraryGroupShare.id == share_id, LibraryGroupShare.revoked_at.is_(None)))
+
+
 def eligible_job_slots(db, now):
     """Serialize writers of one PDF revision and allow readers on its stable source."""
     peer, peer_paper = aliased(LibraryJob), aliased(LibraryPaper)
@@ -1247,6 +1263,17 @@ def claim_job(job_id: str, user_id: str, lease_seconds: int = 300):
         job = require_job(db, user_id, job_id)
         document_id = db.query(LibraryPaper.document_id).filter_by(id=job.paper_id, user_id=user_id).scalar()
         _lock_document_jobs(db, document_id)
+        if job.kind == "guide":
+            scoped = scoped_jobs(db).subquery()
+            scope = db.query(scoped.c.scope).filter(scoped.c.id == job.id).scalar()
+            if db.get_bind().dialect.name == "postgresql":
+                lock = func.hashtextextended(f"library-guide:{scope}", 0)
+                db.execute(select(func.pg_advisory_xact_lock(lock)))
+            running = db.query(func.count()).select_from(scoped).filter(
+                scoped.c.scope == scope, scoped.c.kind == "guide", scoped.c.status == "running",
+                scoped.c.lease_until >= now).scalar()
+            if running >= GUIDE_CONCURRENCY:
+                return None
         if eligible_job_slots(db, now).filter(LibraryJob.id == job.id).first() is None:
             return None
         # A lost paid call is not automatically retried: that could charge twice.

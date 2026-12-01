@@ -41,7 +41,7 @@ export function libraryReaderSourceKey(paper: Pick<LibraryPaper, 'id' | 'source_
 export function libraryGuideRetry(job: Pick<LibraryJob, 'status' | 'error' | 'result' | 'retry_graph'> | null, pageCount?: number | null) {
 	if (job?.status !== 'failed') return null;
 	if (job.retry_graph) return { label: 'Retry graph', message: 'The knowledge graph could not finish. Saved translations are available.' };
-	if (job.error === 'interrupted') return { label: 'Retry', message: libraryTaskError(job.error) };
+	if (job.error === 'interrupted' || job.error === 'library_provider_insufficient_quota') return { label: 'Retry', message: libraryTaskError(job.error) };
 	const { stage, done, total, paper_output_policy, failed, failed_pages, errors, timeout_retry_stages,
 		automatic_retry_attempt, automatic_retry_limit } = job.result ?? {};
 	const attempted = Array.isArray(timeout_retry_stages) ? timeout_retry_stages : [];

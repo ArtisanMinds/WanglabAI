@@ -25,7 +25,7 @@ export type LibraryFunding = {
 	funder?: string; award_numbers?: string[]; recipient?: string; text?: string;
 	evidence?: LibraryAuthor['evidence'];
 };
-export const libraryArticleTypes = { research: 'Research article', review: 'Review article', report: 'Report', comment: 'Commentary', other: 'Other' } as const;
+export const libraryArticleTypes = { research: 'Research', review: 'Review', report: 'Report', comment: 'Comment', other: 'Other' } as const;
 export type LibraryArticleType = keyof typeof libraryArticleTypes;
 export type LibraryBib = {
 	article_type?: LibraryArticleType | null;
@@ -502,7 +502,7 @@ export const saveGroupSettings = (token: string, groupId: string,
 	request<LibraryGroupSettings>(token, `/groups/${id(groupId)}/settings`, { method: 'PUT', body: JSON.stringify(settings) });
 export type LibraryGroupShareFilters = { article_type?: string; tags?: string[]; days?: number | null; author?: string; sharer?: string[]; collection?: LibraryGroupCollection; role?: LibraryOutputRole; sort?: 'newest' | 'oldest'; offset?: number };
 export const listGroupShares = (token: string, groupId: string, query = '', signal?: AbortSignal, filters: LibraryGroupShareFilters = {}) => {
-	const params = new URLSearchParams({ ...(query ? { query } : {}), ...(filters.days ? { days: String(filters.days) } : {}), ...(filters.author ? { author: filters.author } : {}), ...(filters.collection ? { collection: filters.collection } : {}), ...(filters.role ? { role: filters.role } : {}), ...(filters.sort ? { sort: filters.sort } : {}), ...(filters.offset ? { offset: String(filters.offset) } : {}) });
+	const params = new URLSearchParams({ ...(query ? { query } : {}), ...(filters.days ? { days: String(filters.days) } : {}), ...(filters.author ? { author: filters.author } : {}), ...(filters.collection ? { collection: filters.collection } : {}), ...(filters.role ? { role: filters.role } : {}), ...(filters.sort ? { sort: filters.sort } : {}), ...(filters.offset ? { offset: String(filters.offset) } : {}), limit: '30' });
 	for (const tag of filters.tags ?? []) params.append('tags', tag);
 	for (const person of filters.sharer ?? []) params.append('sharer', person);
 	if (filters.article_type) params.set('article_type', filters.article_type);
@@ -511,7 +511,7 @@ export const listGroupShares = (token: string, groupId: string, query = '', sign
 		sharers?: { user_id: string; name: string; count: number }[]; article_types?: LibraryArticleType[]; day_counts: Record<string, number>;
 		total: number }>(token,
 		`/groups/${id(groupId)}/shares${longQuery ? '/search' : `?${params}`}`,
-		longQuery ? { signal, method: 'POST', body: JSON.stringify({ query, ...filters }) } : { signal });
+		longQuery ? { signal, method: 'POST', body: JSON.stringify({ query, ...filters, limit: 30 }) } : { signal });
 };
 export const listTermProposals = (token: string, groupId: string) =>
 	request<Items<LibraryTermProposal>>(token, `/groups/${id(groupId)}/proposals`);

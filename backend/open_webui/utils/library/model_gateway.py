@@ -115,7 +115,12 @@ def require_complete_response(data: dict):
     reasons = {str(choice.get("finish_reason", "")).lower() for choice in data.get("choices", [])}
     reasons.add(str(data.get("stop_reason", "")).lower())
     reasons.add(str((data.get("incomplete_details") or {}).get("reason", "")).lower())
-    if "content_filter" in reasons:
+    error = data.get("error") or {}
+    filtered = isinstance(error, dict) and (
+        error.get("code") in {"content_filter", "content_policy_violation", "data_inspection_failed"}
+        or "rejected for security reasons" in str(error.get("message", "")).lower()
+    )
+    if "content_filter" in reasons or filtered:
         raise ValueError("model_content_filtered")
     if reasons.intersection({"length", "max_tokens", "max_output_tokens"}) or data.get("status") == "incomplete":
         raise OutputTruncated(data.get("usage"))
@@ -360,12 +365,12 @@ def openwebui_complete(request, user, *, job_id: str, purpose: str,
             user, bypass_system_prompt=True, bypass_model_params=True,
         ), timeout_seconds, settle_late=purpose == "guide")
         data = response_data(response)
+        require_complete_response(data)
         if purpose == "guide" and (status := getattr(response, "status_code", 200)) >= 400:
             error = data.get("error") or {}
             if isinstance(error, dict) and error.get("code") == "insufficient_quota":
                 status = 402
             raise HTTPException(status, "library_provider_http_error")
-        require_complete_response(data)
         return {"text": response_text(response), "usage": data.get("usage") or {},
                 "provider_response_id": data.get("id"), "model_id": model_id}
     return complete

@@ -3,6 +3,7 @@ import json
 import time
 import uuid
 from copy import deepcopy
+from weakref import WeakKeyDictionary
 from contextlib import nullcontext
 from typing import Optional
 
@@ -31,7 +32,7 @@ from sqlalchemy import (
     Index,
     UniqueConstraint,
 )
-from sqlalchemy import or_, func, select, and_, case, text, literal_column, false
+from sqlalchemy import or_, func, select, and_, case, text, literal_column, false, true, column
 from sqlalchemy.sql import exists
 
 ####################
@@ -39,6 +40,9 @@ from sqlalchemy.sql import exists
 ####################
 
 log = logging.getLogger(__name__)
+
+# Per database: conversation id -> the `updated_at` at which its record carried a DSH binding.
+_DSH_BOUND: WeakKeyDictionary = WeakKeyDictionary()
 
 
 
@@ -1815,21 +1819,33 @@ class ChatTable:
             parsed = parse_chat_search(search_text)
             if archived is not None and not parsed.values("archived:"):
                 parsed = parse_chat_search(search_text + f" archived:{str(archived).lower()}")
-            rows = _chat_search_scope(db, user_id, parsed, include_archived=archived is None).with_entities(
-                Chat.id, AgentSession.harness_session_id, AgentSession.context_state,
-                Chat.chat["wangh_surface"].as_string(), Chat.chat["wanghSurface"].as_string(),
-                Chat.chat["harness_session_id"].as_string(), Chat.chat["dsh_session_id"].as_string(),
-            ).join(AgentSession, and_(
+            rows = _chat_search_scope(db, user_id, parsed, include_archived=archived is None).join(AgentSession, and_(
                 AgentSession.chat_id == Chat.id, AgentSession.user_id == Chat.user_id
-            ))
-            rows = rows.all()
+            )).with_entities(Chat.id, Chat.updated_at, AgentSession.harness_session_id, AgentSession.context_state).all()
+            # Conversation records reach tens of megabytes. Each is read for its binding once per saved revision.
+            bound = _DSH_BOUND.setdefault(db.get_bind(), {})
+            unread = [chat_id for chat_id, updated_at, _, _ in rows if bound.get(chat_id) != updated_at]
+            fresh = set()
+            if unread:
+                keys = ("wangh_surface", "wanghSurface", "harness_session_id", "dsh_session_id")
+                records = db.query(Chat).filter(Chat.id.in_(unread))
+                if db.bind.dialect.name == "postgresql":
+                    # One parse of the record for the four keys, not one per key.
+                    binding = func.json_to_record(case((func.json_typeof(Chat.chat) == "object", Chat.chat))).table_valued(
+                        *(column(key, Text) for key in keys)).render_derived(name="binding", with_types=True)
+                    records, values = records.join(binding, true()), [binding.c[key] for key in keys]
+                else:
+                    values = [Chat.chat[key].as_string() for key in keys]
+                for chat_id, updated_at, *marks in records.with_entities(Chat.id, Chat.updated_at, *values):
+                    if has_explicit_dsh_binding(dict(zip(keys, marks))):
+                        bound[chat_id] = updated_at
+                        fresh.add(chat_id)
+                    else:
+                        bound.pop(chat_id, None)
             return [
                 {"chat_id": chat_id, "session_id": session_id, "context_state": state}
-                for chat_id, session_id, state, surface, camel_surface, harness_id, dsh_id in rows
-                if has_explicit_dsh_binding({
-                    "wangh_surface": surface, "wanghSurface": camel_surface,
-                    "harness_session_id": harness_id, "dsh_session_id": dsh_id,
-                })
+                for chat_id, updated_at, session_id, state in rows
+                if chat_id in fresh or bound.get(chat_id) == updated_at
             ]
 
     def get_chats_by_user_id_and_search_text(

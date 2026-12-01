@@ -1,4 +1,5 @@
 {
+	"The model provider has insufficient quota. Contact the site administrator, then retry. Saved results are available.": "模型服务商额度不足，请联系站点管理员处理后重试。已完成结果已保留。",
 	"Article type": "论文类型",
 	"All article types": "全部论文类型",
 	"Research article": "研究论文",
@@ -2927,6 +2928,7 @@
 	"Choose a model that can read images, then try again.": "请选择支持图片识别的模型后重试。",
 	"Choose an available text model, then try again.": "请选择可用的文本模型后重试。",
 	"Some pages could not be recognized. Retry them or choose another model.": "部分页面未能识别，请重试或更换模型。",
+	"The model provider declined this content. Completed pages are saved.": "模型服务商拒绝处理这部分内容，已完成的页面已保存。",
 	"This page could not be read. Try another model or a clearer PDF.": "此页无法识别，请更换模型或使用更清晰的 PDF。",
 	"The model did not respond. Try again or choose another model.": "模型未能响应，请重试或更换模型。",
 	"The model response was incomplete. Try another model.": "模型返回内容不完整，请更换模型重试。",

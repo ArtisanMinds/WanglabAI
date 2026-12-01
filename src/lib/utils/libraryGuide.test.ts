@@ -94,6 +94,15 @@ describe('Library reading guide retry', () => {
 		});
 	});
 
+	it('offers manual provider quota recovery before and after saved pages without blaming the PI balance', () => {
+		for (const result of [null, { stage: 'pages', done: [0], total: 2 }, { stage: 'paper', done: [0, 1], total: 2 }]) {
+			expect(libraryGuideRetry({ status: 'failed', error: 'library_provider_insufficient_quota', result })).toEqual({
+				label: 'Retry',
+				message: 'The model provider has insufficient quota. Contact the site administrator, then retry. Saved results are available.'
+			});
+		}
+	});
+
 	it('recovers a legacy paper failure when the saved pages cover the whole PDF', () => {
 		for (const error of ['library_task_failed', 'task_failed']) {
 			expect(libraryGuideRetry({ status: 'failed', error, result: { stage: 'paper', done: [1, 0], total: 2 } })).toEqual({

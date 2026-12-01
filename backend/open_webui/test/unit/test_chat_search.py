@@ -250,6 +250,16 @@ def test_filters_are_consistent_for_sql_and_native_sessions(search_database):
     assert Chats.get_harness_search_sessions("owner", search_text="folder:absent") == []
     assert {row["chat_id"] for row in Chats.get_harness_search_sessions("owner", archived=None)} == {"archived", "active"}
     assert [row["chat_id"] for row in Chats.get_harness_search_sessions("owner", archived=True)] == ["archived"]
+    # A revision already seen keeps its binding; a new revision of the record is read again.
+    with Session(search_database) as db:
+        record = db.get(Chat, "active")
+        record.chat = {"title": "Now native OpenWebUI"}
+        db.commit()
+    assert {row["chat_id"] for row in Chats.get_harness_search_sessions("owner", archived=None)} == {"archived", "active"}
+    with Session(search_database) as db:
+        db.get(Chat, "active").updated_at += 1
+        db.commit()
+    assert {row["chat_id"] for row in Chats.get_harness_search_sessions("owner", archived=None)} == {"archived"}
 
 
 def test_saved_message_rows_supply_search_snippets(search_database):

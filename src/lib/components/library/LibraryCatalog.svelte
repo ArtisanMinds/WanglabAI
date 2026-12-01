@@ -468,7 +468,7 @@
 <ConfirmDialog bind:show={confirmUploadSelection} title={$i18n.t('Upload PDF')} confirmLabel={$i18n.t('Upload')}
 	onConfirm={() => upload(selectedUploads, uploadAutoGuide, uploadRepairQuote)} on:cancel={() => selectedUploads = []}>
 	<div class="space-y-3 text-sm">
-		<div class="space-y-2"><span class="text-xs text-gray-500">{$i18n.t('Article type')}</span><Selector bind:value={uploadArticleType} searchEnabled={false} items={[{value:'',label:$i18n.t('Detect automatically')}, ...Object.entries(libraryArticleTypes).map(([value,label]) => ({value,label:$i18n.t(label)}))]} ariaLabel={$i18n.t('Article type')} /></div>
+		<div class="space-y-2"><span class="text-xs text-gray-500">{$i18n.t('Article type')}</span><Selector bind:value={uploadArticleType} searchEnabled={false} items={[{value:'',label:$i18n.t('Detect automatically')}, ...Object.entries(libraryArticleTypes).map(([value,label]) => ({value,label}))]} ariaLabel={$i18n.t('Article type')} /></div>
 		<div class="flex items-center justify-between gap-3 text-xs"><span id="bookshelf-auto-guide-label">{$i18n.t('AI guide after the PDF is read')}</span><Switch bind:state={uploadAutoGuide} ariaLabelledbyId="bookshelf-auto-guide-label" /></div>
 		<LibraryUploadGuideEstimate files={selectedUploads} enabled={uploadAutoGuide} listFiles bind:repairQuote={uploadRepairQuote} />
 	</div>
@@ -545,7 +545,7 @@
 				{#if uploading}<Spinner className="size-3.5" /><span class="tabular-nums">{uploadIndex}/{uploadTotal} · {uploadPercent < 100 ? uploadPercent + '%' : $i18n.t('Saving...')}</span>{:else}<Plus className="size-3.5" strokeWidth="2" /><span class="hidden md:inline">{$i18n.t('Upload PDF')}</span>{/if}
 			</button>
 		</svelte:fragment>
-		<svelte:fragment slot="filters"><div class="w-36"><Selector bind:value={articleType} items={[{value:'',label:$i18n.t('All article types')}, ...Object.entries(libraryArticleTypes).filter(([value]) => articleTypes.includes(value as LibraryArticleType) || value === articleType).map(([value,label]) => ({value,label:$i18n.t(label)}))]} searchEnabled={false} triggerClassName="!h-7 !rounded-lg !px-2.5 !py-0 [&>*]:!text-xs" onSelect={() => load(true)} ariaLabel={$i18n.t('Article type')} /></div></svelte:fragment>
+		<svelte:fragment slot="filters"><div class="w-36"><Selector bind:value={articleType} items={[{value:'',label:$i18n.t('All article types')}, ...Object.entries(libraryArticleTypes).filter(([value]) => articleTypes.includes(value as LibraryArticleType) || value === articleType).map(([value,label]) => ({value,label}))]} searchEnabled={false} triggerClassName="!h-7 !rounded-lg !px-2.5 !py-0 [&>*]:!text-xs" onSelect={() => load(true)} ariaLabel={$i18n.t('Article type')} /></div></svelte:fragment>
 		<svelte:fragment slot="settings">{#if view === 'list' && papers.length}<ColumnSettingsButton on:open={() => showColumns = true} />{/if}</svelte:fragment>
 	</LibraryListToolbar>
 	{#if selected.size}

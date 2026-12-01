@@ -124,8 +124,9 @@ def test_graph_queue_fails_and_withdraws_a_task_that_runs_past_its_deadline():
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize('heading', ['作者简介：', 'Author biographies', 'About the authors:'])
-def test_graph_omits_only_standalone_author_heading_batches_without_changing_paid_batches(monkeypatch, heading):
+@pytest.mark.parametrize('heading', ['作者简介：', 'Author biographies', 'About the authors:', 'Additional information',
+                                    'REFERENCES AND NOTES', 'Acknowledgments', 'Author contributions', 'Competing interests'])
+def test_graph_omits_only_standalone_metadata_heading_batches_without_changing_paid_batches(monkeypatch, heading):
     regions = [{'kind': 'paragraph', 'bbox': None, 'text': f'Method {index} measures force.'} for index in range(20)]
     pages = {0: {'regions': [*regions, {'kind': 'heading', 'bbox': None, 'text': heading}]}}
     original = list(graph_client._source_batches(pages))
@@ -133,8 +134,9 @@ def test_graph_omits_only_standalone_author_heading_batches_without_changing_pai
     assert list(graph_client.batches(pages)) == original[:1]
     mixed = {0: {'regions': [regions[0], {'kind': 'heading', 'bbox': None, 'text': heading}]}}
     assert list(graph_client.batches(mixed)) == list(graph_client._source_batches(mixed))
-    body = {0: {'regions': [{'kind': 'paragraph', 'bbox': None, 'text': heading}]}}
-    assert list(graph_client.batches(body)) == list(graph_client._source_batches(body))
+    if heading != 'REFERENCES AND NOTES':
+        body = {0: {'regions': [{'kind': 'paragraph', 'bbox': None, 'text': heading}]}}
+        assert list(graph_client.batches(body)) == list(graph_client._source_batches(body))
     scope, language = 'user:test', 'zh-CN'
     system = guide.skill()['local_graph'].replace('{target_language}', language)
     key = graph_client.cache_key('graph-regions', scope, graph_client.REVISION, graph_client.GRAPH_VERSION, system,
@@ -155,6 +157,24 @@ def test_graph_omits_only_standalone_author_heading_batches_without_changing_pai
         read_cache=read, write_cache=unexpected, report_progress=report))
     assert result == {'entities': [], 'relations': []}
     assert seen == [key] and progress == [(1, 1)]
+
+    cache, calls = {}, []
+    async def split(client, scope, system, prompt, **kwargs):
+        passages = json.loads(prompt)
+        calls.append(passages)
+        if len(passages) > 1:
+            raise ValueError('graph_output_truncated')
+        assert passages[0]['text'] == regions[0]['text']
+        return {'entities': [], 'relations': []}
+    async def read_split(key):
+        return cache.get(key)
+    async def write_split(key, value):
+        cache[key] = value
+    monkeypatch.setattr(graph_client, 'generate', split)
+    for _ in range(2):
+        assert asyncio.run(graph_client.from_pages(mixed, scope=scope, language=language,
+            read_cache=read_split, write_cache=write_split)) == result
+    assert len(calls) == 2
 
 
 def test_graph_segments_keep_each_quoted_clause_and_rebind_to_the_original_region(monkeypatch):
@@ -213,10 +233,18 @@ def test_graph_segments_keep_each_quoted_clause_and_rebind_to_the_original_regio
     asyncio.run(exercise())
 
 
-def test_graph_single_region_truncation_splits_sentences_and_resumes_cached_evidence(monkeypatch):
-    first = "Fluorescence microscopy measures the sample."
-    last = "Finite element analysis estimates thermal diffusion."
-    region = {"kind": "paragraph", "bbox": None, "text": first + "\n\n" + last}
+@pytest.mark.parametrize('first,last,separator,kind,names', [
+    ('Fluorescence microscopy measures the sample.',
+     'Finite element analysis estimates thermal diffusion.', '\n\n', 'paragraph',
+     ('Fluorescence microscopy', 'sample', 'Finite element analysis', 'thermal diffusion')),
+    ('FIGURE 1 Schematic showing high-resolution 4D printing techniques (e.g., DIW, VP, PolyJet, DLP, PµSL, TPP), '
+     'materials (e.g., LCEs, hydrogels, and SMPs), stimuli (e.g., solvent,',
+     'temperature, pH, magnetic field, light, electric field), and their representative applications in '
+     'biomedical engineering, soft robotics, electronics, photonics and microfluidics.', ' ', 'caption',
+     ('DIW', 'hydrogels', 'temperature', 'microfluidics')),
+])
+def test_graph_single_region_truncation_splits_and_resumes_cached_evidence(monkeypatch, first, last, separator, kind, names):
+    region = {"kind": kind, "bbox": None, "text": first + separator + last}
     pages = {0: {"regions": [region]}}
     source_id = guide._anchor_regions([region], 0)[0]["region_id"]
     cache, requests, progress = {}, [], []
@@ -230,9 +258,9 @@ def test_graph_single_region_truncation_splits_sentences_and_resumes_cached_evid
             raise ValueError("graph_output_truncated")
         if last in passage["text"] and request_id == "first":
             raise ValueError("graph_process_unavailable")
-        source, target, quote = (("Fluorescence microscopy", "sample", first)
+        source, target, quote = ((names[0], names[1], first)
                                 if first in passage["text"] else
-                                ("Finite element analysis", "thermal diffusion", last))
+                                (names[2], names[3], last))
         return {"entities": [{"name": name, "type": "concept", "source_ids": [passage["id"]]}
                              for name in (source, target)],
                 "relations": [{"source": source, "target": target, "predicate": "measures",
@@ -256,10 +284,10 @@ def test_graph_single_region_truncation_splits_sentences_and_resumes_cached_evid
                        report_progress=report)
         with pytest.raises(ValueError, match="graph_process_unavailable"):
             await graph_client.from_pages(pages, **options, request_id="first")
-        assert requests == [region["text"], first, "\n\n" + last]
+        assert requests == [region["text"], first, separator + last]
         assert progress == [(0, 1)]
         graph = await graph_client.from_pages(pages, **options, request_id="resume")
-        assert requests == [region["text"], first, "\n\n" + last, "\n\n" + last]
+        assert requests == [region["text"], first, separator + last, separator + last]
         assert progress[-1] == (1, 1)
         assert len(graph["entities"]) == 4
         assert all(entity["source_ids"] == [source_id] for entity in graph["entities"])
@@ -362,6 +390,7 @@ def test_graph_resume_skips_a_bibliography_heading_only_batch(monkeypatch):
         options = dict(scope="user:test", language="en", read_cache=read, write_cache=write, report_progress=report)
         with monkeypatch.context() as before_fix:
             before_fix.setattr(graph_client, "batches", graph_client._source_batches)
+            before_fix.setattr(graph_client, "_metadata_only", lambda batch: False)
             with pytest.raises(ValueError, match="invalid_model_result"):
                 await graph_client.from_pages(pages, **options, request_id="first")
         assert len(requests) == 4 and requests[0][0] == "Bibliography" and requests[3] == ["REFERENCES"]

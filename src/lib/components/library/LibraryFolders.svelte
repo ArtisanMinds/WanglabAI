@@ -9,7 +9,6 @@
 	import Star from '$lib/components/icons/Star.svelte';
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
-	import ProfileImage from '$lib/components/chat/Messages/ProfileImage.svelte';
 	import { user } from '$lib/stores';
 	import { FileText, ChartNoAxesColumn, Users, Languages, Inbox, NotebookPen } from 'lucide-svelte';
 	import { folderTree } from '$lib/utils/folderTree';
@@ -163,7 +162,7 @@
 							{#each groupPeople as person (person.user_id)}
 								{@const active = groupSharers.includes(person.user_id)}
 								<button type="button" class="{rowClass} {active ? activeClass : ''}" aria-pressed={active} title={person.name} on:click={() => onGroupFilter({ sharers: toggled(groupSharers, person.user_id) })}>
-									<ProfileImage userId={person.user_id} className="size-[15px] shrink-0" /><span class="truncate">{person.name}</span>
+									<span class="truncate">{person.name}</span>
 								</button>
 							{/each}
 						{/if}

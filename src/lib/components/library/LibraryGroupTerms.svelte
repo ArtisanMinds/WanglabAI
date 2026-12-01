@@ -7,7 +7,6 @@
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
-	import ProfileImage from '$lib/components/chat/Messages/ProfileImage.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
 	import Search from '$lib/components/icons/Search.svelte';
 	import Pencil from '$lib/components/icons/Pencil.svelte';
@@ -357,7 +356,7 @@
 							<div class="flex flex-wrap items-center gap-x-3 gap-y-1">
 								<span class="font-medium">{item.term}</span>
 								<span class="text-gray-600 dark:text-gray-300">{#if item.previous}<span class="text-gray-400 line-through">{item.previous}</span> → {/if}{item.translation || $i18n.t('Remove this term')}</span>
-								<span class="inline-flex items-center gap-1.5 text-xs text-gray-400">{#if item.user_id}<ProfileImage userId={item.user_id} className="size-4 shrink-0" />{/if}{item.user_name} · {dayjs(item.created_at * 1000).format('MM-DD')}</span>
+								<span class="inline-flex items-center gap-1.5 text-xs text-gray-400">{item.user_name} · {dayjs(item.created_at * 1000).format('MM-DD')}</span>
 								<span class="ml-auto flex gap-1">
 									<button type="button" class="rounded-lg px-2.5 py-1 text-xs hover:bg-gray-100 disabled:opacity-40 dark:hover:bg-gray-850" disabled={Boolean(deciding)} on:click={() => { replyFor = replyFor === item.id ? '' : item.id; reply = ''; }}>{$i18n.t('Other')}</button>
 									<button type="button" class="rounded-lg px-2.5 py-1 text-xs hover:bg-gray-100 disabled:opacity-40 dark:hover:bg-gray-850" disabled={Boolean(deciding)} on:click={() => decide(item, 'reject')}>{$i18n.t('Reject')}</button>

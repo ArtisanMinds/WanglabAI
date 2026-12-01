@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { authorAffiliations, cleanLibraryDoi, libraryAuthorEmail, libraryAuthorOrcid, libraryAuthorRoleKeys, libraryAuthorMarks, libraryColumnPreferences, libraryColumnWidths, libraryJobMilestones, libraryJobNote, libraryKeywords, libraryMetadataUrl, libraryPaperTags, libraryTaskError, nextSort, sortDirection } from './library';
 
+it('explains provider filtering of unfinished pages without misclassifying other failures', () => {
+	const job = { kind: 'guide', status: 'failed', error: 'recognition_incomplete' };
+	expect(libraryJobNote({ ...job, result: { errors: { 1: 'model_content_filtered' } } }))
+		.toBe(libraryTaskError('model_content_filtered'));
+	expect(libraryJobNote({ ...job, result: { errors: { 1: 'model_content_filtered', 2: 'recognition_failed' } } }))
+		.toBe(libraryTaskError('recognition_incomplete'));
+	expect(libraryJobNote(job)).toBe(libraryTaskError('recognition_incomplete'));
+});
+
 describe('Library task notes', () => {
 	it('explains superseded search preparation without asking for a restart', () => {
 		const superseded = libraryJobNote({ kind: 'embed', status: 'cancelled', error: 'document_parser_changed' });

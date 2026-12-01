@@ -121,7 +121,7 @@ def test_grok_47_uses_one_reasoning_policy_for_selection_dispatch_and_search(mon
     }
 
 
-@pytest.mark.parametrize("native_id", ["gemini-4-hydrogen", "gemini-4-neon"])
+@pytest.mark.parametrize("native_id", ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"])
 def test_gemini_4_native_route_shares_the_channel_efforts_with_dispatch(monkeypatch, native_id):
     compose = json.loads((Path(__file__).resolve().parents[4] / "wangh/deploy/production/compose.json").read_text())
     configured = json.loads(compose["services"]["webui"]["environment"]["WANGLAB_MODEL_REASONING_OVERRIDES"])

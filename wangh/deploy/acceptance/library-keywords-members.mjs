@@ -453,14 +453,14 @@ try {
 	console.log('PASS: the personal timeline shows the full 54-paper month on a 30-paper page');
 	await catalog.getByRole('combobox',{name:'Article type'}).click();
 	await Promise.all([page.waitForResponse(response => new URL(response.url()).searchParams.get('article_type') === 'review'),
-		page.locator('[id="' + await catalog.getByRole('combobox',{name:'Article type'}).getAttribute('aria-controls') + '"]').getByRole('option',{name:'Review article',exact:true}).click()]);
+		page.locator('[id="' + await catalog.getByRole('combobox',{name:'Article type'}).getAttribute('aria-controls') + '"]').getByRole('option',{name:'Review',exact:true}).click()]);
 	assert.deepEqual(articleRequests.at(-1),{scope:'personal',type:'review'});
 	const groupView = page.locator('#group');
 	await groupView.getByRole('combobox',{name:'Article type'}).click();
 	await Promise.all([page.waitForResponse(response => response.url().includes('/groups/other/shares') && new URL(response.url()).searchParams.get('article_type') === 'review'),
-		page.locator('[id="' + await groupView.getByRole('combobox',{name:'Article type'}).getAttribute('aria-controls') + '"]').getByRole('option',{name:'Review article',exact:true}).click()]);
+		page.locator('[id="' + await groupView.getByRole('combobox',{name:'Article type'}).getAttribute('aria-controls') + '"]').getByRole('option',{name:'Review',exact:true}).click()]);
 	assert.deepEqual(articleRequests.at(-1),{scope:'other',type:'review'});
-	assert.equal(await groupView.locator('span.rounded-md').filter({hasText:/^Review article$/}).count(),1);
+	assert.equal(await groupView.locator('div.leading-5 > span:last-child').filter({hasText:/^Review$/}).count(),1);
 	assert.deepEqual(errors, []);
 	console.log('PASS: personal and group article type selectors preserve the actual type independently of topic tags');
 

@@ -40,6 +40,10 @@ def _guide_provider_failure(error, stage):
     """The OpenAI adapter wraps the original transport exception in HTTPException."""
     cause = error
     while cause is not None:
+        if isinstance(cause, BaseExceptionGroup):
+            failures = {_guide_provider_failure(item, stage) for item in cause.exceptions}
+            if len(failures) == 1 and None not in failures:
+                return failures.pop()
         if isinstance(cause, TimeoutError):
             return f"guide_{stage}_timeout"
         if isinstance(cause, (ClientConnectionError, ClientPayloadError, ConnectionError)):
@@ -1878,6 +1882,8 @@ async def run_job(request, user, job_id: str) -> None:
             elif error.detail in (DEFAULT_NO_CREDIT_MESSAGE_ZH, DEFAULT_NO_CREDIT_MESSAGE_EN):
                 code = ("group_funding_required" if job["options"].get("_payer_id") not in (None, job["user_id"])
                         else "insufficient_credit")
+            elif error.status_code == 402 and error.detail == "library_provider_http_error":
+                code = "library_provider_insufficient_quota"
         log.warning("Library task %s failed (%s)", job_id, type(error).__name__)
         await asyncio.to_thread(service.finish_job, job_id, str(user.id), token, "failed", error=code,
                                 apply=_fail_guide_pipeline(job, code) if job["kind"] == "guide" else None,

@@ -527,6 +527,18 @@ def test_pending_output_waits_for_a_bibliography(lab):
         assert groups.output_author_index(db, "lab", candidate={"id": "pending"})["pending"] == []
 
 
+def test_list_pages_reuse_the_output_author_index_until_a_byline_changes(activity):
+    with activity.db() as db:
+        first = groups.output_author_index(db, "lab")
+        assert groups.output_author_index(db, "lab") is first
+        share = db.get(models.LibraryGroupShare, "o1")
+        bib = (share.data or {}).get("bib") or {}
+        share.data = {**(share.data or {}), "bib": {**bib, "authors": [*(bib.get("authors") or []), {"name": "Newly Added Author"}]}}
+        db.commit()
+        changed = groups.output_author_index(db, "lab")
+        assert changed is not first and set(changed) == set(first)
+
+
 def test_missing_member_selections_use_existing_public_roster_spellings():
     data = {"member_authors": [], "bib": {"authors": [
         author("Outside first", co_first=True), author("Qianqian Wang", co_first=True, corresponding=True)]}}

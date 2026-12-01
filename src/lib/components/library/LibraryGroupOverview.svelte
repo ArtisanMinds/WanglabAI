@@ -176,7 +176,7 @@
 			: trendCrossesYear ? trend[index].start : trend[index].start.slice(5) }));
 	$: trendPeak = peak(...trend.map((item) => item.count));
 	$: yearItems = [{ value: '', label: $i18n.t('All years') }, ...(outputs?.years ?? []).map((year) => ({ value: String(year), label: String(year) }))];
-	$: articleTypeItems = [{ value: '', label: $i18n.t('All article types') }, ...Object.entries(libraryArticleTypes).map(([value, label]) => ({ value, label: $i18n.t(label) }))];
+	$: articleTypeItems = [{ value: '', label: $i18n.t('All article types') }, ...Object.entries(libraryArticleTypes).map(([value, label]) => ({ value, label }))];
 	$: outputRows = (outputs?.year ? outputs.by_month : outputs?.by_year ?? []).map((row): Column => {
 		const label = 'month' in row ? String(row.month) : yearLabel(row.label);
 		const title = 'month' in row ? `${outputs?.year}-${String(row.month).padStart(2, '0')}` : label;

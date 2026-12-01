@@ -57,6 +57,9 @@
 	const typeLabels: Record<string, string> = { concept: 'Concept', method: 'Method', task: 'Task', dataset: 'Dataset', material: 'Material', metric: 'Metric', paper: 'Paper', author: 'Author', institution: 'Institution' };
 	const edgeLabels: Record<string, string> = { authorship: 'Author', affiliation: 'Institution', citation: 'Reference' };
 	const FONT = 'Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
+	// One label size and one visibility threshold for the 2D and 3D views, both in screen pixels.
+	const LABEL_SIZE = 11;
+	const LABEL_THRESHOLD = 4.5;
 
 	let data: LibraryGraphData | null = null;
 	let indexStatus: LibraryGraphIndexStatus | undefined;
@@ -92,7 +95,10 @@
 	let activeTheme: number | null = null;
 	let solid = false;
 	let stage: HTMLDivElement;
+	let labelCanvas: HTMLCanvasElement;
 	let graph3d: ForceGraph3DInstance | undefined;
+	let labelFrame = 0;
+	let steered = false;
 	const viewStates = new Map<Mode, ViewState>();
 	let restoringView = false;
 	let pendingNode: LibraryGraphNode | null = null;
@@ -139,7 +145,8 @@
 	$: spotlit = spot(hovered, hoveredTheme, selected, pinned, activeTheme, matches.filter(node => layout?.has(node.id)), adjacency);
 	$: if (renderer) repaint(spotlit, hoveredEdge, paint, hidden);
 	$: if (graph3d) graph3d.graphData(scene(rendered));
-	$: if (graph3d) graph3d.backgroundColor(colors.surface).linkColor(() => colors.edge).nodeColor(({ id }) => tint(paint, activeTheme, String(id)));
+	$: lit3d = selected ? spot('', null, selected, null, null, [], adjacency) : null;
+	$: if (graph3d) graph3d.backgroundColor(colors.surface).linkColor(() => colors.edge).nodeColor(({ id }) => tint(paint, activeTheme, String(id), lit3d));
 	$: authors = Array.from(new Map(data?.papers.flatMap(paper => paper.authors.map(item => [item.id, item] as const)) ?? []).values())
 		.sort((a, b) => a.name.localeCompare(b.name));
 	$: timeline = (data?.papers ?? []).filter(paper => !author || paper.authors.some(item => item.id === author))
@@ -362,8 +369,8 @@
 		const instance = new engine.Sigma(graph, chartElement, {
 			allowInvalidContainer: true, enableEdgeEvents: true, zIndex: true, hideEdgesOnMove: graph.size > 3000, stagePadding: 40,
 			minCameraRatio: .05, maxCameraRatio: 2, nodeProgramClasses: engine.nodes, edgeProgramClasses: engine.edges, defaultEdgeType: 'curve',
-			labelFont: FONT, labelSize: 11, labelWeight: '400', labelColor: { color: colors.label },
-			labelDensity: .6, labelGridCellSize: 110, labelRenderedSizeThreshold: 4.5,
+			labelFont: FONT, labelSize: LABEL_SIZE, labelWeight: '400', labelColor: { color: colors.label },
+			labelDensity: .6, labelGridCellSize: 110, labelRenderedSizeThreshold: LABEL_THRESHOLD,
 			defaultDrawNodeLabel: drawLabel, defaultDrawNodeHover: drawHover, nodeReducer: nodeLook, edgeReducer: edgeLook
 		});
 		const pointer = (value: string) => { chartElement.style.cursor = value; };
@@ -470,15 +477,16 @@
 		colorBy = next; activeTheme = null; hoveredTheme = null;
 		if (hidden.size) hidden = new Set();
 	}
-	const tint = (color: typeof paint, theme: number | null, id: string) => {
+	const tint = (color: typeof paint, theme: number | null, id: string, lit: Spotlight = null) => {
 		const node = nodeById.get(id);
 		if (!node) return colors.other;
+		if (lit && !lit.nodes.has(id)) return mix(color(node), colors.surface, .14);
 		return theme !== null && node.community !== theme ? `${color(node)}33` : color(node);
 	};
 	function scene(nodes: LibraryGraphNode[]) {
 		const ids = new Set(nodes.map(node => node.id));
 		const max = Math.max(1, ...degree.values());
-		return { nodes: nodes.map(node => ({ id: node.id, size: sizeOf(node, max) * 2 })),
+		return { nodes: nodes.map(node => ({ id: node.id, size: sizeOf(node, max) })),
 			links: view.edges.filter(edge => ids.has(edge.source) && ids.has(edge.target)).map(({ source, target }) => ({ source, target })) };
 	}
 	async function enter3d() {
@@ -489,39 +497,67 @@
 			const { default: ForceGraph3D } = await import('3d-force-graph');
 			await tick();
 			if (!solid || !stage || graph3d) return;
-			const { Sprite, SpriteMaterial, CanvasTexture } = await import('three');
-			const makeLabel = (name: string) => {
-				const canvas = document.createElement('canvas');
-				const ctx = canvas.getContext('2d')!;
-				const font = `500 24px ${FONT}`;
-				ctx.font = font;
-				const w = Math.ceil(ctx.measureText(name).width) + 16;
-				canvas.width = w; canvas.height = 32;
-				ctx.font = font;
-				ctx.fillStyle = dark ? 'rgba(228,228,228,0.92)' : 'rgba(32,32,32,0.88)';
-				ctx.fillText(name, 8, 23);
-				const texture = new CanvasTexture(canvas);
-				const mat = new SpriteMaterial({ map: texture, depthTest: false, transparent: true });
-				const sprite = new Sprite(mat);
-				sprite.scale.set(w / 8, 4, 1);
-				return sprite;
-			};
-			graph3d = new ForceGraph3D(stage, { controlType: 'orbit' })
+			const { Vector3 } = await import('three');
+			// Sphere radius is the node's 2D radius: the library draws cbrt(value) × relative size.
+			const instance = new ForceGraph3D(stage, { controlType: 'orbit' })
 				.width(stage.clientWidth).height(stage.clientHeight).showNavInfo(false).cooldownTicks(200)
-				.nodeVal('size').nodeOpacity(.95).linkOpacity(.35)
+				.nodeRelSize(1).nodeVal(node => (node as { size: number }).size ** 3).nodeOpacity(.95).linkOpacity(.35)
 				.nodeLabel(() => '')
-				.nodeThreeObjectExtend(true)
-				.nodeThreeObject(({ id }) => {
-					const node = nodeById.get(String(id));
-					if (!node) return new Sprite();
-					return makeLabel(nodeLabel(node, true));
-				})
+				.onNodeHover(node => { hovered = node ? String(node.id) : ''; stage.style.cursor = node ? 'pointer' : ''; })
 				.onNodeClick(({ id }) => { selected = nodeById.get(String(id)) ?? null; })
 				.onBackgroundClick(() => { selected = null; });
+			// Repulsion reaches four link lengths: unlinked nodes stay beside the linked body instead of drifting out of sight.
+			(instance.d3Force('charge') as unknown as { distanceMax(value: number): void }).distanceMax(120);
+			// The whole graph stays in frame while it settles, until the reader takes the camera.
+			let ticks = 0;
+			steered = false;
+			(instance.controls() as { addEventListener(type: string, listener: () => void): void }).addEventListener('start', () => { steered = true; });
+			instance.onEngineTick(() => { if (!steered && ++ticks % 20 === 0) instance.zoomToFit(0); })
+				.onEngineStop(() => { if (!steered) instance.zoomToFit(400); });
+			const point = new Vector3();
+			/** Labels reuse the 2D drawing: screen-pixel text beside the node, larger nodes first, collisions skipped. */
+			const drawLabels = () => {
+				labelFrame = requestAnimationFrame(drawLabels);
+				if (!labelCanvas || !stage) return;
+				const [width, height, scale] = [stage.clientWidth, stage.clientHeight, window.devicePixelRatio || 1];
+				if (labelCanvas.width !== Math.round(width * scale) || labelCanvas.height !== Math.round(height * scale)) {
+					labelCanvas.width = Math.round(width * scale); labelCanvas.height = Math.round(height * scale);
+				}
+				const lens = instance.camera() as unknown as { fov: number; aspect: number; matrixWorldInverse: { elements: number[] }; updateProjectionMatrix(): void };
+				// The lens's 50° covers the longer side, so spheres near the edge of a wide canvas stay round.
+				const fov = lens.aspect > 1 ? 2 * Math.atan(Math.tan(25 * Math.PI / 180) / lens.aspect) * 180 / Math.PI : 50;
+				if (Math.abs(lens.fov - fov) > .01) { lens.fov = fov; lens.updateProjectionMatrix(); }
+				const context = labelCanvas.getContext('2d')!;
+				context.setTransform(scale, 0, 0, scale, 0, 0);
+				context.clearRect(0, 0, width, height);
+				placed = [];
+				const focal = height / 2 / Math.tan(lens.fov * Math.PI / 360);
+				const shown: Array<{ id: string; x: number; y: number; size: number; forced: boolean }> = [];
+				for (const body of instance.graphData().nodes as Array<{ id: string; size: number; x?: number; y?: number; z?: number }>) {
+					// Hovering names one node; only a selection dims the rest, so only a selection hides their labels.
+					const forced = body.id === hovered || (lit3d !== null && lit3d.nodes.has(body.id) && (lit3d.labels || body.id === selectedNode?.id));
+					if (body.x === undefined || (lit3d && !forced && !lit3d.nodes.has(body.id))) continue;
+					const depth = -point.set(body.x, body.y ?? 0, body.z ?? 0).applyMatrix4(lens.matrixWorldInverse as never).z;
+					if (depth <= 0) continue;
+					const size = body.size * focal / depth;
+					if (!forced && size < LABEL_THRESHOLD) continue;
+					const x = width / 2 + point.x * focal / depth, y = height / 2 - point.y * focal / depth;
+					if (x < -200 || x > width || y < 0 || y > height) continue;
+					shown.push({ id: body.id, x, y, size, forced });
+				}
+				shown.sort((a, b) => Number(b.forced) - Number(a.forced) || b.size - a.size);
+				for (const item of shown) {
+					drawLabel(context, { ...item, key: item.id, label: nodeLabel(nodeById.get(item.id), true), forceLabel: item.forced } as unknown as Parameters<NodeLabelDrawingFunction>[1],
+						{ labelSize: LABEL_SIZE, labelFont: FONT } as Parameters<NodeLabelDrawingFunction>[2]);
+				}
+			};
+			graph3d = instance;
+			labelFrame = requestAnimationFrame(drawLabels);
 		} catch (reason) { leave3d(); toast.error(reason instanceof Error ? reason.message : String(reason)); }
 	}
 	function leave3d() {
 		solid = false;
+		cancelAnimationFrame(labelFrame);
 		if (!graph3d) return;
 		graph3d.renderer().forceContextLoss(); graph3d._destructor(); graph3d = undefined;
 	}
@@ -600,7 +636,8 @@
 			<div class="relative overflow-hidden rounded-xl border border-gray-100 dark:border-gray-800" style="background: {colors.surface}">
 				<!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
 				<div bind:this={chartElement} class="h-[min(58vh,560px)] min-h-[320px] w-full outline-none" role="application" tabindex="0" aria-label={$i18n.t('Graph')} on:keydown={keydown}></div>
-				{#if solid}<div bind:this={stage} class="absolute inset-0" style="background: {colors.surface}" aria-label={$i18n.t('3D view')}></div>{/if}
+				{#if solid}<div bind:this={stage} class="absolute inset-0" style="background: {colors.surface}" aria-label={$i18n.t('3D view')}></div>
+				<canvas bind:this={labelCanvas} class="pointer-events-none absolute inset-0 size-full" aria-hidden="true"></canvas>{/if}
 				{#if tip}<div class="pointer-events-none absolute z-10 max-w-72 rounded-lg border border-gray-100 bg-white px-2.5 py-1.5 text-xs text-gray-800 shadow-sm dark:border-gray-800 dark:bg-gray-850 dark:text-gray-100" style="left: {Math.max(4, Math.min(tip.x + 12, chartElement.clientWidth - 292))}px; top: {tip.y + 14}px">{tip.text}</div>{/if}
 				{#if rendered.length}<div class="absolute right-3 bottom-3 flex flex-col overflow-hidden rounded-xl border border-gray-100 bg-white/80 text-gray-600 shadow-sm backdrop-blur dark:border-gray-800 dark:bg-gray-900/80 dark:text-gray-300">
 					{#if !solid}<button type="button" class="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-800" aria-label={$i18n.t('Zoom in')} on:click={() => zoom(1)}><Plus className="size-3.5" strokeWidth="1.75" /></button>

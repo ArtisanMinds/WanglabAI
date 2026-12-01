@@ -90,6 +90,9 @@ def test_same_language_translation_is_not_billed_and_mixed_abstract_uses_explici
         stage = store.service.guide_translation_stage(db, db.get(store.models.LibraryPaper, "paper"),
             db.get(store.models.LibraryDocument, "doc"), "zh-CN", covered=True)
         assert stage["status"] == "ready" and not stage["missing_block_ids"]
+        progress = groups.translation_progress(db, "owner", [(db.get(store.models.LibraryPaper, "paper"),
+            db.get(store.models.LibraryDocument, "doc"))], target_language="zh-CN", group_id="group")["paper"]
+        assert (progress["completed"], progress["total"]) == (int(mixed), int(mixed))
 
 
 @pytest.mark.parametrize("saved_bib,incoming,expected", [
@@ -1084,7 +1087,7 @@ def test_distinct_guides_fill_available_slots_while_yielding_to_other_owners(sto
     first = store.service.claim_job("first", "owner")
     assert first["result"]["timing"]["started_at"]
     assert store.service.claim_job("duplicate", "owner") is None
-    assert [job["id"] for job in dispatcher.pending_jobs(available={"other": 2})] == ["fourth", "second"]
+    assert [job["id"] for job in dispatcher.pending_jobs(available={"guide": 2})] == ["fourth", "second"]
     second = store.service.claim_job("second", "owner")
     assert second and store.service.claim_job("third", "owner")
     with store.db() as db:
@@ -1098,6 +1101,45 @@ def test_distinct_guides_fill_available_slots_while_yielding_to_other_owners(sto
         assert set(db.get(store.models.LibraryJob, "second").result["timing"]) == {"started_at", "paper", "completed"}
     assert store.service.claim_job("embedding", "owner")
     assert [job["id"] for job in dispatcher.pending_jobs()] == ["fourth"]
+
+
+def test_guide_concurrency_is_per_person_or_group_including_direct_claims(store, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from open_webui.utils.library import dispatcher
+
+    monkeypatch.setattr(dispatcher, "get_db", store.db)
+    scopes = (("personal-a", None), ("personal-b", None), ("group-a", "a"), ("group-b", "b"))
+    with store.db() as db:
+        for scope, group in scopes:
+            for index in range(4):
+                identity = f"{scope}-{index}"
+                owner = ("owner" if index % 2 == 0 else "member") if group else scope
+                db.add(store.models.LibraryPaper(id=identity, user_id=owner, document_id=identity,
+                    title=identity, metadata_json={}, created_at=1, updated_at=1))
+                db.add(store.models.LibraryJob(id=identity, user_id=owner, paper_id=identity, kind="guide",
+                    status="queued", options={"_guide_group_id": group} if group else {},
+                    created_at=index + 1, updated_at=1, lease_until=0))
+        db.commit()
+    selected = dispatcher.pending_jobs(available={"guide": 3})
+    assert len(selected) == 12
+    for scope, _ in scopes:
+        assert {job["id"] for job in selected if job["id"].startswith(scope + "-")} == {
+            f"{scope}-{index}" for index in range(3)}
+    for scope, group in scopes:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            claims = list(pool.map(lambda index: store.service.claim_job(f"{scope}-{index}",
+                ("owner" if index % 2 == 0 else "member") if group else scope), range(4)))
+        assert sum(claim is not None for claim in claims) == 3
+    assert dispatcher.pending_jobs(available={"guide": 3}) == []
+    assert dispatcher.pending_jobs() == []
+    with store.db() as db:
+        running = db.query(store.models.LibraryJob).filter_by(kind="guide", status="running").all()
+        released = next(job for job in running if job.id.startswith("group-a-"))
+        released.status = "completed"
+        db.commit()
+    selected = dispatcher.pending_jobs(available={"guide": 3})
+    assert len(selected) == 1 and selected[0]["id"].startswith("group-a-")
+    assert store.service.claim_job(selected[0]["id"], selected[0]["user_id"])
 
 
 def test_guides_for_one_pi_rotate_waiting_groups(store, monkeypatch):
@@ -1136,6 +1178,11 @@ async def test_dispatcher_runs_other_papers_while_embeddings_and_parser_are_busy
         ("translate-a2", "translate", "group-a", "pdf-a2"),
         ("translate-b", "translate", "group-b", "pdf-b"),
         ("guide-personal", "guide", None, "paper"),
+        ("guide-a1", "guide", "group-a", "guide-pdf-a1"),
+        ("guide-a2", "guide", "group-a", "guide-pdf-a2"),
+        ("guide-a3", "guide", "group-a", "guide-pdf-a3"),
+        ("guide-a4", "guide", "group-a", "guide-pdf-a4"),
+        ("guide-b", "guide", "group-b", "guide-pdf-b"),
         ("parse-a", "parse", "group-a", "unparsed-a"),
         ("parse-b", "parse", "group-b", "unparsed-b"),
     )
@@ -1189,12 +1236,16 @@ async def test_dispatcher_runs_other_papers_while_embeddings_and_parser_are_busy
     worker.capacity["embedding"] = 2
     await worker.start()
     try:
-        started = {"embed-a1", "embed-b", "translate-a1", "translate-b", "guide-personal", "parse-a"}
-        await asyncio.wait_for(asyncio.gather(*(running[identity].wait() for identity in started)), timeout=3)
+        started = {"embed-a1", "embed-b", "translate-a1", "translate-b", "guide-personal", "parse-a",
+                   "guide-a1", "guide-a2", "guide-a3", "guide-b"}
+        try:
+            await asyncio.wait_for(asyncio.gather(*(running[identity].wait() for identity in started)), timeout=3)
+        except TimeoutError:
+            pytest.fail(f"Started tasks: {sorted(identity for identity, event in running.items() if event.is_set())}")
         assert {identity for identity, event in running.items() if event.is_set()} == started
         with store.db() as db:
             assert {job.id for job in db.query(store.models.LibraryJob).filter_by(status="queued")} == {
-                "embed-a2", "translate-a2", "parse-b"}
+                "embed-a2", "translate-a2", "parse-b", "guide-a4"}
     finally:
         await worker.stop()
 
@@ -1218,8 +1269,8 @@ def test_parse_completion_queues_guide_before_its_embeddings_can_claim(store, mo
         embed = db.query(store.models.LibraryJob).filter_by(kind="embed").one()
         guide = db.query(store.models.LibraryJob).filter_by(kind="guide").one()
         assert guide.options["_guide_group_id"] == embed.options["_guide_group_id"] == "group"
-    assert dispatcher.pending_jobs(available={"embedding": 1, "other": 1}) == [
-        {"id": guide.id, "user_id": "owner", "resource": "other"}]
+    assert dispatcher.pending_jobs(available={"embedding": 1, "guide": 1}) == [
+        {"id": guide.id, "user_id": "owner", "resource": "guide"}]
     assert store.service.claim_job(embed.id, "owner") is None
 
 
@@ -1582,7 +1633,7 @@ def test_segmented_guide_resumes_from_saved_sections_with_original_reasoning(sto
 
 
 @pytest.mark.parametrize("repeat_timeout", [False, True])
-@pytest.mark.parametrize("disconnected", [False, True])
+@pytest.mark.parametrize("disconnected", [False, True, "grouped"])
 def test_guide_automatically_retries_failed_pages_with_delay_and_limit(store, monkeypatch,
                                                                         guide_clock, repeat_timeout, disconnected):
     from open_webui.utils.library import dispatcher, guide
@@ -1596,7 +1647,10 @@ def test_guide_automatically_retries_failed_pages_with_delay_and_limit(store, mo
             if disconnected:
                 from aiohttp import ServerDisconnectedError
                 from fastapi import HTTPException
-                raise HTTPException(500, "Open WebUI: Server Connection Error") from ServerDisconnectedError()
+                connection_error = ServerDisconnectedError()
+                if disconnected == "grouped":
+                    connection_error = ExceptionGroup('stream errors', [connection_error])
+                raise HTTPException(500, "Open WebUI: Server Connection Error") from connection_error
             raise TimeoutError
         return _guide_page(index)
 
@@ -1990,6 +2044,60 @@ def _paper_response():
             'relations': [{'source': 'Method Alpha', 'target': 'Dataset Beta', 'predicate': 'uses',
                 'evidence': [{'source_id': source, 'quote': 'Method Alpha uses Dataset Beta.'}]}]}}),
         'usage': {'total_cost': .02, 'total_tokens': 20}}
+
+
+@pytest.mark.parametrize("stage", ["before_pages", "pages", "paper"])
+def test_provider_quota_failure_waits_for_manual_resume_and_reuses_paid_pages(store, monkeypatch, stage):
+    from fastapi import HTTPException
+    from open_webui.utils.library import graph_client, guide
+
+    identity = _guide_task(store, options={"mode": "serial"})
+    user = SimpleNamespace(id="owner")
+    calls = []
+    provider_recovered = False
+
+    async def read_page(_path, page, **_kwargs):
+        index = page["page_index"]
+        calls.append(index)
+        if not provider_recovered and ((stage == "before_pages" and index == 0) or (stage == "pages" and index == 1)):
+            raise HTTPException(402, "library_provider_http_error")
+        return _guide_page(index)
+
+    async def complete(*_args, **_kwargs):
+        calls.append("paper")
+        if not provider_recovered and stage == "paper":
+            raise HTTPException(402, "library_provider_http_error")
+        return _paper_response()
+
+    monkeypatch.setattr(guide, "read_page", read_page)
+    monkeypatch.setattr(guide, "calibrate_page_regions", lambda path, page, regions: regions)
+    monkeypatch.setattr(graph_client, "configured", lambda: False)
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    asyncio.run(jobs.run_job(None, user, identity))
+    with store.db() as db:
+        task = db.get(store.models.LibraryJob, identity)
+        assert (task.status, task.error) == ("failed", "library_provider_insufficient_quota")
+        assert not (task.result or {}).get("automatic_retry_id")
+        assert db.query(store.models.LibraryJob).filter_by(kind="guide").count() == 1
+        with pytest.raises(HTTPException):
+            store.service.retry_guide_job(db, "owner", identity, automatic=True)
+        retry, created = store.service.retry_guide_job(db, "owner", identity)
+        assert created and retry.id == identity and retry.options["_guide_resume"]
+        duplicate, created = store.service.retry_guide_job(db, "owner", identity)
+        assert not created and duplicate.id == identity
+        db.commit()
+
+    provider_recovered = True
+    asyncio.run(jobs.run_job(None, user, identity))
+    assert calls == ({"before_pages": [0, 0, 1, "paper"], "pages": [0, 1, 1, "paper"],
+                      "paper": [0, 1, "paper", "paper"]}[stage])
+    with store.db() as db:
+        task = db.get(store.models.LibraryJob, identity)
+        assert task.status == "completed", task.error
+        assert task.result["pages_cost"] == .02 and task.result["paper_cost"] == .02
+        assert task.result["cost"] == .04
+        assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_page").count() == 2
+        assert db.query(store.models.LibraryJob).filter_by(kind="guide").count() == 1
 
 
 @pytest.mark.parametrize("stage", ["pages", "paper"])

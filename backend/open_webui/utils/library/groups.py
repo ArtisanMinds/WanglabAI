@@ -778,28 +778,38 @@ def translation_progress(db, user_id: str, pairs, *, target_language: str, group
     if not pairs:
         return {}
     owners = {paper.id: paper.user_id for paper, _ in pairs}
-    source_language = func.coalesce(func.nullif(LibraryBlock.meta["language"].as_string(), ""),
-        LibraryPaper.metadata_json["bib"]["language"].as_string())
-    required = translation_required(source_language, target_language)
-    totals = {paper_id: (total, source_total) for paper_id, total, source_total in db.query(
-        LibraryPaper.id, func.sum(case((required, 1), else_=0)), func.count(LibraryBlock.id)).select_from(LibraryBlock).join(
+    # Block and paper JSON are megabytes per page of papers: read each block's language once while
+    # counting, then compare languages on the few (paper, language) groups instead of on every block.
+    block_language = func.nullif(LibraryBlock.meta["language"].as_string(), "")
+
+    def required_blocks(counted):
+        required = translation_required(func.coalesce(
+            counted.c.language, LibraryPaper.metadata_json["bib"]["language"].as_string()), target_language)
+        return db.query(counted.c.paper_id, func.sum(case((required, counted.c.blocks), else_=0)),
+                        func.sum(counted.c.blocks)).join(
+            LibraryPaper, LibraryPaper.id == counted.c.paper_id).group_by(counted.c.paper_id).all()
+
+    totals = {paper_id: (int(total or 0), int(source_total or 0)) for paper_id, total, source_total in required_blocks(db.query(
+        LibraryPaper.id.label("paper_id"), block_language.label("language"),
+        func.count(LibraryBlock.id).label("blocks")).select_from(LibraryBlock).join(
         LibraryPaper, and_(LibraryPaper.document_id == LibraryBlock.document_id,
                            LibraryPaper.user_id == LibraryBlock.user_id)).join(
         LibraryDocument, LibraryDocument.id == LibraryBlock.document_id).filter(
         LibraryPaper.id.in_(owners), LibraryBlock.parse_version == LibraryDocument.parse_version,
         LibraryBlock.kind.notin_(("reference", "formula")),
-    ).group_by(LibraryPaper.id).all()}
+    ).group_by(LibraryPaper.id, block_language).subquery())}
     current = [(paper.user_id, paper.id, f"{document.sha256}:{document.parse_version}") for paper, document in pairs]
     legacy = service.legacy_translation_ids(db, pairs, target_language)
-    completed = dict(db.query(LibraryArtifact.paper_id, func.count(func.distinct(
-        LibraryBlock.id))).select_from(LibraryArtifact).join(LibraryBlock, service.translation_block_match(legacy)).join(
-        LibraryDocument, LibraryDocument.id == LibraryBlock.document_id).join(
-        LibraryPaper, LibraryPaper.id == LibraryArtifact.paper_id).filter(
+    completed = {paper_id: int(count or 0) for paper_id, count, _ in required_blocks(db.query(
+        LibraryArtifact.paper_id.label("paper_id"), block_language.label("language"),
+        func.count(func.distinct(LibraryBlock.id)).label("blocks")).select_from(LibraryArtifact).join(
+        LibraryBlock, service.translation_block_match(legacy)).join(
+        LibraryDocument, LibraryDocument.id == LibraryBlock.document_id).filter(
         tuple_(LibraryArtifact.user_id, LibraryArtifact.paper_id, LibraryArtifact.source_version).in_(current),
         LibraryArtifact.kind == "translation", LibraryBlock.parse_version == LibraryDocument.parse_version,
-        LibraryBlock.kind.notin_(("reference", "formula")), required,
+        LibraryBlock.kind.notin_(("reference", "formula")),
         LibraryArtifact.data["target_language"].as_string() == target_language,
-    ).group_by(LibraryArtifact.paper_id).all())
+    ).group_by(LibraryArtifact.paper_id, block_language).subquery())}
     active = {} if group_id else active_work(db, user_id=user_id, paper_ids=list(owners))
     return {paper.id: {"completed": min(completed.get(paper.id, 0), totals.get(paper.id, (0, 0))[0]),
                        "total": totals.get(paper.id, (0, 0))[0], "target_language": target_language,
@@ -1636,6 +1646,7 @@ def output_author_index(db, group_id, *, papers=None, candidate=None):
     from open_webui.utils.library.author_identity import _member_spellings, _tokens
 
     roster = group_author_roster(db, group_id)
+    key = None
     if papers is None:
         data = LibraryGroupShare.data
         papers = [{"id": identity, "bib": {"authors": authors, "affiliations": affiliations},
@@ -1643,7 +1654,15 @@ def output_author_index(db, group_id, *, papers=None, candidate=None):
                   for identity, authors, affiliations, members, edited in db.query(
                       LibraryGroupShare.id, data["bib"]["authors"], data["bib"]["affiliations"],
                       data["member_authors"], data["bib_edited"]).filter_by(group_id=group_id, revoked_at=None)
-                      .filter(in_collection("output"))]
+                      .filter(in_collection("output")).order_by(LibraryGroupShare.id)]
+        # Every list page of a group asks for the same index: reuse it for the exact current bylines and members.
+        if candidate is None:
+            key = group_id, "output-authors", hashlib.sha256(
+                json.dumps((papers, sorted(roster)), separators=(",", ":"), sort_keys=True).encode()).digest()
+            with _AUTHOR_INDEX_LOCK:
+                if key in _AUTHOR_INDEX_CACHE:
+                    _AUTHOR_INDEX_CACHE.move_to_end(key)
+                    return _AUTHOR_INDEX_CACHE[key]
     if candidate is not None:
         papers = [paper for paper in papers if paper["id"] != candidate["id"]] + [candidate]
     papers = [{**paper, "bib": paper.get("bib") or {}} for paper in papers]
@@ -1668,6 +1687,12 @@ def output_author_index(db, group_id, *, papers=None, candidate=None):
             recovered[paper["id"]] = [mark for mark in recovered[paper["id"]]
                 if not (matches := known.get(_tokens(mark["name"])))
                 or (identity := identities.get((paper["id"], mark["index"]))) is not None and identity.id in matches]
+    if key is not None:
+        with _AUTHOR_INDEX_LOCK:
+            _AUTHOR_INDEX_CACHE[key] = recovered
+            _AUTHOR_INDEX_CACHE.move_to_end(key)
+            if len(_AUTHOR_INDEX_CACHE) > 8:
+                _AUTHOR_INDEX_CACHE.popitem(last=False)
     return recovered
 
 

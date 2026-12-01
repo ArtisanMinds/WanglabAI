@@ -1,6 +1,8 @@
 """Exercise guide cache estimates using the release gate's PostgreSQL fixture."""
 
 import os
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,7 +11,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import Session
 
-from open_webui.models.library import LibraryArtifact, LibraryJob
+from open_webui.models.library import LibraryArtifact, LibraryGroupShare, LibraryJob, LibraryPaper
 from open_webui.routers.library_metadata import _estimate
 from open_webui.utils.library import guide
 
@@ -34,6 +36,43 @@ def guide_database():
         yield engine
     finally:
         engine.dispose()
+
+
+def test_group_guide_slots_are_atomic_across_workers_and_independent_of_payer(guide_database, monkeypatch):
+    from open_webui.utils.library import service
+
+    LibraryPaper.__table__.create(guide_database, checkfirst=True)
+    LibraryGroupShare.__table__.create(guide_database, checkfirst=True)
+
+    @contextmanager
+    def sessions():
+        with Session(guide_database, expire_on_commit=False) as db:
+            yield db
+
+    monkeypatch.setattr(service, 'get_db', sessions)
+    scopes = ('group-a', 'group-b', 'personal')
+    with sessions() as db:
+        for scope in scopes:
+            for index in range(4):
+                identity = f'slot-{scope}-{index}'
+                owner = 'pi' if scope == 'personal' or index % 2 == 0 else 'member'
+                db.add(LibraryPaper(id=identity, user_id=owner, document_id=identity, title=identity,
+                    metadata_json={}, created_at=1, updated_at=1))
+                db.add(LibraryJob(id=identity, user_id=owner, paper_id=identity, kind='guide', status='queued',
+                    options={'_guide_group_id': scope} if scope != 'personal' else {},
+                    created_at=index + 1, updated_at=1, lease_until=0))
+        db.commit()
+    try:
+        for scope in scopes:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                claims = list(pool.map(lambda index: service.claim_job(f'slot-{scope}-{index}',
+                    'pi' if scope == 'personal' or index % 2 == 0 else 'member'), range(4)))
+            assert sum(claim is not None for claim in claims) == 3
+    finally:
+        with sessions() as db:
+            db.query(LibraryJob).filter(LibraryJob.id.like('slot-%')).delete(synchronize_session=False)
+            db.query(LibraryPaper).filter(LibraryPaper.id.like('slot-%')).delete(synchronize_session=False)
+            db.commit()
 
 
 @pytest.mark.parametrize("cached_pages", [16, 17], ids=["partial-cache", "full-cache"])

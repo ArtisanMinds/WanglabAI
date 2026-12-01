@@ -34,6 +34,11 @@
     "input": 8,
     "output": 40
   },
+  "gemini-4-carbon": {
+    "mode": "tokens",
+    "input": 4,
+    "output": 20
+  },
   "gemini-4-neon": {
     "mode": "tokens",
     "input": 3,

@@ -155,10 +155,12 @@
 					<LibrarySupplementBadge summary={paper.supplement_summary} onClick={() => onAction(paper, 'supplements')} />
 				</div>
 				<LibraryTranslationProgress progress={paper.translation} activeOnly />
-				{#if bib.article_type}<span class="mt-1 inline-block rounded-md bg-gray-100 px-1.5 py-0.5 text-xs text-gray-500 dark:bg-gray-800 dark:text-gray-400">{$i18n.t(libraryArticleTypes[bib.article_type])}</span>{/if}
-				<div class="compact-meta mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500 md:hidden">
-					{#if bib.authors?.length}<div class="w-full min-w-0"><LibraryAuthors authors={bib.authors} affiliations={bib.affiliations} compact={true} horizontal={true} /></div>{/if}
-					<span class="select-text">{[publicationDate(bib), bib.venue_short || bib.venue, bib.metrics?.impact_factor != null ? 'IF ' + bib.metrics.impact_factor : ''].filter(Boolean).join(' · ')}</span>
+				<div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500">
+					<div class="compact-meta flex flex-wrap items-center gap-x-2 gap-y-1 md:hidden">
+						{#if bib.authors?.length}<div class="w-full min-w-0"><LibraryAuthors authors={bib.authors} affiliations={bib.affiliations} compact={true} horizontal={true} /></div>{/if}
+						<span class="select-text">{[publicationDate(bib), bib.venue_short || bib.venue, bib.metrics?.impact_factor != null ? 'IF ' + bib.metrics.impact_factor : ''].filter(Boolean).join(' · ')}</span>
+					</div>
+					{#if bib.article_type}<span>{libraryArticleTypes[bib.article_type]}</span>{/if}
 				</div>
 				{#if tags.length}<div class="mt-1" class:column-tags-visible={visible.includes('tags') && !timeline}><LibraryTagList {tags} {onTag} /></div>{/if}
 			</div>

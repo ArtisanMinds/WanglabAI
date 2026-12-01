@@ -194,6 +194,15 @@ def resolve_authors(papers, institutions, *, roster=()):
     roots = list(range(len(mentions)))
     components = {index: {index} for index in roots}
 
+    matched = {}
+
+    def name_match(first, second):
+        # Components are rechecked on every merge; a pair of mentions always compares the same way.
+        pair = (first, second) if first < second else (second, first)
+        if pair not in matched:
+            matched[pair] = _name_match(mentions[pair[0]], mentions[pair[1]])
+        return matched[pair]
+
     def compatible_members(members, *, check_names):
         indexed = [(index, mentions[index]) for index in members]
         entries = [entry for _, entry in indexed]
@@ -201,7 +210,7 @@ def resolve_authors(papers, institutions, *, roster=()):
                 and len({entry.orcid for entry in entries if entry.orcid}) <= 1
                 and len({members_by_mention[i] for i in members if i in members_by_mention}) <= 1
                 and (not check_names or all(
-                    (left.orcid and left.orcid == right.orcid) or _name_match(left, right)
+                    (left.orcid and left.orcid == right.orcid) or name_match(i, j)
                     or (i in members_by_mention and members_by_mention[i] == members_by_mention.get(j))
                     for (i, left), (j, right) in combinations(indexed, 2)
                 )))
@@ -274,7 +283,7 @@ def resolve_authors(papers, institutions, *, roster=()):
     merge_candidates({
         (first, second)
         for indices in by_institution.values() for first, second in combinations(indices, 2)
-        if mentions[first].paper_id != mentions[second].paper_id and _name_match(mentions[first], mentions[second]) == 2
+        if mentions[first].paper_id != mentions[second].paper_id and name_match(first, second) == 2
     })
 
     # Count distinct, independently resolved coauthor identities once per paper pair.

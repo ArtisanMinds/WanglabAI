@@ -9,13 +9,13 @@ from collections import Counter
 import logging
 import time
 
-from sqlalchemy import and_, case, func
+from sqlalchemy import and_, case, func, or_
 
 from open_webui.internal.db import get_db
-from open_webui.models.library import LibraryGroupShare, LibraryJob, LibraryPaper
+from open_webui.models.library import LibraryJob, LibraryPaper
 from open_webui.models.users import Users
 from open_webui.utils.library import graph_client
-from open_webui.utils.library.service import eligible_job_slots, recover_interrupted_jobs
+from open_webui.utils.library.service import GUIDE_CONCURRENCY, eligible_job_slots, recover_interrupted_jobs, scoped_jobs
 
 log = logging.getLogger(__name__)
 
@@ -25,27 +25,16 @@ def pending_jobs(limit=3, active_ids=(), *, include_retry_at=False, available=No
     with get_db() as db:
         recover_interrupted_jobs(db, now=now)
         slots = eligible_job_slots(db, now).subquery()
-        share_id = func.coalesce(LibraryPaper.metadata_json["group_share_id"].as_string(),
-            LibraryPaper.metadata_json["supplement_of"]["share_id"].as_string())
-        group = case(
-            (LibraryPaper.metadata_json["supplement_copy"].as_string().is_not(None), None),
-            (and_(share_id.is_not(None), LibraryGroupShare.id.is_(None)), None),
-            else_=func.coalesce(LibraryGroupShare.group_id, LibraryPaper.metadata_json["group_upload"].as_string(),
-                                LibraryJob.options["_guide_group_id"].as_string()))
-        scope = func.coalesce("group:" + group, "user:" + LibraryJob.user_id)
         local_graph = and_(LibraryJob.kind == "index", LibraryJob.model_id == graph_client.MODEL,
                            graph_client.configured())
         resource = case(
+            (LibraryJob.kind == "guide", "guide"),
             (LibraryJob.kind == "embed", "embedding"),
             (LibraryJob.kind.in_(("parse", "render")), "cpu"),
             (local_graph, "graph"),
             (LibraryJob.kind.in_(("recognize", "translate", "index")), "model"),
             else_="other")
-        scoped = db.query(LibraryJob.id, LibraryJob.user_id, LibraryJob.kind, LibraryJob.status,
-            LibraryJob.lease_until, LibraryJob.created_at, LibraryJob.updated_at, LibraryPaper.document_id,
-            scope.label("scope"), resource.label("resource")).join(
-                LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).outerjoin(
-                    LibraryGroupShare, and_(LibraryGroupShare.id == share_id, LibraryGroupShare.revoked_at.is_(None))).cte()
+        scoped = scoped_jobs(db).add_columns(resource.label("resource")).cte()
         # Keep one writer and one embedding candidate per PDF. A queued source
         # update already excludes the embedding candidate in eligible_job_slots.
         candidates = db.query(scoped, func.row_number().over(
@@ -58,31 +47,34 @@ def pending_jobs(limit=3, active_ids=(), *, include_retry_at=False, available=No
         if available is not None:
             heads = heads.filter(candidates.c.resource.in_(available))
         heads = heads.subquery()
-        buckets = [scoped.c.scope]
-        head_buckets = [heads.c.scope]
-        if available is not None:
-            buckets.append(scoped.c.resource)
-            head_buckets.append(heads.c.resource)
+        buckets = [scoped.c.scope, scoped.c.resource]
+        head_buckets = [heads.c.scope, heads.c.resource]
         history = db.query(*buckets,
-            func.count().filter(scoped.c.status == "running", scoped.c.lease_until >= now).label("running"),
+            func.count().filter(or_(
+                and_(scoped.c.status == "running", scoped.c.lease_until >= now),
+                and_(scoped.c.status == "queued", scoped.c.id.in_(active_ids)),
+            )).label("running"),
             func.max(scoped.c.updated_at).filter(scoped.c.status.in_(("completed", "failed"))).label("finished"),
         ).group_by(*buckets).subquery()
         position = func.row_number().over(partition_by=head_buckets, order_by=(heads.c.created_at, heads.c.id))
         load = position + func.coalesce(history.c.running, 0)
         last_served = func.coalesce(history.c.finished, 0)
-        matches = [history.c.scope == heads.c.scope]
+        matches = [history.c.scope == heads.c.scope, history.c.resource == heads.c.resource]
         if available is None:
-            rows = db.query(heads.c.id, heads.c.user_id).outerjoin(history, *matches).order_by(
-                load, last_served, heads.c.created_at, heads.c.id).limit(limit).all()
+            rows = db.query(heads.c.id, heads.c.user_id, heads.c.resource, load.label("load"),
+                last_served.label("last_served"), heads.c.created_at).outerjoin(history, and_(*matches)).subquery()
+            rows = db.query(rows.c.id, rows.c.user_id).filter(
+                (rows.c.resource != "guide") | (rows.c.load <= GUIDE_CONCURRENCY)).order_by(
+                rows.c.load, rows.c.last_served, rows.c.created_at, rows.c.id).limit(limit).all()
         else:
-            matches.append(history.c.resource == heads.c.resource)
             scored = db.query(heads, load.label("load"), last_served.label("last_served")).outerjoin(
                 history, and_(*matches)).subquery()
             ranked = db.query(scored, func.row_number().over(partition_by=scored.c.resource,
                 order_by=(scored.c.load, scored.c.last_served, scored.c.created_at, scored.c.id)).label("position")
                 ).subquery()
             rows = db.query(ranked.c.id, ranked.c.user_id, ranked.c.resource).filter(
-                ranked.c.position <= case(available, value=ranked.c.resource, else_=0)).order_by(
+                case((ranked.c.resource == "guide", ranked.c.load), else_=ranked.c.position)
+                <= case(available, value=ranked.c.resource, else_=0)).order_by(
                     ranked.c.resource, ranked.c.position).all()
         jobs = [row._asdict() for row in rows]
         retry_at = None
@@ -104,12 +96,12 @@ def unavailable_owner(job):
 
 
 class LibraryDispatcher:
-    def __init__(self, app, *, concurrency=3, poll_seconds=10):
+    def __init__(self, app, *, poll_seconds=10):
         self.app = app
         # Bound in-flight submissions to the local model services. Their own
         # schedulers enforce GPU capacity across batches and interactive requests.
         self.capacity = {"cpu": 1, "model": 2, "embedding": 3, "graph": 3,
-                         "other": max(1, min(4, concurrency))}
+                         "guide": GUIDE_CONCURRENCY, "other": 3}
         self.poll_seconds = poll_seconds
         self.wake = asyncio.Event()
         self.active = {}
@@ -161,7 +153,9 @@ class LibraryDispatcher:
             try:
                 running = Counter(resource for resource, _ in self.active.values())
                 available = {resource: capacity - running[resource] for resource, capacity in self.capacity.items()
-                             if running[resource] < capacity}
+                             if resource != "guide" and running[resource] < capacity}
+                if "guide" in self.capacity:
+                    available["guide"] = self.capacity["guide"]
                 timeout = self.poll_seconds
                 if available:
                     jobs, retry_at = await asyncio.to_thread(pending_jobs, active_ids=tuple(self.active),

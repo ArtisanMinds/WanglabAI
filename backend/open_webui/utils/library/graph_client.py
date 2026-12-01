@@ -16,7 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from open_webui.utils.library import guide
 from open_webui.utils.library.graph_index import GRAPH_VERSION, _contains, graph_from_guide, normalize_term, rebind_graph
 from open_webui.utils.library.model_gateway import cache_key, json_response
-from open_webui.utils.library.references import is_reference_heading
+from open_webui.utils.library.references import _END_SECTION, is_reference_heading
 
 MODEL = "Qwen/Qwen3-8B"
 REVISION = "b968826d9c46dd6066d109eabc6255188de91218"
@@ -117,13 +117,18 @@ def _source_batches(pages):
         yield batch
 
 
+def _metadata_only(batch):
+    return all(is_reference_heading(item["text"]) or (
+        item["kind"] == "heading" and (_END_SECTION.fullmatch(item["text"].strip(" .:：")) or
+        normalize_term(item["text"]).strip(" .:：") in {
+            "作者简介", "作者介绍", "作者信息", "author biography", "author biographies", "about the authors",
+        })) for item in batch)
+
+
 def batches(pages):
     # Preserve the prompt and cache key of every batch that contains research evidence.
     for batch in _source_batches(pages):
-        if not all(is_reference_heading(item["text"]) or (
-                item["kind"] == "heading" and normalize_term(item["text"]).strip(" .:：") in {
-                    "作者简介", "作者介绍", "作者信息", "author biography", "author biographies", "about the authors",
-                }) for item in batch):
+        if not _metadata_only(batch):
             yield batch
 
 
@@ -316,21 +321,28 @@ async def from_pages(pages, *, scope, language, read_cache, write_cache, report_
             reported = done
 
     async with _client() as client:
-        async def extract_split(batch, *, final):
+        async def extract_split(batch, *, final, split_key=None, failure=None):
             if len(batch) == 1:
                 item, = batch
                 sentences = list(_sentences(item["text"]))
                 if len(sentences) < 2:
-                    raise ValueError("graph_output_truncated")
-                boundary = 0
-                for sentence in sentences[:len(sentences) // 2]:
-                    boundary = item["text"].index(sentence, boundary) + len(sentence)
+                    boundaries = [match.end() for match in _CLAUSE_BREAK.finditer(item["text"])
+                                  if item["text"][:match.end()].strip() and item["text"][match.end():].strip()]
+                    if not boundaries:
+                        raise failure or ValueError("graph_output_truncated")
+                    boundary = min(boundaries, key=lambda position: abs(position - len(item["text"]) / 2))
+                else:
+                    boundary = 0
+                    for sentence in sentences[:len(sentences) // 2]:
+                        boundary = item["text"].index(sentence, boundary) + len(sentence)
                 left, right = ([{**item, "id": f"{item['id']}-segment-{start}", "text": text}]
                                for start, text in ((0, item["text"][:boundary]),
                                                    (boundary, item["text"][boundary:])))
             else:
                 middle = len(batch) // 2
                 left, right = batch[:middle], batch[middle:]
+            if split_key is not None:
+                await write_cache(split_key, {"split": True})
             return [*await extract(left, batch_key(left), final=False),
                     *await extract(right, batch_key(right), final=final)]
 
@@ -340,6 +352,8 @@ async def from_pages(pages, *, scope, language, read_cache, write_cache, report_
                 if saved.get("split") is True:
                     return await extract_split(batch, final=final)
                 return [saved]
+            if _metadata_only(batch):
+                return []
             # Flush the preceding cached batches once before the next model call.
             await report(completed)
             # Keep canonical region IDs in the cache, but avoid repeating them in model output.
@@ -351,11 +365,9 @@ async def from_pages(pages, *, scope, language, read_cache, write_cache, report_
                 if not all(isinstance(response.get(field), list) for field in ("entities", "relations")):
                     raise ValueError("invalid_model_result")
             except ValueError as error:
-                if (str(error) not in {"invalid_model_result", "graph_output_truncated", "graph_context_too_long"}
-                        or (len(batch) == 1 and len(list(_sentences(batch[0]["text"]))) < 2)):
+                if str(error) not in {"invalid_model_result", "graph_output_truncated", "graph_context_too_long"}:
                     raise
-                await write_cache(key, {"split": True})
-                return await extract_split(batch, final=final)
+                return await extract_split(batch, final=final, split_key=key, failure=error)
             blocks = [{**item, **scope_fields, "meta": {"region_id": passage["id"]}}
                       for item, passage in zip(batch, passages, strict=True)]
             checked = graph_from_guide(response, blocks, **scope_fields)

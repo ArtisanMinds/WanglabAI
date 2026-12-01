@@ -6,7 +6,6 @@
 	import { goto } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
 	import dayjs from 'dayjs';
-	import ProfileImage from '$lib/components/chat/Messages/ProfileImage.svelte';
 	import Search from '$lib/components/icons/Search.svelte';
 	import LibraryIcon from '$lib/components/icons/ArchiveBox.svelte';
 	import Check from '$lib/components/icons/Check.svelte';
@@ -758,7 +757,7 @@
 </Modal>
 <Modal bind:show={showProfile} size="sm">
 	<form class="space-y-4 p-5 text-sm" on:submit|preventDefault={saveProfile}>
-		<div class="flex items-center justify-between gap-3"><div class="flex min-w-0 items-center gap-2">{#if editing?.user_id}<ProfileImage userId={editing.user_id} className="size-6 shrink-0" />{/if}<h2 class="truncate text-base font-medium">{editing?.name}</h2></div><button type="button" class="rounded-lg p-1 hover:bg-gray-100 dark:hover:bg-gray-850" aria-label={$i18n.t('Close')} on:click={() => showProfile = false}><X className="size-4" /></button></div>
+		<div class="flex items-center justify-between gap-3"><div class="flex min-w-0 items-center gap-2"><h2 class="truncate text-base font-medium">{editing?.name}</h2></div><button type="button" class="rounded-lg p-1 hover:bg-gray-100 dark:hover:bg-gray-850" aria-label={$i18n.t('Close')} on:click={() => showProfile = false}><X className="size-4" /></button></div>
 		<div class="space-y-3">
 			<div class="space-y-2"><span class="text-xs text-gray-500">{$i18n.t('Identity')}</span><Selector bind:value={profile.identity} searchEnabled={false} placeholder={$i18n.t('Choose')} items={[{ value: '', label: '–' }, ...identityItems]} ariaLabel={$i18n.t('Identity')} /></div>
 			<div class="flex items-center gap-2"><Checkbox state={profile.status === 'alumni' ? 'checked' : 'unchecked'} ariaLabel={$i18n.t('Alumni')} on:change={(event) => profile.status = event.detail === 'checked' ? 'alumni' : 'active'} /><span>{$i18n.t('Alumni')}</span></div>
@@ -800,7 +799,7 @@
 					title={group?.can_share === false ? $i18n.t('Sharing starts when the group has at least two members. Ask a group manager to add members.') : undefined}><Plus className="size-3.5" strokeWidth="2" /><span class="hidden md:inline">{$i18n.t('Add paper')}</span></button>
 			</svelte:fragment>
 			<svelte:fragment slot="filters">
-				<div class="w-36"><Selector bind:value={articleType} items={[{value:'',label:$i18n.t('All article types')}, ...Object.entries(libraryArticleTypes).filter(([value]) => articleTypes.includes(value as LibraryArticleType) || value === articleType).map(([value,label]) => ({value,label:$i18n.t(label)}))]} triggerClassName={compactSelector} contentClassName={compactMenu} searchEnabled={false} onSelect={() => searchShares()} ariaLabel={$i18n.t('Article type')} /></div>
+				<div class="w-36"><Selector bind:value={articleType} items={[{value:'',label:$i18n.t('All article types')}, ...Object.entries(libraryArticleTypes).filter(([value]) => articleTypes.includes(value as LibraryArticleType) || value === articleType).map(([value,label]) => ({value,label}))]} triggerClassName={compactSelector} contentClassName={compactMenu} searchEnabled={false} onSelect={() => searchShares()} ariaLabel={$i18n.t('Article type')} /></div>
 				<div class="w-32"><Selector bind:value={author} items={authorItems} triggerClassName={compactSelector} contentClassName={compactMenu} onSelect={(value) => { author = value; void searchShares(); }} ariaLabel={$i18n.t('Author')} placeholder={$i18n.t('All authors')} searchPlaceholder={$i18n.t('Search')} /></div>
 				<div class={sidebar ? 'md:hidden' : ''}>{@render memberFilter(sharers, (next) => filter({ sharers: next }))}</div>
 				<div class="w-36"><Selector value={collection === 'output' && role ? `output:${role}` : collection} items={collectionItems} triggerClassName={compactSelector} contentClassName={compactMenu} searchEnabled={false} onSelect={(value) => { [collection, role = ''] = scopeOf(value); void searchShares(); }} ariaLabel={$i18n.t('Group papers')} placeholder={$i18n.t('All')} /></div>
@@ -836,7 +835,6 @@
 									disabled={Boolean(opening)} on:click={() => open(share, 'info')}><InfoCircle className="size-3.5" /></button></Tooltip>
 								{#if bibliography.authors?.length}<span>{authorSummary(bibliography)}</span>{/if}
 							</span>
-							{#if bibliography.article_type}<span class="rounded-md bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">{$i18n.t(libraryArticleTypes[bibliography.article_type])}</span>{/if}
 							{#if venue}<span class="max-w-full break-words">{venue}</span>{/if}
 							{#if output}
 								{#if share.publication_date}<time class="tabular-nums" datetime={share.publication_date} title={$i18n.t('Published')}>{share.publication_date}</time>{/if}
@@ -845,11 +843,12 @@
 							{#if metrics?.impact_factor != null}<span class="tabular-nums" title={$i18n.t('Impact factor')}>IF {metrics.impact_factor}</span>{/if}
 							{#if metrics?.jcr_quartile}<span title={metrics.year ? `JCR (${metrics.year})` : undefined}>JCR {metrics.jcr_quartile}</span>{/if}
 							{#if metrics?.cas_quartile}<span title={metrics.cas_year ? `${$i18n.t('CAS quartile')} (${metrics.cas_year})` : undefined}>{$i18n.t('CAS quartile')} {metrics.cas_quartile}</span>{/if}
+							{#if bibliography.article_type}<span>{libraryArticleTypes[bibliography.article_type]}</span>{/if}
 						</div>
 						{#if share.note || bibliography.summary}<p class="mt-1.5 line-clamp-2 whitespace-pre-wrap text-xs leading-relaxed text-gray-600 dark:text-gray-300" title={share.note || bibliography.summary}>{share.note || bibliography.summary}</p>{/if}
 						{#if share.supplement_hit}{@const hit = share.supplement_hit}<button type="button" class="mt-1.5 flex w-full min-w-0 items-baseline gap-1.5 text-left text-xs text-gray-500 hover:text-gray-900 dark:hover:text-white" title={hit.text || hit.name} on:click={() => open(share, '', { id: hit.supplement_id, page: hit.page })}><Paperclip class="size-3 shrink-0 self-center" /><span class="max-w-[40%] shrink-0 truncate font-medium">{hit.name}</span>{#if hit.page}<span class="shrink-0 tabular-nums text-gray-400">p.{hit.page}</span>{/if}{#if hit.text}<span class="truncate">{hit.text}</span>{/if}</button>{/if}
 						{#if share.tags.length}<div class="mt-2"><LibraryTagList tags={share.tags} selected={selectedTags} onTag={filterTag} /></div>{/if}
-						<div class="mt-2 flex min-h-4 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">{#if !output}<span class="inline-flex items-center gap-1.5">{#if share.user_id && share.sharer_name}<ProfileImage userId={share.user_id} className="size-4 shrink-0" />{/if}{$i18n.t('Shared by {{name}}', { name: share.sharer_name })}</span>{#if shareView === 'list'}<time datetime={dayjs(share.created_at * 1000).toISOString()}>{share.shared_day}</time>{/if}{/if}{#if share.version > 1}<Tooltip content={$i18n.t('Updated {{date}}', { date: dayjs(share.updated_at * 1000).format('YYYY-MM-DD') })}><span class="tabular-nums">v{share.version}</span></Tooltip>{/if}<LibrarySupplementBadge summary={share.supplement_summary} onClick={() => shareAction(share, 'supplements')} />{#if share.in_library}<span class="inline-flex items-center gap-1 text-gray-500"><Check className="size-3" strokeWidth="2.5" />{$i18n.t('In my library')}</span>{/if}{#if opening === share.id}<Spinner className="size-3" />{/if}</div>
+						<div class="mt-2 flex min-h-4 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">{#if !output}<span class="inline-flex items-center gap-1.5">{$i18n.t('Shared by {{name}}', { name: share.sharer_name })}</span>{#if shareView === 'list'}<time datetime={dayjs(share.created_at * 1000).toISOString()}>{share.shared_day}</time>{/if}{/if}{#if share.version > 1}<Tooltip content={$i18n.t('Updated {{date}}', { date: dayjs(share.updated_at * 1000).format('YYYY-MM-DD') })}><span class="tabular-nums">v{share.version}</span></Tooltip>{/if}<LibrarySupplementBadge summary={share.supplement_summary} onClick={() => shareAction(share, 'supplements')} />{#if share.in_library}<span class="inline-flex items-center gap-1 text-gray-500"><Check className="size-3" strokeWidth="2.5" />{$i18n.t('In my library')}</span>{/if}{#if opening === share.id}<Spinner className="size-3" />{/if}</div>
 					</div>
 					<WorkspaceFileMenu name={share.title} baseActions={false} disabled={Boolean(opening)} extraActions={shareActions(manager, share.in_library)} on:action={(event) => shareAction(share, event.detail)} />
 				</div>
@@ -938,7 +937,6 @@
 					<h3 class="mb-1 text-xs font-medium {pendingJoins.length ? 'text-amber-700 dark:text-amber-300' : 'text-gray-500'}">{$i18n.t(pendingJoins.length ? 'Pending members' : 'Recent members')}{#if pendingJoins.length} · {pendingJoins.length}{/if}</h3>
 					{#each joinRequests as request (request.id)}
 						<div class="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-gray-50 py-2 text-sm first:border-t-0 dark:border-gray-850/60">
-							<ProfileImage userId={request.user_id} className="size-5 shrink-0" />
 							<span class="truncate font-medium">{request.name}</span><span class="truncate text-xs text-gray-500">{request.email}</span>
 							{#if request.status === 'pending'}
 								<span class="text-xs text-gray-400">{dayjs(request.created_at * 1000).format('MM-DD HH:mm')}</span>
@@ -956,7 +954,7 @@
 			{#if manager && showAdd}
 				<div class="mb-3 rounded-xl border border-gray-100 p-3 dark:border-gray-850">
 					<div class="flex items-center gap-2 rounded-lg bg-gray-50 px-3 dark:bg-gray-850"><Search className="size-4 shrink-0 text-gray-400" /><input class="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none" bind:value={candidateQuery} on:input={findCandidates} placeholder={$i18n.t('Search by name or email')} aria-label={$i18n.t('Search by name or email')} /></div>
-					{#each candidates as candidate (candidate.user_id)}<div class="flex items-center gap-3 px-1 py-2 text-sm">{#if candidate.user_id}<ProfileImage userId={candidate.user_id} className="size-5 shrink-0" />{/if}<span class="truncate">{candidate.name}</span><span class="truncate text-xs text-gray-500">{candidate.email}</span><button class="ml-auto shrink-0 rounded-lg px-2.5 py-1 text-xs hover:bg-gray-100 dark:hover:bg-gray-850" on:click={() => addMember(candidate.user_id)}>{$i18n.t('Add')}</button></div>
+					{#each candidates as candidate (candidate.user_id)}<div class="flex items-center gap-3 px-1 py-2 text-sm"><span class="truncate">{candidate.name}</span><span class="truncate text-xs text-gray-500">{candidate.email}</span><button class="ml-auto shrink-0 rounded-lg px-2.5 py-1 text-xs hover:bg-gray-100 dark:hover:bg-gray-850" on:click={() => addMember(candidate.user_id)}>{$i18n.t('Add')}</button></div>
 					{:else}{#if candidateQuery.trim().length >= 2}<p class="px-1 pt-2 text-xs text-gray-500">{$i18n.t('No users were found.')}</p>{/if}{/each}
 				</div>
 			{/if}
@@ -974,7 +972,7 @@
 				<tbody>
 					{#each sortedMembers as member (member.user_id)}
 						<tr class="border-b border-gray-50 dark:border-gray-850/60">
-							<td class="max-w-48 py-2 pr-3"><Tooltip content={member.email} placement="top-start"><div class="flex items-center gap-2">{#if member.user_id}<ProfileImage userId={member.user_id} className="size-5 shrink-0" />{/if}<span class="truncate font-medium">{member.name}</span>{#if member.profile.status === 'alumni'}<Badge content={$i18n.t('Alumni')} />{/if}{#if member.main || member.role === 'manager'}<Badge type="info" content={$i18n.t('Admin')} />{/if}</div></Tooltip></td>
+							<td class="max-w-48 py-2 pr-3"><Tooltip content={member.email} placement="top-start"><div class="flex items-center gap-2"><span class="truncate font-medium">{member.name}</span>{#if member.profile.status === 'alumni'}<Badge content={$i18n.t('Alumni')} />{/if}{#if member.main || member.role === 'manager'}<Badge type="info" content={$i18n.t('Admin')} />{/if}</div></Tooltip></td>
 							<td class="py-1 pr-3 text-gray-600 dark:text-gray-300">{#if manager}<div class="-ml-2.5 w-32"><Selector value={member.profile.identity ?? ''} items={identityItems} searchEnabled={false} triggerClassName="{compactSelector} !bg-transparent hover:!bg-gray-100 dark:hover:!bg-gray-850" contentClassName={compactMenu} placeholder={$i18n.t('Choose identity')} ariaLabel={$i18n.t('Identity')} onSelect={(value) => setIdentity(member, value)} /></div>{:else}{member.profile.identity || '–'}{/if}</td>
 							<td class="py-2 pr-3 text-left tabular-nums">{member.contributions.shares}</td>
 							<td class="py-2 pr-3"><span class="flex min-w-0 flex-wrap gap-1">{#each member.contributions.topics as topic (topic.name)}<span class="max-w-full truncate rounded-md bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600 dark:bg-gray-850 dark:text-gray-300" title={`${topic.name} · ${topic.count}`}>{topic.name}</span>{:else}<span class="text-gray-400">–</span>{/each}</span></td>

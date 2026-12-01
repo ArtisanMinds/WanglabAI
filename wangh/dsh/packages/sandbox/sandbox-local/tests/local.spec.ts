@@ -84,6 +84,14 @@ describe('profile dialects', () => {
     ])
   })
 
+  it('bwrap workspace-write: mounts a configured private directory at /tmp instead of a fresh tmpfs', () => {
+    expect(bwrapProfileArgs(WW, '/executor-tmp')).toEqual([
+      '--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent',
+      '--bind', '/executor-tmp', '/tmp', '--bind', '/ws', '/ws',
+    ])
+    expect(bwrapProfileArgs(RO, '/executor-tmp')).not.toContain('--bind')
+  })
+
   it('landlock read-only: readable tree plus a writable /dev/null, nothing else', () => {
     // /dev/null specifically, NOT /dev: a whole-/dev grant would let confined
     // commands write real host paths beneath it (/dev/shm) under read-only.
@@ -190,6 +198,23 @@ describe('runnerCommand config', () => {
   it('requires an operator-owned failure dialect for every configured runner', async () => {
     await expect(setup({ runnerCommand: ['fake-runner'] })).rejects.toThrow(
       'runnerCommand requires at least one runnerFailureSignatures entry',
+    )
+  })
+
+  it('passes temporaryDirectory to the configured runner profile', async () => {
+    const { sandbox } = await setup({
+      runnerCommand: ['fake-runner'],
+      runnerFailureSignatures: ['fake-runner: profile rejected'],
+      temporaryDirectory: '/tmp',
+    })
+    const confined = await sandbox.confine(['soffice', '--headless'], WW)
+    expect(confined.argv).toEqual(['fake-runner', ...bwrapProfileArgs(WW, '/tmp'), '--', 'soffice', '--headless'])
+    expect(confined.argv).not.toContain('--tmpfs')
+  })
+
+  it('rejects a relative temporaryDirectory', async () => {
+    await expect(setup({ temporaryDirectory: 'tmp' })).rejects.toThrow(
+      'temporaryDirectory must be an absolute private execution path',
     )
   })
 

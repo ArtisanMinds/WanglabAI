@@ -84,6 +84,39 @@ def mock_library_gateway(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status,code,expected", [(402, "", 402), (429, "insufficient_quota", 402),
+                                                (429, "subscription_concurrency_limit", 429)])
+async def test_guide_preserves_upstream_quota_and_concurrency_status(mock_library_gateway, status, code, expected):
+    from fastapi import HTTPException
+
+    model = {"id": "deepseek-flash", "urlIdx": 0, "catalogProvider": "deepseek"}
+    request, user, http = mock_library_gateway(model, "openai")
+    http.return_value.status = status
+    http.return_value.json.return_value = {"error": {"code": code, "message": "provider fixture"}}
+    complete = model_gateway.openwebui_complete(request, user, job_id="task", purpose="guide")
+    with pytest.raises(HTTPException) as caught:
+        await complete(model["id"], "Output JSON.", "source")
+    assert (caught.value.status_code, caught.value.detail) == (expected, "library_provider_http_error")
+    assert http.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [
+    {"code": "content_filter", "message": "provider fixture"},
+    {"message": "status_code=400, rejected for security reasons 经审查,你的输入/模型输出不合法"},
+])
+async def test_guide_reports_provider_content_filter(mock_library_gateway, error):
+    model = {"id": "deepseek-flash", "urlIdx": 0, "catalogProvider": "deepseek"}
+    request, user, http = mock_library_gateway(model, "openai")
+    http.return_value.status = 400
+    http.return_value.json.return_value = {"error": error}
+    complete = model_gateway.openwebui_complete(request, user, job_id="task", purpose="guide")
+    with pytest.raises(ValueError, match="^model_content_filtered$"):
+        await complete(model["id"], "Output JSON.", "source")
+    assert http.await_count == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("protocol", ["openai", "anthropic"])
 @pytest.mark.parametrize("purpose", ["guide", "translate", "recognize"])
 async def test_library_deepseek_payload_at_gateway(mock_library_gateway, protocol, purpose):

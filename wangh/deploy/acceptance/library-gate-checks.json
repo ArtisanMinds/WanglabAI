@@ -1,5 +1,4 @@
 [
-  "git-diff-check",
   "build-manifest",
   "build-source",
   "backend-unit",

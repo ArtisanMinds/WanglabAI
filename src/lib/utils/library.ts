@@ -5,6 +5,7 @@ export function libraryTaskError(code: string | null | undefined): string {
 		interrupted: 'The task was interrupted. Saved results are available.',
 		insufficient_credit: 'Insufficient balance. Contact the administrator or use a reset card in Settings → Subscription.',
 		group_funding_required: 'This group request cannot start. Contact the group PI.',
+		library_provider_insufficient_quota: 'The model provider has insufficient quota. Contact the site administrator, then retry. Saved results are available.',
 		no_source_blocks: 'Recognize the text in this PDF first',
 		select_saved_translations: 'Translate a page before exporting',
 		document_revision_changed: 'The document changed. Start the task again.',
@@ -19,6 +20,7 @@ export function libraryTaskError(code: string | null | undefined): string {
 		recognition_request_failed: 'The model did not respond. Try again or choose another model.',
 		model_request_failed: 'The model did not respond. Try again or choose another model.',
 		model_output_truncated: 'The model response was incomplete. Try another model.',
+		model_content_filtered: 'The model provider declined this content. Completed pages are saved.',
 		invalid_translation_table: 'The translated table could not preserve its structure. Try another model.',
 		translation_table_changed: 'The translated table could not preserve its structure. Try another model.',
 		translation_table_values_changed: 'The translated table changed a value. Saved translations are available.',
@@ -43,8 +45,11 @@ export function libraryTaskError(code: string | null | undefined): string {
 }
 
 /** The note under a task: its failure, or why search preparation for an older recognized text stopped. */
-export function libraryJobNote(job: Pick<LibraryJob, 'kind' | 'status' | 'error'>): string | null {
+export function libraryJobNote(job: Pick<LibraryJob, 'kind' | 'status' | 'error'> & Partial<Pick<LibraryJob, 'result'>>): string | null {
 	if (job.kind === 'embed' && job.error === 'document_parser_changed') return 'Replaced by search preparation for the newer recognized text.';
+	const pageErrors = Object.values(job.result?.errors ?? {});
+	if (job.status === 'failed' && job.error === 'recognition_incomplete' && pageErrors.length
+		&& pageErrors.every((error) => error === 'model_content_filtered')) return libraryTaskError('model_content_filtered');
 	return job.status === 'failed' && job.error ? libraryTaskError(job.error) : null;
 }
 

@@ -11,12 +11,13 @@ import type { SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 /**
  * Build the bwrap profile arguments for one file-effect policy.
  * @param policy - file-effect policy to express as bwrap mounts.
+ * @param temporaryDirectory - existing private execution directory to mount at /tmp; omitted creates an ephemeral tmpfs.
  * @returns profile arguments before the trailing separator and command argv.
  */
-export function bwrapProfileArgs(policy: SandboxPolicy): string[] {
+export function bwrapProfileArgs(policy: SandboxPolicy, temporaryDirectory?: string): string[] {
   const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent']
   if (policy.mode === 'workspace-write') {
-    args.push('--tmpfs', '/tmp')
+    args.push(...temporaryDirectory === undefined ? ['--tmpfs', '/tmp'] : ['--bind', temporaryDirectory, '/tmp'])
     for (const root of workspaceWritableRoots(policy)) args.push('--bind', root, root)
   }
   return args

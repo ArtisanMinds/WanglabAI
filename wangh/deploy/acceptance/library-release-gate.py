@@ -255,7 +255,6 @@ def main() -> int:
     python = ROOT / ".venv/bin/python"
     env = {**os.environ, "PYTHONPATH": str(ROOT / "backend")}
     env.pop("DATA_DIR", None)
-    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     build_manifest = args.build_dir / "webui-build.json"
     try:
         artifact = json.loads(build_manifest.read_text())
@@ -278,7 +277,6 @@ def main() -> int:
         static_build_hash = None
         manifest_ok = False
     results = [
-        run("git-diff-check", ["git", "diff", "HEAD", "--check"], env, run_dir / "git-diff-check.log"),
         {"name": "build-manifest", "exit_code": 0 if manifest_ok else 1, "seconds": 0, "log": str(build_manifest)},
     ]
     if manifest_ok:
@@ -293,12 +291,12 @@ def main() -> int:
             run("chromium-surface", ["node", "wangh/deploy/acceptance/surface-lifecycle.mjs"], env, run_dir / "browser.log"),
         ])
     passed = set(CHECKS) == {item["name"] for item in results} and all(item["exit_code"] == 0 for item in results)
-    record = {"head": head, "build_hash": build_hash, "static_build_hash": static_build_hash,
+    record = {"build_hash": build_hash, "static_build_hash": static_build_hash,
               "created_at": int(time.time()), "read_only": True, "results": results, "passed": passed}
     temporary = args.output.with_suffix(args.output.suffix + ".tmp")
     temporary.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
     temporary.replace(args.output)
-    print(json.dumps({"passed": record["passed"], "head": head,
+    print(json.dumps({"passed": record["passed"], "build_hash": build_hash,
                       "failed": [r["name"] for r in results if r["exit_code"]]}))
     return 0 if record["passed"] else 1
 

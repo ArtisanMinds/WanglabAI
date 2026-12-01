@@ -16,8 +16,11 @@ const actual = new Set([
   path.join(app, '+layout.svelte'),
   path.join(app, 'library/+layout.svelte'),
   path.join(repo, 'src/lib/components/layout/Sidebar.svelte'),
+  path.join(repo, 'src/lib/components/layout/Sidebar/ChatItem.svelte'),
   path.join(repo, 'src/lib/components/layout/Sidebar/UserMenu.svelte'),
   path.join(repo, 'src/lib/components/library/LibraryWorkspaceSidebar.svelte'),
+  path.join(repo, 'src/lib/components/common/Collapsible.svelte'),
+  path.join(repo, 'src/lib/components/common/Folder.svelte'),
   path.join(repo, 'src/lib/components/common/PanelResizeHandle.svelte')
 ]);
 const mocks = {
@@ -42,6 +45,7 @@ const mocks = {
       folders=store([]),showSidebar=store(false),showSettings=store(false),showShortcuts=store(false),showChangelog=store(false),
       showSearch=store(false),showSkillMarket=store(false),showControls=store(false),showArchivedChats=store(false),pinnedChats=store([]),
       scrollPaginationEnabled=store(false),currentChatPage=store(1),isApp=store(false),selectedFolder=store(null),WEBUI_NAME=store('WanglabAI'),
+      activeChatIds=store(new Set()),chatAttention=store({}),chatTitleUpdates=store({}),
       sidebarWidth=store(260),socket=store(null),models=store([]),modelCatalogStatus=store('ready'),banners=store([]);
     export const registerFolderRefreshHandler=()=>()=>{};`,
   '$lib/constants': `export const WEBUI_API_BASE_URL='/api/v1',WEBUI_BASE_URL='';`,
@@ -50,9 +54,13 @@ const mocks = {
   '$lib/apis/configs': 'export const getBanners=async()=>[],markBannersLoaded=()=>{},resetBannersLoaded=()=>{};',
   '$lib/apis/subscriptions': 'export const claimMyLowBalanceNotice=async()=>false;',
   '$lib/apis/users': 'export const getUserSettings=async()=>({ui:{version:"test"}}),sanitizeUserSettings=settings=>settings;',
-  '$lib/apis/chats': `export const CHAT_FOLDER_MOVED_EVENT='wangh:chat-folder-moved',getChatList=async()=>[],getAllTags=async()=>[],
+  '$lib/apis/chats': `const now = Math.floor(Date.now() / 1000);
+    const rows = Array.from({length: 60}, (_, index) => ({id: 'chat-' + index,
+      title: 'Conversation ' + (index + 1) + ' — 3D scanning and reconstruction project progress',
+      created_at: now - index, updated_at: now - index, time_range: 'Today'}));
+    export const CHAT_FOLDER_MOVED_EVENT='wangh:chat-folder-moved',getChatList=async()=>rows,getAllTags=async()=>[],
     getPinnedChatList=async()=>[],toggleChatPinnedStatusById=async()=>null,getChatById=async()=>null,getChatLocation=async()=>null,
-    updateChatFolderIdById=async()=>null,importChats=async()=>[];`,
+    cloneChatById=async()=>null,updateChatById=async()=>null,updateChatFolderIdById=async()=>null,importChats=async()=>[];`,
   '$lib/apis/folders': 'export const createNewFolder=async()=>null,getFolders=async()=>[];',
   '$lib/apis/library': 'export const listResearchGroups=async()=>({items:[]});',
   '$lib/apis/library/writing': 'export const writingErrorMessage=String,projectInvitations=async()=>({items:[]}),respondToInvitation=async()=>({});',
@@ -62,8 +70,9 @@ const mocks = {
     export const chatListRequest=()=>({
       token:localStorage.token, isCurrent:()=>true, areTagsCurrent:()=>true, filter:list=>list
     });`,
-  '$lib/utils/chatState': 'export const reconcileChatStates=()=>{},withChatRecency=chats=>chats,withLocatedChat=chats=>chats,isLocatedPastLoaded=()=>false;',
+  '$lib/utils/chatState': 'export const reconcileChatStates=()=>{},withChatRecency=chats=>chats,withLocatedChat=chats=>chats,isLocatedPastLoaded=()=>false,applyChatTitle=()=>{},chatIndicator=()=>null,displayChatTitle=title=>title;',
   '$lib/utils/load-skill-market': 'export const loadSkillMarket=async()=>null,preloadSkillMarket=()=>{};',
+  '$lib/dayjs': "export {default} from 'dayjs';",
   'svelte-sonner': 'export const toast={error(){},warning(){}};',
 };
 const fixture = 'sidebar-fixture.svelte';
@@ -187,6 +196,40 @@ try {
   const narrowSidebar = await dragGlobalSidebar(page,20);
   assert.equal(narrowSidebar,220);
   await checkAccount(page,narrowSidebar);
+  const history = globalOpen(page).locator('[data-sidebar-history]');
+  const backToLatest = globalOpen(page).getByRole('button',{name:'Back to latest',exact:true});
+  await history.getByRole('link',{name:/^Conversation 1 /}).waitFor();
+  await backToLatest.waitFor({state:'hidden'});
+  const showBackToLatest = () => history.evaluate(element => element.scrollTo(0, element.clientHeight + 100));
+  const checkReturnedToLatest = async () => {
+    await page.waitForFunction(() => document.querySelector('[data-sidebar-history]').scrollTop === 0);
+    await backToLatest.waitFor({state:'hidden'});
+  };
+  const fullHistoryHeight = (await history.boundingBox()).height;
+  await showBackToLatest();
+  await backToLatest.waitFor();
+  const button = await backToLatest.boundingBox();
+  const historyBox = await history.boundingBox();
+  const accountBox = await account(page).boundingBox();
+  assert.ok(button.y >= historyBox.y + historyBox.height, 'The arrow stays outside the scrollport that clips conversation titles');
+  assert.ok(button.y + button.height <= accountBox.y, 'The arrow leaves the account row clear');
+  assert.ok(button.x >= historyBox.x + historyBox.width / 2 && button.x + button.width <= historyBox.x + historyBox.width);
+  assert.equal((await backToLatest.innerText()).trim(), '');
+  assert.equal(await backToLatest.locator('svg').count(), 1);
+  const lightBackground = await backToLatest.evaluate(element => getComputedStyle(element).backgroundColor);
+  const screenshotDir = process.env.SIDEBAR_SCREENSHOT_DIR;
+  if (screenshotDir) await globalOpen(page).screenshot({path:path.join(screenshotDir, 'sidebar-back-to-latest-light.png')});
+  await backToLatest.click();
+  await checkReturnedToLatest();
+  assert.equal((await history.boundingBox()).height, fullHistoryHeight);
+  await page.evaluate(() => document.documentElement.classList.add('dark'));
+  await showBackToLatest();
+  await backToLatest.waitFor();
+  assert.notEqual(await backToLatest.evaluate(element => getComputedStyle(element).backgroundColor), lightBackground);
+  if (screenshotDir) await globalOpen(page).screenshot({path:path.join(screenshotDir, 'sidebar-back-to-latest-dark.png')});
+  await backToLatest.press('Enter');
+  await checkReturnedToLatest();
+  await page.evaluate(() => document.documentElement.classList.remove('dark'));
   await page.getByRole('button',{name:'Templates fixture'}).click();
   await writing.waitFor();
   await libraryClose(page).click();
@@ -252,7 +295,7 @@ try {
   await firstPhone.locator('#library-catalog-sidebar').waitFor();
   await globalOpen(firstPhone).waitFor();
   assert.deepEqual(errors,[]);
-  console.log('PASS: sidebar preferences, mobile drawers, and account footer sizing with PDF viewer styles');
+  console.log('PASS: sidebar preferences, mobile drawers, account footer sizing, and Back to latest');
 } finally {
   await browser.close();
 }

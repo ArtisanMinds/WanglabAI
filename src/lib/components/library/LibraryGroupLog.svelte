@@ -16,7 +16,7 @@
 				abstract: 'Abstract', url: 'URL', keywords_zh: 'Chinese keywords', keywords_en: 'English keywords'
 			};
 			return Object.entries(value).map(([name, detail]) => {
-				const formatted = name === 'article_type' && detail ? translate(libraryArticleTypes[detail as LibraryArticleType]) : Array.isArray(detail) ? detail.map(item =>
+				const formatted = name === 'article_type' && detail ? libraryArticleTypes[detail as LibraryArticleType] : Array.isArray(detail) ? detail.map(item =>
 					typeof item === 'object' ? item?.name || item?.funder || item?.text || '' : item).filter(Boolean).join(', ') : detail;
 				return `${translate(labels[name] ?? name)} · ${formatted || '–'}`;
 			}).join('\n') || '–';
@@ -30,7 +30,6 @@
 	import type { i18n as I18n } from 'i18next';
 	import { getContext } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import ProfileImage from '$lib/components/chat/Messages/ProfileImage.svelte';
 	import Selector from '$lib/components/common/Selector.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import LibraryOutputTag from './LibraryOutputTag.svelte';
@@ -135,7 +134,6 @@
 				<ol>
 					{#each entries as entry (entry.id)}
 						<li class="flex items-start gap-3 py-2.5 text-sm">
-							{#if entry.user_id}<ProfileImage userId={entry.user_id} className="mt-0.5 size-5 shrink-0" />{:else}<span class="size-5 shrink-0"></span>{/if}
 							<div class="min-w-0 flex-1 space-y-1">
 								<p class="break-words leading-snug {entry.share_active ? '' : 'text-gray-400'}">{#if entry.collection === 'output'}<span class="mr-1.5"><LibraryOutputTag role={null} /></span>{/if}{sentence(entry)}</p>
 								{#if entry.changes}

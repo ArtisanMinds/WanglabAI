@@ -61,13 +61,12 @@
 	import Folders from './Sidebar/Folders.svelte';
 	import PencilSquare from '../icons/PencilSquare.svelte';
 	import Search from '../icons/Search.svelte';
-	import ArrowUpCircle from '../icons/ArrowUpCircle.svelte';
 	import SearchModal from './SearchModal.svelte';
 	import FolderModal from './Sidebar/Folders/FolderModal.svelte';
 	import Sidebar from '../icons/Sidebar.svelte';
 	import { slide } from 'svelte/transition';
 	import HotkeyHint from '../common/HotkeyHint.svelte';
-	import { LocateFixed } from 'lucide-svelte';
+	import { ArrowUp, LocateFixed } from 'lucide-svelte';
 
 	export let chatRoute = false;
 
@@ -1013,6 +1012,7 @@
 				{/if}
 			</div>
 
+			<div class="flex min-h-0 flex-1 flex-col">
 			<div
 				data-sidebar-history
 				bind:this={historyElement}
@@ -1032,18 +1032,6 @@
 					scrollTop = e.target.scrollTop;
 				}}
 			>
-				{#if scrollTop > historyHeight || locatedBeyond}
-					<div class="sticky top-0 z-10 flex h-0 justify-center">
-						<button
-							type="button"
-							class="mt-1.5 flex items-center gap-1.5 rounded-full border border-gray-100 bg-white px-2.5 py-1 text-xs text-gray-700 dark:border-none dark:bg-white/20 dark:text-gray-100"
-							on:click={scrollToLatest}
-						>
-							<ArrowUpCircle className="size-4" strokeWidth="2" />
-							{$i18n.t('Back to latest')}
-						</button>
-					</div>
-				{/if}
 				{#if visiblePinnedChats.length > 0}
 					<Folder
 						id="sidebar-pinned-chats"
@@ -1291,6 +1279,21 @@
 						</div>
 					</div>
 				</Folder>
+			</div>
+				{#if scrollTop > historyHeight || locatedBeyond}
+					<div class="flex shrink-0 justify-end px-3 pb-3">
+						<Tooltip content={$i18n.t('Back to latest')} placement="left">
+							<button
+								type="button"
+								aria-label={$i18n.t('Back to latest')}
+								class="flex size-7 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-600 hover:bg-gray-100 focus-visible:outline focus-visible:outline-2 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800"
+								on:click={scrollToLatest}
+							>
+								<ArrowUp size={16} aria-hidden="true" />
+							</button>
+						</Tooltip>
+					</div>
+				{/if}
 			</div>
 
 			<div class="shrink-0 px-1.5 pt-1.5 pb-2 sticky bottom-0 z-10 -mt-3">
