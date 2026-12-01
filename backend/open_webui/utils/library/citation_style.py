@@ -11,8 +11,8 @@ import unicodedata
 _NUMBERS = r"[1-9](?:\s*\d){0,2}(?:\s*[,;–—−-]\s*[1-9](?:\s*\d){0,2})*"
 _MARKER = re.compile(rf"\[\s*(?P<bracketed>{_NUMBERS})\s*\]|\(\s*(?P<parenthesized>{_NUMBERS})\s*\)")
 _LATIN_UPPERCASE = "".join(chr(code) for code in range(0x100, 0x250) if chr(code).isupper())
-_SURNAME = rf"[A-ZÀ-ÖØ-Þ{_LATIN_UPPERCASE}][^\W\d_]*(?:['’-][^\W\d_]+)*"
-_COAUTHORS = rf"(?:\s+et\s+al\.|\s+(?:and|&)\s+{_SURNAME})"
+_SURNAME = rf"[A-ZÀ-ÖØ-Þ{_LATIN_UPPERCASE}](?:[^\W\d_]|[¨´`ˆ˜ˇ\u0300-\u036f])*(?:['’-][^\W\d_]+)*"
+_COAUTHORS = rf"(?:\s+et\s+al\.|\s*等|\s+(?:and|&)\s+{_SURNAME})"
 _PUBLICATION_YEAR = r"(?:19|20)\d{2}[a-z]?"
 _YEAR_ENTRY = rf"{_SURNAME}{_COAUTHORS}?(?:\s*,\s*|\s+){_PUBLICATION_YEAR}"
 _YEAR = re.compile(rf"\(\s*{_YEAR_ENTRY}(?:\s*;\s*{_YEAR_ENTRY})*\s*\)"
@@ -177,6 +177,7 @@ def _citation_markers(text, styles):
             identity = match[0] + (")" if match[0].startswith("(") and not match[0].endswith(")") else "")
             identity = "".join(character for character in unicodedata.normalize("NFKD", identity)
                                if not unicodedata.combining(character))
+            identity = re.sub(r"\s*等", " et al.", identity)
             yield match, style, re.sub(r"\s+", "", identity.replace("’", "'").casefold())
         elif ((previous_end is not None and not normalized[previous_end:start].strip())
               or _usable_marker(normalized[:start], normalized[end:], style)):
@@ -193,7 +194,7 @@ def citation_sequence(text: str, styles: tuple[str, ...]) -> tuple[tuple[str, st
     # Keep raised digits before NFKC, which would otherwise turn them into baseline digits.
     text = _RAISED.sub(lambda match: "^{" + match[0].translate(_LOWER) + "}"
                        if match["unicode"] else match[0], text)
-    text = unicodedata.normalize("NFKC", text)
+    text = unicodedata.normalize("NFKC", text.translate(str.maketrans("", "", "¨´`ˆ˜ˇ")))
     text = re.sub(r"(?<=\d)[*_]+|[*_]+(?=\d)", "", text)
     return tuple((style, identity) for _, style, identity in _citation_markers(text, styles))
 

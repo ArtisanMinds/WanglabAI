@@ -1595,7 +1595,6 @@ def test_terminal_http_encodes_query_and_stops_oversized_responses(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_nested_directory_creation_records_the_owned_project_and_invalidates_listing(monkeypatch):
-    monkeypatch.setattr(dsh_web.Folders, "register_workspace_directories", lambda *_args: True)
     context = _context()
     request = SimpleNamespace(json=AsyncMock(return_value={"path": ".", "name": "docs/drafts"}))
     monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))

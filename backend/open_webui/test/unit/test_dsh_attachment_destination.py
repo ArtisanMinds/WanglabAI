@@ -98,6 +98,29 @@ async def test_unchanged_destination_reuses_bytes_and_only_checks_cache_hits(des
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["edited", "deleted"])
+async def test_shared_copy_keeps_directories_and_never_replaces_receiver_changes(destination, change):
+    destination.record.meta["data"] = {
+        "shared_chat_copy": True, "chat_id": "chat", "relative_path": "figures/notes.txt",
+    }
+    first = await destination.commit()
+    path = Path(first["absolute_path"])
+    assert path == destination.root / "figures/notes.txt"
+    assert path.read_bytes() == b"ORIGINAL"
+    if change == "edited":
+        path.write_bytes(b"RECEIVER")
+    else:
+        path.unlink()
+    assert await destination.commit() == first
+    assert len(destination.uploads) == 1 and destination.checks == []
+    assert path.read_bytes() == b"RECEIVER" if change == "edited" else not path.exists()
+    destination.context.chat_id = "another-chat"
+    with pytest.raises(HTTPException) as error:
+        await destination.commit()
+    assert error.value.status_code == 404
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["deleted", "recreated-workspace", "same-size-write", "same-size-new-inode"])
 async def test_missing_or_changed_destination_recopies_without_overwriting(destination, change):
     first = await destination.commit()

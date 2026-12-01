@@ -450,11 +450,15 @@ async def commit_attachment(
             record = db.query(FileRecord).filter_by(id=attachment_id, user_id=str(user.id)).with_for_update(nowait=True).first()
         except OperationalError as error:
             raise HTTPException(status_code=409, detail="Attachment is being sent") from error
-        if record is None or not (record.meta or {}).get("data", {}).get(_DRAFT_MARKER):
+        data = (record.meta or {}).get("data", {}) if record is not None else {}
+        shared_copy = data.get("shared_chat_copy") is True and data.get("chat_id") == context.chat_id
+        if record is None or not (data.get(_DRAFT_MARKER) or shared_copy):
             raise HTTPException(status_code=404, detail="Attachment not found")
         metadata = dict(record.meta)
         data = dict(metadata["data"])
         destinations = dict(data.get("destinations", {}))
+        if shared_copy and destinations:
+            return next(iter(destinations.values()))
         candidate = destinations.get(target_key)
         # Older receipts used the chat id even when two branches shared a cwd.
         # Reuse only a receipt whose physical destination is the same workspace.

@@ -1064,13 +1064,18 @@ class ChatTable:
                 return None
 
             result = self._chat_import_form_to_chat_model(user_id, form)
+            if attachments:
+                result.meta = {**(result.meta or {}), "shared_chat_copy": True}
             chat = Chat(**result.model_dump())
             db.add(chat)
             db.flush()
             references = chat_file_references(chat.chat)
             for attachment in attachments:
                 data = attachment.model_dump()
-                data["meta"]["data"] = {"chat_id": chat.id, "shared_chat_copy": True}
+                data["meta"]["data"] = {
+                    **data["meta"].get("data", {}),
+                    "chat_id": chat.id, "shared_chat_copy": True,
+                }
                 db.add(FileRecord(
                     **data, user_id=user_id, created_at=chat.created_at, updated_at=chat.updated_at,
                 ))

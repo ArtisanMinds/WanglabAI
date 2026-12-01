@@ -2800,10 +2800,7 @@ def _publish_verified_translation(db, share, paper, document, block, artifact, o
                 and item["data"].get("block_id") == block.id and item["data"].get("target_language") == language]
     if any(item["data"].get("manually_edited") or item["data"].get("corrected_at") for item in existing):
         return
-    if any(not item["data"].get("translation_stale") and (item["data"].get("translation") or "").strip()
-           and saved_source(item["data"]) == block.text and not item["data"].get("native_repair") for item in existing):
-        return
-    public = {"id": artifact.id, "kind": "translation", "model_id": artifact.model_id,
+    public = {"id": existing[0]["id"] if existing else artifact.id, "kind": "translation", "model_id": artifact.model_id,
               "source_version": version, "data": _public_processing(artifact.data)}
     items = [item for item in items if item not in existing] + [public]
     meta = _clear_translation_issue(parse.get("meta"), block)
@@ -2880,9 +2877,11 @@ def _sync_published_translations(db, share, paper, target, id_map, incoming):
                          and (row.data.get("translation") or "").strip()
                          and (saved_source(row.data) == block.text or matches_printed_source(row.data, block, target, pages))]
         readable = next((row for row in readable_rows if row != group_copy), next(iter(readable_rows), None))
-        if readable is not None and not (readable == group_copy and linked and data.get("corrected_at")
-                and data["corrected_at"] >= (readable.data.get("corrected_at") or 0)
-                and readable.data.get("translation") != data["translation"]):
+        if readable is not None and not (readable == group_copy and linked
+                and (data.get("native_repair") or (data.get("corrected_at")
+                     and data["corrected_at"] >= (readable.data.get("corrected_at") or 0)))
+                and (readable.data.get("translation") != data["translation"]
+                     or bool(readable.data.get("native_repair")) != bool(data.get("native_repair")))):
             if readable.data.get("native_repair"):
                 updated = _clear_translation_issue(target.meta, block)
                 changed |= updated is not target.meta

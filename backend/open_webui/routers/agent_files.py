@@ -1108,61 +1108,13 @@ async def upload_workspace_file(
         if parent != ".":
             directory = parent if directory == "." else f"{directory}/{parent}"
     result = await upload_to_workspace(request, user, directory, scope)
-    if relative_path is not None and "/" in relative_path:
-        result["folders_changed"] = await asyncio.to_thread(
-            Folders.register_workspace_directories, scope.user_id, scope.root, [directory], scope.project_id)
     return result
 
 
 @router.post("/folders/sync")
 async def sync_uploaded_workspace_folders(request: Request, user=Depends(get_verified_user)):
-    """Expose earlier directory uploads through the same native folder catalog."""
-    user_id = str(user.id)
-    owned = await asyncio.to_thread(Folders.get_folders_by_user_id, user_id)
-    bindings = folder_workspace_bindings(owned)
-    scopes = {binding.root: WorkspaceScope(user_id, binding.project_id, None, binding.root, folder_id)
-              for folder_id, binding in bindings.items()}
-    scopes.setdefault(general_workspace_path(user_id), WorkspaceScope(user_id, None, None, general_workspace_path(user_id)))
-    def read_upload_metadata():
-        with get_db() as db:
-            sessions = db.query(AgentSession.chat_id, AgentSession.context_state).filter(AgentSession.user_id == user_id).all()
-            uploads = db.query(StorageObject.workspace_id, StorageObject.path).filter(
-                StorageObject.user_id == user_id, StorageObject.status == "ready",
-                StorageObject.workspace_id.like("workspace-uploads:%")).all()
-        return sessions, uploads
-
-    sessions, uploads = await asyncio.to_thread(read_upload_metadata)
-    for session in sessions:
-        if not session.chat_id:
-            continue
-        state = session.context_state or {}
-        root = conversation_execution_root(None, user_id, session.chat_id, state)
-        scopes.setdefault(root, WorkspaceScope(user_id, None, None, root))
-    namespaces = {_workspace_upload_namespace(root): scope for root, scope in scopes.items()}
-    candidates = {}
-    for namespace, path in uploads:
-        scope = namespaces.get(namespace)
-        directory = str(PurePosixPath(path).parent)
-        if scope is None or directory == "." or any(part.startswith(".") or part in PRIVATE_WORKSPACE_DIRECTORIES for part in directory.split("/")):
-            continue
-        absolute = scope.terminal_path(directory)
-        if absolute not in scopes:
-            candidates[absolute] = (scope, directory)
-    # Only catalog directories that still exist; a shell deletion must not resurrect them.
-    parents = {(scope.root, str(PurePosixPath(directory).parent)): scope for scope, directory in candidates.values()}
-    listings = await _list_many(request, user, [(scope, parent) for (_, parent), scope in parents.items()]) if parents else {}
-    grouped = {}
-    for scope, directory in candidates.values():
-        parent = scope.terminal_path(str(PurePosixPath(directory).parent))
-        if any(entry["type"] == "directory" and entry["name"] == PurePosixPath(directory).name
-               for entry in listings.get(parent, {}).get("entries", [])):
-            grouped.setdefault(scope.root, []).append(directory)
-    changed = False
-    for root, directories in grouped.items():
-        scope = scopes[root]
-        changed = await asyncio.to_thread(Folders.register_workspace_directories,
-            user_id, root, directories, scope.project_id) or changed
-    return {"changed": changed}
+    """Keep older clients compatible without promoting disk directories to chat folders."""
+    return {"changed": False}
 
 
 async def _create_empty_workspace_file(
@@ -1560,8 +1512,6 @@ async def create_workspace_directory(
     )
     result, _ = await _proxy_json(proxied, user, "files/mkdir")
     normalized_result_path = scope.relative_path(result.get("path"))
-    await asyncio.to_thread(Folders.register_workspace_directories,
-        scope.user_id, scope.root, [normalized_result_path], scope.project_id)
     if scope.project_id is not None:
         StorageLedger.record_file(
             user_id=scope.user_id,

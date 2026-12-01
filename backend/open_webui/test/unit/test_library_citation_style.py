@@ -118,6 +118,43 @@ def test_author_year_citations_keep_latin_diacritics_and_publisher_punctuation()
     ) == (("author-year", "(zuketal.,2021;guoetal.,2000)"), ("author-year", "nieuwdorpetal.,(2008)"))
 
 
+@pytest.mark.parametrize(("printed", "translated"), [
+    ("COLMAP (Sch¨onberger et al., 2016)", "COLMAP（Schönberger 等，2016）"),
+    ("NRGBD (Azinovi´c et al., 2022)", "NRGBD（Azinović等，2022）"),
+    ("FLARE (Zhang et al., 2025; Ling et al., 2024)", "FLARE（Zhang 等，2025；Ling 等，2024）"),
+    ("Jang et al. (2025)", "Jang 等（2025）"),
+])
+def test_author_year_printed_accents_and_translated_coauthors(printed, translated):
+    styles = ("author-year",)
+    expected = citation_sequence(printed, styles)
+    assert expected
+    assert citation_sequence(translated, styles) == expected
+    assert citation_sequence(translated.replace("20", "19"), styles) != expected
+    from open_webui.utils.library.translation_recovery import _protect
+    protected, values, _ = _protect(printed, styles, "paragraph")
+    assert len(values) == len(expected)
+    assert all(value in printed for value in values.values())
+    assert "⟪formula:" in protected
+
+
+def test_cached_author_year_draft_recovers_without_accepting_wrong_year(tmp_path):
+    printed = "Prior guidance follows COLMAP (Sch¨onberger et al., 2016) for reconstruction."
+    source = printed.replace("Sch¨onberger", "Schönberger")
+    draft = "先验引导遵循 COLMAP（Schönberger 等，2016）进行重建。"
+    path = _recovery_pdf(tmp_path, [printed])
+    block = _native_paragraph(path, source)
+    region = {"region_id": "prior-guidance", "kind": "paragraph", "text": source,
+              "translation": "", "citation_draft": draft, **block["meta"]}
+    previous = [{"region_id": region["region_id"], "status": "source_unconfirmed"}]
+    checked, quality = guide.check_page_citations([region], ("author-year",), previous)
+    assert quality["citation_issues"] == []
+    assert checked[0]["translation"] == draft
+    checked, quality = guide.check_page_citations(
+        [{**region, "text": source.replace("2016", "2024")}], ("author-year",), previous)
+    assert quality["citation_issues"] == previous
+    assert checked[0]["translation"] == ""
+
+
 def test_parenthesized_citations_after_et_al_pass_translation_check(tmp_path):
     source = "Previous studies agreed (27). Wang et al. (28) applied imaging."
     translated = "既有研究结论一致（27）。Wang 等（28）使用了成像。"

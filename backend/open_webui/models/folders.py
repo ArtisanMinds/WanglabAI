@@ -182,50 +182,6 @@ class FolderTable:
             moved.append((binding.root, root))
         return moved
 
-    def register_workspace_directories(self, user_id: str, root: str, directories: list[str],
-                                       project_id: Optional[int] = None) -> bool:
-        """Index existing user directories in the native folder tree without moving bytes."""
-        from open_webui.models.users import User
-
-        with get_db() as db:
-            requested = {posixpath.join(root, directory) for directory in directories}
-            existing = {row[0] for row in db.query(Folder.meta["workspace_root"].as_string()).filter(
-                Folder.user_id == user_id, Folder.meta["workspace_root"].as_string().in_(requested)).all()}
-            if requested.issubset(existing):
-                return False
-            # Parallel files from one folder upload must create one catalog entry.
-            db.query(User.id).filter_by(id=user_id).with_for_update().first()
-            owned = db.query(Folder).filter_by(user_id=user_id).all()
-            bindings = folder_workspace_bindings(owned)
-            by_root = {bindings[folder.id].root: folder for folder in owned}
-            changed = False
-            for directory in sorted(set(directories)):
-                parent = by_root.get(root)
-                path = root
-                for name in directory.split("/"):
-                    if name in {"", ".", ".."} or name.startswith(".") or "\\" in name:
-                        break
-                    path = posixpath.join(path, name)
-                    current = by_root.get(path)
-                    if current is None:
-                        now = int(time.time())
-                        parent_id = parent.id if parent else None
-                        names = {folder.name for folder in by_root.values() if folder.parent_id == parent_id}
-                        label, suffix = name, 2
-                        while label in names:
-                            label = f"{name} ({suffix})"
-                            suffix += 1
-                        current = Folder(id=str(uuid.uuid4()), user_id=user_id, name=label,
-                            parent_id=parent_id,
-                            meta=FolderWorkspace(path, label, project_id).metadata(),
-                            created_at=now, updated_at=now, is_expanded=False)
-                        db.add(current)
-                        by_root[path] = current
-                        changed = True
-                    parent = current
-            db.commit()
-            return changed
-
     def insert_new_folder(
         self,
         user_id: str,

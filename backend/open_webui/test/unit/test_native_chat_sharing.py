@@ -106,6 +106,12 @@ def sharing(monkeypatch, tmp_path):
     monkeypatch.setattr(provider, "Storage", storage)
     monkeypatch.setattr(file_routes, "Storage", storage)
     monkeypatch.setattr(chats, "ENABLE_ADMIN_CHAT_ACCESS", False)
+    from open_webui.routers import agent_files
+    monkeypatch.setattr(agent_files, "get_db", database)
+    monkeypatch.setattr(agent_files, "_workspace_scope", lambda user, project_id, **kwargs:
+                        agent_files.WorkspaceScope(str(user.id), None, None,
+                                                   conversation_workspace_path(None, str(user.id), kwargs["chat_id"])))
+    monkeypatch.setattr(agent_files, "list_workspace_directory", AsyncMock(return_value={"entries": []}))
     with database() as db:
         db.add(
             Chat(
@@ -311,7 +317,7 @@ def test_legacy_share_updates_existing_link_with_only_active_branch_attachments(
     messages = copied["chat"]["history"]["messages"]
     assert set(messages) == {"question", "answer"}
     assert sharing.client.get(messages["question"]["files"][0]["url"]).content == b"upload"
-    assert copied["meta"] == {} and copied["folder_id"] is None
+    assert copied["meta"] == {"shared_chat_copy": True} and copied["folder_id"] is None
     sharing.user.id = "owner"
     saved = share(sharing)
     sharing.rpc.assert_not_awaited()
@@ -893,3 +899,71 @@ def test_overlapping_updates_clean_the_actual_replaced_version(sharing):
         queued = [job.payload["path"] for job in db.query(CleanupJob).filter_by(kind="file")]
     assert queued == [str(sharing.path / "A")]
     assert (sharing.path / "B").read_bytes() == b"B"
+
+
+@pytest.mark.parametrize("interrupt_copy", [False, True])
+def test_workspace_snapshot_and_clone_open_keep_unlinked_files_and_relative_paths(sharing, monkeypatch, interrupt_copy):
+    from pathlib import Path
+    from starlette.requests import Request
+    from open_webui.routers import agent_files, dsh_attachments, dsh_web
+
+    contents = {'fig1/panel.png': b'panel image', 'source/main.tex': b'latex source'}
+    async def listing(_request, user, directory, scope):
+        assert user.id == 'owner' and scope.root.endswith(conversation_workspace_path(None, 'owner', 'source'))
+        if directory == '.':
+            return {'entries': [{'name': name, 'path': name, 'type': 'directory'} for name in ('fig1', 'source')]}
+        return {'entries': [{'name': Path(path).name, 'path': path, 'type': 'file'} for path in contents if path.startswith(directory + '/')]}
+    async def download(request, chat_id, user):
+        assert chat_id == 'source' and user.id == 'owner'
+        async def chunks():
+            yield contents[request.query_params['path']]
+        return StreamingResponse(chunks())
+    monkeypatch.setattr(agent_files, 'list_workspace_directory', listing)
+    monkeypatch.setattr(dsh_web, 'download_dsh_chat_workspace_file', download)
+    saved = share(sharing)
+    assert len(saved['chat']['files']) == 2
+    sharing.user.id = 'viewer'
+    cloned = sharing.client.post(f"/api/v1/chats/{saved['id']}/clone/shared")
+    assert cloned.status_code == 200, cloned.text
+    cloned_id = cloned.json()['id']
+    with sharing.database() as db:
+        copies = db.query(File).filter_by(user_id='viewer').all()
+        assert {row.meta['data']['relative_path']: Path(row.path).read_bytes() for row in copies} == contents
+    context = SimpleNamespace(chat_id=cloned_id, chat=Chats.get_chat_by_id(cloned_id),
+                              session=SimpleNamespace(model_id='test'), workspace_root=str(sharing.path / 'receiver'))
+    monkeypatch.setattr(dsh_history, 'get_db', sharing.database)
+    monkeypatch.setattr(dsh_attachments, 'get_db', sharing.database)
+    monkeypatch.setattr(dsh_web, '_resolve_scoped_surface_context', AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, '_current_folder_file_scope', AsyncMock(return_value=None))
+    monkeypatch.setattr(dsh_web, '_embedded_workspace_binding', AsyncMock(return_value={}))
+    monkeypatch.setattr(chats, '_chat_response_payload', lambda chat, **kw: chat.model_dump())
+    uploaded = []
+    interrupted = False
+    async def upload(request, user, selected):
+        nonlocal interrupted
+        if interrupt_copy and len(uploaded) == 1 and not interrupted:
+            interrupted = True
+            raise RuntimeError("temporary upload failure")
+        assert user.id == 'viewer'
+        async with request.form() as form:
+            file = form['file']
+            path = Path(request.query_params['directory']) / file.filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(await file.read())
+            uploaded.append(path)
+            return {'path': str(path.relative_to(context.workspace_root)), 'size': path.stat().st_size}
+    monkeypatch.setattr(dsh_web, '_upload_dsh_workspace_file', upload)
+    request = Request({'type': 'http', 'method': 'POST', 'path': '/', 'headers': [], 'query_string': b''})
+    if interrupt_copy:
+        with pytest.raises(RuntimeError, match="temporary upload failure"):
+            asyncio.run(dsh_history._opened_chat(request, sharing.user, context))
+        assert len(uploaded) == 1
+        context.chat = Chats.get_chat_metadata_by_id_and_user_id(cloned_id, "viewer")
+    asyncio.run(dsh_history._opened_chat(request, sharing.user, context))
+    assert len(uploaded) == 2
+    for path in uploaded:
+        assert path.read_bytes() == contents[str(path.relative_to(context.workspace_root))]
+    uploaded[0].unlink()
+    context.chat = Chats.get_chat_by_id(cloned_id)
+    asyncio.run(dsh_history._opened_chat(request, sharing.user, context))
+    assert len(uploaded) == 2 and not uploaded[0].exists()

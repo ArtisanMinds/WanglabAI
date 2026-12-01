@@ -985,3 +985,27 @@ it('shows dotfiles after remount even when a retained tree contains an old hidde
   await waitFor(() => expect(management.change).toHaveBeenCalledWith(`${ROOT}/README.md`, 'move', `${ROOT}/src`, expect.any(AbortSignal)))
   expect(management.upload).not.toHaveBeenCalled()
  })
+
+it('drops removed selections after refresh while retaining files inside collapsed directories', async () => {
+  const management = fileManagement()
+  const { view, script, instance } = mountBody(ROOT, undefined, { management })
+  await act(() => script.watches.ready(ROOT))
+  const entries = [{ name: 'fig1', type: 'directory' as const }, { name: 'old.pdf', type: 'file' as const }]
+  await act(() => script.settle({ ok: true, value: { truncated: false, entries } }))
+  act(() => {
+    instance.actions.loaded(PANE, `${ROOT}/fig1`, { truncated: false, entries: [{ name: 'image.png', type: 'file' }] })
+    instance.actions.toggled(PANE, `${ROOT}/fig1`)
+  })
+  fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: old.pdf` }))
+  fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: image.png` }))
+  act(() => { instance.actions.toggled(PANE, `${ROOT}/fig1`) })
+  act(() => { instance.actions.loaded(PANE, ROOT, { truncated: true, entries: entries.slice(0, 1) }) })
+  expect(view.getByText(zh['file.selectedCount'].replace('{count}', '2'))).toBeTruthy()
+  act(() => { instance.actions.loaded(PANE, ROOT, { truncated: false, entries: entries.slice(0, 1) }) })
+  fireEvent.click(view.getByRole('button', { name: zh['file.downloadSelected'] }))
+  await waitFor(() => { expect(management.downloadEntries).toHaveBeenCalledWith([
+    expect.objectContaining({ path: `${ROOT}/fig1/image.png` }),
+  ], expect.any(AbortSignal)) })
+  act(() => { instance.actions.loaded(PANE, ROOT, { truncated: false, entries: [] }) })
+  expect(view.queryByText(zh['file.selectedCount'].replace('{count}', '1'))).toBeNull()
+})

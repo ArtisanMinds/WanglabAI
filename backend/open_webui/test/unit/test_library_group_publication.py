@@ -860,8 +860,9 @@ def test_finished_guide_fills_only_automatic_short_tags_on_the_same_frozen_publi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("existing_translation", [False, True])
 @pytest.mark.parametrize("publication_scope", ["owner", "archive", "historical", "unattributed-shared", "other-group-archive", "opt-out", "old-version", "other-owner"])
-async def test_verified_translation_projects_only_into_its_publication(lab, publication_scope):
+async def test_verified_translation_projects_only_into_its_publication(lab, publication_scope, existing_translation):
     from open_webui.utils.library import groups, guide, service
 
     async with client(lab) as http:
@@ -883,6 +884,11 @@ async def test_verified_translation_projects_only_into_its_publication(lab, publ
                 "target_language": "zh-CN", "quality": {"citation_issues": [{"region_id": "region-b1", "status": "source_unconfirmed"}]}}}]}
             block = db.get(models.LibraryBlock, "b1")
             block.meta = {"region_id": "region-b1"}
+            if existing_translation:
+                db.add(models.LibraryArtifact(id="old-translation", paper_id=owner.id, document_id=doc.id,
+                    user_id=owner.user_id, kind="translation", cache_key="old-translation", model_id="m",
+                    source_version=version, created_at=1, data={"block_id": "b1", "page_index": 1,
+                        "source": block.text, "target_language": "zh-CN", "translation": "Incorrect automatic translation"}))
             db.add(models.LibraryJob(id="old-guide", paper_id=owner.id, user_id=owner.user_id, kind="guide", status="completed",
                 options={}, result=state, created_at=1, updated_at=1))
             db.commit()
@@ -927,9 +933,10 @@ async def test_verified_translation_projects_only_into_its_publication(lab, publ
             assert doc.meta["pages"][1]["guide"]["quality"]["citation_issues"] == []
             if publication_scope in {"owner", "archive", "historical", "unattributed-shared"}:
                 assert share.data["guide"]["status"] == "ready"
-                assert [item["id"] for item in share.published["published_artifacts"]] == ["t0", repaired.id]
+                published_id = "old-translation" if existing_translation else repaired.id
+                assert [item["id"] for item in share.published["published_artifacts"]] == ["t0", published_id]
                 groups.refresh_shared_guide_evidence(db, owner, doc, job, repaired)
-                assert [item["id"] for item in share.published["published_artifacts"]] == ["t0", repaired.id]
+                assert [item["id"] for item in share.published["published_artifacts"]] == ["t0", published_id]
             else:
                 assert share.published == before
             db.commit()
@@ -943,6 +950,7 @@ async def test_verified_translation_projects_only_into_its_publication(lab, publ
                 models.LibraryArtifact.data["native_repair"].as_boolean().is_(True)).one()
             assert copied.data["block_id"] != "b1"
             assert copied.data["source_block_text"] == "Situation awareness"
+            assert copied.data["translation"] == "Awareness translation [12]"
             copied.data = {**copied.data, "translation": "My edited translation [12]", "manually_edited": True}
             db.commit()
         assert (await http.post(f"/library/groups/shares/{share_id}/library")).json()["id"] == entry_id

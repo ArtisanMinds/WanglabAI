@@ -38,6 +38,7 @@ def upload_database(monkeypatch):
         with Session(engine) as db:
             yield db
 
+    monkeypatch.setattr(agent_files, "workspace_writing_bytes", lambda _user: 0)
     monkeypatch.setattr(agent_files, "get_db", database)
     monkeypatch.setattr(folder_models, "get_db", database)
     monkeypatch.setattr(folder_models, "get_db_context", lambda db=None: nullcontext(db) if db is not None else database())
@@ -294,27 +295,13 @@ async def test_move_into_folder_and_back_preserves_upload_metadata(upload_databa
     assert error.value.status_code == 400
 
 
-def test_uploaded_folder_catalog_is_idempotent_and_tracks_moves(upload_database):
-    root = scope().root
-    assert agent_files.Folders.register_workspace_directories("owner", root, ["papers/figures"])
-    assert not agent_files.Folders.register_workspace_directories("owner", root, ["papers/figures", "papers"])
-    folders = agent_files.Folders.get_folders_by_user_id("owner")
-    parent = next(folder for folder in folders if folder.name == "papers")
-    child = next(folder for folder in folders if folder.name == "figures")
-    assert parent.parent_id is None and child.parent_id == parent.id
-    assert child.meta["workspace_root"] == root + "/papers/figures"
-    assert agent_files.Folders.get_folders_by_user_id("other") == []
-    agent_files.Folders.register_workspace_directories("owner", root, ["archive"])
-    nested = agent_files.WorkspaceScope("owner", None, None, root + "/papers/figures")
-    agent_files._record_workspace_upload(nested, "chart.svg", 12, 123)
-    agent_files.move_file_locations("owner", root, "papers", root, "archive/papers")
-    folders = agent_files.Folders.get_folders_by_user_id("owner")
-    archive = next(folder for folder in folders if folder.name == "archive")
-    parent = next(folder for folder in folders if folder.name == "papers")
-    child = next(folder for folder in folders if folder.name == "figures")
-    assert parent.parent_id == archive.id
-    assert child.meta["workspace_root"] == root + "/archive/papers/figures"
-    assert agent_files._stored_file_sources("owner", root + "/archive/papers/figures") == {"chart.svg": {"id": None, "created_at": 123}}
+@pytest.mark.asyncio
+async def test_opening_workspace_does_not_register_disk_directories(upload_database):
+    selected = scope()
+    agent_files._record_workspace_upload(selected, "papers/figures/chart.png", 12, 123)
+    assert await agent_files.sync_uploaded_workspace_folders(request(), SimpleNamespace(id="owner")) == {"changed": False}
+    assert agent_files.Folders.get_folders_by_user_id("owner") == []
+
 
 
 @pytest.mark.asyncio
@@ -327,10 +314,9 @@ async def test_sync_previous_uploads_lists_existing_directories_only(upload_data
     monkeypatch.setattr(agent_files, "_list_many", AsyncMock(return_value={
         root + "/papers": {"entries": [{"name": "figures", "type": "directory"}]}, root: {"entries": []}}))
     result = await agent_files.sync_uploaded_workspace_folders(request(), SimpleNamespace(id="owner"))
-    assert result["changed"] is True
-    folders = agent_files.Folders.get_folders_by_user_id("owner")
-    assert {folder.name for folder in folders} == {"papers", "figures"}
-    assert (await agent_files.sync_uploaded_workspace_folders(request(), SimpleNamespace(id="owner")))["changed"] is False
+    assert result == {"changed": False}
+    assert agent_files.Folders.get_folders_by_user_id("owner") == []
+    agent_files._list_many.assert_not_awaited()
 
 
 @pytest.mark.asyncio

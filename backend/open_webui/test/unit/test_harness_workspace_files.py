@@ -885,7 +885,6 @@ async def test_folder_upload_keeps_relative_directory_inside_the_bound_workspace
     monkeypatch.setattr(agent_files, "_ensure_workspace_root", AsyncMock())
     monkeypatch.setattr(agent_files, "_workspace_scope", lambda *_args, **_kwargs: scope)
     monkeypatch.setattr(agent_files, "_proxy_json", proxy_json)
-    monkeypatch.setattr(agent_files.Folders, "register_workspace_directories", lambda *_args: True)
     result = await agent_files.upload_workspace_file(
         _request("POST"), directory=".", relative_path="papers/2027/ICRA.pdf",
         project_id=None, user=user, chat_id="chat-a",

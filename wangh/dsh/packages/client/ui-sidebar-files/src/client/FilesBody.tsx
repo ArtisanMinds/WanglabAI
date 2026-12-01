@@ -24,6 +24,7 @@ import {
 import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
 import type { WorkspaceDirectoryEntry } from '@deepseek-ai/dsh-api-workspace-files/types'
 import { entryPath } from './entry-path.ts'
+import { parentOf, treeRootOf } from './workspace-tree.ts'
 import { orderEntries, entryTimestamp, nextFileTreeSort } from './file-tree-sort.ts'
 import type { installWorkspaceLabels } from './workspace-labels.ts'
 import type { FilesInjected } from './face.ts'
@@ -271,6 +272,26 @@ export function FilesBody({
   const sessionCwd = useSessions(sessions => sessions.byId[sessionId]?.cwd)
   const cwd = sessionCwd ?? workspaceLabel?.root
   const state = useStore(store => store.byPane[paneId]?.tree)
+  const currentSelection = useMemo(() => {
+    if (state === undefined || selectedEntries.size === 0) return selectedEntries
+    const retained = new Map(selectedEntries)
+    for (const path of selectedEntries.keys()) {
+      let child = path
+      while (child !== treeRootOf(state.root)) {
+        const parent = parentOf(state, child)
+        const level = state.levels[parent]
+        if (level?.kind === 'ready' && !level.refreshing && level.failure === undefined && !level.level.truncated
+          && !level.level.entries.some(entry => entryPath(state.root, parent, entry) === child)) {
+          retained.delete(path)
+          break
+        }
+        if (parent === child || parent.length >= child.length) break
+        child = treeRootOf(parent)
+      }
+    }
+    return retained.size === selectedEntries.size ? selectedEntries : retained
+  }, [state, selectedEntries])
+  if (currentSelection !== selectedEntries) setSelectedEntries(currentSelection)
   const orderedLevels = useMemo(() => {
     if (state === undefined) return new Map<string, readonly WorkspaceDirectoryEntry[]>()
     return new Map(Object.entries(state.levels).flatMap(([path, level]) =>

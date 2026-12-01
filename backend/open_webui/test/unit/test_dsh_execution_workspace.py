@@ -96,12 +96,11 @@ async def test_folder_upload_resolves_selected_directory_before_adding_new_subdi
     upload = AsyncMock(return_value={"path": expected_directory + "/synthetic.pdf", "size": 12})
     monkeypatch.setattr(dsh_web, "upload_to_workspace", upload)
     register = Mock(return_value=True)
-    monkeypatch.setattr(dsh_web.Folders, "register_workspace_directories", register)
 
     result = await dsh_web._upload_dsh_workspace_file(request, owner, original)
 
     assert upload.await_args.args[2] == expected_directory
-    assert register.call_args.args[1:3] == (expected_root, [expected_directory])
+    register.assert_not_called()
     assert upload.await_args.args[3].root == expected_root
     assert result["path"] == (".folder-files/" if folder else "") + expected_directory + "/synthetic.pdf"
     if folder:

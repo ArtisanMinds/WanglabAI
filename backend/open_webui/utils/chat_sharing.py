@@ -452,8 +452,11 @@ async def clone_shared_snapshot(request, user, shared, source, session, folder_i
         try:
             path = Storage.get_file(record.path)
             with open(path, "rb") as stream:
-                return stage(stream, asset["size"], asset["name"], asset["media_type"],
-                             (record.data or {}).get("content"))
+                url = stage(stream, asset["size"], asset["name"], asset["media_type"],
+                            (record.data or {}).get("content"))
+                if asset.get("relative_path"):
+                    staged[-1].meta["data"] = {"relative_path": asset["relative_path"]}
+                return url
         except (FileNotFoundError, IsADirectoryError) as error:
             raise HTTPException(404, "A shared attachment is unavailable") from error
 
@@ -558,6 +561,7 @@ async def prepare_shared_snapshot(
     total_bytes = 0
     origin = urlsplit(str(request.base_url))
     native = bool(getattr(session, "harness_session_id", None))
+    workspace_scope = None
 
     def register(identity, asset):
         nonlocal total_bytes
@@ -604,7 +608,8 @@ async def prepare_shared_snapshot(
         return identities[identity]
 
     async def workspace_file(path):
-        identity = ("workspace_file", os.path.normpath(path))
+        normalized = workspace_scope.terminal_path(path) if workspace_scope is not None and not os.path.isabs(path) else path
+        identity = ("workspace_file", os.path.normpath(normalized))
         if identity in identities:
             return identities[identity]
         copied = await _workspace_copy(
@@ -777,6 +782,20 @@ async def prepare_shared_snapshot(
         return list(projected.values())
 
     try:
+        workspace_files = []
+        if capture_workspace and native:
+            from open_webui.routers.agent_files import _workspace_archive_entries, _workspace_scope
+
+            workspace_scope = await asyncio.to_thread(_workspace_scope, user, None, chat_id=chat.id)
+            for path, entry in await _workspace_archive_entries(request, user, workspace_scope, "."):
+                if entry.get("type") == "directory":
+                    continue
+                url, asset = await workspace_file(path)
+                asset["relative_path"] = path
+                workspace_files.append({
+                    "type": "workspace_file", "url": url, "name": asset["name"],
+                    "size": asset["size"], "meta": {"content_type": asset["media_type"]},
+                })
         cleaned, used_ids, models = [], set(), []
         for original in messages:
             if not isinstance(original, dict) or original.get("role") not in {
@@ -852,6 +871,8 @@ async def prepare_shared_snapshot(
                 "messages": {item["id"]: item for item in cleaned},
             },
         }
+        if workspace_files:
+            payload["files"] = workspace_files
         if (
             len(
                 json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(

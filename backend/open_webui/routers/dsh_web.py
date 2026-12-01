@@ -9484,9 +9484,6 @@ async def dsh_workspace_subdirectories(request: Request, chat_id: str, user=Depe
     """Directories inside each Folder's workspace that are not yet Folders themselves."""
     context = await _resolve_scoped_surface_context(request, user, chat_id)
     changed = False
-    if request.method == "POST":
-        from open_webui.routers.agent_files import sync_uploaded_workspace_folders
-        changed = (await sync_uploaded_workspace_folders(request, user))["changed"]
     folders = await asyncio.to_thread(Folders.get_folders_by_user_id, str(user.id)) or []
     bindings = folder_workspace_bindings(folders)
     catalog = _workspace_folder_catalog(folders, bindings)
@@ -9562,8 +9559,6 @@ async def dsh_workspace_mkdir(request: Request, chat_id: str, user=Depends(get_v
             object_type="directory",
             metadata={"source": "web.mkdir"},
         )
-    await asyncio.to_thread(Folders.register_workspace_directories,
-        str(user.id), resource.scope.root, [os.path.relpath(path, resource.scope.root)], resource.scope.project_id)
     _invalidate_workspace_listing(user, context)
     return {"path": path}
 
@@ -9605,9 +9600,6 @@ async def _upload_dsh_workspace_file(
         scope,
         session_id=context.harness_session_id,
     )
-    if relative_path is not None and "/" in relative_path:
-        uploaded["folders_changed"] = await asyncio.to_thread(Folders.register_workspace_directories,
-            str(user.id), scope.root, [os.path.relpath(directory, scope.root)], scope.project_id)
     absolute_path = scope.terminal_path(uploaded["path"])
     uploaded["path"] = (f"{resource.view_path}/{os.path.basename(absolute_path)}" if folder_scope is not None
                         else os.path.relpath(absolute_path, resource.scope.root))

@@ -713,6 +713,34 @@ async def _opened_chat(request: Request, user, context) -> dict:
         _session_value,
     )
 
+    if (context.chat.meta or {}).get("shared_chat_copy"):
+        from open_webui.models.files import File as FileRecord
+        from open_webui.routers.dsh_attachments import commit_attachment
+
+        def pending_copies():
+            with get_db() as db:
+                records = db.query(FileRecord).join(ChatFile, ChatFile.file_id == FileRecord.id).filter(
+                    ChatFile.chat_id == context.chat_id, FileRecord.user_id == str(user.id),
+                ).all()
+                return [record.id for record in records
+                        if (data := (record.meta or {}).get("data", {})).get("shared_chat_copy")
+                        and data.get("chat_id") == context.chat_id and not data.get("destinations")]
+
+        for file_id in await asyncio.to_thread(pending_copies):
+            await commit_attachment(request, context.chat_id, file_id, user)
+
+        def finish_copies():
+            with get_db() as db:
+                chat = db.query(Chat).filter_by(id=context.chat_id, user_id=str(user.id)).with_for_update().first()
+                if chat is not None:
+                    metadata = dict(chat.meta or {})
+                    metadata.pop("shared_chat_copy", None)
+                    chat.meta = metadata
+                    db.commit()
+                    context.chat.meta = metadata
+
+        await asyncio.to_thread(finish_copies)
+
     result = _chat_response_payload(context.chat, user_id=str(user.id))
     result["chat"]["models"] = [_session_value(context.session, "model_id")]
     result["workspace"] = await _embedded_workspace_binding(request, user, context)
