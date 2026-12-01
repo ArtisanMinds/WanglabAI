@@ -84,6 +84,48 @@ def test_verified_pdf_source_restores_symbol_only_charge_at_its_printed_position
     assert verified_pdf_source(path, _native_paragraph(path, source.replace("$^+$", "$^-$")), ("parenthesized",)) is None
 
 
+@pytest.mark.parametrize("punctuation", [".", ",", ";", ":", "。", "，"])
+def test_superscript_citation_after_punctuation_keeps_its_number(punctuation):
+    source = f"The observed arteries{punctuation}³⁵–³⁸ Further evidence."
+    assert citation_sequence(source, ("superscript",)) == (("superscript", "35-38"),)
+    assert citation_sequence(source.replace("³⁸", "³⁹"), ("superscript",)) != citation_sequence(source, ("superscript",))
+    assert citation_sequence("Density 1060 kg·m⁻³.⁴⁸", ("superscript",)) == (("superscript", "48"),)
+
+
+def test_parenthesized_algorithm_citation_matches_chinese_prose():
+    assert citation_sequence("An A* path search algorithm (57) finds a path.", ("parenthesized",)) == (("parenthesized", "57"),)
+    assert citation_sequence("使用 A* 路径搜索算法 (57) 寻找路径。", ("parenthesized",)) == (("parenthesized", "57"),)
+    assert citation_sequence("见算法 (2)，由公式 (3) 求解。", ("parenthesized",)) == ()
+
+
+def test_parenthesized_citation_can_follow_translated_introductory_punctuation():
+    source = "Similarly, the learning-based approach in (16) lacks safety considerations."
+    translated = "类似地，(16) 中基于学习的方法未将安全考量纳入其控制策略。"
+    expected = (("parenthesized", "16"),)
+    assert citation_sequence(source, ("parenthesized",)) == expected
+    assert citation_sequence(translated, ("parenthesized",)) == expected
+    assert citation_sequence(translated.replace("(16)", "(17)"), ("parenthesized",)) != expected
+
+
+def test_citation_after_a_translated_number_preserves_unity_reference():
+    assert citation_sequence("The ratio is close to unity²⁹.", ("superscript",)) == (("superscript", "29"),)
+    assert citation_sequence("该比值接近 1²⁹ 时相关。", ("superscript",)) == (("superscript", "29"),)
+    assert citation_sequence(r"The power $1^{29}$ and area mm² are formulas.", ("superscript",)) == ()
+
+
+@pytest.mark.parametrize("glyph", ["\ue233", " ", "#"])
+def test_inline_math_uses_only_a_printed_private_font_glyph(glyph):
+    from difflib import SequenceMatcher
+    from open_webui.utils.library.citation_style import _restore_inline_math
+    from open_webui.utils.library.geometry import _key
+
+    source = r"We find the path $\mathcal{G}$ connecting both points. From a point of $\mathcal{G}$, we follow it to the goal."
+    native = source.replace(r"$\mathcal{G}$", glyph)
+    aligned = SequenceMatcher(None, _key(source), _key(native), autojunk=False)
+    restored = _restore_inline_math(source, native, aligned)
+    assert restored == (source if glyph == "\ue233" else None)
+
+
 def test_author_year_missing_printed_closer_does_not_swallow_following_prose(tmp_path):
     printed = "For instance, an insect-style robot (Chukewad et al., 2021 is parachute stable."
     draft_source = printed.replace("2021 is", "2021) is")

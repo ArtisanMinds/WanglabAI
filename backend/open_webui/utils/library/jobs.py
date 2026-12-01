@@ -14,6 +14,7 @@ import math
 import re
 import time
 import uuid
+from functools import partial
 
 from aiohttp import ClientConnectionError, ClientPayloadError
 from fastapi import HTTPException
@@ -898,7 +899,11 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                     body = [region for region in guide.text_regions(previous["regions"])
                             if region["kind"] not in {"reference", "footnote"}] if previous else []
                     context = body[-1]["text"][-600:] if body else page_tails.get(index - 1, "")
-                    value = await guide.read_page(path, page, model_id=model_id, system=system, complete=complete,
+                    page_complete = complete
+                    if any(region.get("kind") == "formula" for region in
+                           [*page.get("structure_regions", []), *page.get("regions", [])]):
+                        page_complete = partial(complete, provider=completion(timeout_seconds=300, preserve_reasoning=True))
+                    value = await guide.read_page(path, page, model_id=model_id, system=system, complete=page_complete,
                                                   columns=guide.two_columns(blocks, index), context=context,
                                                   load_step=load_step, save_step=save_step, target_language=language)
                     spent["cost"] += value.get("cost", 0)
@@ -1670,7 +1675,11 @@ async def run_job(request, user, job_id: str) -> None:
             return
         if job["kind"] == "recognize":
             effort = job["options"].get("_reasoning_effort")
+            formula_pages = any(region.get("kind") == "formula"
+                                for page in (document.get("meta") or {}).get("pages", [])
+                                for region in [*page.get("structure_regions", []), *page.get("regions", [])])
             complete = openwebui_complete(request, payer, job_id=job_id, purpose="recognize",
+                                          preserve_reasoning=formula_pages,
                                           **({"reasoning_effort": effort} if effort is not None else {}))
             async with _AI_SLOTS:
                 recognized = await _while_active(_recognize(job, document, path, blocks, complete=complete,

@@ -558,6 +558,52 @@ async def test_rename_preserves_history_and_annotations_when_reusing_a_path(writ
 
 
 @pytest.mark.asyncio
+async def test_folder_download_preserves_subtree_and_reader_access(writing, monkeypatch, tmp_path):
+    monkeypatch.setattr(library_writing, "DATA_DIR", str(tmp_path))
+    base = "/library/tex/projects"
+    async with client(writing) as http:
+        project = (await http.post(base, json={"title": "Group", "group_id": "lab"})).json()
+        url = f"{base}/{project['id']}"
+        sources = {"draft/draft_one/chapters/results.tex": "Results 最新",
+                   "draft/draftXone/keep.tex": "Sibling", "draft/Draft_one/keep.tex": "Other case",
+                   "draft/draft_one/deleted.tex": "Deleted"}
+        for path, content in sources.items():
+            assert (await http.put(url + "/files", json={"path": path, "revision": 0, "content": content})).is_success
+        figure_path = "draft/draft_one/figures/plot.pdf"
+        assert (await http.put(url + "/figures", data={"path": figure_path, "revision": "0"},
+                               files={"file": ("plot.pdf", PDF)})).is_success
+        assert (await http.post(url + "/folders", json={"path": "draft/draft_one/空目录"})).is_success
+        assert (await http.request("DELETE", url + "/files", json={"path": "draft/draft_one/deleted.tex",
+                                   "revisions": {"draft/draft_one/deleted.tex": 1}})).is_success
+
+        act(writing, "bob")
+        assert (await http.get(url)).json()["editable"] is False
+        response = await http.get(url + "/source.zip", params={"path": "draft/draft_one"})
+        assert response.status_code == 200, response.text
+        assert response.headers["content-disposition"].endswith("draft_one.zip")
+        with ZipFile(BytesIO(response.content)) as archive:
+            assert set(archive.namelist()) == {
+                "draft_one/", "draft_one/chapters/results.tex", "draft_one/figures/plot.pdf", "draft_one/空目录/",
+            }
+            assert archive.read("draft_one/chapters/results.tex").decode() == "Results 最新"
+            assert archive.read("draft_one/figures/plot.pdf") == PDF
+        empty = await http.get(url + "/source.zip", params={"path": "draft/draft_one/空目录"})
+        assert empty.status_code == 200
+        with ZipFile(BytesIO(empty.content)) as archive:
+            assert archive.namelist() == ["空目录/"]
+        for path in ("missing", "main.tex", "draft/draft_one/deleted.tex"):
+            assert (await http.get(url + "/source.zip", params={"path": path})).status_code == 404
+        assert (await http.get(url + "/source.zip", params={"path": "../draft"})).status_code == 422
+        whole = await http.get(url + "/source.zip")
+        with ZipFile(BytesIO(whole.content)) as archive:
+            assert "main.tex" in archive.namelist()
+            assert archive.read("draft/draftXone/keep.tex") == b"Sibling"
+        act(writing, "carol")
+        assert (await http.get(url + "/source.zip", params={"path": "draft/draft_one"})).status_code == 404
+        assert not list(tmp_path.glob("writing-*.zip"))
+
+
+@pytest.mark.asyncio
 async def test_empty_writing_folders_survive_clone_and_zip_roundtrip(writing):
     base = "/library/tex/projects"
     async with client(writing) as http:

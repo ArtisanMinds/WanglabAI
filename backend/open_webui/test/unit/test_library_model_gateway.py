@@ -135,7 +135,7 @@ async def test_library_deepseek_payload_at_gateway(mock_library_gateway, protoco
     if protocol == "openai":
         payload = json.loads(kwargs["data"])
         assert kwargs["url"] == "https://gateway.test/v1/chat/completions"
-        assert payload["reasoning_effort"] == "high"
+        assert payload["reasoning_effort"] == "low"
         assert payload["response_format"] == {"type": "json_object"}
         assert payload["messages"][0]["content"] == system
         if images:
@@ -143,7 +143,7 @@ async def test_library_deepseek_payload_at_gateway(mock_library_gateway, protoco
     else:
         payload = kwargs["json_data"]
         assert args[1] == "https://gateway.test/v1/messages"
-        assert payload["output_config"] == {"effort": "high"}
+        assert payload["output_config"] == {"effort": "low"}
         assert payload["system"][0]["text"] == system
         if images:
             assert payload["messages"][-1]["content"][1]["source"]["data"] == "aW1hZ2U="
@@ -151,6 +151,55 @@ async def test_library_deepseek_payload_at_gateway(mock_library_gateway, protoco
     assert payload["thinking"] == {"type": "enabled"}
     assert payload["max_tokens"] == 12000
     assert "tools" not in payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("purpose,images,requested,expected", [
+    ("guide", ["data:image/png;base64,aW1hZ2U="], "high", "low"),
+    ("guide", ["data:image/png;base64,aW1hZ2U="] * 2, "high", "high"),
+    ("guide", None, "high", "high"),
+    ("translate", None, "high", "low"),
+    ("recognize", ["data:image/png;base64,aW1hZ2U="], "max", "low"),
+    ("guide", ["data:image/png;base64,aW1hZ2U="], "off", None),
+    ("tex", None, "high", "high"),
+])
+async def test_library_stage_reasoning_preserves_summary_and_off(
+    mock_library_gateway, purpose, images, requested, expected,
+):
+    model = {"id": "deepseek-flash", "urlIdx": 0, "catalogProvider": "deepseek"}
+    request, user, http = mock_library_gateway(model, "openai")
+    complete = model_gateway.openwebui_complete(request, user, job_id="task", purpose=purpose,
+                                                reasoning_effort=requested)
+    await complete(model["id"], "Output JSON.", "source", images=images)
+    payload = json.loads(http.call_args.kwargs["data"])
+    assert payload.get("reasoning_effort") == expected
+    assert payload["thinking"]["type"] == ("disabled" if requested == "off" else "enabled")
+
+
+@pytest.mark.asyncio
+async def test_formula_page_preserves_reasoning_without_detail_images(mock_library_gateway):
+    model = {"id": "deepseek-flash", "urlIdx": 0, "catalogProvider": "deepseek"}
+    request, user, http = mock_library_gateway(model, "openai")
+    complete = model_gateway.openwebui_complete(request, user, job_id="task", purpose="guide",
+                                                reasoning_effort="high", preserve_reasoning=True)
+    await complete(model["id"], "Output JSON.", "source", images=["data:image/png;base64,aW1hZ2U="])
+    assert json.loads(http.call_args.kwargs["data"])["reasoning_effort"] == "high"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capacity,task_limit,expected", [
+    (64000, None, 64000), (12000, None, 12000), (64000, 2048, 2048), (None, None, 30000),
+])
+async def test_guide_uses_declared_output_capacity_and_explicit_task_budget(
+    mock_library_gateway, capacity, task_limit, expected,
+):
+    model = {"id": "deepseek-flash", "urlIdx": 0, "catalogProvider": "deepseek",
+             "info": {"meta": {"max_output_tokens": capacity}}}
+    request, user, http = mock_library_gateway(model, "openai")
+    complete = model_gateway.openwebui_complete(request, user, job_id="task", purpose="guide",
+                                                reasoning_effort="high", max_output_tokens=task_limit)
+    await complete(model["id"], "Output JSON.", "source")
+    assert json.loads(http.call_args.kwargs["data"])["max_tokens"] == expected
 
 
 @pytest.mark.asyncio
@@ -249,15 +298,18 @@ async def test_guide_reasoning_reaches_page_and_paper_requests(monkeypatch, prot
                                                reasoning_effort=effort)
     for images in (["data:image/png;base64,aW1hZ2U="], None):
         assert (await complete(public_id, "Output JSON.", "source", images=images))["text"] == "{}"
-    for call in http.call_args_list:
+    for index, call in enumerate(http.call_args_list):
+        actual_expected = dict(expected)
+        if index == 0 and effort not in {"off", "minimal"}:
+            actual_expected["thinkingLevel" if protocol == "gemini" else "effort"] = "LOW" if protocol == "gemini" else "low"
         if protocol == "anthropic":
-            assert call.kwargs["json_data"]["output_config"] == expected
+            assert call.kwargs["json_data"]["output_config"] == actual_expected
             assert call.kwargs["json_data"]["max_tokens"] == 30000
         elif protocol == "gemini":
-            assert call.kwargs["json"]["generationConfig"]["thinkingConfig"] == expected
+            assert call.kwargs["json"]["generationConfig"]["thinkingConfig"] == actual_expected
             assert call.kwargs["json"]["generationConfig"]["maxOutputTokens"] == 30000
         else:
-            assert json.loads(call.kwargs["data"])["reasoning"] == expected
+            assert json.loads(call.kwargs["data"])["reasoning"] == actual_expected
             assert json.loads(call.kwargs["data"])["max_output_tokens"] == 30000
     if protocol == "responses":
         reply.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})

@@ -120,8 +120,8 @@ export const addWritingAnnotation = (token: string, id: string, anchor: Annotati
 	request<WritingAnnotation>(token, endpoint(id) + '/annotations', json('POST', {...anchor, content}));
 export const deleteWritingAnnotation = (token: string, id: string, annotationId: string) =>
 	request<{deleted: boolean}>(token, endpoint(id) + '/annotations/' + encodeURIComponent(annotationId), {method: 'DELETE'});
-export const downloadSources = async (token: string, id: string) =>
-	(await libraryResponse(token, endpoint(id) + '/source.zip')).blob();
+export const downloadSources = async (token: string, id: string, path?: string) =>
+	(await libraryResponse(token, endpoint(id) + '/source.zip' + (path ? '?' + new URLSearchParams({path}) : ''))).blob();
 const templateRoot = root + '/templates';
 const templateEndpoint = (id: string) => templateRoot + '/' + encodeURIComponent(id);
 export const templates = (token: string) => request<{items: WritingTemplate[]}>(token, templateRoot);

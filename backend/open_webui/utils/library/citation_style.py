@@ -127,10 +127,13 @@ def _usable_marker(prefix, suffix, style):
     local = (_BRACKETED_LOCAL.search(prefix) or _BRACKETED_STRUCTURAL.search(prefix) or _BRACKETED_LABEL.search(prefix)
              if style in {"superscript", "parenthesized"} else _LOCAL.search(prefix) or _STRUCTURAL.search(prefix))
     if style == "parenthesized":
-        local = local or re.search(r"\b(?:Point|Algorithm)s?\.?\s*$", prefix) or _STRUCTURAL.search(prefix)
+        local = local or re.search(r"\b(?:Point|Algorithm)s?\.?\s*$", prefix)
     return (prefix and not (local or (style == "superscript" and _UNIT.search(prefix)))
             and (re.search(r"(?:[^\W\d_]\w+|[\u3400-\u9fff]|[)\]”’$⟫])$", prefix)
                  or _ET_AL_END.search(prefix)
+                 or (style in {"superscript", "parenthesized"}
+                     and re.search(r"[.,;:!?。！，；：？]$", prefix) and _WORDS.search(prefix))
+                 or (style == "superscript" and prefix[-1:].isdigit())
                  or (style == "parenthesized" and separated
                      and (_UNIT.search(prefix) or re.search(r"(?:\d|\b[^\W\d_]|[^\W\d_]\w*[-‐–])$", prefix))))
             and not re.match(r"^(?:[+*/=<>]|(?:mm|cm|kg|Hz|kPa)\b)", suffix))
@@ -547,6 +550,19 @@ def _restore_inline_math(source, native, alignment):
             continue
         starts = [b + start - a for a, b, count in matches if count and a <= start <= a + count]
         ends = [b + end - a for a, b, count in matches if count and a <= end <= a + count]
+        if starts and ends and min(starts) == max(ends):
+            # Some embedded math fonts expose only a private-use glyph. Keep the
+            # visual formula at that glyph's aligned position in the printed prose.
+            offset = min(starts)
+            left = native_offsets[offset - 1] + 1 if offset else 0
+            right = native_offsets[offset] if offset < len(native_offsets) else len(native)
+            literal = native[left:right]
+            glyphs = list(re.finditer(r"[\ue000-\uf8ff\U000f0000-\U000ffffd\U00100000-\U0010fffd]+", literal))
+            if len(glyphs) != 1:
+                return None
+            left, right = left + glyphs[0].start(), left + glyphs[0].end()
+            replacements.append((left, right, formula[0]))
+            continue
         if not starts or not ends or not 0 <= min(starts) < max(ends) <= len(native_offsets):
             return None
         left, right = native_offsets[min(starts)], native_offsets[max(ends) - 1] + 1

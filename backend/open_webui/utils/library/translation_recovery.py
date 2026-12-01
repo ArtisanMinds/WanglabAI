@@ -136,6 +136,10 @@ async def run(job, document, path, blocks, *, language, glossary, instructions, 
                 if (region and region["text"] == block["text"] and draft
                         and Counter(citation_style.citation_sequence(source, styles))
                         == Counter(citation_style.citation_sequence(draft, styles))):
+                    if (citation_style._MATH.search(block["text"])
+                            and citation_style.citation_sequence(block["text"], styles)
+                            == citation_style.citation_sequence(source, styles)):
+                        source = block["text"]
                     value = {"block_id": block["id"], "page_index": index, "bbox": block.get("bbox"),
                         "source": source, "source_block_text": block["text"], "translation": draft,
                         "target_language": language, "model_id": model_id, "glossary_hash": cache_key(glossary),

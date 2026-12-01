@@ -29,7 +29,7 @@
 		openFigure: (path: string) => void;
 		onFolder: (path: string) => void;
 		onRefresh: () => void;
-		onDownload: (path: string) => void;
+		onDownload: (path: string, directory: boolean) => void;
 		onAction: (action: 'rename' | 'delete', item: { path: string; directory: boolean }) => void;
 		children?: Snippet;
 	} = $props();
@@ -130,14 +130,12 @@
 						<span class="truncate">{node.name}</span>
 					</button>
 				{/if}
-				{#if editable || node.kind !== 'folder'}
-					<WorkspaceFileMenu name={node.name} {disabled} {portal} baseActions={false}
-						extraActions={node.kind === 'folder' ? editActions : editable ? fileActions : downloadActions}
-						on:action={(event) => {
-							if (event.detail === 'download') onDownload(node.path);
-							else onAction(event.detail, {path: node.path, directory: node.kind === 'folder'});
-						}} />
-				{/if}
+				<WorkspaceFileMenu name={node.name} {disabled} {portal} baseActions={false}
+					extraActions={editable ? fileActions : downloadActions}
+					on:action={(event) => {
+						if (event.detail === 'download') onDownload(node.path, node.kind === 'folder');
+						else onAction(event.detail, {path: node.path, directory: node.kind === 'folder'});
+					}} />
 				</div>
 				{#if node.kind === 'folder' && open}<div class="ms-3 border-s border-gray-100 ps-1 dark:border-gray-850">{@render branches(node.children)}</div>{/if}
 			</li>

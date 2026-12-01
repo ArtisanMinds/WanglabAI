@@ -1459,6 +1459,37 @@ def test_serial_guide_validates_cached_page_manifest_before_model_reads(store, m
     assert paid_pages == [0, 1]
 
 
+def test_guide_preserves_selected_reasoning_for_formula_pages(store, monkeypatch):
+    from open_webui.utils.library import guide
+
+    calls = []
+    task_id = _guide_task(store, reasoning_effort="high")
+    with store.db() as db:
+        document = db.get(store.models.LibraryDocument, "doc")
+        pages = [dict(page) for page in document.meta["pages"]]
+        pages[0]["structure_regions"] = [{"kind": "formula"}]
+        document.meta = {"pages": pages}
+        db.commit()
+
+    def gateway(*_args, **options):
+        async def provider(_model, _system, prompt, **_kwargs):
+            calls.append((prompt, options.get("preserve_reasoning", False), options["reasoning_effort"]))
+            return _paper_response()
+        return provider
+
+    async def read_page(_path, page, *, complete, **_kwargs):
+        await complete("vision", "Read page", str(page["page_index"]), images=["image"])
+        return _guide_page(page["page_index"])
+
+    monkeypatch.setattr(jobs, "openwebui_complete", gateway)
+    monkeypatch.setattr(guide, "read_page", read_page)
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), task_id))
+    assert ("0", True, "high") in calls
+    assert ("1", False, "high") in calls
+    with store.db() as db:
+        assert db.get(store.models.LibraryJob, task_id).status == "completed"
+
+
 @pytest.mark.parametrize(("failure", "output"), [
     ("model_output_truncated", None),
     ("invalid_model_result", "invalid JSON"),

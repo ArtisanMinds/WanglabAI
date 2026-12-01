@@ -20,7 +20,7 @@ from open_webui.utils.user_memory.text import estimate_tokens
 Complete = Callable[..., Awaitable[dict]]
 _LATE_COMPLETION_GRACE = 90
 TRANSLATION_VERSION = "paragraph-structure-v2"
-LIBRARY_MAX_OUTPUT_TOKENS = 30_000
+LIBRARY_DEFAULT_OUTPUT_TOKENS = 30_000
 TRANSLATION_SEGMENT_TOKENS = 3500
 TRANSLATION_SPLIT_DEPTH = 4
 DEEPSEEK_EFFORTS = {"off", "low", "high", "max"}
@@ -94,7 +94,7 @@ def output_budget(purpose: str, prompt: str) -> int:
             paragraph = prompt
         return min(16384, max(2048, estimate_tokens(str(paragraph)) * 3 + 512))
     if purpose == "guide":
-        return LIBRARY_MAX_OUTPUT_TOKENS
+        return LIBRARY_DEFAULT_OUTPUT_TOKENS
     if purpose in {"recognize", "index"}:
         return 16384
     if purpose == "tex":
@@ -291,7 +291,8 @@ async def _wait_for_completion(response, timeout_seconds: int, *, settle_late: b
 
 def openwebui_complete(request, user, *, job_id: str, purpose: str,
                       reasoning_effort: str | None = None,
-                      timeout_seconds: int = 180, max_output_tokens: int = LIBRARY_MAX_OUTPUT_TOKENS) -> Complete:
+                      timeout_seconds: int = 180, max_output_tokens: int | None = None,
+                      preserve_reasoning: bool = False) -> Complete:
     async def complete(model_id: str, system: str, prompt: str, *, images: list[str] | None = None) -> dict:
         from fastapi import HTTPException
         from starlette.requests import Request
@@ -317,18 +318,34 @@ def openwebui_complete(request, user, *, job_id: str, purpose: str,
                        *[{"type": "image_url", "image_url": {"url": image}} for image in images]]
         task_request = Request({**request.scope, "state": {}})
         task_request.state.credit_idempotency_prefix = f"library:{user.id}:{job_id}"
+        from open_webui.utils.context_limits import apply_output_limits
+
+        capacity = {}
+        for source in _model_sources(model):
+            for field in ("max_output_tokens", "maxTokens", "maxOutputTokens"):
+                apply_output_limits(capacity, {"max_output_tokens": source.get(field)})
+        # Page transcription/translation needs less reasoning than paper synthesis.
+        # Keep paid caches reusable. Formula pages and their detail images retain
+        # the selected effort: low lost a diacritic in the real-page comparison.
+        effort = reasoning_effort
+        if (not preserve_reasoning and effort not in {"off", "minimal"}
+                and (purpose in {"recognize", "translate"} or purpose == "guide" and images and len(images) == 1)):
+            if "low" in text_reasoning_levels(model, model_id):
+                effort = "low"
         reasoning = {}
         budget = output_budget(purpose, prompt)
-        if reasoning_effort is not None and (native_id := _deepseek_model_id(model, model_id)):
-            enabled = reasoning_effort != "off"
+        if purpose == "guide":
+            budget = capacity.get("max_tokens", budget)
+        if effort is not None and (native_id := _deepseek_model_id(model, model_id)):
+            enabled = effort != "off"
             reasoning["thinking"] = {"type": "enabled" if enabled else "disabled"}
             if enabled:
                 # V4.1 accepts low/high/max. V4 uses high/max on Chat Completions.
                 reasoning["reasoning_effort"] = "high" if (
-                    native_id in {"deepseek-v4-flash", "deepseek-v4-pro"} and reasoning_effort == "low"
-                ) else reasoning_effort
+                    native_id in {"deepseek-v4-flash", "deepseek-v4-pro"} and effort == "low"
+                ) else effort
                 budget = max(budget, 16384)
-        elif purpose in {"guide", "tex"} and reasoning_effort is not None:
+        elif purpose in {"guide", "tex", "recognize", "translate"} and effort is not None:
             from open_webui.utils.harness_runtime import _catalog_model_id, _catalog_provider_for_model
             from open_webui.utils.provider_models import connection_api_type
 
@@ -337,23 +354,19 @@ def openwebui_complete(request, user, *, job_id: str, purpose: str,
             api_type = connection_api_type(next((source["api_type"] for source in _model_sources(model)
                                                  if source.get("api_type")), ""))
             if api_type in {"anthropic", "gemini", "mix_think"} or (not api_type and provider in {"anthropic", "google"}):
-                reasoning["reasoning_effort"] = "instant" if reasoning_effort == "off" else reasoning_effort
+                reasoning["reasoning_effort"] = "instant" if effort == "off" else effort
             else:
                 declared = model_reasoning_efforts(provider, native_id)
-                wire_effort = "none" if reasoning_effort == "off" else reasoning_effort
+                wire_effort = "none" if effort == "off" else effort
                 if isinstance(declared, dict):
-                    wire_effort = declared.get(reasoning_effort, wire_effort)
+                    wire_effort = declared.get(effort, wire_effort)
                 if provider == "doubao":
-                    reasoning["thinking"] = {"type": "disabled" if reasoning_effort == "off" else "enabled"}
+                    reasoning["thinking"] = {"type": "disabled" if effort == "off" else "enabled"}
                 if wire_effort is not None:
                     reasoning["reasoning_effort"] = wire_effort
-        from open_webui.utils.context_limits import apply_output_limits
-
-        payload = {"max_tokens": min(budget, LIBRARY_MAX_OUTPUT_TOKENS, max_output_tokens), **reasoning}
-        # Connection catalogs may declare limits outside the administrator's model record.
-        for source in _model_sources(model):
-            for field in ("max_output_tokens", "maxTokens", "maxOutputTokens"):
-                apply_output_limits(payload, {"max_output_tokens": source.get(field)})
+        payload = {"max_tokens": budget, **reasoning}
+        apply_output_limits(payload, {"max_output_tokens": capacity.get("max_tokens")})
+        apply_output_limits(payload, {"max_output_tokens": max_output_tokens})
         if purpose in {"guide", "translate"}:
             task_request.state.library_output_limit = payload["max_tokens"]
         response = await _wait_for_completion(generate_chat_completion(

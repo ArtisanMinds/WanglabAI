@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import JSZip from 'jszip';
 import * as Y from 'yjs';
 import { launchChromium } from './chromium.mjs';
 import { mountWritingFixture as mount, pasteWritingText } from './writing-fixture.mjs';
@@ -36,6 +37,7 @@ try {
   const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+qmioAAAAASUVORK5CYII=', 'base64');
   const metadataContent = 'Measurement notes in UTF-8.\n';
   const sourceReads = [];
+  const sourceDownloads = [];
   const dictionaries = {[project.id]:['neurophotonics','quasifibril'],[noCollaboratorProject.id]:['plasmonics']};
   const dictionaryMutations = [];
   let figureRequests = 0;
@@ -249,6 +251,17 @@ try {
       sourceReads.push(path);
       return route.fulfill({json:{path,revision:1,content:metadataContent,size_bytes:Buffer.byteLength(metadataContent)}});
     }
+    if (pathname.endsWith('/source.zip')) {
+      const path = searchParams.get('path');
+      sourceDownloads.push({pathname,path});
+      const archive = new JSZip();
+      if (path === 'figures') {
+        archive.file('figures/plot.png',image);
+        archive.file('figures/notes/metadata.txt',metadataContent);
+      } else if (path === 'reader-directory') archive.folder('reader-directory');
+      else assert.fail(`Unexpected archive download: ${path}`);
+      return route.fulfill({contentType:'application/zip',body:await archive.generateAsync({type:'nodebuffer'})});
+    }
     if (pathname.endsWith('/paper/files/upload') && route.request().method() === 'PUT') {
       const request = route.request();
       const form = await new Response(request.postDataBuffer(), {
@@ -459,9 +472,11 @@ try {
   assert.deepEqual(sourceReads,['figures/notes/metadata.txt']);
   assert.equal(await tabs.getByRole('button',{name:'figures/notes/metadata.txt',exact:true}).count(),0);
   await openFileMenu('figures');
-  assert.deepEqual(await fileMenuLabels(),['Rename','Delete']);
-  await page.keyboard.press('Escape');
-  await treeMenu.waitFor({state:'hidden'});
+  assert.deepEqual(await fileMenuLabels(),['Download','Rename','Delete']);
+  const folderDownload = await JSZip.loadAsync(await menuDownload('figures.zip'));
+  assert.deepEqual(await folderDownload.file('figures/plot.png').async('nodebuffer'),image);
+  assert.equal(await folderDownload.file('figures/notes/metadata.txt').async('string'),metadataContent);
+  assert.deepEqual(sourceDownloads,[{pathname:'/api/v1/library/tex/projects/paper/source.zip',path:'figures'}]);
   await tree.getByRole('button',{name:'figures',exact:true}).click();
   const pdf = page.locator('[data-test-pdf-url]');
   const downloadPDF = async title => {
@@ -1157,6 +1172,12 @@ m_t=\left\{
   noCollaboratorProject.folders = ['reader-directory'];
   await refreshTree.click();
   await tree.getByRole('button',{name:'reader-directory',exact:true}).waitFor();
+  await openFileMenu('reader-directory');
+  assert.deepEqual(await fileMenuLabels(),['Download']);
+  const readerDownload = await JSZip.loadAsync(await menuDownload('reader-directory.zip'));
+  assert.deepEqual(Object.keys(readerDownload.files),['reader-directory/']);
+  assert.deepEqual(sourceDownloads.at(-1),{pathname:'/api/v1/library/tex/projects/no-collaborators/source.zip',path:'reader-directory'});
+  assert.deepEqual(viewerWrites,[]);
   assert.equal(await editor.getAttribute('contenteditable'),'false');
   await editor.click();
   await editor.press('Control+a');

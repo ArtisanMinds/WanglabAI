@@ -787,11 +787,15 @@
 			}
 		}
 	}
-	async function downloadTreeFile(filePath: string) {
+	async function downloadTreeFile(filePath: string, directory = false) {
 		const project = current;
 		if (!project) return;
 		const name = filePath.split('/').at(-1)!;
 		try {
+			if (directory) {
+				await downloadSources(project, filePath);
+				return;
+			}
 			const figure = project.figures.find(file => file.path === filePath);
 			if (figure) {
 				await saveDownload(await api.previewFigure(token(), project.id, figure), name);
@@ -1059,10 +1063,10 @@
 			}
 		}
 	}
-	async function downloadSources(project: api.ProjectRow) {
-		if (project.id === current?.id) await save();
-		const blob = await api.downloadSources(token(), project.id);
-		await saveDownload(blob, project.title + '.zip');
+	async function downloadSources(project: api.ProjectRow, folder?: string) {
+		if (project.id === current?.id && current.editable) await (autosave ? autosave.saveAll() : save());
+		const blob = await api.downloadSources(token(), project.id, folder);
+		await saveDownload(blob, (folder ? folder.split('/').at(-1) : project.title) + '.zip');
 	}
 	async function batchProjects(projects: api.ProjectRow[], action: 'source' | 'pdf' | 'trash') {
 		await run(async () => {

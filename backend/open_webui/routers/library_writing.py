@@ -928,13 +928,26 @@ def rename_project(project_id: str, form: ProjectTitle, user=Depends(get_verifie
 
 
 @router.get("/{project_id}/source.zip")
-def export_sources(project_id: str, user=Depends(get_verified_user)):
+def export_sources(project_id: str, user=Depends(get_verified_user), path: str | None = Query(default=None, min_length=1, max_length=PATH_LIMIT)):
     with get_db() as db:
         title = _project(db, str(user.id), project_id).title
         files = db.query(WritingFile.path, WritingFile.blob_hash).filter(
             WritingFile.project_id == project_id, WritingFile.revision > 0, WritingFile.path.not_in(DICTIONARY_PATHS)
-        ).order_by(WritingFile.path).all()
-        dictionary = _dictionary_words(_dictionary_content(db, project_id).splitlines())
+        ).order_by(WritingFile.path)
+        folders = _folder_paths(db, project_id)
+        prefix, offset = "", 0
+        if path is not None:
+            if not relative_path(path):
+                raise HTTPException(422, "Choose a relative project path")
+            title = PurePosixPath(path).name
+            prefix = path + "/"
+            offset = len(path) - len(title)
+            files = files.filter(func.substr(WritingFile.path, 1, len(prefix)) == prefix)
+            folders = folders.filter(func.substr(WritingFile.path, 1, len(prefix)) == prefix)
+        files, folders = files.all(), folders.all()
+        if prefix and not files and not folders:
+            raise HTTPException(404, "Writing path not found")
+        dictionary = {} if prefix else _dictionary_words(_dictionary_content(db, project_id).splitlines())
         archive_dir = Path(DATA_DIR)
         archive_dir.mkdir(parents=True, exist_ok=True)
         if shutil.disk_usage(archive_dir).free < WORKSPACE_ARCHIVE_FREE_SPACE_RESERVE:
@@ -945,12 +958,15 @@ def export_sources(project_id: str, user=Depends(get_verified_user)):
             written = 0
             with ZipFile(temporary, "w") as archive:
                 archive.comment = SOURCE_ZIP_COMMENT
-                for path, in _folder_paths(db, project_id):
-                    archive.writestr(path, b"")
+                if prefix:
+                    archive.writestr(title + "/", b"")
+                for path, in folders:
+                    if path != prefix:
+                        archive.writestr(path[offset:], b"")
                 if dictionary:
                     archive.writestr(DICTIONARY_PATH, "".join(word + "\n" for word in dictionary.values()), compress_type=ZIP_DEFLATED)
                 for path, digest in files:
-                    info = ZipInfo(path)
+                    info = ZipInfo(path[offset:])
                     info.compress_type = ZIP_STORED if Path(path).suffix.lower() in FIGURE_HEADERS else ZIP_DEFLATED
                     info._compresslevel = 1
                     with archive.open(info, "w", force_zip64=True) as target:
