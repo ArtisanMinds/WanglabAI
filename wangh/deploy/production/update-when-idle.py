@@ -463,7 +463,7 @@ def main():
                     # An unavailable activity source cannot authorize deployment.
                     pass
                 observations = 0
-            time.sleep(30)
+            time.sleep(5 if args.idle_observations == 1 else 30)
         compose = ['docker', 'compose', '--env-file', str(args.env_file.resolve()), '-f', str(compose_path)]
         compose_up = compose + ['up', '-d', '--no-deps', '--wait', '--wait-timeout', '180']
         write_json(directory / 'idle-update-status.json', {'state': 'deploying', 'started_at': int(time.time())})
