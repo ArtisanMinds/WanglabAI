@@ -244,6 +244,33 @@ async def test_metadata_task_fills_record_and_respects_reader_edits(lib, monkeyp
         assert bib["venue_short"] == "NMI" and bib["keywords_translation"] == ["人机协同"]
 
 
+@pytest.mark.parametrize("separator", ["&#x2013;", "&#8211;", "&ndash;", "–", "-"])
+@pytest.mark.asyncio
+async def test_title_entities_are_plain_text_in_saved_records_and_reader_edits(lib, separator):
+    encoded = f"Human{separator}Robot &amp; Control"
+    title = f"Human{'-' if separator == '-' else '–'}Robot & Control"
+    async with client(lib) as http:
+        paper, _ = await parsed(lib, http)
+        with lib.db() as db:
+            row = db.get(models.LibraryPaper, paper["id"])
+            row.title = encoded
+            bib = metadata.merge({}, {"title": encoded}, source="crossref")
+            metadata.store(row, db.get(models.LibraryDocument, row.document_id), bib)
+            db.commit()
+        saved = (await http.get(f"/library/papers/{paper['id']}")).json()
+        assert saved["title"] == saved["metadata"]["bib"]["title"] == title
+        bib = {**saved["metadata"]["bib"], "title": encoded, "title_translation": "人&#x2013;机控制"}
+        edited = await http.put(f"/library/papers/{paper['id']}/bibliography", json={"bib": bib})
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["title"] == title
+        assert edited.json()["metadata"]["bib"]["title_translation"] == "人–机控制"
+        with lib.db() as db:
+            row = db.get(models.LibraryPaper, paper["id"])
+            row.title = "My reading title"
+            metadata.store(row, db.get(models.LibraryDocument, row.document_id), bib)
+            assert row.title == "My reading title"
+
+
 @pytest.mark.asyncio
 async def test_doi_from_another_paper_is_not_accepted(lib, monkeypatch):
     async def lookup(identifier, client=None):

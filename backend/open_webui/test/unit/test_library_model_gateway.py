@@ -187,13 +187,15 @@ async def test_formula_page_preserves_reasoning_without_detail_images(mock_libra
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("capacity,task_limit,expected", [
-    (64000, None, 64000), (12000, None, 12000), (64000, 2048, 2048), (None, None, 30000),
+@pytest.mark.parametrize("model_id,capacity,task_limit,expected", [
+    ("deepseek-flash", 64000, None, 64000), ("deepseek-flash", 12000, None, 12000),
+    ("deepseek-flash", 64000, 2048, 2048), ("deepseek-flash", None, None, 393216),
+    ("unknown-text", None, None, 30000),
 ])
 async def test_guide_uses_declared_output_capacity_and_explicit_task_budget(
-    mock_library_gateway, capacity, task_limit, expected,
+    mock_library_gateway, model_id, capacity, task_limit, expected,
 ):
-    model = {"id": "deepseek-flash", "urlIdx": 0, "catalogProvider": "deepseek",
+    model = {"id": model_id, "urlIdx": 0, "catalogProvider": "deepseek",
              "info": {"meta": {"max_output_tokens": capacity}}}
     request, user, http = mock_library_gateway(model, "openai")
     complete = model_gateway.openwebui_complete(request, user, job_id="task", purpose="guide",

@@ -984,8 +984,8 @@ def paper_text(pages: dict[int, dict], *, bounded: bool = False, bibliography: b
         regions = [region for region in _anchor_regions(pages[index]["regions"], index)
                    if region["text"] and region["kind"] != "reference"]
         if bibliography:
-            title = next((region for region in regions if region["kind"] == "heading"), None) if index == 0 else None
-            regions.sort(key=lambda region: (region is not title, region.get("metadata_type") not in metadata_types))
+            regions.sort(key=lambda region: (not (index == 0 and region["kind"] == "heading"),
+                                             region.get("metadata_type") not in metadata_types))
         lines = []
         budget = page_limit
         for region in regions:

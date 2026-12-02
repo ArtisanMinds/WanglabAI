@@ -1123,6 +1123,17 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                 "quality": done[index]["quality"],
                 "recognition_key": done[index]["recognition_key"]}
         source.meta = {**(source.meta or {}), "pages": [page_state[index] for index in sorted(page_state)]}
+        # Page caches predate targeted repairs. Their old warnings must not revive
+        # after a later recognition carries a verified translation to this revision.
+        repaired = db.query(LibraryBlock).join(LibraryArtifact, translation_block_match(legacy)).filter(
+            LibraryArtifact.user_id == paper.user_id, LibraryArtifact.paper_id == paper.id,
+            LibraryArtifact.document_id == source.id, LibraryArtifact.source_version == version,
+            LibraryArtifact.kind == "translation", LibraryBlock.parse_version == source.parse_version,
+            LibraryArtifact.data["native_repair"].as_boolean().is_(True),
+            LibraryArtifact.data["target_language"].as_string() == language).all()
+        for block in repaired:
+            source.meta = groups._clear_translation_issue(source.meta, block)
+        page_state = {page["page_index"]: page for page in source.meta["pages"]}
         coverage = sorted(index for index, page in page_state.items()
             if (page.get("guide") or {}).get("version") == guide.GUIDE_VERSION
             and page["guide"].get("model_id") == model_id and page["guide"].get("target_language") == language

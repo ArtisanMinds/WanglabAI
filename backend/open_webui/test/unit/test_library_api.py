@@ -778,23 +778,33 @@ async def test_guide_summary_retry_rejects_missing_cache_and_invalid_task_state(
 
 
 @pytest.mark.asyncio
-async def test_legacy_guide_retry_with_missing_translation_preserves_cached_pages(setup):
+@pytest.mark.parametrize("page_error", ["guide_translation_missing", "model_output_truncated", "model_content_filtered"])
+async def test_legacy_guide_retry_with_missing_translation_preserves_cached_pages(setup, page_error):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
         paper = await upload(client)
         with setup.db() as db:
             original = _failed_guide(db, paper, stage=None, error="recognition_incomplete", cached=[0, 1, 3])
             original.result = {"total_pages": 4, "missing_pages": [2], "failed_pages": [2],
-                               "errors": {"2": "guide_translation_missing"}, "pages": 3, "parse_version": "recognized-v1"}
+                               "errors": {"2": page_error}, "pages": 3, "parse_version": "recognized-v1"}
             original_id = original.id
             db.commit()
+        if page_error != "guide_translation_missing":
+            with setup.db() as db:
+                with pytest.raises(HTTPException, match="no eligible saved work"):
+                    service.retry_guide_job(db, "alice", original_id, automatic=True)
         response = await client.post(f"/library/jobs/{original_id}/retry")
         assert response.status_code == 200, response.text
         retry = response.json()
         assert retry["model_id"] == "original-model"
         assert retry["options"]["page_indices"] == [2]
         assert retry["options"]["_guide_step_parse_version"] == "native-v1"
-        assert retry["result"]["done"] == [0, 1, 3]
-        assert retry["result"]["automatic_retry_attempt"] == 1
+        if page_error == "guide_translation_missing":
+            assert retry["result"]["done"] == [0, 1, 3]
+            assert retry["result"]["automatic_retry_attempt"] == 1
+        else:
+            assert retry["lease_until"] == 0
+            assert "_guide_auto_retry_attempt" not in retry["options"]
+        assert (await client.post(f"/library/jobs/{original_id}/retry")).json()["id"] == retry["id"]
 
 
 @pytest.mark.asyncio

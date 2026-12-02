@@ -327,6 +327,8 @@ def normalize(meta: dict) -> dict:
         value = meta.get(field) if isinstance(meta, dict) else None
         if value is None:
             continue
+        if field in {"title", "title_translation"} and isinstance(value, str):
+            value = html.unescape(value)
         if isinstance(spec, int):
             value = _text(value, spec)
         elif isinstance(spec, tuple):

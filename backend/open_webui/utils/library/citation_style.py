@@ -40,7 +40,7 @@ _BRACKETED_STRUCTURAL = re.compile(
     rf"(?:{_STRUCTURAL_LABELS}|[小章]节|(?:^|[\W_]|[如见由]|参阅|参考|对照)[图表节])\s*$"
 )
 _EQUATION_REFERENCE = re.compile(
-    r"(?:\b(?:eqs?|eqns?|equations?)\.?|公式|方程式?|(?:^|[\W_]|[如见由]|参阅|参考|对照|求解)式)"
+    r"(?:\b(?:eqs?|eqns?|equations?)\.?|公式|方程式?|(?:^|[\W_]|[如见由]|参阅|参考|对照|求解|通过|根据|利用|采用)式)"
     r"\s*(?:\([\d,–—−\s-]+\)\s*(?:[,、，]\s*)?(?:and\b|和|及)?\s*)*$", re.I,
 )
 _DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹"

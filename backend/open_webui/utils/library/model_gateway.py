@@ -324,6 +324,10 @@ def openwebui_complete(request, user, *, job_id: str, purpose: str,
         for source in _model_sources(model):
             for field in ("max_output_tokens", "maxTokens", "maxOutputTokens"):
                 apply_output_limits(capacity, {"max_output_tokens": source.get(field)})
+        if not capacity and _deepseek_model_id(model, model_id) == "deepseek-flash":
+            # Official /models capability; explicit gateway limits above take precedence.
+            # https://api-docs.deepseek.com/api/list-models/
+            capacity["max_tokens"] = 393_216
         # Page transcription/translation needs less reasoning than paper synthesis.
         # Keep paid caches reusable. Formula pages and their detail images retain
         # the selected effort: low lost a diacritic in the real-page comparison.

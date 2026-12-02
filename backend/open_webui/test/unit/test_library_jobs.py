@@ -2564,6 +2564,23 @@ def test_guide_saves_native_citations_and_material_geometry_before_reader_access
         assert stored["quality"]["citation_issues"] == issues
         old = db.get(store.models.LibraryArtifact, "unchecked-translation")
         assert old.data["translation_stale"] is True
+        repaired = db.query(store.models.LibraryBlock).filter_by(text=source_without_citation).one()
+        source = db.get(store.models.LibraryDocument, "doc")
+        db.add(store.models.LibraryArtifact(id="verified-translation", user_id="owner", paper_id="paper",
+            document_id="doc", kind="translation", cache_key="verified-native-translation", model_id="vision",
+            source_version=f"{source.sha256}:{source.parse_version}", created_at=2,
+            data={"block_id": repaired.id, "source": repaired.text, "source_block_text": repaired.text,
+                  "translation": "随后我们复现了结果。", "target_language": "zh-CN", "native_repair": True}))
+        db.commit()
+    repaired_id = _guide_task(store, pages=1)
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), repaired_id))
+    with store.db() as db:
+        repaired = db.get(store.models.LibraryJob, repaired_id)
+        assert repaired.status == "completed", repaired.error
+        assert repaired.result["reused_pages"] == 1
+        stage = db.get(store.models.LibraryPaper, "paper").metadata_json["guide"]["pipeline"]["translations"]
+        assert stage["citation_issues"] == 1
+        assert stage["missing_pages"] == [0]
     assert calls.count(True) == 1
 
 

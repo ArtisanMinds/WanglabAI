@@ -902,7 +902,8 @@ def test_segmented_synthesis_keeps_all_source_when_it_fits(monkeypatch):
     assert guide.paper_text(pages, bounded=True) == full
 
 
-def test_long_review_bibliography_keeps_the_printed_title_before_metadata():
+@pytest.mark.parametrize("earlier_heading", [None, "HIGHLIGHTS"])
+def test_long_review_bibliography_keeps_the_printed_title_before_metadata(earlier_heading):
     title = "Soft Materials and Devices Enabling Sensorimotor Functions in Soft Robots"
     pages = {index: {"regions": [region("paragraph", "Research evidence. " * 200, None)]}
              for index in range(130)}
@@ -911,6 +912,8 @@ def test_long_review_bibliography_keeps_the_printed_title_before_metadata():
          "role": "metadata", "metadata_type": "authors"},
         *[{**region("metadata", "Received and accepted publication information. " * 10, None),
            "role": "metadata", "metadata_type": "publication"} for _ in range(4)]]}
+    if earlier_heading:
+        pages[0]["regions"].insert(0, region("heading", earlier_heading, None))
     prompt = guide.paper_text(pages, bounded=True, bibliography=True)
     assert title in prompt
     assert "Jiangtao Su" in prompt

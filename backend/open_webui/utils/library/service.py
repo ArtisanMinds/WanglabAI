@@ -1016,7 +1016,8 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
     errors = result.get("errors") or {}
     retryable = GUIDE_AUTO_RETRY_PAGE_ERRORS
     if not automatic:
-        retryable = retryable | {"recognition_failed", "invalid_model_result"}
+        retryable = retryable | {"recognition_failed", "invalid_model_result",
+                                 "model_output_truncated", "model_content_filtered"}
         if attempt >= GUIDE_RETRY_LIMIT:
             retryable -= {GUIDE_PAGE_TRANSLATION_ERROR}
     retry_pages = {index for index in requested - done if errors.get(str(index)) in retryable}

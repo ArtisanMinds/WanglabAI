@@ -21,7 +21,7 @@ def join_lines(lines: list[str]) -> str:
             continue
         if text.endswith("\u00ad"):
             text = text[:-1] + line
-        elif re.search(r"[a-z]{2,}-$", text) and re.match(r"[a-z]", line):
+        elif re.search(r"[A-Za-z][a-z]+-$", text) and re.match(r"[a-z]", line):
             # Same soft-hyphen continuation rule as PDFMathTranslate OCR.
             text = text[:-1] + line
         elif text and (_script(text[-1]) == "cjk" or _script(line[0]) == "cjk"):

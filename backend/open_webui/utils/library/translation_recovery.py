@@ -106,7 +106,28 @@ async def run(job, document, path, blocks, *, language, glossary, instructions, 
     for block in blocks:
         await ensure_active()
         try:
+            index = block["page_index"]
+            if index not in guide_pages:
+                page_key = guide.page_key(document["sha256"], model_id, language, glossary, index, instructions,
+                    reasoning_effort=(job.get("options") or {}).get("_guide_cache_effort"))
+                page = await asyncio.to_thread(guide.find_shared, page_key, page=page_info.get(index))
+                if page:
+                    printed = await asyncio.to_thread(citation_style.printed_citation_lines, path, index, styles)
+                    checked, _ = guide.check_page_citations(page["regions"], styles,
+                        (page.get("quality") or {}).get("citation_issues", []), printed_lines=printed)
+                    guide_pages[index] = {region["region_id"]: {**region,
+                        "citation_draft": original.get("citation_draft", "")}
+                        for original, region in zip(page["regions"], checked, strict=True)}
+                else:
+                    guide_pages[index] = {}
+            region = guide_pages[index].get((block.get("meta") or {}).get("region_id"))
             source = await asyncio.to_thread(citation_style.verified_pdf_source, str(path), block, styles)
+            if (not source and region and region["text"] == block["text"]
+                    and region.get("bbox_source") == "text_layer" and region.get("source_lines")
+                    and region.get("translation")):
+                # Reuse the page's checked draft when native math fonts cannot round-trip.
+                # check_page_citations above has reapplied the original printed citations.
+                source = block["text"]
             if not source:
                 raise ValueError("translation_source_unconfirmed")
             key = translation_key({**block, "text": source}, user_id=job["user_id"], revision=document["sha256"],
@@ -117,21 +138,6 @@ async def run(job, document, path, blocks, *, language, glossary, instructions, 
                 value = saved["data"]["translation"]
             else:
                 value = None
-                index = block["page_index"]
-                if index not in guide_pages:
-                    page_key = guide.page_key(document["sha256"], model_id, language, glossary, index, instructions,
-                        reasoning_effort=(job.get("options") or {}).get("_guide_cache_effort"))
-                    page = await asyncio.to_thread(guide.find_shared, page_key, page=page_info.get(index))
-                    if page:
-                        printed = await asyncio.to_thread(citation_style.printed_citation_lines, path, index, styles)
-                        checked, _ = guide.check_page_citations(page["regions"], styles,
-                            (page.get("quality") or {}).get("citation_issues", []), printed_lines=printed)
-                        guide_pages[index] = {region["region_id"]: {**region,
-                            "citation_draft": original.get("citation_draft", "")}
-                            for original, region in zip(page["regions"], checked, strict=True)}
-                    else:
-                        guide_pages[index] = {}
-                region = guide_pages[index].get((block.get("meta") or {}).get("region_id"))
                 draft = (region.get("translation") or region.get("citation_draft")) if region else None
                 if (region and region["text"] == block["text"] and draft
                         and Counter(citation_style.citation_sequence(source, styles))

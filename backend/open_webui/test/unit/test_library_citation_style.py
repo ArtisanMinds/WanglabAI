@@ -153,6 +153,28 @@ def test_verified_pdf_source_composes_a_printed_accent_across_a_hyphenated_name(
     assert citation_sequence(verified, ("author-year",)) != citation_sequence(source.replace("Diaz", "Dias"), ("author-year",))
 
 
+def test_verified_pdf_source_joins_a_short_capitalized_author(tmp_path):
+    path = _recovery_pdf(tmp_path, [
+        "The marker is removed with the image inpainting model Su-",
+        "vorov et al. (2021) to avoid visual shortcuts.",
+    ])
+    source = "The marker is removed with the image inpainting model Suvorov et al. (2021) to avoid visual shortcuts."
+    verified = verified_pdf_source(path, _native_paragraph(path, source), ("author-year",))
+    assert verified == source
+    assert citation_sequence(verified, ("author-year",)) == (("author-year", "suvorovetal.(2021)"),)
+
+
+@pytest.mark.parametrize("phrase", ["通过式", "根据式", "利用式", "采用式"])
+def test_equation_reference_after_chinese_verbs_is_not_a_citation(phrase):
+    region = {"region_id": "equation-prose", "kind": "paragraph",
+              "text": "The shape is transferred by Equation (8).",
+              "translation": f"形状{phrase}（8）进行转换。"}
+    checked, quality = guide.check_page_citations([region], ("parenthesized",))
+    assert checked[0]["translation"] == region["translation"]
+    assert quality["citation_issues"] == []
+    assert citation_sequence("另一种模式（8）仍有效。", ("parenthesized",)) == (("parenthesized", "8"),)
+
+
 def test_author_year_citations_keep_latin_diacritics_and_publisher_punctuation():
     assert citation_sequence(
         "Prior work (Żuk et al., 2021; Guo et al., 2000). Nieuwdorp et al., (2008) agrees.",

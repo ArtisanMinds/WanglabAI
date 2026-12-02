@@ -476,6 +476,7 @@ def store(paper, document, bib: dict):
     if bib.get("title") and "title" not in (bib.get("edited") or []) and document is not None \
             and paper.title in {document.filename, Path(document.filename).stem}:
         paper.title = bib["title"][:1000]
+    paper.title = bibliography.normalize({"title": paper.title}).get("title", paper.title)
     paper.updated_at = int(time.time())
     refresh_search(paper)
 

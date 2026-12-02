@@ -39,7 +39,9 @@ def _enqueue_recovery(store, *, blocks, guide_cache_effort=None):
 
 @pytest.mark.parametrize("valid_draft", [True, False])
 @pytest.mark.parametrize("corrected_page", [False, True])
-def test_local_retry_reuses_verified_guide_draft_across_parse_versions(store, tmp_path, monkeypatch, valid_draft, corrected_page):
+@pytest.mark.parametrize("native_source_available", [True, False])
+def test_local_retry_reuses_verified_guide_draft_across_parse_versions(store, tmp_path, monkeypatch, valid_draft, corrected_page,
+                                                                   native_source_available):
     from open_webui.utils.library.model_gateway import cache_key
 
     filename = storage.get_document_path(SimpleNamespace(storage_key="objects/" + "a" * 32 + ".pdf"))
@@ -78,6 +80,8 @@ def test_local_retry_reuses_verified_guide_draft_across_parse_versions(store, tm
         db.commit()
     calls, refreshed = [], []
     monkeypatch.setattr(citation_style, "citation_styles", lambda *_: ("superscript",))
+    if not native_source_available:
+        monkeypatch.setattr(citation_style, "verified_pdf_source", lambda *_: None)
 
     async def complete(model, system, prompt):
         from open_webui.utils.library.translation_recovery import _PLACEHOLDER
@@ -91,6 +95,11 @@ def test_local_retry_reuses_verified_guide_draft_across_parse_versions(store, tm
     asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), job_id))
     with store.db() as db:
         job = db.get(store.models.LibraryJob, job_id)
+        if not native_source_available and not valid_draft:
+            assert job.status == "failed"
+            assert job.result["failed_blocks"][0]["error"] == "translation_source_unconfirmed"
+            assert not calls and not refreshed
+            return
         assert job.status == "completed", (job.error, job.result)
         saved = db.query(store.models.LibraryArtifact).filter_by(kind="translation").one()
         assert saved.data["translation"] == "2007年，Clarke等⁶证明了内镜植入的可行性。"
