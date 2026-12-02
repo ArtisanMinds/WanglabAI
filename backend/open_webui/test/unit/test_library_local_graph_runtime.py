@@ -566,3 +566,54 @@ def test_relation_review_keeps_the_literal_passive_predicate(source, aliases, ta
     assert graph_client._selected_relations([claim], [("region", candidate)]) == [
         {"source": source, "target": target, "predicate": literal, "evidence": [{"source_id": "region", "quote": sentence}]}
     ]
+
+
+def test_graph_table_truncation_splits_rows_keeps_headers_and_resumes(monkeypatch):
+    header = '| Task | Observation dim | Action dim | Normalize Score |\n|---|---|---|---|\n'
+    rows = ['| `myo-reach` | 115 | 39 | 100 |\n', '| `myo-pose` | 108 | 39 | 100 |\n',
+            '| `myo-obj-hold` | 91 | 39 | 100 |\n', '| `myo-key-turn` | 93 | 39 | 100 |\n']
+    region = {'kind': 'table', 'bbox': None, 'text': header + ''.join(rows)}
+    pages = {0: {'regions': [region]}}
+    source_id = guide._anchor_regions([region], 0)[0]['region_id']
+    cache, calls = {}, []
+    monkeypatch.setenv('LIBRARY_GRAPH_URL', 'http://unused')
+    monkeypatch.setenv('LIBRARY_SEMANTIC_TOKEN', 'test-token')
+
+    async def generate(client, scope, system, prompt, *, request_id):
+        passage, = json.loads(prompt)
+        text = passage['text']
+        calls.append(text)
+        assert text.startswith(header)
+        if len(text.splitlines()) > 4:
+            raise ValueError('graph_output_truncated')
+        if rows[-1].strip() in text and request_id == 'first':
+            raise ValueError('graph_process_unavailable')
+        names = [row.split('`')[1] for row in rows if row.strip() in text]
+        return {'entities': [{'name': name, 'type': 'task', 'source_ids': [passage['id']]}
+                             for name in names], 'relations': []}
+
+    async def read(key):
+        return cache.get(key)
+
+    async def write(key, value):
+        cache[key] = value
+
+    async def no_review(pages, graph, **kwargs):
+        return graph
+
+    monkeypatch.setattr(graph_client, 'generate', generate)
+    monkeypatch.setattr(graph_client, 'review_relations', no_review)
+
+    async def exercise():
+        options = dict(scope='user:test', language='en', read_cache=read, write_cache=write)
+        with pytest.raises(ValueError, match='graph_process_unavailable'):
+            await graph_client.from_pages(pages, **options, request_id='first')
+        graph = await graph_client.from_pages(pages, **options, request_id='resume')
+        assert {e['name'] for e in graph['entities']} == {row.split('`')[1] for row in rows}
+        assert all(e['source_ids'] == [source_id] for e in graph['entities'])
+        assert calls == [region['text'].strip(), header + ''.join(rows[:2]),
+                         (header + ''.join(rows[2:])).strip(), (header + ''.join(rows[2:])).strip()]
+        assert await graph_client.from_pages(pages, **options, request_id='repeat') == graph
+        assert len(calls) == 4
+
+    asyncio.run(exercise())

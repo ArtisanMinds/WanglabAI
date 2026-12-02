@@ -53,7 +53,8 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidSta
 
 TERMINAL_ORIGIN = "http://127.0.0.1:8001"
 HARNESS_ORIGIN = "http://127.0.0.1:8765"
-# Match the existing ASGI WebSocket transport limit for native history snapshots.
+# Keep the terminal transport bounded; DSH history snapshots are server-generated
+# and can exceed the ASGI inbound limit (which does not limit outgoing frames).
 WEBSOCKET_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 HARNESS_EPOCH = str(uuid.uuid4())
 GATEWAY_MODE = os.environ.get("AGENT_GATEWAY_MODE", "executor").strip().lower()
@@ -3604,7 +3605,7 @@ async def proxy_websocket(websocket: WebSocket, path: str) -> None:
             additional_headers=_websocket_headers(websocket, harness),
             subprotocols=subprotocols or None,
             compression=None,
-            max_size=WEBSOCKET_MAX_MESSAGE_BYTES,
+            max_size=None if harness else WEBSOCKET_MAX_MESSAGE_BYTES,
             open_timeout=10,
         ) as upstream:
             upstream_connected = True
@@ -3626,6 +3627,15 @@ async def proxy_websocket(websocket: WebSocket, path: str) -> None:
                 if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
                     raise result
     except (InvalidHandshake, ConnectionClosed, OSError, WebSocketDisconnect) as error:
+        if harness and upstream_connected and isinstance(error, ConnectionClosed):
+            sent_code = error.sent.code if error.sent else None
+            received_code = error.rcvd.code if error.rcvd else None
+            if sent_code not in {None, 1000, 1001} or received_code not in {None, 1000, 1001}:
+                logger.warning(
+                    "DSH WebSocket stream closed phase=gateway-to-dsh-stream "
+                    "upstream_port=%s sent_code=%s received_code=%s",
+                    urlsplit(origin).port, sent_code, received_code,
+                )
         if harness and not upstream_connected and isinstance(error, (InvalidHandshake, OSError)):
             logger.warning(
                 "DSH WebSocket upstream unavailable phase=gateway-to-dsh-handshake "

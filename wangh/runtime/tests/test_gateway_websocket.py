@@ -209,7 +209,7 @@ async def test_native_snapshot_above_one_megabyte_crosses_gateway(monkeypatch, b
 
 
 @pytest.mark.asyncio
-async def test_native_snapshot_limit_remains_bounded(monkeypatch):
+async def test_terminal_snapshot_limit_remains_bounded(monkeypatch):
     closed = asyncio.Future()
 
     async def upstream(socket):
@@ -224,6 +224,23 @@ async def test_native_snapshot_limit_remains_bounded(monkeypatch):
         await asyncio.wait_for(gateway.proxy_websocket(frontend, 'api/remote.mux'), 5)
         assert frontend.received == []
         assert await asyncio.wait_for(closed, 5) == 1009
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('binary', [False, True])
+async def test_dsh_history_above_sixteen_megabytes_crosses_gateway(monkeypatch, dsh_frontend, binary):
+    # The production session snapshot that exposed the disconnect was 21,390,209 bytes.
+    payload = b'x' * 21_390_209 if binary else 'x' * 21_390_209
+
+    async def upstream(socket):
+        await socket.send(payload)
+        await socket.wait_closed()
+
+    async with serve(upstream, '127.0.0.1', 0, compression=None) as server:
+        port = server.sockets[0].getsockname()[1]
+        monkeypatch.setattr(gateway, '_upstream', lambda _: (f'http://127.0.0.1:{port}', 'api/remote.mux', True))
+        await asyncio.wait_for(gateway.proxy_websocket(dsh_frontend, 'agent/api/remote.mux'), 5)
+        assert dsh_frontend.received == [payload]
 
 
 @pytest.mark.asyncio

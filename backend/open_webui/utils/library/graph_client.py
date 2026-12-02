@@ -15,7 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from open_webui.utils.library import guide
 from open_webui.utils.library.graph_index import GRAPH_VERSION, _contains, graph_from_guide, normalize_term, rebind_graph
-from open_webui.utils.library.model_gateway import cache_key, json_response
+from open_webui.utils.library.model_gateway import cache_key, json_response, table_rows
 from open_webui.utils.library.references import _END_SECTION, is_reference_heading
 
 MODEL = "Qwen/Qwen3-8B"
@@ -324,6 +324,19 @@ async def from_pages(pages, *, scope, language, read_cache, write_cache, report_
         async def extract_split(batch, *, final, split_key=None, failure=None):
             if len(batch) == 1:
                 item, = batch
+                lines = item["text"].splitlines(keepends=True)
+                if (item["kind"] == "table" and len(lines) > 3
+                        and lines[1].strip() and not table_rows(lines[1])):
+                    # Retry a dense Markdown table by rows, retaining the header
+                    # in both halves and rebinding evidence to its original region.
+                    middle = 2 + (len(lines) - 2) // 2
+                    left = [{**item, "id": f"{item['id']}-segment-0", "text": "".join(lines[:middle])}]
+                    right = [{**item, "id": f"{item['id']}-segment-{middle}",
+                              "text": "".join(lines[:2] + lines[middle:])}]
+                    if split_key is not None:
+                        await write_cache(split_key, {"split": True})
+                    return [*await extract(left, batch_key(left), final=False),
+                            *await extract(right, batch_key(right), final=final)]
                 sentences = list(_sentences(item["text"]))
                 if len(sentences) < 2:
                     boundaries = [match.end() for match in _CLAUSE_BREAK.finditer(item["text"])
