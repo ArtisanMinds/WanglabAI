@@ -68,6 +68,7 @@
 	export let onPromptAccepted: (text: string) => boolean | void = () => {};
 	export let onModelSelected: (modelId: string) => void = () => {};
 	export let onReady: () => void = () => {};
+	export let onOpenFile: ((path: string, line?: number) => void | Promise<void>) | undefined = undefined;
 	export let onChatForked: (chatId: string) => void = () => {};
 	export let onWorkspaceBound: (binding: {
 		sessionId: string;
@@ -578,7 +579,8 @@
 		selectedLocale: 'en' | 'zh'
 	) => {
 		frame?.contentWindow?.postMessage(
-			createDshPreferencesMessage(selectedTheme, preferences, background, selectedLocale),
+			{ ...createDshPreferencesMessage(selectedTheme, preferences, background, selectedLocale),
+				openFilesInHost: onOpenFile !== undefined },
 			window.origin
 		);
 	};
@@ -926,6 +928,14 @@
 			event.source === frame?.contentWindow &&
 			event.data?.type === 'wangh:dsh:file-preview'
 		) {
+			if (typeof event.data.path === 'string' && onOpenFile) {
+				if (transitioning || phase !== 'ready' || event.data.sessionId !== frameSessionId) return;
+				const { path, line } = event.data;
+				if (line !== undefined && (!Number.isSafeInteger(line) || line < 1)) return;
+				try { await onOpenFile(path, line); }
+				catch { toast.error($i18n.t('Failed to load file')); }
+				return;
+			}
 			if (event.data.attachment) {
 				const owner = previewOwner;
 				const previewSession = frameSessionId;

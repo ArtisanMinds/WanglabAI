@@ -40,16 +40,16 @@ describe('embedded display preferences', () => {
     expect(h.parent.postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:preferences-request' }, window.location.origin)
     const initial = h.forms.embeddedPreferences.getSnapshot()
     expect(initial.renderMarkdownInPreviews).toBe(true)
-    h.receive({ type: 'wangh:dsh:preferences', transcriptView: 'compact', wrapCodeBlocks: true,
+    h.receive({ type: 'wangh:dsh:preferences', transcriptView: 'compact', openFilesInHost: true, wrapCodeBlocks: true,
       renderCodeBlocks: true, collapseCodeBlocks: true, expandDetails: true, renderMarkdownInPreviews: false })
     expect(h.forms.embeddedPreferences.getSnapshot()).toMatchObject({
-      wrapCodeBlocks: true, renderCodeBlocks: true, collapseCodeBlocks: true, expandDetails: true,
+      openFilesInHost: true, wrapCodeBlocks: true, renderCodeBlocks: true, collapseCodeBlocks: true, expandDetails: true,
       renderMarkdownInPreviews: false,
     })
     expect(h.forms.acceptEmbedded).toHaveBeenLastCalledWith('ui-chat', {
       transcriptView: 'compact', performanceUsage: 'detailed', linkOpening: 'new-tab',
     })
-    h.receive({ type: 'wangh:dsh:preferences', transcriptView: 'normal', wrapCodeBlocks: false,
+    h.receive({ type: 'wangh:dsh:preferences', transcriptView: 'normal', openFilesInHost: false, wrapCodeBlocks: false,
       renderCodeBlocks: false, collapseCodeBlocks: false, expandDetails: false, renderMarkdownInPreviews: true })
     expect(h.forms.embeddedPreferences.getSnapshot()).toEqual(initial)
     expect(h.forms.acceptEmbedded).toHaveBeenLastCalledWith('ui-chat', {

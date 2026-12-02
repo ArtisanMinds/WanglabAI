@@ -29,6 +29,8 @@ describe('Markdown file links', () => {
     ['src/index.ts:24', 'src/index.ts', { line: 24 }],
     ['/workspace/src/index.ts:24', '/workspace/src/index.ts', { line: 24 }],
     ['index.ts:24', 'index.ts', { line: 24 }],
+    ['main.tex:42', 'main.tex', { line: 42 }],
+    ['./sections/method.tex#L42', './sections/method.tex', { line: 42 }],
     ['src/index.ts:24:5', 'src/index.ts', { line: 24 }],
     ['./README:24', './README', { line: 24 }],
     ['../docs/My%20Notes.md:24-30', '../docs/My Notes.md', { line: 24 }],

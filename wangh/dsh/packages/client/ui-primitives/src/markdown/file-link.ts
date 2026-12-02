@@ -32,8 +32,9 @@ export function parseFileLink(value: string): { path: string; line?: number } | 
     return undefined
   }
   if (path.length === 0 || /[\u0000-\u001f\u007f]/.test(path)) return undefined
-  if (!isExplicitFilePath(path) && URL.canParse(path)) return undefined
   const suffix = hash < 0 ? /:(\d+)(?::\d+|-(\d+))?$/.exec(destination) : null
+  const fileWithLine = suffix !== null && /^[^:/\\]+\.[^:/\\]+$/.test(path.slice(0, -suffix[0].length))
+  if (!isExplicitFilePath(path) && !fileWithLine && URL.canParse(path)) return undefined
   if (suffix !== null) path = path.slice(0, -suffix[0].length)
   if (path.length === 0) return undefined
   const match = suffix ?? (hash < 0 ? null : /^L(\d+)(?:-L(\d+))?$/.exec(value.slice(hash + 1)))

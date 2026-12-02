@@ -35,7 +35,7 @@ try {
   const memberRequests = [];
   const globalDirectoryRequests = [];
   const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+qmioAAAAASUVORK5CYII=', 'base64');
-  const metadataContent = 'Measurement notes in UTF-8.\n';
+  const metadataContent = 'Measurement notes in UTF-8.\nSecond source line.\nLast source line.\n';
   const sourceReads = [];
   const sourceDownloads = [];
   const dictionaries = {[project.id]:['neurophotonics','quasifibril'],[noCollaboratorProject.id]:['plasmonics']};
@@ -756,6 +756,15 @@ try {
   assert.deepEqual(project.files.find(file => file.path === 'main.tex'),saved);
   assert.equal(calls.filter(([action]) => action === 'save').length,saveCount);
   assert.equal(popupCount,0);
+  const compilesBeforeSourceLink = calls.filter(([action]) => action === 'compile').length;
+  await surface.getByRole('button',{name:'metadata.txt:2',exact:true}).click();
+  await page.waitForFunction(() => window.getSelection().toString() === 'Second source line.');
+  assert.equal((await editor.innerText()).trimEnd(), metadataContent.trimEnd());
+  await surface.getByRole('button',{name:'main.tex:1',exact:true}).click();
+  await page.waitForFunction(() => window.getSelection().toString() === 'Alpha beta gamma AB');
+  assert.equal(await editor.innerText(), original);
+  assert.equal(calls.filter(([action]) => action === 'compile').length, compilesBeforeSourceLink);
+  assert.equal(await conversationDraft.inputValue(), expectedDraft);
   await assistant.getByRole('button',{name:'Close'}).click();
   await assistant.waitFor({state:'hidden'});
   assert.equal(await aiButton.getAttribute('aria-expanded'),'false');

@@ -316,7 +316,7 @@
 		if (path !== tab?.path) presencePosition = null;
 		if (tab && !tabs.some(item => item.path === tab.path)) tabs = [...tabs, tab];
 		if (path !== tab?.path) proofreading = undefined;
-		path = tab?.path ?? ''; assistantOpen = false;
+		path = tab?.path ?? '';
 		writingPane = 'source';
 	}
 	function select(file?: api.Source) {
@@ -1626,6 +1626,7 @@
 								<button type="button" class="tool" aria-label={tr('Close')} on:click={() => assistantOpen = false}><X size={15}/></button>
 							</div>
 							{#key current.id}<LibraryConversation bind:this={writingConversation} title={current.title} autoOpen
+								onOpenFile={(filePath, line) => jumpToSource(filePath.replace(/^(?:\.\/)+/, ''), line ?? 1)}
 								open={(m, fresh) => api.openWritingConversation(token(), current!.id, m, fresh)}
 								history={() => api.writingConversations(token(), current!.id)} />{/key}
 						</section>

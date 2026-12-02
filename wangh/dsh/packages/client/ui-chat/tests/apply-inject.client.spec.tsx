@@ -306,6 +306,29 @@ describe('Chat inject API', () => {
     await b.runtime.dispose()
   })
 
+  it('routes writing source links to the embedded editor and keeps ordinary workspace navigation', async () => {
+    const b = await bench()
+    try {
+      vi.stubGlobal('__DSH_EMBEDDED__', true)
+      vi.stubGlobal('__DSH_SESSION_ID__', ROOT)
+      const postMessage = vi.fn()
+      vi.stubGlobal('__DSH_EMBED_HOST__', { postMessage })
+      b.runtime.ctx.configForms.embeddedPreferences.update(draft => { draft.openFilesInHost = true })
+      const { injected } = b.chatViewApi(b.rootReference)
+      await injected.openFile('./sections/method.tex', { line: 42 })
+      expect(postMessage).toHaveBeenCalledExactlyOnceWith({
+        type: 'wangh:dsh:file-preview', sessionId: ROOT, path: './sections/method.tex', line: 42,
+      }, window.location.origin)
+      expect(b.sidebarRight.openResource).not.toHaveBeenCalled()
+      vi.stubGlobal('__DSH_SESSION_ID__', 'another-session')
+      await injected.openFile('main.tex', { line: 9 })
+      expect(postMessage).toHaveBeenCalledTimes(1)
+      b.runtime.ctx.configForms.embeddedPreferences.update(draft => { draft.openFilesInHost = false })
+      await injected.openFile('main.tex', { line: 9 })
+      expect(b.sidebarRight.openResource).toHaveBeenCalledWith('dsh-resource://file/session/root-1/main.tex', { params: { line: 9 } })
+    } finally { await b.runtime.dispose() }
+  })
+
   it('opens sent attachments at the same sidebar address as the current workspace file', async () => {
     const b = await bench()
     const postMessage = vi.fn()

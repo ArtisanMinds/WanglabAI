@@ -64,6 +64,28 @@ try {
  await page.goto('https://surface.invalid/');
  await page.addStyleTag({content:'.invisible { visibility: hidden; }'});
  await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await page.evaluate(async () => {
+  const {Surface,tick,writable}=window.testSurface;
+  const opened=[];
+  const component=new Surface({target:document.body,props:{chatId:'draft-writing',modelId:'test-model',
+   onOpenFile:(path,line)=>opened.push({path,line})},context:new Map([['i18n',writable({t:x=>x,language:'en'})]])});
+  await tick();
+  const frame=document.querySelector('iframe');
+  await window.waitForFixtureFrame(frame);
+  const sent=[];frame.contentWindow.postMessage=message=>sent.push(message);
+  const post=(type,sessionId,extra={})=>window.dispatchEvent(new MessageEvent('message',{
+   origin:window.origin,source:frame.contentWindow,data:{type,sessionId,...extra}}));
+  post('wangh:dsh:runtime-state','writing-session',{ready:true});
+  post('wangh:dsh:ready','writing-session',{workspaceRoot:'/writing'});
+  await tick();
+  post('wangh:dsh:preferences-request','writing-session');
+  if(!sent.some(message=>message.type==='wangh:dsh:preferences'&&message.openFilesInHost))throw new Error('Editor file navigation not enabled');
+  post('wangh:dsh:file-preview','writing-session',{path:'./main.tex',line:42});
+  post('wangh:dsh:file-preview','old-session',{path:'./other.tex',line:9});
+  await tick();
+  if(JSON.stringify(opened)!==JSON.stringify([{path:'./main.tex',line:42}]))throw new Error('File line not delivered to writing editor');
+  component.$destroy();await tick();
+ });
  const before=await page.evaluate(async()=>{
   const {Surface,tick,writable}=window.testSurface;
   window.component=new Surface({target:document.body,props:{chatId:'draft-old',modelId:'test-model',locale:'en'},context:new Map([['i18n',writable({t:x=>x,language:'en'})]])});

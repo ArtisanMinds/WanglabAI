@@ -295,6 +295,12 @@ export function apply(ctx: Context): void {
         const sourceInput = ctx.conversation.input.for(binding.ctx)
         let forkPending = false
         const openFile: ChatViewInjected['openFile'] = async (path, options) => {
+          if (dshEmbedded() && ctx.configForms.embeddedPreferences.getSnapshot().openFilesInHost) {
+            if (dshInjectedSessionId() !== sessionId) return
+            const host = (window as Window & { __DSH_EMBED_HOST__?: Window }).__DSH_EMBED_HOST__ ?? window.parent
+            host.postMessage({ type: 'wangh:dsh:file-preview', sessionId, path, line: options?.line }, window.location.origin)
+            return
+          }
           const cwd = ctx.sessions.list.getSnapshot().byId[sessionId]?.cwd
           const current = session.projections.faceOf('workingDirectory').getSnapshot() as string | null | undefined
           const url = fileAddressFor(sessionId, cwd, resolveWorkspacePath(current ?? undefined, path))

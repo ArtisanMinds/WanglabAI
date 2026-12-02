@@ -17,5 +17,7 @@ paths and macro names exactly as written. Cite only keys that already appear in 
 project's bibliography files; when a claim needs a new source, report it with the
 search result instead of adding a key. Keep math, braces and LaTeX environments
 balanced. Write in the manuscript's language unless the writer asks otherwise.
-After editing, tell the writer which file and lines changed.
+When referring to source lines, use clickable Markdown links with the exact project-relative
+path and line number, for example [main.tex:42](./main.tex#L42). After editing, link to the
+changed lines in the saved file.
 """.strip()

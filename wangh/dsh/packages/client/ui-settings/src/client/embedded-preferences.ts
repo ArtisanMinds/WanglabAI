@@ -4,6 +4,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ConfigForms } from './config-form.ts'
 
 export interface EmbeddedPreferences {
+  /** The embedding editor handles project file links instead of the workspace preview. */
+  openFilesInHost: boolean
   ctrlEnterToSend: boolean
   largeTextAsFile: boolean
   pastedTextCharacterLimit: number
@@ -18,7 +20,7 @@ export interface EmbeddedPreferences {
 
 /** Store factory used only by the settings service that owns its lifetime. */
 export function createEmbeddedPreferences() {
-  return createSnapshotStore<EmbeddedPreferences>({ ctrlEnterToSend: false,
+  return createSnapshotStore<EmbeddedPreferences>({ openFilesInHost: false, ctrlEnterToSend: false,
     largeTextAsFile: true, pastedTextCharacterLimit: 512, wrapCodeBlocks: false,
     collapseCodeBlocks: false, renderCodeBlocks: false, expandDetails: false,
     renderMarkdownInPreviews: true,
@@ -41,7 +43,7 @@ export function installEmbeddedPreferences(ctx: Context, forms: ConfigForms): vo
       if (data.type !== 'wangh:dsh:preferences') return
       acceptLocale(data.locale)
       forms.embeddedPreferences.update((draft) => {
-        for (const key of ['ctrlEnterToSend', 'largeTextAsFile', 'wrapCodeBlocks',
+        for (const key of ['openFilesInHost', 'ctrlEnterToSend', 'largeTextAsFile', 'wrapCodeBlocks',
           'collapseCodeBlocks', 'renderCodeBlocks', 'expandDetails', 'renderMarkdownInPreviews'] as const) {
           if (typeof data[key] === 'boolean') draft[key] = data[key]
         }

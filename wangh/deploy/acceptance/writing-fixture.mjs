@@ -89,11 +89,13 @@ const bundle = await build({
       if (basename === 'ProfilePreview.svelte') source = '<slot />';
       if (basename === 'DshSurface.svelte') source = `<script>
         export let chatId; export let modelId; export let folderId; export let chatTitle; export let locale;
-        export let onModelSelected; export let onPromptAccepted; export let onChatForked;
+        export let onModelSelected; export let onPromptAccepted; export let onChatForked; export let onOpenFile;
         let draft = '';
         export async function insertPromptInDraft(text) { draft += text; return true; }
         </script><div data-test-chat-id={chatId} data-test-model-id={modelId}>
           <textarea aria-label="Conversation draft" value={draft} readonly></textarea>
+          <button onclick={() => onOpenFile('./figures/notes/metadata.txt', 2)}>metadata.txt:2</button>
+          <button onclick={() => onOpenFile('./main.tex', 1)}>main.tex:1</button>
         </div>`;
       if (basename === 'PDFViewer.svelte') source = `<script>
         export let url; export let documentId; export let highlights=[]; export let preserveViewOnReload=false; export let onPdfPoint;

@@ -33,6 +33,7 @@
 	export let history: () => Promise<{ items: LibraryConversationItem[] }> =
 		() => paperConversations(localStorage.token, paperId);
 	export let title = '';
+	export let onOpenFile: ((path: string, line?: number) => void | Promise<void>) | undefined = undefined;
 	const i18n = getContext<Writable<I18n>>('i18n');
 let Surface: typeof DshSurface | null = null;
 	let surface: DshSurface;
@@ -146,7 +147,7 @@ let Surface: typeof DshSurface | null = null;
 	<div class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
 		{#if Surface && conversation}
 			<svelte:component this={Surface} bind:this={surface} chatId={conversation.chat_id}
-				modelId={conversation.model_id} folderId={conversation.folder_id ?? null} chatTitle={title} locale={$i18n.language}
+				modelId={conversation.model_id} folderId={conversation.folder_id ?? null} chatTitle={title} locale={$i18n.language} {onOpenFile}
 				onModelSelected={(model_id) => conversation = { ...conversation!, model_id }}
 				onPromptAccepted={refreshSidebar} onChatForked={(id) => { conversation = { ...conversation!, chat_id: id }; refreshSidebar(); }} />
 		{:else if loading}
