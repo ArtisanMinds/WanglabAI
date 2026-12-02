@@ -176,6 +176,32 @@ def test_image_tool_returns_model_bytes_without_storing_them_in_the_receipt(imag
     image_executor.execute.assert_awaited_once()
 
 
+@pytest.mark.parametrize("name", ["writing_read", "library_paper"])
+def test_library_images_use_existing_tool_channel_and_recheck_replayed_reads(image_executor, monkeypatch, name):
+    from open_webui.utils.library import tools, writing_tools
+
+    request = _request()
+    request.app.state.enable_library = True
+    image_executor.receipts["tools:authorization"].data["tools"] = [name]
+    result = {"path": "figures/plot.png", "revision": 1, "images": [{"id": "figures/plot.png"}]}
+    execute = AsyncMock(return_value=result)
+    module = writing_tools if name == "writing_read" else tools
+    monkeypatch.setattr(module, "execute_writing_tool" if name == "writing_read" else "execute_library_tool", execute)
+    reader = AsyncMock(return_value=[{"id": "figures/plot.png", "media_type": "image/png", "data": "cG5n"}])
+    monkeypatch.setattr(module, "read_image_data", reader)
+    form = _form(name=name, tool_id=f"builtin:{name}", arguments={"path": "figures/plot.png"} if name == "writing_read" else {"page": 1})
+    first = asyncio.run(agent_runtime.execute_harness_tool(request, form, authorization="Bearer runtime-token"))
+    second = asyncio.run(agent_runtime.execute_harness_tool(request, form, authorization="Bearer runtime-token"))
+    assert first == second and first["result"]["image_data"] == reader.return_value
+    assert reader.await_count == 2
+    execute.assert_awaited_once()
+    assert "image_data" not in image_executor.receipts["tool-executor:call-1:settled"].data["result"]
+    reader.side_effect = HTTPException(404, "Writing figure not found")
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(agent_runtime.execute_harness_tool(request, form, authorization="Bearer runtime-token"))
+    assert denied.value.status_code == 404
+
+
 def test_image_tool_failure_reports_and_replays_its_reason(image_executor):
     image_executor.execute.side_effect = HTTPException(402, detail="Insufficient credit")
     form = _form(name="generate_image", tool_id="builtin:generate_image", arguments={"prompt": "A tree"})

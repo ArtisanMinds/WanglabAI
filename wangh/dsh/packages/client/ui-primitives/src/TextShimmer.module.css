@@ -36,8 +36,10 @@
   inset: 0;
   overflow: hidden;
   color: var(--dsw-alias-label-shimmer);
-  mask-image: linear-gradient(105deg, transparent 0%, black 40% 60%, transparent 100%);
-  transform: translateX(-100%);
+  mask-image: linear-gradient(105deg, transparent 35%, black 48% 52%, transparent 65%);
+  mask-size: 300% 100%;
+  mask-repeat: no-repeat;
+  mask-position: 100% 0;
   animation-name: dsh-row-shimmer-sweep;
 }
 
@@ -50,30 +52,22 @@
   background: currentColor;
 }
 
-/* Opposite transforms keep every glyph aligned while their shared mask moves. */
+/* Move only the mask; both text layers keep the same glyph positions during updates. */
 .highlight {
   width: 100%;
   height: 100%;
-  transform: translateX(100%);
-  animation-name: dsh-row-shimmer-highlight;
 }
 
-.sweep,
-.highlight {
+.sweep {
   animation-duration: 1.5s;
   animation-delay: 0.3s;
-  animation-timing-function: steps(48, end);
+  animation-timing-function: linear;
   animation-iteration-count: infinite;
 }
 
 @keyframes dsh-row-shimmer-sweep {
-  0% { transform: translateX(-100%); }
-  66.6667%, 100% { transform: translateX(100%); }
-}
-
-@keyframes dsh-row-shimmer-highlight {
-  0% { transform: translateX(100%); }
-  66.6667%, 100% { transform: translateX(-100%); }
+  0% { mask-position: 100% 0; }
+  66.6667%, 100% { mask-position: 0% 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -81,8 +75,7 @@
     display: none;
   }
 
-  .sweep,
-  .highlight {
+  .sweep {
     animation: none;
   }
 }

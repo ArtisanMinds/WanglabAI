@@ -125,7 +125,7 @@ def crop_page(path, page_index: int, bbox=None, *, max_pixels=2200, max_scale=3.
     """Render an unrotated original-page region; nothing is written to disk."""
     import base64
     import pymupdf
-    with pymupdf.open(path) as pdf:
+    with (pymupdf.open(stream=path, filetype="pdf") if isinstance(path, bytes) else pymupdf.open(path)) as pdf:
         page = pdf[page_index]
         page.set_rotation(0)
         width, height = page.cropbox.width, page.cropbox.height

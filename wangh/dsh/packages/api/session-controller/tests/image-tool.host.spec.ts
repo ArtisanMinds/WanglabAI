@@ -308,6 +308,32 @@ it('returns Markdown only when the route cannot read images or storage refuses t
   expect((await execute()).content).toEqual([{ type: 'text', text: generated.content }])
 })
 
+it.each(['writing_read', 'library_paper'])('shows existing project images through %s without losing text metadata', async (name) => {
+  const { ctx, agent, agents, saveImage } = await boundImageAgent(`read-${name}`)
+  await agents.setTools({ sessionId: agent.id, tools: [{ name, description: 'Read saved content',
+    parameters: { type: 'object', properties: {} }, executor: { ...credential(), toolId: `builtin:${name}` } }] })
+  const execute = () => executeModelToolFixture(ctx, { agent, signal: new AbortController().signal,
+    callId: ToolCallId(`call-${name}`), name, arguments: {} })
+  const source = { path: 'figures/result.png', revision: 3,
+    image_data: [{ id: 'figures/result.png', media_type: 'image/png', data: Buffer.from('png').toString('base64') }] }
+  vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ ok: true, result: source })))
+  const result = await execute()
+  expect(result.isError).toBe(false)
+  expect(result.content).toContainEqual({ type: 'image', attachment: {
+    attachmentId: 'attachment-a', mediaType: 'image/png', bytes: 3, width: 4, height: 3 } })
+  expect(JSON.stringify(result.value)).not.toContain('image_data')
+  expect(result.value).toMatchObject({ path: source.path, revision: 3 })
+  expect(saveImage).toHaveBeenCalledOnce()
+  const text = { path: 'main.tex', revision: 4, content: '1\tRequested edit', total_lines: 1 }
+  vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ ok: true, result: text })))
+  expect((await execute()).content).toEqual([{ type: 'text', text: JSON.stringify(text) }])
+  vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ ok: true, result: source })))
+  vi.spyOn(ctx.llm, 'resolveModelInfo').mockResolvedValueOnce({ inputModalities: ['text'] } as never)
+  const unsupported = await execute()
+  expect(unsupported.isError).toBe(true)
+  expect(unsupported.content).toEqual([{ type: 'text', text: expect.stringContaining('cannot view this image') }])
+})
+
 it('gates each bundled tool skill on its matching enabled tool', async () => {
   const fixture = await harness()
   const disposals: ReturnType<typeof vi.fn>[] = []

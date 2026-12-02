@@ -1,4 +1,4 @@
-/** Optional image generation over the existing authenticated WangH tool executor. */
+/** Image results over the existing authenticated WangH tool executor. */
 import type { Context } from '@deepseek-ai/cordis'
 import { AttachmentError, AttachmentId } from '@deepseek-ai/dsh-attachment'
 import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
@@ -49,14 +49,16 @@ function imageRef(image: GeneratedImageAttachment): ImageAttachmentRef {
 /**
  * Project an image result into the Markdown shown to the user and the images shown to the model.
  * @param value - executor result recorded for the call.
+ * @param generated - use generation Markdown, or retain the full file/paper result.
  * @returns the Markdown text block, one file-ID line and image block per stored image.
  */
-export function imageToolContent(value: unknown): ContentBlock[] {
+export function imageToolContent(value: unknown, generated = true): ContentBlock[] {
   const content = record(value)?.content
-  const blocks: ContentBlock[] = [{ type: 'text', text: typeof content === 'string' ? content : JSON.stringify(value) }]
+  const blocks: ContentBlock[] = [{ type: 'text', text: generated && typeof content === 'string' ? content
+    : typeof value === 'string' ? value : JSON.stringify(value) }]
   for (const image of attachmentsOf(value)) {
     blocks.push(
-      { type: 'text', text: `Generated image file ID: ${image.fileId}` },
+      { type: 'text', text: `${generated ? 'Generated image file ID' : 'Image'}: ${image.fileId}` },
       { type: 'image', attachment: imageRef(image) },
     )
   }
@@ -85,13 +87,21 @@ async function routeReadsImages(ctx: Context, exec: ToolRunContext): Promise<boo
  * Store returned image bytes as session attachments and drop the bytes from the recorded result.
  * Each image passes the deployment's attachment limits; the model request applies the
  * account's image-compression budget to these attachments like any other image.
+ * @param ctx - context supplying attachment storage and model capabilities.
+ * @param exec - current tool execution and model route.
+ * @param result - authenticated executor result, optionally including image_data.
+ * @param required - reject an image read when its pixels cannot reach the model.
+ * @returns result with persisted attachment references instead of image bytes.
  */
-async function withModelImages(ctx: Context, exec: ToolRunContext, result: JsonValue): Promise<JsonValue> {
+export async function withModelImages(ctx: Context, exec: ToolRunContext, result: JsonValue, required = false): Promise<JsonValue> {
   const value = record(result)
   if (value === undefined || !('image_data' in value)) return result
   const { image_data: imageData, ...recorded } = value
   const attachments = ctx.get('attachments')
-  if (attachments === undefined || !Array.isArray(imageData) || !await routeReadsImages(ctx, exec)) return recorded as JsonValue
+  if (attachments === undefined || !Array.isArray(imageData) || !await routeReadsImages(ctx, exec)) {
+    if (required) throw new Error('The selected model cannot view this image. Choose a model with image input.')
+    return recorded as JsonValue
+  }
   const stored: GeneratedImageAttachment[] = []
   for (const item of imageData) {
     const image = record(item)
@@ -102,7 +112,7 @@ async function withModelImages(ctx: Context, exec: ToolRunContext, result: JsonV
       ref = await attachments.saveImage({ data: Buffer.from(image.data, 'base64'), mediaType, name: `${image.id}.${mediaType.slice(6)}` })
     } catch (error: unknown) {
       // A refused model copy leaves the image visible to the user through its Markdown link.
-      if (error instanceof AttachmentError) continue
+      if (error instanceof AttachmentError && !required) continue
       throw error
     }
     stored.push({

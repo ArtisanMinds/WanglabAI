@@ -3195,9 +3195,9 @@ describe('ChatView', () => {
     fireEvent.click(trigger)
     const dialog = view.getByRole('dialog')
     expect(dialog.getAttribute('aria-label')).toBe('本轮用量')
-    expect(dialog.firstChild?.textContent).toBe('本轮用量10,100 toks')
+    expect(dialog.firstChild?.textContent).toBe('本轮用量10.1K toks')
     expect(dialog.textContent).toContain('缓存命中49.4%')
-    expect(dialog.textContent).toContain('未缓存输入5,060 toks')
+    expect(dialog.textContent).toContain('未缓存输入5.1K toks')
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(view.queryByRole('dialog')).toBeNull()
     const footer = view.container.querySelector<HTMLElement>('[data-turn-tail="1"]')!

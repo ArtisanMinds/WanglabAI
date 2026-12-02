@@ -329,6 +329,46 @@ def test_writing_tools_recheck_access_for_the_bound_conversation(project, writin
             assert denied.value.status_code == 404
 
 
+@pytest.mark.parametrize("filename", ["figures/result.png", "figures/renamed.jpg", "figures/result.pdf"])
+def test_writing_tool_reads_project_images_and_preserves_viewer_access(project, writing, monkeypatch, filename):
+    import base64
+    from io import BytesIO
+    from PIL import Image
+    import pymupdf
+
+    http, base = project
+    monkeypatch.setattr(writing_tools, "get_db", writing.db)
+    session = SimpleNamespace(context_state={"writing": {"project_id": base.rsplit("/", 1)[-1]}})
+    user = SimpleNamespace(id="bob", role="user")
+    request = SimpleNamespace(app=writing.app)
+    raw = BytesIO()
+    Image.new("RGB", (40, 30), "red").save(raw, "PNG")
+    data = raw.getvalue()
+    if filename.endswith(".pdf"):
+        with pymupdf.open() as pdf:
+            pdf.new_page(width=40, height=30).draw_rect((0, 0, 40, 30), color=(1, 0, 0), fill=(1, 0, 0))
+            data = pdf.tobytes()
+    assert http.put(base + "/figures", data={"path": filename, "revision": "0"},
+                    files={"file": (filename, data)}).is_success
+    assert http.put(base + "/members", json={"user_ids": ["bob"], "viewer_ids": ["bob"]}).is_success
+    files = http.portal.call(writing_tools.execute_writing_tool, request, "writing_files", user, session, {})
+    assert next(f for f in files["files"] if f["path"] == filename)["image"] is True
+    result = http.portal.call(writing_tools.execute_writing_tool, request, "writing_read", user, session, {"path": filename})
+    assert result["path"] == filename and "image_data" not in result
+    [image] = http.portal.call(writing_tools.read_image_data, user, session, result)
+    with Image.open(BytesIO(base64.b64decode(image["data"]))) as loaded:
+        assert loaded.getpixel((loaded.width // 2, loaded.height // 2)) == (255, 0, 0)
+    assert image["media_type"] == "image/png"
+    with pytest.raises(HTTPException) as denied:
+        http.portal.call(writing_tools.execute_writing_tool, request, "writing_edit", user, session,
+                         {"path": "chapter.tex", "old_text": "ab", "new_text": "changed"})
+    assert denied.value.status_code == 403
+    assert http.delete(base + "/figures", params={"path": filename, "revision": 1}).is_success
+    with pytest.raises(HTTPException) as removed:
+        http.portal.call(writing_tools.read_image_data, user, session, result)
+    assert removed.value.status_code == 404
+
+
 def test_project_dictionary_persists_and_updates_other_open_files(project, writing, monkeypatch):
     http, base = project
     endpoint = base + "/tools/lint"

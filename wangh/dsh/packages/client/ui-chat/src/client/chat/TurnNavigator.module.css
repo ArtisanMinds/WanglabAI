@@ -257,7 +257,6 @@
 
 @media (max-width: 767px) {
   .embedded .frame { left: 4px; width: 24px; }
-  .previewEmbedded { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

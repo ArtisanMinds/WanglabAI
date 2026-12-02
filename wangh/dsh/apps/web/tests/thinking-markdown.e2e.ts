@@ -301,4 +301,29 @@ describe('web e2e: secondary Thinking Markdown', () => {
     expect(tripwire.warnings).toEqual([])
     await assertFixtureInventory(EXPECTED_DIR, ['ui.expected.md'])
   })
+
+  it('shows the shared turn preview inside narrow embedded conversations', async () => {
+    await page.getByRole('tab', { name: 'Chat', exact: true }).click()
+    await page.evaluate(() => { Reflect.set(window, '__DSH_EMBEDDED__', true) })
+    try {
+      for (const width of [480, 360, 320]) {
+        await page.setViewportSize({ width, height: 760 })
+        const mark = page.locator('nav button[data-index]').first()
+        await mark.hover()
+        const preview = page.getByRole('tooltip')
+        await preview.waitFor({ state: 'visible' })
+        expect(await preview.textContent()).toContain('Show reasoning and a main answer.')
+        expect(await preview.textContent()).toContain(DONE)
+        const rect = await preview.boundingBox()
+        expect(rect).not.toBeNull()
+        expect(rect!.x).toBeGreaterThanOrEqual(0)
+        expect(rect!.x + rect!.width).toBeLessThanOrEqual(width)
+        await page.mouse.move(width - 1, 0)
+        await preview.waitFor({ state: 'hidden' })
+      }
+    } finally {
+      await page.evaluate(() => { Reflect.deleteProperty(window, '__DSH_EMBEDDED__') })
+    }
+    expect(tripwire.pageErrors).toEqual([])
+  })
 })

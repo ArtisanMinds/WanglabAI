@@ -196,6 +196,8 @@
       - cell "Row 20 column 4"
       - cell "Row 20 column 5"
       - cell "Row 20 column 6"
+- button "Copy table"
+- button "Download CSV"
 - paragraph:
   - text: "Short subscript:"
   - math: x j
@@ -213,8 +215,8 @@
   - math: a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + z
   - text: .
 - math: a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + 1 1 + 1 x
-- text: typescript
-- button "Wrap lines" [pressed]
+- button "Collapse code" [expanded]: typescript
+- 'button "Wrap lines: off"'
 - button "Copy"
 - code: const value = "reasoning code"
 - paragraph: {{longToken}}

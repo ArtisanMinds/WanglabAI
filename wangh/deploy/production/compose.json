@@ -38,7 +38,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.10.2-hotfix.26",
+      "image": "wanglabai-dsh-worker:0.10.2-hotfix.29",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -77,7 +77,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.10.2-hotfix.26",
+      "image": "wanglabai-dsh-worker:0.10.2-hotfix.29",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -116,7 +116,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.10.2-hotfix.26",
+      "image": "wanglabai-dsh-worker:0.10.2-hotfix.29",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -155,7 +155,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.10.2-hotfix.26",
+      "image": "wanglabai-dsh-worker:0.10.2-hotfix.29",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -392,7 +392,7 @@
         "WANGLAB_ROLE": "control-plane",
         "WEBSOCKET_REDIS_URL": "redis://redis:6379/0",
         "WEBUI_SECRET_KEY": "${WANGLAB_WEBUI_SECRET_KEY:?required in production .env}",
-        "DEPLOYMENT_ID": "0.10.2-hotfix.28",
+        "DEPLOYMENT_ID": "0.10.2-hotfix.29",
         "ENABLE_LIBRARY": "true",
         "LIBRARY_SEMANTIC_URL": "http://host.docker.internal:5178",
         "LIBRARY_TEX_BROKER_SOCKET": "/run/wanglabai-library-tex/broker.sock",
@@ -410,7 +410,7 @@
       "extra_hosts": [
         "host.docker.internal=host-gateway"
       ],
-      "image": "wanglabai:0.10.2-hotfix.28",
+      "image": "wanglabai:0.10.2-hotfix.29",
       "networks": {
         "wanglabai": null,
         "wanglabai-data": null,

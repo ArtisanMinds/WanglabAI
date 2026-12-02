@@ -31,6 +31,8 @@ WangH 的 Work 能力选择将 `exit_plan_mode` 保留为必需工具，启用 P
 
 Fetch 在 Chat 中可独立选择。新对话把初始模型默认值固定到已有 `tool/selection.webToolOverrides.fetch`；未声明时默认开启。已保存的覆盖值（包括明确的 false）优先。切换模型、恢复会话及克隆／分支不会重新采样模型默认值，克隆／分支继承源会话的选择。Work 仍必须启用 Fetch，且不会替换保存的 Chat 选择。模型默认值不授予 Search 或 Fetch 服务访问权。Chat 禁用 Fetch 时，schema 与执行准入同时撤下。
 
+`session.setTools` 注册的服务端工具通过同一图片附件流程处理返回的 `image_data`。文件与论文读取在向模型提供图片内容块的同时保留完整 JSON 元数据。读取图片要求当前模型支持视觉且已配置附件存储；纯文本模型会收到工具错误。持久化结果保存附件引用，不保存 base64 字节。
+
 可选工具 `generate_image` 在首次提示前即出现在列表中，在 Chat 和 Work 中默认关闭。启用选择保存在 Session 中。`session.setTools` 仅为匹配的活动运行和 `builtin:generate_image` 工具 ID 提供执行凭据；凭据不会出现在模型 schema 中，并在释放或销毁时清除。执行要求能力已启用且调用者为所属会话的 Agent，因此继承该工具的子代理无法使用父代理的凭据。模型可从固定预设中选择 `aspect_ratio`；图片模型和清晰度遵循用户的 WangH 设置。记录的结果保留 executor 元数据，渲染内容使用 executor 的 Markdown。当前路由声明支持图片输入且已挂载附件存储时，返回的图片字节会保存为 Session 附件，结果在面向用户的 Markdown 之后把每张图片交给模型查看；模型请求会对这些图片应用账户的图片压缩预算，记录的结果值不保留字节。工具关闭时内置 `image-generation` 技能被拒绝；它不可由用户调用，因此不受用户技能选择限制。
 
 控制器通过可选服务方法 `agentPresets.presetForSession(session)` 读取 Session 已记录的预设。null 结果表示未记录预设；服务缺席表示控制器无法获知预设身份。

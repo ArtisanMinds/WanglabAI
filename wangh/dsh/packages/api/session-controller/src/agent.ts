@@ -425,7 +425,7 @@ export class ApiSessionAgentController {
         validateSessionToolWireDefinition(tool)
         if (tool.name === 'generate_image' || tool.name === 'web_research') throw new RemoteError('gateway/bad-request', `The ${tool.name} tool is configured through its session capability.`, {})
         if (definitions.has(tool.name)) throw new RemoteError('gateway/bad-request', `Duplicate tool "${tool.name}".`, {})
-        definitions.set(tool.name, wanghToolDefinition(tool))
+        definitions.set(tool.name, wanghToolDefinition(tool, agent.ctx))
       }
       const binding = this.bindings.get(agent)
       if (request.imageExecutor !== undefined

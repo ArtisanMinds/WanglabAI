@@ -301,14 +301,20 @@ def _tool_receipt_response(
     return {"ok": True, "result": data.get("result")}
 
 
-async def _with_generated_image_data(response: dict[str, Any], user) -> dict[str, Any]:
-    """Attach generated image bytes to one image-tool response, never to its receipt."""
+async def _with_generated_image_data(response: dict[str, Any], user, *, name="generate_image", session=None) -> dict[str, Any]:
+    """Attach authorized image bytes to the tool response, never to its receipt."""
     from open_webui.routers.agents import generated_image_data
 
     result = response.get("result")
-    if not isinstance(result, dict):
+    if not isinstance(result, dict) or not result.get("images"):
         return response
-    image_data = await asyncio.to_thread(generated_image_data, result.get("images"), user)
+    if name in {"writing_read", "library_paper"}:
+        from open_webui.utils.library import tools as library_tools, writing_tools
+
+        module = writing_tools if name == "writing_read" else library_tools
+        image_data = await module.read_image_data(user, session, result)
+    else:
+        image_data = await asyncio.to_thread(generated_image_data, result.get("images"), user)
     return {**response, "result": {**result, "image_data": image_data}}
 
 
@@ -648,7 +654,8 @@ async def execute_harness_tool(
             response = _tool_receipt_response(
                 receipt, form_data, arguments_digest, run.harness_session_id
             )
-            return await _with_generated_image_data(response, user) if image_tool else response
+            return await _with_generated_image_data(response, user, name=form_data.name, session=session) \
+                if image_tool or form_data.name in {"writing_read", "library_paper"} else response
 
         if library_tool:
             from open_webui.utils.library.tools import execute_library_tool
@@ -796,7 +803,8 @@ async def execute_harness_tool(
         response = _tool_receipt_response(
             receipt, form_data, arguments_digest, run.harness_session_id
         )
-        return await _with_generated_image_data(response, user) if image_tool else response
+        return await _with_generated_image_data(response, user, name=form_data.name, session=session) \
+            if image_tool or form_data.name in {"writing_read", "library_paper"} else response
 
 
 @router.post("/recover")

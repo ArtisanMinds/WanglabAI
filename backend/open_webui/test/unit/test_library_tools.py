@@ -243,6 +243,47 @@ def test_paper_tools_never_read_or_write_another_users_paper(library_db):
     assert failure.value.status_code == 403
 
 
+@pytest.mark.parametrize("selection", [{"material_index": 0}, {"page": 1}])
+def test_paper_tool_reads_pixels_from_reader_crops_and_pdf_pages(library_db, tmp_path, monkeypatch, selection):
+    import base64
+    import io
+    import pymupdf
+    from PIL import Image
+    from open_webui.utils.library import service, storage
+
+    path = tmp_path / "paper.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=200, height=200)
+        page.draw_rect((40, 40, 160, 160), color=(1, 0, 0), fill=(1, 0, 0))
+        pdf.save(path)
+    monkeypatch.setattr(storage, "get_document_path", lambda document: path)
+    monkeypatch.setattr(service, "get_document_path", lambda document: path)
+    with library_db.db() as db:
+        material = db.get(library_db.models.LibraryArtifact, "materials")
+        material.data = {"manually_edited": True, "items": [{"kind": "figure", "label": "Fig. 1",
+            "page_index": 0, "caption": "Red square", "bbox": [0.2, 0.2, 0.8, 0.8]}]}
+        db.commit()
+    session = reading(["paper-a"])
+    result = asyncio.run(tools.execute_library_paper("user-a", session, selection))
+    images = asyncio.run(tools.read_image_data(SimpleNamespace(id="user-a"), session, result))
+    assert len(images) == 1 and images[0]["media_type"] == "image/png"
+    with Image.open(io.BytesIO(base64.b64decode(images[0]["data"]))) as image:
+        assert image.getpixel((image.width // 2, image.height // 2))[:3] == (255, 0, 0)
+    assert "image_data" not in result
+    with pytest.raises(HTTPException) as failure:
+        asyncio.run(tools.read_image_data(SimpleNamespace(id="user-b"), session, result))
+    assert failure.value.status_code == 404
+    with pytest.raises(HTTPException) as failure:
+        asyncio.run(tools.read_image_data(SimpleNamespace(id="user-a"), reading(["paper-b"]), result))
+    assert failure.value.status_code == 403
+    with library_db.db() as db:
+        db.get(library_db.models.LibraryDocument, "doc-paper-a").parse_version = "v2"
+        db.commit()
+    with pytest.raises(HTTPException) as failure:
+        asyncio.run(tools.read_image_data(SimpleNamespace(id="user-a"), session, result))
+    assert failure.value.status_code == 409
+
+
 def test_unconfirmed_material_keeps_source_link_without_claiming_a_precise_crop(library_db):
     with library_db.db() as db:
         row = db.get(library_db.models.LibraryArtifact, "materials")

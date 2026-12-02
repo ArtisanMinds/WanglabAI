@@ -1,7 +1,9 @@
 /** Server-owned function-tool capabilities; browser calls cannot choose executor credentials. */
 import { assertSupportedJsonSchema, type ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { isJsonValue } from '@deepseek-ai/dsh-util-values'
+import { isJsonValue, type JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { SessionToolDefinition } from './types.ts'
+import type { Context } from '@deepseek-ai/cordis'
+import { imageToolContent, withModelImages } from './image-tool.ts'
 
 function allowedWanghToolEndpoint(endpoint: URL): boolean {
   // The executor is an internal WangH capability, never an arbitrary URL
@@ -30,7 +32,7 @@ function allowedWanghToolEndpoint(endpoint: URL): boolean {
   return endpoint.protocol === 'http:' && ['localhost', '127.0.0.1', 'webui', 'open-webui'].includes(endpoint.hostname)
 }
 
-export function wanghToolDefinition(tool: SessionToolDefinition): ToolDefinition {
+export function wanghToolDefinition(tool: SessionToolDefinition, imageContext?: Context): ToolDefinition {
   // Validate the untrusted WangH/API schema before it enters DSH's scoped
   // registry. Registration validates the output schema, but parameters are a
   // model-facing projection and otherwise could carry unsupported keywords or
@@ -45,12 +47,12 @@ export function wanghToolDefinition(tool: SessionToolDefinition): ToolDefinition
       // WangH tool results are opaque JSON; an unconstrained schema is the
       // supported DSH representation for that contract.
       schema: {},
-      render: (_args, value) => [
+      render: (_args, value) => imageContext === undefined ? [
         {
           type: 'text',
           text: typeof value === 'string' ? value : JSON.stringify(value),
         },
-      ],
+      ] : imageToolContent(value, false),
     },
     async execute(args, exec) {
       if (executor === undefined) {
@@ -110,7 +112,7 @@ export function wanghToolDefinition(tool: SessionToolDefinition): ToolDefinition
       if (!isJsonValue(result)) {
         throw new Error(`WangH tool ${tool.name} returned a non-JSON result`)
       }
-      return result
+      return imageContext === undefined ? result : withModelImages(imageContext, exec, result as JsonValue, true)
     },
   }
 }
