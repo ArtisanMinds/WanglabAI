@@ -69,6 +69,7 @@ async def generate(client, scope, system, prompt, *, request_id=""):
     try:
         while time.monotonic() < (running or waiting):
             try:
+                submitting = identity is None
                 response = await (client.get(f"/tasks/{identity}") if identity else client.post("/tasks", json=body))
                 if identity and response.status_code == 404:
                     identity = None  # service restarted, submit the same idempotency key
@@ -76,6 +77,10 @@ async def generate(client, scope, system, prompt, *, request_id=""):
                     response.raise_for_status()
                     task = response.json()
                     identity = task["id"]
+                    # Idempotent submission returns status only, including for a
+                    # finished task. Read its saved result from the detail endpoint.
+                    if submitting and task["status"] in {"completed", "failed", "cancelled"}:
+                        continue
                     if task["status"] == "completed":
                         completed = True
                         return json_response(task["text"])
@@ -375,7 +380,8 @@ async def from_pages(pages, *, scope, language, read_cache, write_cache, report_
             prompt = json.dumps(passages, ensure_ascii=False)
             try:
                 response = await generate(client, scope, system, prompt, request_id=request_id)
-                if not all(isinstance(response.get(field), list) for field in ("entities", "relations")):
+                # An empty object is a valid no-facts answer for a generic heading.
+                if response and not all(isinstance(response.get(field), list) for field in ("entities", "relations")):
                     raise ValueError("invalid_model_result")
             except ValueError as error:
                 if str(error) not in {"invalid_model_result", "graph_output_truncated", "graph_context_too_long"}:

@@ -617,3 +617,56 @@ def test_graph_table_truncation_splits_rows_keeps_headers_and_resumes(monkeypatc
         assert len(calls) == 4
 
     asyncio.run(exercise())
+
+
+def test_graph_empty_object_is_saved_as_no_entities_and_reused(monkeypatch):
+    pages = {0: {'regions': [{'kind': 'heading', 'bbox': None, 'text': 'C Hyperparameters'}]}}
+    cache, calls = {}, []
+    monkeypatch.setenv('LIBRARY_GRAPH_URL', 'http://unused')
+    monkeypatch.setenv('LIBRARY_SEMANTIC_TOKEN', 'test-token')
+
+    async def generate(*args, **kwargs):
+        calls.append(json.loads(args[3]))
+        return {}
+
+    async def read(key):
+        return cache.get(key)
+
+    async def write(key, value):
+        cache[key] = value
+
+    monkeypatch.setattr(graph_client, 'generate', generate)
+
+    async def exercise():
+        for _ in range(2):
+            result = await graph_client.from_pages(pages, scope='user:test', language='en',
+                read_cache=read, write_cache=write)
+            assert result == {'entities': [], 'relations': []}
+        assert len(calls) == 1 and len(cache) == 1
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('status', ['completed', 'failed'])
+def test_graph_idempotent_submission_reads_saved_task_detail(status):
+    import httpx
+
+    calls = []
+
+    def handle(request):
+        calls.append((request.method, request.url.path))
+        result = {'id': 'saved-task', 'status': status}
+        if request.method == 'GET':
+            result.update({'text': '{}'} if status == 'completed' else {'error': 'graph_output_truncated'})
+        return httpx.Response(200, json=result)
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle), base_url='http://graph') as client:
+            if status == 'completed':
+                assert await graph_client.generate(client, 'user:test', 'system', 'prompt') == {}
+            else:
+                with pytest.raises(ValueError, match='^graph_output_truncated$'):
+                    await graph_client.generate(client, 'user:test', 'system', 'prompt')
+        assert calls[:2] == [('POST', '/tasks'), ('GET', '/tasks/saved-task')]
+
+    asyncio.run(exercise())
