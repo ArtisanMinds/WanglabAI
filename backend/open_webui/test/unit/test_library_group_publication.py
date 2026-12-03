@@ -1037,3 +1037,97 @@ async def test_comment_withdrawal_and_pi_moderation_remove_quote_and_page_associ
         assert (await http.delete(f"/library/groups/comments/{second['id']}")).status_code == 200
         deleted = (await http.get(f"/library/groups/shares/{share['id']}/comments")).json()["items"]
         assert all(item["content"] == "" and item["anchor"] is None and item["page_index"] is None for item in deleted)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rerecognize,task_group", [(True, "lab"), (False, "lab"), (True, "other-lab")])
+async def test_group_page_correction_updates_frozen_publication_and_existing_reader(
+    lab, reader_pdf, rerecognize, task_group
+):
+    from open_webui.utils.library import groups
+
+    async with client(lab) as http:
+        act(lab, "alice")
+        uploaded = await upload(http, reader_pdf)
+        with lab.db() as db:
+            owner, source, old_version = seed_reader_parse(db, uploaded["id"], VISION_VERSION,
+                PUBLISHED_BODY, translations=PUBLISHED_TRANSLATIONS)
+            db.add(models.LibraryArtifact(id="old-published-guide", paper_id=owner.id, document_id=source.id,
+                user_id=owner.user_id, kind="guide_paper", cache_key="old-published-guide",
+                source_version=old_version, data={"guide": owner.metadata_json["guide"]["sections"]}, created_at=1))
+            db.commit()
+        share_id = await publish_reader_paper(lab, http, uploaded["id"])
+        act(lab, "bob")
+        response = await http.post(f"/library/groups/shares/{share_id}/library")
+        assert response.status_code == 200, response.text
+        entry = response.json()
+        with lab.db() as db:
+            share = db.get(models.LibraryGroupShare, share_id)
+            share.data = {**{key: value for key, value in share.data.items() if key != "guide_tag_base"},
+                          "tags": ["Selected tag"], "bib": {"title": "Edited shared title"},
+                          "bib_edited": ["title"], "sharer_name": "Original sharer"}
+            share.published = {**share.published, "reading_notes": [{"content": "Shared note"}],
+                "published_artifacts": [{**item, "data": {**item["data"], "translation": "Shared manual correction", "corrected_at": 4}}
+                    if item["kind"] == "translation" and item["data"]["page_index"] == 0 else item
+                    for item in share.published["published_artifacts"]]}
+            private = db.query(models.LibraryArtifact).filter_by(paper_id=entry["id"], kind="translation").filter(
+                models.LibraryArtifact.data["page_index"].as_integer() == 0).one()
+            private.data = {**private.data, "translation": "Reader manual correction", "manually_edited": True}
+            old_share = dict(share.data)
+            old_frozen = dict(share.published)
+            owner = db.get(models.LibraryPaper, uploaded["id"])
+            source = db.get(models.LibraryDocument, owner.document_id)
+            new_parse = "vision-corrected-page"
+            new_version = f"{source.sha256}:{new_parse}"
+            new_body = (PUBLISHED_BODY[0], "Corrected situation awareness")
+            source.parse_version = new_parse
+            state = {"job_id": "corrected-guide", "source_version": new_version, "target_language": "zh-CN",
+                     "status": "ready", "sections": [{"title": "Overview", "content": "Corrected overview"}]}
+            owner.metadata_json = {**owner.metadata_json, "guide": state}
+            for i, paragraph in enumerate(new_body):
+                identity = parse.block_id(source.id, i, 0, new_parse)
+                db.add(models.LibraryBlock(id=identity, document_id=source.id, user_id=owner.user_id,
+                    page_index=i, block_index=0, text=paragraph, kind="paragraph", bbox=[.08,.16,.65,.20],
+                    meta={}, parse_version=new_parse))
+                db.add(models.LibraryArtifact(id=f"corrected-translation-{i}", paper_id=owner.id,
+                    document_id=source.id, user_id=owner.user_id, kind="translation", cache_key=f"corrected-translation-{i}",
+                    model_id="vision-model", source_version=new_version, created_at=5,
+                    data={"block_id": identity, "page_index": i, "source": paragraph,
+                          "target_language": "zh-CN", "translation": f"Corrected translation {i}"}))
+            db.add(models.LibraryArtifact(id="corrected-guide", paper_id=owner.id, document_id=source.id,
+                user_id=owner.user_id, kind="guide_paper", cache_key="corrected-guide", source_version=new_version,
+                created_at=5, data={"guide": state["sections"]}))
+            job = models.LibraryJob(id="corrected-guide", user_id=owner.user_id, paper_id=owner.id,
+                kind="guide", status="completed", created_at=5, updated_at=5,
+                options={"_source_revision": source.sha256, "_guide_group_id": task_group,
+                         "rerecognize_source": rerecognize, "page_indices": [1]},
+                result={"source_version": new_version, "paper_key": "corrected-guide"})
+            db.add(job)
+            db.flush()
+            groups.publish_finished_guide(db, "lab", owner, job)
+            groups.publish_finished_guide(db, "lab", owner, job)
+            corrected = rerecognize and task_group == "lab"
+            assert share.data["parse_version"] == (new_parse if corrected else VISION_VERSION)
+            for key in ("tags", "bib", "bib_edited", "sharer_name"):
+                assert share.data[key] == old_share[key]
+            assert share.published["reading_notes"] == old_frozen["reading_notes"]
+            if not corrected:
+                assert share.published == old_frozen
+                return
+            translations = [item for item in share.published["published_artifacts"] if item["kind"] == "translation"]
+            assert {item["source_version"] for item in translations} == {new_version}
+            assert {item["data"]["translation"] for item in translations} == {"Shared manual correction", "Corrected translation 1"}
+            db.commit()
+        for _ in range(2):
+            response = await http.post(f"/library/groups/shares/{share_id}/library")
+            assert response.status_code == 200, response.text
+            assert response.json()["id"] == entry["id"]
+            assert response.json()["source_version"] == new_version
+        with lab.db() as db:
+            reader = db.get(models.LibraryPaper, entry["id"])
+            document = service.require_document(db, reader)
+            assert document.parse_version == new_parse
+            translations = db.query(models.LibraryArtifact).filter_by(paper_id=reader.id, kind="translation",
+                source_version=new_version).all()
+            assert {row.data["translation"] for row in translations} == {"Reader manual correction", "Corrected translation 1"}
+            assert reader.metadata_json["guide"]["source_version"] == new_version

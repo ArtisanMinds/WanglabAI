@@ -1346,6 +1346,31 @@ def publish_finished_guide(db, group_id, paper, job):
             kinds = {item["kind"] for item in artifacts if item["source_version"] == version}
             older_guide = data.get("parse_version") != source.parse_version and any(
                 item["kind"] == "guide_paper" for item in artifacts)
+            if (older_guide and (job.options or {}).get("rerecognize_source")
+                    and (job.options or {}).get("_guide_group_id") == group_id):
+                # A group-funded correction of this same PDF replaces its generated
+                # reading result, while the shared bibliography and attribution stay put.
+                snapshot = publication_snapshot(db, paper, source,
+                    include_translations=bool(data.get("include_translations")), group_id=group_id)
+                corrections = [item for item in artifacts if item["kind"] == "translation"
+                    and (item["data"].get("manually_edited") or item["data"].get("corrected_at"))]
+                if corrections:
+                    id_map = _matching_block_ids(db, _published_source(db, share, frozen=True), source)
+                    corrections = [{**item, "source_version": version,
+                        "data": {**item["data"], "block_id": id_map[item["data"]["block_id"]]}}
+                        if item["data"].get("block_id") in id_map else item for item in corrections]
+                    protected = {(item["data"].get("block_id"), item["data"].get("target_language"))
+                        for item in corrections if item["source_version"] == version}
+                    snapshot["published_artifacts"] = [item for item in snapshot["published_artifacts"]
+                        if item["kind"] != "translation" or (item["data"].get("block_id"),
+                            item["data"].get("target_language")) not in protected] + corrections
+                share.published = {**published_of(share),
+                    "published_parse": snapshot["published_parse"],
+                    "published_artifacts": snapshot["published_artifacts"]}
+                share.data = {**data, "parse_version": source.parse_version,
+                    "guide": snapshot["guide"], "published_complete": snapshot["published_complete"],
+                    "awaiting_guide": False, "settled_guide_job": job.id}
+                continue
             if not older_guide and "guide_tag_base" in data and len(share_tags(share)) < 2:
                 generated = db.query(LibraryArtifact).filter_by(paper_id=paper.id, user_id=paper.user_id,
                     document_id=source.id, source_version=version, kind="guide_paper",
@@ -2965,13 +2990,17 @@ def _publication_upgrades_parse(source, target):
                                             and source.parse_version.startswith("vision-"))
 
 
-def _can_adopt_published_parse(db, source, target):
+def _can_adopt_published_parse(db, source, target, *, share_id=None):
     # All of the member's entries for this PDF share the same parse pointer.
     siblings = db.query(LibraryPaper.id).filter_by(user_id=target.user_id, document_id=target.id, deleted_at=None)
     if db.query(LibraryJob.id).filter(LibraryJob.user_id == target.user_id,
             LibraryJob.paper_id.in_(siblings.statement), LibraryJob.status.in_(("queued", "running", "paused")),
             LibraryJob.kind != "embed").first():
         return False
+    if share_id and not siblings.filter(func.coalesce(
+            LibraryPaper.metadata_json["group_share_id"].as_string(), "") != share_id).first():
+        return not db.query(LibraryBlock.id).filter_by(document_id=target.id, user_id=target.user_id,
+            parse_version=source.parse_version).first()
     version = f"{target.sha256}:{target.parse_version}"
     if siblings.filter(LibraryPaper.metadata_json["guide"]["source_version"].as_string() == version).first():
         return False
@@ -2997,15 +3026,23 @@ def _sync_reader_share(db, share, paper, target, *, copy_vectors=True):
         return False, {}
     target = db.query(LibraryDocument).filter_by(id=target.id, user_id=paper.user_id).populate_existing().with_for_update().one()
     adopted = False
+    linked = (paper.metadata_json or {}).get("group_share_id") == share.id
     if source.parse_version == target.parse_version:
         id_map = _matching_block_ids(db, source, target)
-    elif _publication_upgrades_parse(source, target) and _can_adopt_published_parse(db, source, target):
+    elif (linked or _publication_upgrades_parse(source, target)) and _can_adopt_published_parse(
+            db, source, target, share_id=share.id if linked else None):
         blocks = db.query(LibraryBlock).filter_by(document_id=source.id, user_id=source.user_id,
                                                  parse_version=source.parse_version).all()
         originals = {block.id: block.text for block in blocks}
         if not any(item["data"].get("block_id") in originals
                    and originals[item["data"]["block_id"]] == saved_source(item["data"]) for item in incoming):
             return False, {}
+        from open_webui.utils.library.jobs import _keep_manual_translations
+        from open_webui.utils.library.parse import block_id
+
+        merged = [{**service.record_dict(block),
+            "id": block_id(target.id, block.page_index, block.block_index, source.parse_version)} for block in blocks]
+        _keep_manual_translations(db, {"paper_id": paper.id}, target, source.parse_version, merged, {})
         id_map = _copy_parse(db, source, target, blocks=blocks)
         db.flush()
         if copy_vectors:

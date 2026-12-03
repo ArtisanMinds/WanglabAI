@@ -599,7 +599,7 @@ def reference_stage(items: list[dict], *, path=None, sha256: str = "", recogniti
 
 async def _read(path, page, crops, *, model_id: str, system: str, complete, receipts: list,
                 columns: bool = False, context: str = "", load_step=None, save_step=None,
-                target_language: str = "zh-CN") -> list[dict]:
+                target_language: str = "zh-CN", max_scale=3.) -> list[dict]:
     from open_webui.utils.library.layout import vision_crop, merge_crop_regions
     from open_webui.utils.library.model_gateway import OutputTruncated
 
@@ -617,7 +617,8 @@ async def _read(path, page, crops, *, model_id: str, system: str, complete, rece
             for half in saved["bounds"]:
                 await read_crop(half, depth + 1)
             return
-        crop = await asyncio.to_thread(vision_crop, path, page["page_index"], bounds)
+        crop = await asyncio.to_thread(vision_crop, path, page["page_index"], bounds,
+            **({"max_scale": max_scale} if max_scale != 3. else {}))
         if crop.get("blank"):
             if save_step:
                 await save_step(step, {"regions": []})
@@ -740,17 +741,21 @@ def two_columns(blocks: list[dict], page_index: int) -> bool:
 
 
 async def read_page(path, page: dict, *, model_id: str, system: str, complete, columns: bool = False,
-                    context: str = "", load_step=None, save_step=None, target_language: str = "zh-CN") -> dict:
+                    context: str = "", load_step=None, save_step=None, target_language: str = "zh-CN",
+                    rerecognize_source: bool = False) -> dict:
     """Read a page and reuse each completed crop, subdividing only answers cut off by the model."""
     from open_webui.utils.library.layout import page_crops
 
     receipts = []
     # Old checkpoints split the complete page. Their crop receipts still use the same keys.
     split = await load_step("split") if load_step else None
-    bounds = split["bounds"] if split is not None else page_crops(page)
+    bounds = split["bounds"] if split is not None else page_crops(page,
+        **({"max_width": 425 if columns else 850, "max_height": 575} if rerecognize_source else {}))
+    if rerecognize_source and split is None and save_step:
+        await save_step("split", {"bounds": bounds})
     regions = await _read(path, page, bounds, model_id=model_id, system=system, complete=complete, receipts=receipts,
                           columns=columns, context=context, load_step=load_step, save_step=save_step,
-                          target_language=target_language)
+                          target_language=target_language, max_scale=6. if rerecognize_source else 3.)
     regions = await asyncio.to_thread(calibrate_page_regions, path, page, regions)
     return {"regions": regions, "cost": sum(map(cost_of, receipts)),
             "tokens": sum(map(tokens_of, receipts)), "status": "ready"}

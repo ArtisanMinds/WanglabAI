@@ -214,12 +214,12 @@ def vision_crop(path, page_index: int, bbox=None, *, max_pixels=2200, max_scale=
     return encode_vision_image(crop, max_bytes=max_bytes, allow_jpeg=allow_jpeg)
 
 
-def page_crops(page: dict) -> list[list[float]]:
+def page_crops(page: dict, *, max_width=850, max_height=1150) -> list[list[float]]:
     # Normal research pages fit one 2200px image. Oversized sheets are split
     # into overlapping crops, avoiding an unreadably downscaled full-page scan.
     width, height = page["width"], page["height"]
-    cols = max(1, min(4, __import__("math").ceil(width / 850)))
-    rows = max(1, min(4, __import__("math").ceil(height / 1150)))
+    cols = max(1, min(4, __import__("math").ceil(width / max_width)))
+    rows = max(1, min(4, __import__("math").ceil(height / max_height)))
     return [[max(0, col / cols - 0.012), max(0, row / rows - 0.012),
              min(1, (col + 1) / cols + 0.012), min(1, (row + 1) / rows + 0.012)]
             for row in range(rows) for col in range(cols)]

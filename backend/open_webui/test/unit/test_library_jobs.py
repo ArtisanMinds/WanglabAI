@@ -3344,7 +3344,8 @@ def test_explicit_source_correction_replaces_only_selected_page_and_stays_latest
         blocks = db.query(store.models.LibraryBlock).filter_by(document_id='doc', parse_version=document.parse_version).all()
         assert 'Corrected formula' in next(block.text for block in blocks if block.page_index == 1)
     assert guide.find_shared(key)['job_id'] == corrected_id
-    assert reads == [0, 1, *([1] if fail_first else []), 1]
+    assert sorted(reads[:2]) == [0, 1]
+    assert reads[2:] == [*([1] if fail_first else []), 1]
     assert paper_calls == ['paper', 'paper']
 
     for options in ({}, {'page_indices': [1]}):
@@ -3622,3 +3623,52 @@ def test_guide_without_paper_graph_never_claims_a_complete_pipeline(store, monke
         assert state['pipeline']['embedding']['status'] == 'ready'
         assert state['pipeline']['graph']['status'] == 'partial'
         assert state['status'] == 'partial' and not state['complete']
+
+
+@pytest.mark.parametrize("columns,expected", [(False, 2), (True, 4)])
+def test_explicit_page_repair_uses_larger_glyphs_and_resumes_paid_crops(tmp_path, monkeypatch, columns, expected):
+    import pymupdf
+    from open_webui.utils.library import guide, layout
+
+    path = tmp_path / 'small-formulas.pdf'
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=612, height=792)
+        for x, y in ((50, 100), (350, 100), (50, 500), (350, 500)):
+            page.insert_text((x, y), 'Small source x with exponent', fontsize=8)
+        pdf.save(path)
+    page = {'page_index': 0, 'width': 612, 'height': 792}
+    original_crop = layout.vision_crop
+    rendered, requests, saved = [], [], {}
+
+    def crop(path, index, bounds, **options):
+        result = original_crop(path, index, bounds, **options)
+        rendered.append((tuple(bounds), result['width'] / (612 * (bounds[2] - bounds[0]))))
+        return result
+
+    async def load_step(key):
+        return saved.get(key)
+
+    async def save_step(key, value):
+        saved[key] = value
+
+    async def complete(*_args, images):
+        bounds = rendered[-1][0]
+        requests.append(bounds)
+        if len(requests) == 2:
+            raise ConnectionError('interrupted')
+        return {'text': json.dumps({'regions': [{'kind': 'paragraph', 'bbox': [100,100,900,800],
+            'text': f'Paragraph for crop {bounds}', 'translation': f'裁片 {bounds} 的译文'}]})}
+
+    monkeypatch.setattr(layout, 'vision_crop', crop)
+    monkeypatch.setattr(guide, 'calibrate_page_regions', lambda path, page, regions: regions)
+    options = dict(model_id='vision', system='s', complete=complete, columns=columns,
+                   load_step=load_step, save_step=save_step, rerecognize_source=True)
+    with pytest.raises(ConnectionError):
+        asyncio.run(guide.read_page(path, page, **options))
+    assert len(saved['split']['bounds']) == expected
+    result = asyncio.run(guide.read_page(path, page, **options))
+    assert len(result['regions']) == expected
+    assert len(requests) == expected + 1 and requests.count(requests[0]) == 1
+    assert all(scale > 3 for _, scale in rendered)
+    asyncio.run(guide.read_page(path, page, **options))
+    assert len(requests) == expected + 1

@@ -905,7 +905,8 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                         page_complete = partial(complete, provider=completion(timeout_seconds=300, preserve_reasoning=True))
                     value = await guide.read_page(path, page, model_id=model_id, system=system, complete=page_complete,
                                                   columns=guide.two_columns(blocks, index), context=context,
-                                                  load_step=load_step, save_step=save_step, target_language=language)
+                                                  load_step=load_step, save_step=save_step, target_language=language,
+                                                  rerecognize_source=rerecognize)
                     spent["cost"] += value.get("cost", 0)
                     spent["tokens"] += value.get("tokens", 0)
                     if rerecognize:
