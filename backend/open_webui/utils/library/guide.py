@@ -630,8 +630,9 @@ async def _read(path, page, crops, *, model_id: str, system: str, complete, rece
                     **({"formula_details": [{key: detail[key] for key in ("image_number", "primary_bbox", "native_glyphs")}
                                              for detail in details]} if details else {})},
                     ensure_ascii=False), images=[crop["image"], *[detail["image"] for detail in details]])
-            except OutputTruncated as error:
-                receipts.append({"usage": error.usage})
+            except (OutputTruncated, TimeoutError) as error:
+                if isinstance(error, OutputTruncated):
+                    receipts.append({"usage": error.usage})
                 if depth >= CROP_SPLIT_DEPTH:
                     raise
                 full_width = bounds[0] == 0 and bounds[2] == 1

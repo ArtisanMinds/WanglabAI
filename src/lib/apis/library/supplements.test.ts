@@ -34,6 +34,15 @@ describe('Library supplementary materials', () => {
 		await expect(pending).resolves.toEqual({ id: 'supplement' });
 	});
 
+	it('shows structured upload errors without losing the response code', async () => {
+  vi.stubGlobal('XMLHttpRequest', FakeRequest);
+  const pending = uploadSupplement('token', { paperId: 'paper' }, new File(['x'], 'data.csv'));
+  const detail = { code: 'group_funding_required', message: 'Contact the group PI.' };
+  FakeRequest.last.status = 402; FakeRequest.last.response = { detail };
+  FakeRequest.last.onload?.();
+  await expect(pending).rejects.toMatchObject({ message: detail.message, status: 402, code: detail.code, detail });
+ });
+
 	it('surfaces server details and cancellation', async () => {
 		vi.stubGlobal('XMLHttpRequest', FakeRequest);
 		const file = new File(['x'], 'data.csv');

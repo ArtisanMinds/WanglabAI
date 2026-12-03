@@ -1,7 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getLibraryGraph, getLibraryGraphIndexStatus, getOutputStats, getGroupStats, listGroupMembers, listGroupShares, listPapers, memberIdentities, paperVersionUrl, replacePaperPdf, searchLibrary, userTagGroups } from './index';
+import { libraryResponse, getLibraryGraph, getLibraryGraphIndexStatus, getOutputStats, getGroupStats, listGroupMembers, listGroupShares, listPapers, memberIdentities, paperVersionUrl, replacePaperPdf, searchLibrary, userTagGroups } from './index';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+describe('Library errors', () => {
+ it('preserves the funding explanation and duplicate metadata returned by the server', async () => {
+  const detail = { code: 'group_funding_required', message: 'The group PI has insufficient balance to cover the shared guide. No credits were transferred. Contact the PI, then try again.' };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail }), { status: 402 })));
+  await expect(libraryResponse('token', '/groups/lab/shares', { method: 'POST' })).rejects.toMatchObject({
+   message: detail.message, status: 402, code: detail.code, detail
+  });
+ });
+});
 
 describe('Library combined scope', () => {
 	it('keeps group multi-tag filters intact and sends large selections as JSON', async () => {
@@ -16,7 +26,7 @@ describe('Library combined scope', () => {
 		await listGroupShares('token', 'synthetic-group', 'scope', undefined, filters);
 		expect(fetchMock.mock.calls[1][0]).toMatch(/\/groups\/synthetic-group\/shares\/search$/);
 		expect(fetchMock.mock.calls[1][1].method).toBe('POST');
-		expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ query: 'scope', ...filters });
+		expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ query: 'scope', ...filters, limit: 30 });
 	});
 	it('sends the same bookshelf, tags and favorite scope to metadata and hybrid search', async () => {
 		const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ items: [], total: 0 })));

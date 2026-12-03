@@ -4012,5 +4012,7 @@
 	"Crossref, arXiv and PubMed need no key. Keys raise the OpenAlex and Semantic Scholar limits; they are sent only to their own index and never to models.": "Crossref, arXiv and PubMed need no key. Keys raise the OpenAlex and Semantic Scholar limits; they are sent only to their own index and never to models.",
 	"Removed when applied": "Removed when applied",
 	"Ask AI to search the web": "Ask AI to search the web",
-	"Search the web for the abstract of reference [{{number}}] and save it to its reference card: {{citation}}": "Search the web for the abstract of reference [{{number}}] and save it to its reference card: {{citation}}"
+	"Search the web for the abstract of reference [{{number}}] and save it to its reference card: {{citation}}": "Search the web for the abstract of reference [{{number}}] and save it to its reference card: {{citation}}",
+	"The group PI has insufficient balance to cover the shared guide. No credits were transferred. Contact the PI, then try again.": "The group PI has insufficient balance to cover the shared guide. No credits were transferred. Contact the PI, then try again.",
+	"Sharing refunds personally paid guide costs to the original payer and charges PI {{name}}.": "Sharing refunds personally paid guide costs to the original payer and charges PI {{name}}."
 }

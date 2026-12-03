@@ -65,7 +65,10 @@ _SUPERSCRIPT_WRAPPER = re.compile(
 
 def _printed_span_text(spans):
     """Preserve raised numeric glyphs that the PDF text layer stores as plain digits."""
-    return "".join(span["text"].translate(_RAISE) if span.get("flags", 0) & 1
+    body = max(spans, key=lambda span: span.get("size", 0), default={})
+    return "".join(span["text"].translate(_RAISE) if (span.get("flags", 0) & 1 or (
+                   span.get("size", 0) < .88 * body.get("size", 0)
+                   and span.get("origin", (0, 0))[1] < body.get("origin", (0, 0))[1] - .12 * body.get("size", 0)))
                    and re.fullmatch(r"[\d\s,;–—−-]+", span["text"]) else span["text"] for span in spans)
 
 
@@ -618,21 +621,25 @@ def verified_pdf_source(path, block, styles):
     if "author-year" in styles:
         native = re.sub(rf"(?<=[^\W\d_])-\s+(?={_SURNAME}\s+(?:et\s+al\.|and\b|&|[,\s]+{_PUBLICATION_YEAR}))", "-", native)
     source = block["text"]
+    recovered = recover_printed_citations(path, block["page_index"], source, "", styles)
+    if recovered and recovered[0] != source:
+        return recovered[0]
     source_key, native_key = _key(source), _key(native)
     if not source_key or not native_key:
         return None
     alignment = SequenceMatcher(None, source_key, native_key, autojunk=False)
-    if alignment.ratio() < .97 or (min(len(source_key), len(native_key)) < 40 and source_key != native_key):
-        return None
-    recovered = recover_printed_citations(path, block["page_index"], source, "", styles)
-    if recovered and recovered[0] != source:
-        return recovered[0]
-    if source == native:
-        return source
     if _MATH.search(source):
         native = _restore_inline_math(source, native, alignment)
         if native is None:
             return None
+        native_key = _key(native)
+        alignment = SequenceMatcher(None, source_key, native_key, autojunk=False)
+    if alignment.ratio() < .97 or (min(len(source_key), len(native_key)) < 40 and source_key != native_key):
+        return None
+    if len(citation_sequence(source, styles)) > len(citation_sequence(native, styles)):
+        return None
+    if source == native:
+        return source
     return native
 
 

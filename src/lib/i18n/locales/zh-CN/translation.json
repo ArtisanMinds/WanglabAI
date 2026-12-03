@@ -4117,5 +4117,7 @@
 	"Crossref, arXiv and PubMed need no key. Keys raise the OpenAlex and Semantic Scholar limits; they are sent only to their own index and never to models.": "Crossref、arXiv 和 PubMed 无需密钥。密钥用于提高 OpenAlex 和 Semantic Scholar 的额度，只发送给对应的索引，不会提供给模型。",
 	"Removed when applied": "应用后删除",
 	"Ask AI to search the web": "让 AI 联网查找",
-	"Search the web for the abstract of reference [{{number}}] and save it to its reference card: {{citation}}": "请联网查找参考文献 [{{number}}] 的摘要，找到后保存到这条参考文献：{{citation}}"
+	"Search the web for the abstract of reference [{{number}}] and save it to its reference card: {{citation}}": "请联网查找参考文献 [{{number}}] 的摘要，找到后保存到这条参考文献：{{citation}}",
+	"The group PI has insufficient balance to cover the shared guide. No credits were transferred. Contact the PI, then try again.": "本组 PI 余额不足，无法承担这篇导读的转结费用。本次未扣款或退款，请联系 PI 补足额度后重试。",
+	"Sharing refunds personally paid guide costs to the original payer and charges PI {{name}}.": "分享时，个人已付的导读费用会退还给原付款人，由 PI {{name}} 承担。"
 }

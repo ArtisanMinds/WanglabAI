@@ -10,6 +10,7 @@ describe('readChatErrorMessage', () => {
 
 	it('reads FastAPI and OpenAI error envelopes', () => {
 		expect(readChatErrorMessage({ detail: 'invalid request' }, 'fallback')).toBe('invalid request');
+		expect(readChatErrorMessage({ detail: { code: 'group_funding_required', message: 'Contact the PI' } }, 'fallback')).toBe('Contact the PI');
 		expect(readChatErrorMessage({ error: { message: 'rate limited' } }, 'fallback')).toBe(
 			'rate limited'
 		);

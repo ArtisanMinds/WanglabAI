@@ -49,6 +49,7 @@
 	let autoGuide = source === 'upload';
 	let uploadRepairQuote: LibraryUploadCitationRepair | undefined;
 	let hasGuide = false;
+	let error = '';
 	let paperId = paper?.id ?? '';
 	let papers: { value: string; label: string }[] = [];
 	let selectedPaper: { value: string; label: string } | undefined;
@@ -144,7 +145,7 @@
 	$: outputReady = Boolean(role);
 	$: paperOptions = selectedPaper && !papers.some((item) => item.value === selectedPaper?.value) ? [selectedPaper, ...papers] : papers;
 	$: resetDuplicateShare(paperId, groupId);
-	function resetDuplicateShare(_paperId: string, _groupId: string) { duplicateShare = false; }
+	function resetDuplicateShare(_paperId: string, _groupId: string) { duplicateShare = false; error = ''; }
 	function editTags(next: string[]) {
 		tags = next;
 		tagsEdited = true;
@@ -289,7 +290,7 @@
 		const output = asOutput;
 		const submittedTags = tagsEdited ? tags : undefined;
 		const fields = output ? { role: role || undefined, ...(source === 'library' && suggestedAuthors.length ? { member_authors: suggestedAuthors } : {}) } : {};
-		saving = true;
+		saving = true; error = '';
 		try {
 			let result: LibraryGuideStart & { id: string };
 			if (source === 'upload' && submittedFile) {
@@ -311,7 +312,7 @@
 			if (!active) return;
 			if (isLibraryDuplicate(reason, true)) {
 				if (submittedGroupId === groupId && submittedPaperId === paperId && submittedFile === file) duplicateShare = true;
-			} else toast.error($i18n.t(reason instanceof Error ? reason.message : String(reason)));
+			} else error = reason instanceof Error ? reason.message : String(reason);
 		}
 		finally { saving = false; uploadPercent = null; }
 	}
@@ -364,7 +365,7 @@
 			{:else}<span id="share-auto-guide-label">{$i18n.t(source === 'upload' ? 'AI guide after the PDF is read' : 'Run AI guide on this paper')}</span><Switch bind:state={autoGuide} ariaLabelledbyId="share-auto-guide-label" />{/if}
 		</div>
 		{#if source === 'upload' && file && groupId}<LibraryUploadGuideEstimate files={[file]} {groupId} enabled={autoGuide} bind:repairQuote={uploadRepairQuote} />{/if}
-		<p class="text-gray-400">{$i18n.t(source === 'upload' ? 'Title, authors, venue and date are read from the PDF by AI; edit them in the paper information.' : 'Uses the paper information from your bookshelf.')}{#if pi}{$i18n.t('Processing is paid by PI {{name}}.', { name: pi })}{/if}</p>
+		<p class="text-gray-400">{$i18n.t(source === 'upload' ? 'Title, authors, venue and date are read from the PDF by AI; edit them in the paper information.' : 'Uses the paper information from your bookshelf.')}{#if pi} {$i18n.t(source === 'library' && hasGuide ? 'Sharing refunds personally paid guide costs to the original payer and charges PI {{name}}.' : 'Processing is paid by PI {{name}}.', { name: pi })}{/if}</p>
 	</div>
 	{#if source === 'library'}
 		<div class="space-y-2 text-xs">
@@ -412,6 +413,7 @@
 	</fieldset>
 	</div>
 	<div class="shrink-0 space-y-2 border-t border-gray-100/80 px-5 py-4 dark:border-gray-800/80">
+		{#if error}<p role="alert" class="text-xs text-red-600 dark:text-red-400">{$i18n.t(error)}</p>{/if}
 		{#if saving && uploadPercent !== null}<p role="status" class="text-xs tabular-nums text-gray-500">{uploadPercent < 100 ? $i18n.t('Uploading...') + ' ' + uploadPercent + '%' : $i18n.t('Saving...')}</p>{/if}
 		{#if duplicateShare}<p role="status" class="text-gray-600 dark:text-gray-300">{$i18n.t('This PDF has already been shared in this research group.')}</p>{/if}
 		<div class="flex flex-wrap justify-end gap-2">

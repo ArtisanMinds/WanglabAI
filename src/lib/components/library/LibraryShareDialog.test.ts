@@ -43,7 +43,7 @@ return {
  },
  articles(files) { queueSupplements(files, 'wechat'); },
  loadPapers, submit,
- state() { return { groupId, tags, tagOptions, paperId, papers, paperPage, paperTotal, papersLoading, note, saving, duplicateShare, supplementIds }; }
+ state() { return { groupId, tags, tagOptions, paperId, papers, paperPage, paperTotal, papersLoading, note, saving, duplicateShare, supplementIds, error }; }
 };
 `);
 
@@ -82,6 +82,21 @@ function dialog(overrides = {}) {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('Library sharing', () => {
+ it('keeps the failed share and user edits open, then clears the error on a successful retry', async () => {
+  const { view, dependencies, props } = dialog();
+  view.editNote('Keep my summary');
+  const message = 'The group PI has insufficient balance to cover the shared guide. No credits were transferred. Contact the PI, then try again.';
+  dependencies.shareToGroup.mockRejectedValueOnce(Object.assign(new Error(message), { status: 402, code: 'group_funding_required' }));
+  await view.submit();
+  expect(view.state()).toMatchObject({ note: 'Keep my summary', saving: false, error: message });
+  expect(props.onClose).not.toHaveBeenCalled();
+  expect(props.onShared).not.toHaveBeenCalled();
+  await view.submit();
+  expect(view.state().error).toBe('');
+  expect(props.onShared).toHaveBeenCalledOnce();
+  expect(props.onClose).toHaveBeenCalledOnce();
+ });
+
 	it('uploads a PDF straight to the group as a group paper, then its supplementary files with their classes', async () => {
 		const { view, dependencies, props } = dialog({ paper: null });
 		const pdf = new File(['%PDF'], 'paper.pdf');
@@ -216,9 +231,9 @@ describe('Library sharing', () => {
 		view.editNote('Keep this synthetic draft');
 		dependencies.shareToGroup.mockRejectedValueOnce(new Error('Synthetic share failure'));
 		await view.submit();
-		expect(view.state()).toMatchObject({ saving: false, note: 'Keep this synthetic draft' });
+		expect(view.state()).toMatchObject({ saving: false, note: 'Keep this synthetic draft', error: 'Synthetic share failure' });
 		expect(props.onClose).not.toHaveBeenCalled();
-		expect(dependencies.toast.error).toHaveBeenCalledWith('Synthetic share failure');
+		expect(dependencies.toast.error).not.toHaveBeenCalled();
 	});
 
 	it('keeps the draft through duplicate confirmation and discards the warning when the group changes', async () => {

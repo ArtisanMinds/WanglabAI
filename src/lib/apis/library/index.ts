@@ -1,4 +1,5 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
+import { readChatErrorMessage } from '$lib/utils/chatError';
 import type { WorkspaceQuota } from '$lib/apis/projects';
 import type { PdfViewState } from '$lib/utils/pdfReader';
 import { v4 as uuidv4 } from 'uuid';
@@ -297,7 +298,7 @@ export async function libraryResponse(token: string, path: string, init: Request
 	});
 	if (!response.ok) {
 		const body = await response.json().catch(() => ({}));
-		throw Object.assign(new Error(typeof body.detail === 'string' ? body.detail : `Request failed (${response.status})`),
+		throw Object.assign(new Error(readChatErrorMessage(body, `Request failed (${response.status})`)),
 			{ status: response.status, code: body.detail?.code, detail: typeof body.detail === 'object' ? body.detail : undefined });
 	}
 	return response;
@@ -901,7 +902,7 @@ function uploadBody<T>(token: string, path: string, body: File | FormData, onPro
 		xhr.onload = () => {
 			if (xhr.status >= 200 && xhr.status < 300) return resolve(xhr.response);
 			const detail = xhr.response?.detail;
-			reject(Object.assign(new Error(typeof detail === 'string' ? detail : `Request failed (${xhr.status})`), { status: xhr.status, code:detail?.code, detail }));
+			reject(Object.assign(new Error(readChatErrorMessage(xhr.response, `Request failed (${xhr.status})`)), { status: xhr.status, code:detail?.code, detail }));
 		};
 		xhr.onerror = () => reject(new Error('Upload failed'));
 		xhr.onabort = () => reject(new DOMException('Upload cancelled', 'AbortError'));

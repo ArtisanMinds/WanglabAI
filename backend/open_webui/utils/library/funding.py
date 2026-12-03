@@ -144,7 +144,8 @@ def settle_shared_guide(db, job, assignment, *, minimum=None, through=None, appl
     total = sum((amount for _, amount, _ in pending), Decimal(0))
     credit = wallets[payer].credit if payer in wallets else Decimal(0)
     if minimum is not None and (credit < total or (minimum and credit - total <= minimum)):
-        raise HTTPException(402, {"code": "group_funding_required", "message": "This group request cannot start. Contact the group PI."})
+        raise HTTPException(402, {"code": "group_funding_required", "message":
+            "The group PI has insufficient balance to cover the shared guide. No credits were transferred. Contact the PI, then try again."})
     if not apply:
         return len(pending), total
     for receipt, amount, key in pending:

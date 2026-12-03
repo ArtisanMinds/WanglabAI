@@ -1041,11 +1041,14 @@ async def test_publishing_a_personal_guide_transfers_only_settled_receipts(guide
         if status == "unfunded":
             assert response.status_code == 402, response.text
             assert response.json()["detail"]["code"] == "group_funding_required"
+            assert "No credits were transferred" in response.json()["detail"]["message"]
             with guided.db() as db:
                 assert balances(db) == {"alice": Decimal("9.3"), "root": Decimal("0.5"), "carol": Decimal(20)}
                 assert db.query(models.LibraryGroupShare).count() == 0
                 assert db.query(CreditLog).count() == 4
-            return
+                db.query(Credit).filter_by(user_id="root").update({Credit.credit: Decimal(20)})
+                db.commit()
+            response = await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"], "auto_guide": True})
         assert response.status_code == 200, response.text
         share_id = response.json()["id"]
         assert response.json()["guide"] == ("started" if status == "running" else "ready")

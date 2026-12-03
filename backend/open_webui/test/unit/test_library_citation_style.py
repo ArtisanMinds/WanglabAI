@@ -84,6 +84,23 @@ def test_verified_pdf_source_restores_symbol_only_charge_at_its_printed_position
     assert verified_pdf_source(path, _native_paragraph(path, source.replace("$^+$", "$^-$")), ("parenthesized",)) is None
 
 
+def test_verified_pdf_source_corrects_citation_digits_before_prose_similarity(tmp_path):
+    printed = "Polymer networks prevent repulsion [39, 40] and maintain stable delivery."
+    source = printed.replace("[39, 40]", "[9, 10, 14]")
+    path = _recovery_pdf(tmp_path, [printed])
+    assert verified_pdf_source(path, _native_paragraph(path, source), ("bracketed",)) == printed.replace("39, 40", "39,40")
+
+
+def test_printed_citation_at_line_start_uses_baseline_when_pdf_flag_is_missing():
+    from open_webui.utils.library.citation_style import _printed_span_text
+
+    spans = [{"text": "29,30", "size": 5, "flags": 4, "origin": (40, 96)},
+             {"text": ". The structure remains stable.", "size": 8.2, "flags": 4, "origin": (55, 100)}]
+    assert _printed_span_text(spans) == "²⁹,³⁰. The structure remains stable."
+    spans[0]["origin"] = (40, 102)
+    assert _printed_span_text(spans) == "29,30. The structure remains stable."
+
+
 @pytest.mark.parametrize("punctuation", [".", ",", ";", ":", "。", "，"])
 def test_superscript_citation_after_punctuation_keeps_its_number(punctuation):
     source = f"The observed arteries{punctuation}³⁵–³⁸ Further evidence."

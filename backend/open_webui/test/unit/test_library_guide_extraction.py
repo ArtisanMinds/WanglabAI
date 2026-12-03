@@ -77,7 +77,8 @@ def test_crop_coordinates_and_missing_boxes_are_distinguished_without_losing_bil
 
 
 @pytest.mark.parametrize("legacy_split", [False, True], ids=["tiled-page", "legacy-page-split"])
-def test_only_truncated_crop_is_subdivided_and_replayed_after_interruption(monkeypatch, legacy_split):
+@pytest.mark.parametrize("failure", ["truncated", "timeout"])
+def test_only_truncated_crop_is_subdivided_and_replayed_after_interruption(monkeypatch, legacy_split, failure):
     page = {"page_index": 0, "width": 1400, "height": 700}
     left, right = ([[0, 0, .53, 1], [.47, 0, 1, 1]] if legacy_split else layout.page_crops(page))
     x = right[0]
@@ -100,9 +101,11 @@ def test_only_truncated_crop_is_subdivided_and_replayed_after_interruption(monke
         bounds = json.loads(images[0])
         requests.append(bounds)
         if bounds in [right, bottom]:
+            if failure == "timeout":
+                raise TimeoutError
             raise OutputTruncated({"total_cost": .01, "prompt_tokens": 7, "completion_tokens": 3})
         if bounds == end and requests.count(end) == 1:
-            raise TimeoutError
+            raise ConnectionError
         name = {tuple(left): "Left", tuple(top): "Right top", tuple(middle): "Right middle", tuple(end): "Right end"}
         payload = {"regions": [region("paragraph", name[tuple(bounds)], [100, 100, 900, 900])]}
         return {"text": json.dumps(payload), "usage": {"total_cost": .01, "prompt_tokens": 7, "completion_tokens": 3}}
@@ -110,7 +113,7 @@ def test_only_truncated_crop_is_subdivided_and_replayed_after_interruption(monke
     monkeypatch.setattr(layout, "vision_crop", render)
     monkeypatch.setattr(guide, "calibrate_page_regions", lambda _path, _page, regions: regions)
     options = dict(model_id="test", system="test", complete=complete, load_step=load_step, save_step=save_step)
-    with pytest.raises(TimeoutError):
+    with pytest.raises(ConnectionError):
         asyncio.run(guide.read_page("x.pdf", page, **options))
     assert requests == [left, right, top, bottom, middle, end]
     assert steps[cache_key("crop", right)] == {"bounds": [top, bottom]}
@@ -157,17 +160,18 @@ def test_truncated_multicolumn_page_keeps_text_across_the_middle(tmp_path, monke
     assert requests == [[0, 0, 1, 1], [0, 0, 1, .53], [0, .47, 1, 1]]
 
 
-def test_repeatedly_truncated_crop_stops_at_depth_limit(monkeypatch):
+@pytest.mark.parametrize("failure", [OutputTruncated({}), TimeoutError()])
+def test_repeatedly_truncated_crop_stops_at_depth_limit(monkeypatch, failure):
     page = {"page_index": 0, "width": 612, "height": 792}
     requests = []
 
     async def complete(_model, _system, _payload, *, images):
         requests.append(json.loads(images[0]))
-        raise OutputTruncated({})
+        raise failure
 
     monkeypatch.setattr(layout, "vision_crop", lambda _path, _index, bounds: {"image": json.dumps(bounds)})
     monkeypatch.setattr(guide, "pdf_two_columns", lambda _path, _index: False)
-    with pytest.raises(OutputTruncated):
+    with pytest.raises(type(failure)):
         asyncio.run(guide.read_page("x.pdf", page, model_id="test", system="test", complete=complete))
     assert len(requests) == 4
     assert [bounds[3] for bounds in requests] == [1, .53, .2809, .148877]

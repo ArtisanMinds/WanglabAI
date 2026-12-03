@@ -148,6 +148,72 @@ def test_completed_guide_retry_only_queues_missing_translation_blocks(store):
         assert not created and duplicate.id == retried.id
 
 
+@pytest.mark.parametrize("error,current_source,kind", [
+    ("translation_source_unconfirmed", True, "guide"),
+    ("translation_citations_changed", True, "guide"),
+    ("translation_formula_changed", True, "guide"),
+    ("translation_source_unconfirmed", False, "translate"),
+    ("invalid_model_result", True, "translate"),
+])
+def test_translation_retry_rereads_failed_source_pages_without_repeating_text_recovery(store, error, current_source, kind):
+    with store.db() as db:
+        paper = db.get(store.models.LibraryPaper, "paper")
+        db.get(store.models.LibraryDocument, "doc").page_count = 2
+        db.get(store.models.LibraryBlock, "b1").page_index = 1
+        original = store.service.enqueue_job(db, "owner", paper.id, "guide", "model",
+            {"target_language": "zh-CN", "instructions": "Keep technical names", "glossary": {"robot": "机器人"}},
+            guide_cache_effort="low", reasoning_effort="medium")
+        original.status = "completed"
+        original.result = {"recognition_complete": True, "source_version": "hash:v1"}
+        paper.metadata_json = {"guide": {"job_id": original.id}}
+        db.add(store.models.LibraryArtifact(id="known", user_id="owner", paper_id=paper.id, document_id="doc",
+            kind="translation", cache_key="known", source_version="hash:v1", created_at=1,
+            data={"block_id": "b0", "source": "Paragraph 0", "translation": "译文", "target_language": "zh-CN"}))
+        db.flush()
+        failed, _ = store.service.retry_guide_job(db, "owner", original.id)
+        failed.status = "failed"
+        failed.result = {"failed_blocks": [{"block_id": "b1", "page_index": 1, "error": error},
+            {"block_id": "b0", "page_index": 0, "error": error}]}
+        if not current_source:
+            failed.options = {**failed.options, "_parse_version": "old"}
+        db.flush()
+        retried, created = store.service.retry_guide_job(db, "owner", original.id)
+        assert created and retried.kind == kind and retried.model_id == original.model_id
+        if kind == "guide":
+            assert retried.options["page_indices"] == [1]
+            assert "block_ids" not in retried.options
+            assert retried.idempotency_key == store.service.GUIDE_RETRY_KEY + original.id
+        else:
+            assert retried.options["block_ids"] == ["b1"]
+        assert retried.options["rerecognize_source"] is True
+        assert retried.options["_guide_cache_effort"] == "low"
+        assert retried.options["_reasoning_effort"] == "medium"
+        assert "_payer_id" not in retried.options
+        assert retried.options["glossary"] == {"robot": "机器人"}
+        duplicate, created = store.service.retry_guide_job(db, "owner", original.id)
+        assert not created and duplicate.id == retried.id
+
+
+def test_completed_guide_missing_translation_keeps_resolved_share_payer(store, monkeypatch):
+    from open_webui.utils.library import funding
+
+    assignment = {"payer_id": "pi", "group_id": "lab"}
+    monkeypatch.setattr(funding, "shared_guide_assignment", lambda *args: assignment)
+    checked = []
+    monkeypatch.setattr(store.service, "require_guide_retry_payer", lambda db, paper, doc, options: checked.append(options))
+    with store.db() as db:
+        paper = db.get(store.models.LibraryPaper, "paper")
+        original = store.service.enqueue_job(db, "owner", paper.id, "guide", "model", {"target_language": "zh-CN"})
+        original.status = "completed"
+        original.result = {"recognition_complete": True, "source_version": "hash:v1"}
+        paper.metadata_json = {"guide": {"job_id": original.id}}
+        retried, created = store.service.retry_guide_job(db, "owner", original.id)
+        assert created and retried.kind == "translate"
+        assert retried.options["_payer_id"] == checked[0]["_payer_id"] == "pi"
+        assert retried.options["_guide_group_id"] == checked[0]["_guide_group_id"] == "lab"
+        assert "_payer_id" not in original.options
+
+
 def test_completed_job_is_idempotent_and_explicit_retry_reuses_saved_translations(store, monkeypatch):
     calls = []
     async def complete(model, system, prompt):
@@ -1735,8 +1801,9 @@ def test_guide_automatically_retries_failed_pages_with_delay_and_limit(store, mo
     assert summaries == ([] if repeat_timeout else [True])
 
 
-@pytest.mark.parametrize("truncated", [False, True], ids=["timeout", "truncation-then-timeout"])
-def test_guide_reuses_a_paid_crop_and_retries_only_the_missing_crop(store, monkeypatch, guide_clock, truncated):
+@pytest.mark.parametrize("truncated", [False, True])
+@pytest.mark.parametrize("failure", [TimeoutError, ConnectionError])
+def test_guide_reuses_a_paid_crop_and_retries_only_the_missing_crop(store, monkeypatch, guide_clock, truncated, failure):
     from open_webui.utils.library import guide, layout
 
     renders, requests = [], []
@@ -1759,7 +1826,7 @@ def test_guide_reuses_a_paid_crop_and_retries_only_the_missing_crop(store, monke
         if truncated and bounds == second:
             raise model_gateway.OutputTruncated({"total_cost": .01, "prompt_tokens": 8, "completion_tokens": 2})
         if bounds == missing and requests.count(missing) == 1:
-            raise TimeoutError
+            raise failure
         return {"text": json.dumps({"regions": [{"kind": "paragraph", "bbox": [50, 100, 850, 900],
                  "text": f"Research passage {bounds[1]}", "translation": f"研究内容 {bounds[1]}"}]}),
                 "usage": {"total_cost": .01, "total_tokens": 10}}
@@ -1772,6 +1839,14 @@ def test_guide_reuses_a_paid_crop_and_retries_only_the_missing_crop(store, monke
     asyncio.run(jobs.run_job(None, user, identity))
     with store.db() as db:
         original = db.get(store.models.LibraryJob, identity)
+        if failure is TimeoutError:
+            assert original.status == "completed", original.error
+            assert original.result["pages_cost"] == (.05 if truncated else .03)
+            assert "automatic_retry_id" not in original.result
+            assert db.query(store.models.LibraryArtifact).filter_by(kind="guide_page_step").count() == (6 if truncated else 4)
+            assert requests.count(first) == requests.count(second) == 1
+            assert requests.count(missing) == 1 and requests[-1] == "paper"
+            return
         assert original.result["pages_cost"] == (.03 if truncated else .01)
         retry_id = original.result["automatic_retry_id"]
     guide_clock.now += 5

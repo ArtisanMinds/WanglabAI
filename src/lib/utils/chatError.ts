@@ -22,13 +22,14 @@ export const readChatErrorMessage = (error: unknown, fallback: string): string =
 		if (value) return value;
 	}
 
-	const nested = record.error;
-	const nestedText = text(nested);
-	if (nestedText) return nestedText;
-	if (nested && typeof nested === 'object') {
-		for (const key of ['detail', 'message']) {
-			const value = text((nested as Record<string, unknown>)[key]);
-			if (value) return value;
+	for (const nested of [record.detail, record.error]) {
+		const nestedText = text(nested);
+		if (nestedText) return nestedText;
+		if (nested && typeof nested === 'object') {
+			for (const key of ['detail', 'message']) {
+				const value = text((nested as Record<string, unknown>)[key]);
+				if (value) return value;
+			}
 		}
 	}
 

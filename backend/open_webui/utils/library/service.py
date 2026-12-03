@@ -967,7 +967,7 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
         current = (paper.metadata_json or {}).get("guide") or {}
         if current.get("job_id") != original.id or result.get("source_version") != version:
             raise HTTPException(409, "The original guide's parsed source has changed")
-        return retry_missing_translations(db, paper, document, original)
+        return retry_missing_translations(db, paper, document, original, options=options)
 
     identity = f"{GUIDE_RETRY_KEY}{original.id}"
     previous = db.query(LibraryJob).filter_by(user_id=user_id, paper_id=paper.id, kind="guide", model_id=original.model_id).filter(
@@ -1097,22 +1097,23 @@ def retry_guide_job(db, user_id: str, job_id: str, *, automatic=False):
     return job, True
 
 
-def retry_missing_translations(db, paper, document, original):
+def retry_missing_translations(db, paper, document, original, *, options):
     """Resume the current guide using the original funding and only its untranslated blocks."""
     from open_webui.utils.library.model_gateway import cache_key
 
-    options = original.options or {}
     language = options.get("target_language") or "zh-CN"
     stage = guide_translation_stage(db, paper, document, language, covered=True)
     missing = stage["missing_block_ids"]
     if not missing:
         raise HTTPException(409, "This guide has no missing translations")
-    active = db.query(LibraryJob).filter_by(user_id=paper.user_id, paper_id=paper.id, kind="translate").filter(
+    active = db.query(LibraryJob).filter_by(user_id=paper.user_id, paper_id=paper.id).filter(
+        LibraryJob.kind.in_(("translate", "guide")),
         LibraryJob.status.in_(("queued", "running", "paused")),
         LibraryJob.options["_parse_version"].as_string() == document.parse_version,
         LibraryJob.options["target_language"].as_string() == language).all()
     for job in active:
-        if (job.options or {}).get("rerecognize_source") and set(missing).issubset(job.options.get("block_ids", [])):
+        if (job.options or {}).get("rerecognize_source") and (job.kind == "guide"
+                or set(missing).issubset(job.options.get("block_ids", []))):
             return job, False
     if active:
         raise HTTPException(409, "A translation task is already running for this paper")
@@ -1125,9 +1126,30 @@ def retry_missing_translations(db, paper, document, original):
         previous = db.query(LibraryJob).filter_by(user_id=paper.user_id, idempotency_key=key).first()
         if previous and previous.status not in {"failed", "cancelled"}:
             return previous, False
-    job = enqueue_job(db, paper.user_id, paper.id, "translate", original.model_id,
-        {"block_ids": missing, "target_language": language, "rerecognize_source": True,
-         "glossary": options.get("glossary") or {}, "instructions": options.get("instructions") or ""},
+    last_recovery = db.query(LibraryJob).filter_by(user_id=paper.user_id, paper_id=paper.id, kind="translate").filter(
+        LibraryJob.options["rerecognize_source"].as_boolean().is_(True),
+        LibraryJob.options["_parse_version"].as_string() == document.parse_version,
+        LibraryJob.options["target_language"].as_string() == language).order_by(LibraryJob.created_at.desc()).first()
+    failures = ((last_recovery.result or {}).get("failed_blocks", [])
+                if last_recovery is not None and last_recovery.status == "failed" else [])
+    repair_pages = sorted({failure["page_index"] for failure in failures
+        if failure["block_id"] in missing and failure["error"] in {
+            "translation_source_unconfirmed", "translation_citations_changed", "translation_formula_changed"}})
+    # Text-only retries cannot repair a clipped source or untangle PDF math glyphs.
+    # Reuse the existing selected-page recognition flow, including its paid-page cache.
+    retry_options = {"target_language": language, "rerecognize_source": True,
+        "glossary": options.get("glossary") or {}, "instructions": options.get("instructions") or ""}
+    if repair_pages:
+        key = f"{GUIDE_RETRY_KEY}{original.id}"
+        previous = db.query(LibraryJob).filter_by(user_id=paper.user_id, idempotency_key=key).first()
+        if previous is not None:
+            return previous, False
+        retry_options = {**{name: value for name, value in options.items() if not name.startswith("_")},
+                         **retry_options, "page_indices": repair_pages}
+    else:
+        retry_options["block_ids"] = missing
+    job = enqueue_job(db, paper.user_id, paper.id, "guide" if repair_pages else "translate", original.model_id,
+        retry_options,
         key, payer_id=options.get("_payer_id"),
         guide_group_id=options.get("_guide_group_id") or (paper.metadata_json or {}).get("group_upload"),
         guide_cache_effort=options.get("_guide_cache_effort"),
