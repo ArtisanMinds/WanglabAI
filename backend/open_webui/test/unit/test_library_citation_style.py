@@ -159,6 +159,12 @@ def test_citation_after_a_translated_number_preserves_unity_reference():
     assert citation_sequence(r"The power $1^{29}$ and area mm² are formulas.", ("superscript",)) == ()
 
 
+@pytest.mark.parametrize("marker,number", [("³,³⁵", "3,35"), ("³–³⁵", "3-35"), ("<sup>3,35</sup>", "3,35")])
+def test_superscript_citation_list_after_a_unit_is_not_a_unit_power(marker, number):
+    assert citation_sequence(f"The lumen decreases to 1 mm{marker}.", ("superscript",)) == (("superscript", number),)
+    assert citation_sequence("The volume is 1 mm³ and the area is 2 mm².", ("superscript",)) == ()
+
+
 @pytest.mark.parametrize("glyph", ["\ue233", " ", "#"])
 def test_inline_math_uses_only_a_printed_private_font_glyph(glyph):
     from difflib import SequenceMatcher

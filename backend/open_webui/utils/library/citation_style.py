@@ -120,7 +120,7 @@ def printed_citation_line(line, printed_lines, *, require_match=False):
     return None if require_match else line["text"]
 
 
-def _usable_marker(prefix, suffix, style):
+def _usable_marker(prefix, suffix, style, numbers=""):
     separated = bool(prefix and prefix[-1].isspace())
     prefix, suffix = prefix.replace("\u00ad", "").rstrip("*_ \t\n"), suffix.lstrip()
     if re.search(r"\bTables?\s*$", prefix):
@@ -135,7 +135,8 @@ def _usable_marker(prefix, suffix, style):
              if style in {"superscript", "parenthesized"} else _LOCAL.search(prefix) or _STRUCTURAL.search(prefix))
     if style == "parenthesized":
         local = local or re.search(r"\b(?:Point|Algorithm)s?\.?\s*$", prefix)
-    return (prefix and not (local or (style == "superscript" and _UNIT.search(prefix)))
+    unit_power = style == "superscript" and _UNIT.search(prefix) and not re.search(r"[,;–—−-]", numbers)
+    return (prefix and not (local or unit_power)
             and (re.search(r"(?:[^\W\d_]\w+|[\u3400-\u9fff]|[)\]”’$⟫])$", prefix)
                  or _ET_AL_END.search(prefix)
                  or (style in {"superscript", "parenthesized"}
@@ -190,7 +191,7 @@ def _citation_markers(text, styles):
             identity = re.sub(r"\s*等", " et al.", identity)
             yield match, style, re.sub(r"\s+", "", identity.replace("’", "'").casefold())
         elif ((previous_end is not None and not normalized[previous_end:start].strip())
-              or _usable_marker(normalized[:start], normalized[end:], style)):
+              or _usable_marker(normalized[:start], normalized[end:], style, match[match.lastgroup])):
             yield match, style, re.sub(r"\s+", "", match[match.lastgroup].translate(_LOWER))
         else:
             continue
