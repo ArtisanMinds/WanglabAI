@@ -97,8 +97,37 @@ def test_printed_citation_at_line_start_uses_baseline_when_pdf_flag_is_missing()
     spans = [{"text": "29,30", "size": 5, "flags": 4, "origin": (40, 96)},
              {"text": ". The structure remains stable.", "size": 8.2, "flags": 4, "origin": (55, 100)}]
     assert _printed_span_text(spans) == "²⁹,³⁰. The structure remains stable."
+    spans[0]["origin"] = (40, 100)
+    assert _printed_span_text(spans) == "²⁹,³⁰. The structure remains stable."
     spans[0]["origin"] = (40, 102)
     assert _printed_span_text(spans) == "29,30. The structure remains stable."
+
+
+@pytest.mark.parametrize("citation", ["$^5$", "$^{56}$"])
+def test_native_math_fonts_do_not_block_correction_of_real_neighboring_citations(citation):
+    source = (r"Then, $\mathbf{Z}$ is encoded by layers and fed into the feature transform" + citation
+              + r" module, generating $\gamma_i \in \mathbb{R}^1$, $\beta_i \in \mathbb{R}^1$, and finally outputting $\{\mathbf{e}_i^1\}_{i=1}^4$.")
+    native = ("Then, Z is encoded by layers and fed into the feature transform⁶⁷ module, generating "
+              "γi 2 R¹, βi 2 R¹, and finally outputting fe¹ ig⁴ i = 1.")
+    draft = "特征变换" + citation + r"生成 $\gamma_i \in \mathbb{R}^1$ 和 $\beta_i \in \mathbb{R}^1$。"
+    region = {"region_id": "math", "kind": "paragraph", "text": source, "translation": draft,
+              "bbox_source": "text_layer", "source_lines": [{"text": native}]}
+    checked, quality = guide.check_page_citations([region], ("superscript",))
+    assert quality["citation_issues"] == []
+    assert checked[0]["text"] == source.replace(citation, "$^{67}$")
+    assert checked[0]["translation"] == draft.replace(citation, "$^{67}$")
+
+
+def test_native_sum_and_terminal_formula_exponents_are_not_paper_citations():
+    source = (r"The total loss is $\mathcal{L}_{total} = \sum_{i=1}^{4}\mathcal{L}_i$. "
+              r"The final prediction combines the outputs $\{\mathbf{p}_i\}_{i=1}^4$.")
+    native = "The total loss is Ltotal = P⁴ i = 1Li. The final prediction combines the outputs fpig⁴ i = 1."
+    region = {"region_id": "sum", "kind": "paragraph", "text": source, "translation": "对各级损失求和并合并预测。",
+              "bbox_source": "text_layer", "source_lines": [{"text": native}]}
+    checked, quality = guide.check_page_citations([region], ("superscript",))
+    assert quality["citation_issues"] == []
+    assert checked[0]["translation"] == region["translation"]
+    assert citation_sequence(r"The power $x^5$ is a formula.", ("superscript",)) == ()
 
 
 @pytest.mark.parametrize("punctuation", [".", ",", ";", ":", "。", "，"])
@@ -610,6 +639,15 @@ def test_superscript_after_prose_diagram_and_algorithm_is_not_a_local_figure_num
     for structural in ("图4展示结构。", "图⁴展示结构。", "如图⁴所示。", "参见图⁴。", "Figure⁴ shows the structure.",
                        "见算法⁶⁴。", "Algorithm⁶⁴ describes the method."):
         assert citation_sequence(structural, styles) == ()
+
+
+@pytest.mark.parametrize("style,marker", [("superscript", "⁸²"), ("bracketed", "[82]"), ("parenthesized", "(82)")])
+def test_named_scientific_tables_can_carry_citations(style, marker):
+    source = f"Descriptions of crystals inspired by Wyckoff tables{marker}."
+    assert citation_sequence(source, (style,)) == ((style, "82"),)
+    for structural in (f"Table{marker} shows the results.", f"See tables{marker}.",
+                       f"The results are in Tables{marker}.", f"The supplementary tables{marker} show the results."):
+        assert citation_sequence(structural, (style,)) == ()
 
 
 @pytest.mark.parametrize("citation", [False, True])

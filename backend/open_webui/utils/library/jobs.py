@@ -900,7 +900,7 @@ async def _guide(request, payer, job, document, path, blocks, *, checkpoint, ens
                             if region["kind"] not in {"reference", "footnote"}] if previous else []
                     context = body[-1]["text"][-600:] if body else page_tails.get(index - 1, "")
                     page_complete = complete
-                    if any(region.get("kind") == "formula" for region in
+                    if rerecognize or any(region.get("kind") == "formula" for region in
                            [*page.get("structure_regions", []), *page.get("regions", [])]):
                         page_complete = partial(complete, provider=completion(timeout_seconds=300, preserve_reasoning=True))
                     value = await guide.read_page(path, page, model_id=model_id, system=system, complete=page_complete,

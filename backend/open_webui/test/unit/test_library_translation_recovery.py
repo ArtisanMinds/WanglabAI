@@ -109,6 +109,28 @@ def test_local_retry_reuses_verified_guide_draft_across_parse_versions(store, tm
         assert db.get(store.models.LibraryArtifact, "paid-crop").data["regions"][0]["translation"] == draft
 
 
+def test_recovery_keeps_checked_draft_when_printed_citations_correct_its_source(store, tmp_path, monkeypatch):
+    printed = _paper_with_native_lines(store, tmp_path)
+    with store.db() as db:
+        block = db.get(store.models.LibraryBlock, "b0")
+        original = block.text
+        region = {**block.meta, "kind": block.kind, "text": original,
+                  "translation": "第一项结果[8]与独立结果[9]。"}
+    monkeypatch.setattr(citation_style, "citation_styles", lambda *_: ("bracketed",))
+    monkeypatch.setattr(citation_style, "verified_pdf_source", lambda *_: None)
+    monkeypatch.setattr(guide, "find_shared", lambda *args, **kwargs: {"regions": [region]})
+    async def unexpected(*args, **kwargs):
+        pytest.fail("the original printed citations and paid draft already establish this translation")
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: unexpected)
+    task = _enqueue_recovery(store, blocks=["b0"])
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), task))
+    with store.db() as db:
+        assert db.get(store.models.LibraryJob, task).status == "completed"
+        saved = db.query(store.models.LibraryArtifact).filter_by(kind="translation").one().data
+        assert saved["source"] == printed and saved["source_block_text"] == original
+        assert saved["translation"] == "第一项结果[3]与独立结果[9]。"
+
+
 def test_translation_job_recovers_pdf_text_and_reuses_durable_receipt(store, tmp_path, monkeypatch):
     printed = _paper_with_native_lines(store, tmp_path)
     monkeypatch.setattr(citation_style, "citation_styles", lambda *_: ("bracketed",))

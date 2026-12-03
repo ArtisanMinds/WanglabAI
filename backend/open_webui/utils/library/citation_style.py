@@ -22,10 +22,10 @@ _MONTH_YEAR = re.compile(r"\(\s*([^\W\d_]+)\s+(?:19|20)\d{2}\s*\)")
 _DATE_LABEL = re.compile(r"\b(?:published(?:\s+online)?|available\s+online|received|revised|accepted)"
                          r"(?:\s+on)?\s*:?$", re.I)
 _LOCAL_ABBREVIATIONS = r"(?:eqs?|figs?)\.?"
-_LOCAL_LABELS = r"equations?|figures?|tables?|steps?|cases?|theorems?|sections?"
-_LOCAL = re.compile(rf"\b(?:{_LOCAL_ABBREVIATIONS}|(?:{_LOCAL_LABELS}|points?|algorithms?)\.?)\s*$", re.I)
+_LOCAL_LABELS = r"equations?|figures?|steps?|cases?|theorems?|sections?"
+_LOCAL = re.compile(rf"\b(?:{_LOCAL_ABBREVIATIONS}|(?:{_LOCAL_LABELS}|tables?|points?|algorithms?)\.?)\s*$", re.I)
 _BRACKETED_LOCAL = re.compile(rf"\b(?:{_LOCAL_ABBREVIATIONS}|{_LOCAL_LABELS})\s*$", re.I)
-_BRACKETED_LABEL = re.compile(r"(?:^\s*|\b(?:see|in|from)\s+)(?:algorithms?|points?)\.?\s*$|(?:^\s*|见|如|根据)算法\s*$", re.I)
+_BRACKETED_LABEL = re.compile(r"(?:^\s*|\b(?:see|in|from|supplementary|supplemental|extended data)\s+)(?:algorithms?|points?|tables?)\.?\s*$|(?:^\s*|见|如|根据)算法\s*$", re.I)
 _MEMBERSHIP = r"(?:∈|\\in)\s*"
 _MEMBERSHIP_END = re.compile(rf"{_MEMBERSHIP}$")
 _MEMBERSHIP_INTERVAL = re.compile(rf"{_MEMBERSHIP}\[\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*\]")
@@ -47,9 +47,10 @@ _DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
 _RAISE = str.maketrans("0123456789", _DIGITS)
 _LOWER = str.maketrans(_DIGITS, "0123456789")
 _RAISED = re.compile(rf"(?P<unicode>[{_DIGITS}]+(?:\s*[,，;；–—−-]\s*[{_DIGITS}]+)*)"
-                     rf"|\^\{{(?P<tex>{_NUMBERS})\}}|<sup>(?P<html>{_NUMBERS})</sup>", re.I)
+                     rf"|\^\{{(?P<tex>{_NUMBERS})\}}|<sup>(?P<html>{_NUMBERS})</sup>"
+                     rf"|\^(?P<single>[1-9])(?![\d{{])", re.I)
 _MATH = re.compile(r"\$\$[\s\S]*?\$\$|(?<!\\)\$(?:\\.|[^$\n])+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]")
-_BARE_SUPERSCRIPT = re.compile(rf"\s*(?:\{{\}})?\^\{{{_NUMBERS}\}}\s*")
+_BARE_SUPERSCRIPT = re.compile(rf"\s*(?:\{{\}})?\^(?:\{{{_NUMBERS}\}}|[1-9])\s*")
 _ID_SEPARATORS = str.maketrans("，；、–—−", ",;,---")
 _PRINTED_CHARS = str.maketrans("（）［］０１２３４５６７８９", "()[]0123456789")
 _OPEN_BRACKET = re.compile(rf"\[\s*{_NUMBERS}$")
@@ -57,6 +58,7 @@ _CLOSE_BRACKET = re.compile(rf"^{_NUMBERS}\s*\]")
 _RAISED_CONTENTS = rf"(?:\[\s*{_NUMBERS}\s*\]|{_NUMBERS})"
 _SUPERSCRIPT_WRAPPER = re.compile(
     rf"(?<!\$)\$(?:\{{\}})?\^\{{\s*(?P<math>{_RAISED_CONTENTS})\s*\}}\$(?!\$)"
+    rf"|(?<!\$)\$\^(?P<single_math>[1-9])\$(?!\$)"
     rf"|(?<![\d^])\^\{{\s*(?P<tex>{_RAISED_CONTENTS})\s*\}}"
     rf"|<sup>\s*(?P<html>{_RAISED_CONTENTS})\s*</sup>"
     rf"|(?<![\d^])\^(?P<caret>{_NUMBERS})(?!\w)"
@@ -68,7 +70,7 @@ def _printed_span_text(spans):
     body = max(spans, key=lambda span: span.get("size", 0), default={})
     return "".join(span["text"].translate(_RAISE) if (span.get("flags", 0) & 1 or (
                    span.get("size", 0) < .88 * body.get("size", 0)
-                   and span.get("origin", (0, 0))[1] < body.get("origin", (0, 0))[1] - .12 * body.get("size", 0)))
+                   and span.get("origin", (0, 0))[1] <= body.get("origin", (0, 0))[1]))
                    and re.fullmatch(r"[\d\s,;–—−-]+", span["text"]) else span["text"] for span in spans)
 
 
@@ -121,6 +123,8 @@ def printed_citation_line(line, printed_lines, *, require_match=False):
 def _usable_marker(prefix, suffix, style):
     separated = bool(prefix and prefix[-1].isspace())
     prefix, suffix = prefix.replace("\u00ad", "").rstrip("*_ \t\n"), suffix.lstrip()
+    if re.search(r"\bTables?\s*$", prefix):
+        return False
     if style == "bracketed":
         # Generic prose ending in "algorithm" or "point" can carry a reference.
         return not (_BRACKETED_LOCAL.search(prefix) or _BRACKETED_STRUCTURAL.search(prefix)
@@ -220,8 +224,14 @@ def native_citation_text(source: str, native: str) -> str:
     source_key, native_key = _key(source), _key(native)
     aligned = SequenceMatcher(None, source_key, native_key, autojunk=False).get_matching_blocks()
     native_math = []
+    bounds = []
     for span in math:
-        start, end = len(_key(source[:span.start()])), len(_key(source[:span.end()]))
+        if bounds and _key(source[bounds[-1][1]:span.start()]) in {"", "and", "or"}:
+            bounds[-1][1] = span.end()
+        else:
+            bounds.append(list(span.span()))
+    for lo, hi in bounds:
+        start, end = len(_key(source[:lo])), len(_key(source[:hi]))
         # Require some nearby prose to agree so an identical short number elsewhere
         # in the region cannot make a native citation look like an exponent.
         left, right = max(0, start - 8), min(len(source_key), end + 8)
@@ -229,6 +239,15 @@ def native_citation_text(source: str, native: str) -> str:
             if a <= left < right <= a + size:
                 native_math.append((start + b - a, end + b - a))
                 break
+        else:
+            # PDF math fonts reorder superscripts and expose membership/sum glyphs
+            # as digits. Align the prose on both sides instead of requiring the
+            # formula's plain glyph stream to equal its LaTeX spelling.
+            starts = {0} if start == 0 else {b + start - a for a, b, size in aligned if a <= left < start <= a + size}
+            ends = {len(native_key)} if end == len(source_key) else {
+                b + end - a for a, b, size in aligned if a <= end < right <= a + size}
+            if len(starts) == len(ends) == 1 and next(iter(starts)) <= next(iter(ends)):
+                native_math.append((starts.pop(), ends.pop()))
     glyphs = list(native)
     for match in re.finditer(rf"[{_DIGITS}]", native):
         index = len(_key(native[:match.start()]))
@@ -236,7 +255,19 @@ def native_citation_text(source: str, native: str) -> str:
             glyphs[match.start()] = match[0].translate(_LOWER)
     marked = "".join(glyphs)
     native_markers = list(_MARKER.finditer(native.translate(_PRINTED_CHARS).translate(_ID_SEPARATORS)))
+    offsets = [index for index, character in enumerate(native) for _ in _key(character)]
     protected = set()
+    for start, end in native_math:
+        if start >= end:
+            continue
+        left, right = offsets[start], offsets[end - 1] + 1
+        closing = re.match(r"[)\]}]+", marked[right:])
+        if closing:
+            right += len(closing[0])
+        # Explicit numbered parentheses/intervals still need their original
+        # numbers; the matching-marker path below handles those independently.
+        if not _MARKER.search(marked[left:right].translate(_PRINTED_CHARS)):
+            protected.add((left, right))
     for span in math:
         math_start, math_end = len(_key(source[:span.start()])), len(_key(source[:span.end()]))
         for marker in _MARKER.finditer(source.translate(_PRINTED_CHARS).translate(_ID_SEPARATORS), *span.span()):
@@ -254,7 +285,11 @@ def native_citation_text(source: str, native: str) -> str:
                 if len(candidates) == 1:
                     protected.add(candidates[0].span())
                 break
-    for start, end in sorted(protected, reverse=True):
+    outer = []
+    for start, end in sorted(protected, key=lambda bounds: (bounds[0], -bounds[1])):
+        if not outer or start >= outer[-1][1]:
+            outer.append((start, end))
+    for start, end in reversed(outer):
         marked = marked[:start] + "$" + marked[start:end] + "$" + marked[end:]
     return marked
 
@@ -273,6 +308,8 @@ def _replace_markers(text, markers, replacements):
         # Keep the translation's spaces, range punctuation and list separators when possible.
         value = re.sub(digit_pattern, lambda _: next(digits), printed) if (
             re.sub(r"\d", "", number) == re.sub(digit_pattern, "", replacement)) else replacement
+        if match.lastgroup == "single":
+            value = "{" + value + "}"
         text = text[:lo] + value + text[hi:]
     return text
 
@@ -280,10 +317,15 @@ def _replace_markers(text, markers, replacements):
 def _aligned_citation_context(source, original, native, printed):
     from open_webui.utils.library.geometry import _key
 
+    strip_math = bool(_MATH.search(native))
     def segments(text, markers):
-        ends = [0] + [match.end() for match, _, _ in markers]
-        starts = [match.start() for match, _, _ in markers] + [len(text)]
-        return [_key(text[lo:hi]) for lo, hi in zip(ends, starts, strict=True)]
+        math = [span for span in _MATH.finditer(text) if _bare_superscript(span[0])]
+        bounds = [next((span.span() for span in math if span.start() <= match.start() < span.end()), match.span())
+                  for match, _, _ in markers]
+        ends = [0] + [end for _, end in bounds]
+        starts = [start for start, _ in bounds] + [len(text)]
+        return [_key(_MATH.sub("", text[lo:hi]) if strip_math else text[lo:hi])
+                for lo, hi in zip(ends, starts, strict=True)]
 
     return all(a == b or SequenceMatcher(None, a, b, autojunk=False).ratio() >= .97
                for a, b in zip(segments(source, original), segments(native, printed), strict=True))
@@ -441,6 +483,8 @@ def _render_citation(literal, style, number):
         return number.translate(_RAISE).replace("-", "⁻")
     if literal.startswith("<"):
         return f"<sup>{number}</sup>"
+    if re.search(r"\^[1-9](?=\$|$)", literal):
+        return re.sub(r"\^[1-9](?=\$|$)", "^{" + number + "}", literal)
     return re.sub(r"(?<=[{^])\s*\d[\d,;\s–—−-]*", number, literal, count=1)
 
 

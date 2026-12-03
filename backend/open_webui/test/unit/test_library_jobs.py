@@ -1525,11 +1525,13 @@ def test_serial_guide_validates_cached_page_manifest_before_model_reads(store, m
     assert paid_pages == [0, 1]
 
 
-def test_guide_preserves_selected_reasoning_for_formula_pages(store, monkeypatch):
+@pytest.mark.parametrize("correcting", [False, True])
+def test_guide_preserves_selected_reasoning_for_formula_pages(store, monkeypatch, correcting):
     from open_webui.utils.library import guide
 
     calls = []
-    task_id = _guide_task(store, reasoning_effort="high")
+    task_id = _guide_task(store, reasoning_effort="high",
+        options={"rerecognize_source": True, "page_indices": [0, 1]} if correcting else None)
     with store.db() as db:
         document = db.get(store.models.LibraryDocument, "doc")
         pages = [dict(page) for page in document.meta["pages"]]
@@ -1551,7 +1553,7 @@ def test_guide_preserves_selected_reasoning_for_formula_pages(store, monkeypatch
     monkeypatch.setattr(guide, "read_page", read_page)
     asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), task_id))
     assert ("0", True, "high") in calls
-    assert ("1", False, "high") in calls
+    assert ("1", correcting, "high") in calls
     with store.db() as db:
         assert db.get(store.models.LibraryJob, task_id).status == "completed"
 
