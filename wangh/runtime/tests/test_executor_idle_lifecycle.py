@@ -65,6 +65,16 @@ def test_service_processes_alone_are_idle():
     assert backend._executor_user_processes(detailed_top()) == []
 
 
+def test_asyncio_gateway_and_user_uvicorn():
+    gateway = (
+        "/usr/local/bin/python3.12 /usr/local/bin/uvicorn gateway:app --loop asyncio "
+        "--host 0.0.0.0 --port 8000 --no-access-log --log-level warning"
+    )
+    user_app = gateway.replace("gateway:app", "project:app")
+    snapshot = detailed_top(process(50, 7, "uvicorn", gateway), process(51, 12, "uvicorn", user_app))
+    assert backend._executor_user_processes(snapshot) == [user_app]
+
+
 def test_retained_prompt_trees_are_idle():
     rows = [row for pid in range(50, 140, 3) for row in idle_prompt_tree(pid)]
     assert backend._executor_user_processes(detailed_top(*rows)) == []

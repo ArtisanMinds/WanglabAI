@@ -1130,7 +1130,10 @@ _EXECUTOR_BASELINE_COMMANDS = (
     re.compile(r"^(/usr/bin/env )?(\S*/)?(ba)?sh /app/open-terminal-entrypoint\.sh run "),
     re.compile(r"^(\S*/)?python3?(\.\d+)? /opt/wangh/browser_egress_proxy\.py$"),
     re.compile(r"^(\S*/)?python3?(\.\d+)? (\S*/)?open-terminal run --host 127\.0\.0\.1 --port 8001 "),
-    re.compile(r"^(\S*/)?python3?(\.\d+)? (\S*/)?uvicorn gateway:app --host 0\.0\.0\.0 --port 8000 "),
+    re.compile(
+        r"^(\S*/)?python3?(\.\d+)? (\S*/)?uvicorn gateway:app (?:--loop asyncio )?"
+        r"--host 0\.0\.0\.0 --port 8000 --no-access-log --log-level \w+$"
+    ),
 )
 _EXECUTOR_TOP_PS_ARGS = "-eo pid,ppid,stat,wchan:40,comm,args"
 _EXECUTOR_PROMPT_WAIT_CHANNELS = {"do_select", "core_sys_select", "do_pselect", "n_tty_read"}
