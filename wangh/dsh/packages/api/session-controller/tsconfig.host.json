@@ -9,6 +9,7 @@
     "src/index.ts",
     "src/types.ts",
     "src/remote-events.ts",
+    "src/session-resource.ts",
     "src/agent.ts",
     "src/assistant-stream.ts",
     "src/catalog.ts",
@@ -32,7 +33,8 @@
     "src/professional-search-tool.ts",
     "src/wangh-tools.ts",
     "src/assistant-text-edit.ts",
-    "src/history-import.ts"
+    "src/history-import.ts",
+    "src/continuation.ts"
   ],
   "references": [
     {
@@ -145,6 +147,10 @@
     },
     {
       "path": "../../session/session-format-catalog"
+
+    },
+    {
+      "path": "../../util/brand"
     }
   ]
 }

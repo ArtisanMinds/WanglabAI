@@ -9,12 +9,11 @@ import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { allowAllAccess, allowAllAccessPlugin, bindSnapshotSelector, contextMenuHook, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
 import * as settings from '@deepseek-ai/dsh-client-ui-settings/client'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ComponentType } from 'react'
 import type { PanelInfo } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { createClientModuleSystem, type ClientModuleLoaderTarget, type DshWindow } from '../../modules/src/client/index.ts'
-import type { PluginManagerPageProps } from '../src/client/PluginManagerPage.tsx'
-import type { PluginManagerPageHelpers } from '../src/client/page-helpers.ts'
+import type { ClientSyncFace, PluginManagerPageProps } from '../src/client/PluginManagerPage.tsx'
 import type { PluginManagerFace } from '../src/client/manager-store.ts'
 import type { createNavigationStore } from '../src/client/navigation-store.ts'
 import type { PluginHeaderLayoutFace } from '../src/client/header-scroll.ts'
@@ -39,6 +38,14 @@ afterEach(async () => {
 })
 
 async function bench(language: 'en' | 'zh' = 'en', realPage = false) {
+  if (realPage) {
+    const fontsDescriptor = Object.getOwnPropertyDescriptor(document, 'fonts')
+    Object.defineProperty(document, 'fonts', { configurable: true, value: new EventTarget() })
+    onTestFinished(() => {
+      if (fontsDescriptor === undefined) Reflect.deleteProperty(document, 'fonts')
+      else Object.defineProperty(document, 'fonts', fontsDescriptor)
+    })
+  }
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(SlotRegistry).await()
@@ -73,7 +80,7 @@ async function bench(language: 'en' | 'zh' = 'en', realPage = false) {
   const url = `plugins/??${ID}/client.js&rev=test`
   const chunkUrl = `plugins/${ID}/${CHUNK}?rev=test`
   const gates: Array<{ succeed(): void; fail(): void }> = []
-  const received = vi.fn<(helpers: PluginManagerPageHelpers, props: PluginManagerPageProps) => void>()
+  const received = vi.fn<(props: PluginManagerPageProps) => void>()
   const loadBundle = vi.fn(async (requested: string) => {
     if (requested === url) {
       // Execute the published registration through the same window loader target.
@@ -90,8 +97,8 @@ async function bench(language: 'en' | 'zh' = 'en', realPage = false) {
     await new Promise<void>((resolveLoad, rejectLoad) => {
       gates.push({ fail: () => { rejectLoad(new Error('page transport failed')) }, succeed: () => {
         win.__ModuleLoader__!.load({ id: ID, chunk: CHUNK, factory: () => ({
-          createPluginManagerPage: (helpers: PluginManagerPageHelpers) => (props: PluginManagerPageProps) => {
-            received(helpers, props)
+          createPluginManagerPage: () => (props: PluginManagerPageProps) => {
+            received(props)
             return <div data-testid="loaded-page" />
           },
         }) })
@@ -104,26 +111,29 @@ async function bench(language: 'en' | 'zh' = 'en', realPage = false) {
   win.__ModuleLoader__ = target
   const loader = createClientModuleSystem(target, { id: 'fixture/bootstrap', exports: {} }, {
     boot: { rev: 'test', entries: [{ id: ID, url, rev: 'test' }], batches: [{ phase: 'application', url, rev: 'test', entries: [ID] }] },
-    staticModules: {
+    staticModules: Object.entries({
       react: await import('react'), 'react/jsx-runtime': await import('react/jsx-runtime'),
       'react-dom': await import('react-dom'),
       '@deepseek-ai/cordis': await import('@deepseek-ai/cordis'),
       '@deepseek-ai/dsh-client-store': await import('@deepseek-ai/dsh-client-store'),
       '@deepseek-ai/dsh-client-ui-slots': await import('@deepseek-ai/dsh-client-ui-slots'),
       '@deepseek-ai/dsh-client-ui-primitives': await import('@deepseek-ai/dsh-client-ui-primitives'),
-    }, loadBundle,
+    }).map(([id, exports]) => ({ id, factory: () => exports })), loadBundle,
   })
+  ctx.provide('modules', loader)
   const plugin = await loader.import(ID) as { apply(ctx: Context): void; inject: string[] }
   const fiber = ctx.plugin(plugin)
   await fiber.await()
   const entry = slots.entries('main')[0]!
   const Page = entry.component as ComponentType<PluginManagerPageProps>
-  const face = entry.inject!() as PluginManagerFace & PluginHeaderLayoutFace & Record<string, unknown>
+  const face = entry.inject!() as PluginManagerFace & PluginHeaderLayoutFace & ClientSyncFace & Record<string, unknown>
   const navigation = (entry.store as ReturnType<typeof createNavigationStore>).create()
   const unusedHook = (): never => { throw new Error('page does not consume conversation state') }
   const props: PluginManagerPageProps = {
     ...face, ...allowAllAccess, useContextMenu: contextMenuHook(), t: locale.bind('pluginManager'), renderSlot: () => null,
+    renderFactorySlot: () => null,
     useStore: bindSnapshotSelector(navigation), actions: navigation.actions,
+    useClientSync: bindSnapshotSelector(face.hooks.clientSync),
     usePluginManager: bindSnapshotSelector(face.hooks.pluginManager),
     useConfigLedger: bindSnapshotSelector(face.hooks.configLedger),
     useConfigurations: bindSnapshotSelector(face.hooks.configurations),
@@ -150,8 +160,7 @@ describe('deferred Plugins page', () => {
     expect(b.gates).toHaveLength(1)
     await act(async () => { b.gates[0]!.succeed() })
     expect(await screen.findByTestId('loaded-page')).toBeDefined()
-    expect(b.received.mock.lastCall?.[0].INSTALL_GIT_EXAMPLE).toBe('https://github.com/author/dsh-plugin')
-    expect(b.received.mock.lastCall?.[1].t('retry')).toBe('Retry')
+    expect(b.received.mock.lastCall?.[0].t('retry')).toBe('Retry')
     await b.fiber.dispose()
     expect(b.slots.entries('main')).toHaveLength(0)
     expect(b.ctx.get('pluginNavigation')).toBeUndefined()
@@ -189,10 +198,10 @@ describe('deferred Plugins page', () => {
     const entry = readFileSync(join(artifactDir, 'client.js'), 'utf8')
     const pkg = JSON.parse(readFileSync(resolve('packages/client/ui-plugin-manager/package.json'), 'utf8')) as { files: string[] }
     expect(pkg.files).toContain('lib/client.*.js')
-    expect(entry).toContain(`require.async("./${CHUNK}")`)
+    expect(entry).toMatch(/require\.async\(["'`]\.\/client\.PluginManagerPage\.js["'`]\)/u)
     expect(entry).not.toContain('function PluginManagerPage(')
     for (const file of readdirSync(artifactDir).filter(file => file.endsWith('.js'))) {
-      expect(readFileSync(join(artifactDir, file), 'utf8')).not.toMatch(/\brequire\(["']\.\/client[^"/]*\.js["']\)/u)
+      expect(readFileSync(join(artifactDir, file), 'utf8')).not.toMatch(/\brequire\(["'`]\.\/client[^"'`/]*\.js["'`]\)/u)
     }
   })
 })

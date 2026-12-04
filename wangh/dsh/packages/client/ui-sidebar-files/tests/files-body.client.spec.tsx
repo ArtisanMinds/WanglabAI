@@ -1,5 +1,14 @@
+import { DEFAULT_FILE_TREE_SORT, orderEntries } from '../src/client/file-tree-sort.ts'
+import { en } from '../src/client/locales.ts'
+import { installWorkspaceLabels } from '../src/client/workspace-labels.ts'
+import type { WorkspaceOperations } from '../src/client/workspace-ops.ts'
+import type { WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-store'
+import { SessionInputShell } from '@deepseek-ai/dsh-client-ui-conversation/src/client/input/facade.ts'
+import { insertWorkspaceReference } from '../src/client/reference.ts'
 // @vitest-environment jsdom
 /** File-tree presentation over controlled directory watches and deferred listings. */
+import { onTestFinished } from 'vitest'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
@@ -7,17 +16,13 @@ import { Context } from '@deepseek-ai/cordis'
 import { makeTranslate, RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
 import type { RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
 import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
-import { failureLine } from '../src/client/FilesBody.tsx'
-import { DEFAULT_FILE_TREE_SORT, orderEntries } from '../src/client/file-tree-sort.ts'
+import { failureLine } from '../src/client/workspace-tree.ts'
+import type { PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
 import type { DirLevel } from '../src/client/store.ts'
-import { en, zh } from '../src/client/locales.ts'
-import { mountBody, ROOT, SESSION, PANE } from './mount.client.tsx'
-import { installWorkspaceLabels } from '../src/client/workspace-labels.ts'
-import type { WorkspaceOperations } from '../src/client/workspace-ops.ts'
-import type { WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-store'
-import { SessionInputShell } from '@deepseek-ai/dsh-client-ui-conversation/src/client/input/facade.ts'
-import { insertWorkspaceReference } from '../src/client/reference.ts'
+import { zh } from '../src/client/locales.ts'
+import { mountBody, PANE, ROOT, SESSION, TAB } from './mount.client.tsx'
+import { answer, searchesSettled } from './search-fixture.client.ts'
+import { mountBody as mountPage } from './navigator-mount.client.tsx'
 
 const ROOT_LEVEL: DirLevel = {
   entries: [
@@ -402,6 +407,121 @@ describe('FilesBody', () => {
     expect(view.container.querySelector('[data-files-state="tree"]')?.getAttribute('data-files-root')).toBe(ROOT)
   })
 
+  it('defers a files-page focus request until its pane attaches without changing the preview-tree choice', () => {
+    const h = mountBody()
+    const paneId = 'pane-before-attach' as PaneId
+    const navigator = document.createElement('aside')
+    h.view.container.append(navigator)
+    const controller = new AbortController()
+    onTestFinished(() => { controller.abort() })
+    h.face.navigatorDrawn(paneId, navigator, false)
+    h.face.focus(paneId)
+    expect(h.instance.getSnapshot().byPane[paneId]).toBeUndefined()
+    h.face.attach(paneId, 'tab-before-attach' as TabId, controller.signal)
+    expect(h.instance.getSnapshot().byPane[paneId]).toMatchObject({ open: undefined, searchBarOpen: true })
+    h.face.navigatorDrawn(paneId, null, false)
+    navigator.remove()
+  })
+
+  it('starts with the search bar collapsed and retains the query and results through collapse and remount', async () => {
+    const h = mountPage()
+    await act(() => h.script.watches.ready(ROOT))
+    await act(() => h.script.settle({ ok: true, value: ROOT_LEVEL }))
+    const toggle = h.view.getByRole('button', { name: zh['search.placeholder'] })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(h.view.queryByRole('searchbox')).toBeNull()
+    expect(h.beside(TAB)).toBe(true)
+    await act(async () => { fireEvent.click(toggle) })
+    const input = h.view.container.querySelector<HTMLInputElement>('[data-files-search]')!
+    expect(document.activeElement).toBe(input)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(h.instance.getSnapshot().byPane[PANE]?.open).toBeUndefined()
+    h.searches.answerWith(answer(['src/target.ts']))
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'target' } })
+      await searchesSettled()
+    })
+    const search = h.instance.getSnapshot().byPane[PANE]!.search
+    const body = h.view.container.querySelector('[data-files-body]')!
+    expect(body.getAttribute('data-files-view')).toBe('search')
+    expect(names(h.view.container)).toContain(`${ROOT}/src/target.ts`)
+    fireEvent.click(toggle)
+    expect(document.activeElement).toBe(toggle)
+    expect(h.view.queryByRole('searchbox')).toBeNull()
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(h.instance.getSnapshot().byPane[PANE]!.query).toBe('target')
+    expect(h.instance.getSnapshot().byPane[PANE]!.search).toBe(search)
+    expect(h.view.container.querySelector('[data-files-body]')).toBe(body)
+    h.view.unmount()
+    const back = h.remount()
+    expect(back.queryByRole('searchbox')).toBeNull()
+    expect(names(back.container)).toContain(`${ROOT}/src/target.ts`)
+    await act(async () => { fireEvent.click(back.getByRole('button', { name: zh['search.placeholder'] })) })
+    expect(back.container.querySelector<HTMLInputElement>('[data-files-search]')?.value).toBe('target')
+    expect(h.search).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps focus in the tree when Escape clears results while the search bar is collapsed', async () => {
+    const h = mountPage()
+    await act(() => h.script.watches.ready(ROOT))
+    await act(() => h.script.settle({ ok: true, value: ROOT_LEVEL }))
+    const toggle = h.view.getByRole('button', { name: zh['search.placeholder'] })
+    await act(async () => { fireEvent.click(toggle) })
+    h.searches.answerWith(answer(['src/target.ts']))
+    await act(async () => {
+      fireEvent.change(h.view.getByRole('searchbox'), { target: { value: 'target' } })
+      await searchesSettled()
+    })
+    fireEvent.click(toggle)
+    const result = h.view.container.querySelector<HTMLElement>(`[data-files-path="${ROOT}/src/target.ts"] button`)!
+    result.focus()
+    await act(async () => { fireEvent.keyDown(result, { key: 'Escape' }) })
+    const body = h.view.container.querySelector('[data-files-body]')!
+    expect(body.getAttribute('data-files-view')).toBe('tree')
+    expect(h.instance.getSnapshot().byPane[PANE]!.query).toBe('')
+    expect(h.view.queryByRole('searchbox')).toBeNull()
+    expect(document.activeElement).toBe(body)
+  })
+
+  it('keeps a search running and draws its answer while the search bar is collapsed', async () => {
+    const h = mountPage()
+    await act(() => h.script.watches.ready(ROOT))
+    await act(() => h.script.settle({ ok: true, value: ROOT_LEVEL }))
+    const toggle = h.view.getByRole('button', { name: zh['search.placeholder'] })
+    await act(async () => { fireEvent.click(toggle) })
+    h.searches.answerWith(undefined)
+    fireEvent.change(h.view.getByRole('searchbox'), { target: { value: 'target' } })
+    const running = h.searches.started[0]!
+    fireEvent.click(toggle)
+    expect(running.signal.aborted).toBe(false)
+    expect(h.view.container.querySelector('[data-files-body]')?.getAttribute('aria-busy')).toBe('true')
+    await act(async () => {
+      running.settle(answer(['src/target.ts']))
+      await searchesSettled()
+    })
+    expect(h.view.queryByRole('searchbox')).toBeNull()
+    expect(names(h.view.container)).toContain(`${ROOT}/src/target.ts`)
+    expect(h.view.container.querySelector('[data-files-body]')?.getAttribute('aria-busy')).toBe('false')
+    await act(async () => { h.face.focus(PANE) })
+    expect(h.view.container.querySelector<HTMLInputElement>('[data-files-search]')?.value).toBe('target')
+    expect(document.activeElement).toBe(h.view.getByRole('searchbox'))
+    expect(h.search).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes search settings when the toolbar collapses the search bar', async () => {
+    const h = mountPage()
+    await act(() => h.script.watches.ready(ROOT))
+    await act(() => h.script.settle({ ok: true, value: ROOT_LEVEL }))
+    const toggle = h.view.getByRole('button', { name: zh['search.placeholder'] })
+    await act(async () => { fireEvent.click(toggle) })
+    fireEvent.click(h.view.getByRole('button', { name: zh['search.settings'] }))
+    expect(h.view.queryByRole('dialog')).not.toBeNull()
+    fireEvent.click(toggle)
+    expect(h.view.queryByRole('dialog')).toBeNull()
+    await act(async () => { fireEvent.click(toggle) })
+    expect(h.view.queryByRole('dialog')).toBeNull()
+  })
+
   it('lists the root on mount, heads it with its path split at the last segment, and draws directories first with dotfiles kept', async () => {
     const { view, script } = mountBody()
     expect(script.list).not.toHaveBeenCalled()
@@ -513,7 +633,6 @@ describe('FilesBody', () => {
     fireEvent.click(view.container.querySelector(`[data-files-path="${ROOT}/README.md"] > button`)!)
     // Every row sits under the tree's root, so the address is the path relative to it.
     expect(tabActions.openResource).toHaveBeenCalledWith(fileAddressFor(SESSION, ROOT, `${ROOT}/README.md`))
-    expect(tabActions.openResource).toHaveBeenCalledWith('dsh-resource://file/session/s-test/README.md')
     const other = view.container.querySelector(`[data-files-path="${ROOT}/pipe"]`)!
     expect(other.querySelector('button')).toBeNull()
     expect(other.querySelector('[aria-disabled="true"]')?.getAttribute('title')).toBe(zh['entry.other'])

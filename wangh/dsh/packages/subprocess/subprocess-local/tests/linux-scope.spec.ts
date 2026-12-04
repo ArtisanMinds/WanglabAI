@@ -148,6 +148,7 @@ function launch(
     ...overrides.runnerAvailable === undefined ? {} : { runnerAvailable: overrides.runnerAvailable },
     ...overrides.loadLinuxExecve === undefined ? {} : { loadLinuxExecve: overrides.loadLinuxExecve },
     ...overrides.sleep === undefined ? {} : { sleep: overrides.sleep },
+    ...overrides.cgroupRoots === undefined ? {} : { cgroupRoots: overrides.cgroupRoots },
   })
   const requestPath = options?.env?.[SUBPROCESS_RUNNER_ENV]
   if (requestPath === undefined) throw new Error('launch did not publish a request locator')
@@ -424,9 +425,9 @@ describe('Linux scope establishment and quiescence', () => {
     const states = [activeUnit(), unloadedUnit()]
     const controlOptions = control === undefined ? {} : { control }
     const { child, result, requestPath } = launch(async () => states.shift() ?? missingUnit(), {}, {
-      ...spec(), stdio: { ...spec().stdio, ...controlOptions },
+      ...spec(), stdio: { ...spec().stdio, stdout: 'inherit', ...controlOptions },
     })
-    expect(consumeLinuxLaunchRequest(requestPath)).toEqual({ cwd: '/target', env: { TARGET: 'yes' }, ...controlOptions })
+    expect(consumeLinuxLaunchRequest(requestPath)).toEqual({ cwd: '/target', env: { TARGET: 'yes' }, pipeFds: [0, 2], ...controlOptions })
     expect(result.control).toBe(control === undefined ? undefined : child.control)
     const waiting = result.owner.waitForExit()
     child.exit(0, null)
@@ -945,6 +946,81 @@ describe('Linux scope establishment and quiescence', () => {
     launched.result.owner.cleanup?.()
   })
 
+  it.each(['[not set]', undefined].flatMap(tasks => [false, true].map(clientRunning => ({ tasks, clientRunning }))))(
+    'uses the kernel empty scope with tasks=$tasks and clientRunning=$clientRunning', async ({ tasks, clientRunning }) => {
+      const root = mkdtempSync(join(tmpdir(), 'dsh-scope-cgroup-'))
+      directories.push(root)
+      const query = vi.fn(async (_command: string, args: readonly string[]) => {
+        const controlGroup = `/user.slice/${String(args[2])}`
+        mkdirSync(join(root, controlGroup), { recursive: true })
+        writeFileSync(join(root, controlGroup, 'cgroup.events'), 'populated 0\nfrozen 0\n')
+        return {
+          status: 0,
+          stdout: `LoadState=loaded\nActiveState=active\n${tasks === undefined ? '' : `TasksCurrent=${tasks}\n`}ControlGroup=${controlGroup}\n`,
+          stderr: '',
+        }
+      })
+      const spawnSync = recordingSystemctl()
+        .mockReturnValueOnce({ status: 1, stdout: '', stderr: 'Invalid argument' })
+      const launched = launch(query, {
+        spawnSync: spawnSync as never,
+        cgroupRoots: [join(root, 'unmounted'), root],
+      })
+      if (clientRunning) consumeLinuxLaunchRequest(launched.requestPath)
+      launched.result.owner.signal('SIGKILL')
+      if (!clientRunning) launched.child.exit(null, 'SIGKILL')
+      try {
+        await expect(launched.result.owner.waitForExit()).resolves.toBeUndefined()
+        expect(query).toHaveBeenCalledExactlyOnceWith('/bin/systemctl', [
+          '--user', 'show', expect.stringMatching(/\.scope$/u),
+          '--property=LoadState', '--property=ActiveState', '--property=TasksCurrent', '--property=ControlGroup',
+        ])
+        expect(spawnSync.mock.calls.map(call => call[1]?.[1])).toEqual(['kill', 'stop'])
+      } finally {
+        if (clientRunning) launched.child.exit(null, 'SIGKILL')
+        await launched.result.direct
+        launched.result.owner.cleanup?.()
+      }
+    },
+  )
+
+  it.each([
+    { state: 'populated', events: 'populated 1\n', tasks: '[not set]', terminate: true, clientRunning: false },
+    { state: 'unreadable', events: undefined, tasks: '[not set]', terminate: true, clientRunning: false },
+    { state: 'unknown', events: 'populated unknown\n', tasks: '[not set]', terminate: true, clientRunning: false },
+    { state: 'launch pending', events: 'populated 0\n', tasks: '[not set]', terminate: true, clientRunning: true },
+    { state: 'accounted live tasks', events: 'populated 0\n', tasks: '1', terminate: true, clientRunning: false },
+    { state: 'no termination', events: 'populated 0\n', tasks: '[not set]', terminate: false, clientRunning: false },
+  ])('keeps ownership of a $state scope despite the kernel fallback', async ({ events, tasks, terminate, clientRunning }) => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-scope-cgroup-'))
+    directories.push(root)
+    let observations = 0
+    const query = vi.fn(async (_command: string, args: readonly string[]) => {
+      if (observations++ > 0) return unloadedUnit()
+      const controlGroup = `/user.slice/${String(args[2])}`
+      mkdirSync(join(root, controlGroup), { recursive: true })
+      if (events !== undefined) writeFileSync(join(root, controlGroup, 'cgroup.events'), events)
+      return {
+        ...activeUnitWithTasks(tasks),
+        stdout: `${activeUnitWithTasks(tasks).stdout}ControlGroup=${controlGroup}\n`,
+      }
+    })
+    const spawnSync = recordingSystemctl()
+    const launched = launch(query, { spawnSync: spawnSync as never, cgroupRoots: [root] })
+    if (!terminate) consumeLinuxLaunchRequest(launched.requestPath)
+    if (terminate) launched.result.owner.signal('SIGTERM')
+    if (!clientRunning) launched.child.exit(terminate ? null : 0, terminate ? 'SIGTERM' : null)
+    try {
+      await expect(launched.result.owner.waitForExit()).resolves.toBeUndefined()
+      expect(query).toHaveBeenCalledTimes(2)
+      expect(spawnSync.mock.calls.map(call => call[1]?.[1])).toEqual(terminate ? ['kill'] : [])
+    } finally {
+      if (clientRunning) launched.child.exit(null, 'SIGTERM')
+      await launched.result.direct
+      launched.result.owner.cleanup?.()
+    }
+  })
+
   it('keeps waiting while the client still owns an active scope with no processes', async () => {
     denyProcessGroups()
     const spawnSync = recordingSystemctl()
@@ -1176,7 +1252,7 @@ describe('Linux ordinary launch adapters', () => {
     expect((call?.[1] as string[] | undefined)?.slice(0, 5)).toEqual([
       '--user', '--scope', '--quiet', '--collect', '--expand-environment=no',
     ])
-    expect(consumeLinuxLaunchRequest(requestPath)).toEqual({ cwd: '/target', env: { TARGET: 'yes' } })
+    expect(consumeLinuxLaunchRequest(requestPath)).toEqual({ cwd: '/target', env: { TARGET: 'yes' }, pipeFds: [0, 1, 2] })
     child.exit(0, null)
     await expect(result.direct).resolves.toEqual({ exitCode: 0, signal: null })
     result.owner.cleanup?.()

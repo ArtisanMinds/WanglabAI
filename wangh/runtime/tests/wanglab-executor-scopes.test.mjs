@@ -80,6 +80,8 @@ test('shared PTY keeps its approved root for every lifetime request', async t =>
 		if (url.pathname.endsWith('/foreground') || url.pathname.endsWith('/signal')) {
 			return Response.json({ foreground: { process_group_id: 42, input_waiting: true }, process_group_id: 42 });
 		}
+		if (url.pathname.endsWith('/resize')) return Response.json({});
+		if (url.pathname.endsWith('/activity')) return Response.json({ state: 'unknown', revision: 1 });
 		if (url.pathname.endsWith('/input')) return Response.json({});
 		if (init.method === 'DELETE') { closing = true; return Response.json({}); }
 		await new Promise(resolve => setTimeout(resolve, 5));
@@ -90,11 +92,15 @@ test('shared PTY keeps its approved root for every lifetime request', async t =>
 	await handle.write('fixture input');
 	assert.equal((await handle.inspectForeground()).processGroupId, 42);
 	assert.equal(await handle.signalForeground('SIGINT'), 42);
+	await handle.resize(111, 37);
+	assert.deepEqual(await handle.inspectActivity(), { state: 'unknown', revision: 1 });
 	await handle.terminate();
 	assert.equal((await handle.done).exitCode, 0);
 	assert.equal(h.routes.length, 2);
 	assert.ok(h.routes.every(route => route.persistent_terminal === true));
 	assert.ok(h.requests.some(request => request.path.endsWith('/foreground')));
 	assert.ok(h.requests.some(request => request.path.endsWith('/signal')));
+	assert.ok(h.requests.some(request => request.path.endsWith('/resize')));
+	assert.ok(h.requests.some(request => request.path.endsWith('/activity')));
 	assert.ok(h.requests.some(request => request.method === 'DELETE'));
 });

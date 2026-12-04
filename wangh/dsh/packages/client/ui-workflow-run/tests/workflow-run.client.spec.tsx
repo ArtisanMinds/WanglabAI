@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// @vitest-environment jsdom
 import { createEmbeddedPreferences } from '../../ui-settings/src/client/embedded-preferences.ts'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
@@ -32,7 +33,7 @@ import {
   workflowRunDefinition, type WorkflowRunChatData,
 } from '../src/client/workflow-definition.ts'
 import { apply as applyNode } from '../src/index.ts'
-import type {} from '../src/client/index.ts'
+
 
 // Every session-scope fixture carries the resource hook the resources plugin merges into GlobalStandardProps.
 const useResource = (() => ({ status: 'none' as const, value: undefined, failure: undefined, reload: () => {} })) as GlobalStandardProps['useResource']
@@ -887,14 +888,14 @@ describe('WorkflowRunPanel', () => {
       byId: { ...listState().byId, [CHILD_ID]: { ...listState().byId[CHILD_ID]!, running: false } },
     })
     const openSession = vi.fn()
-    let statuses = new Map([[CHILD_ID, { running: true, pendingInteraction: undefined, completionUnread: false }]])
+    let statuses = new Map([[CHILD_ID, { running: true, pendingInteraction: undefined, completionUnread: false, completionFailed: false }]])
     const props: WorkflowRunPanelProps = { ...panelProps(data, sessions, openSession),
       useSessionStatus: select => select(statuses),
     }
     const view = render(<WorkflowRunPanel {...props} />)
     fireEvent.click(screen.getByRole('button', { name: '打开 worker' }))
     expect(openSession).toHaveBeenCalledWith({ parentSessionId: PARENT_ID, childSessionId: CHILD_ID, mode: 'one-shot' })
-    statuses = new Map([[CHILD_ID, { running: false, pendingInteraction: undefined, completionUnread: false }]])
+    statuses = new Map([[CHILD_ID, { running: false, pendingInteraction: undefined, completionUnread: false, completionFailed: false }]])
     view.rerender(<WorkflowRunPanel {...props} />)
     expect(screen.queryByRole('button', { name: '打开 worker' })).toBeNull()
   })
@@ -941,6 +942,7 @@ describe('plugin lifecycle', () => {
     ctx.provide('sessions', sessions)
     const openSession = vi.fn(async () => {})
     ctx.provide('uiWorkspace', { openSession } as never)
+    ctx.provide('uiSession.sessionStatus', createSnapshotStore(new Map()) as never)
     const conversationEvents = new UiConversation(ctx, ctx.sessions).events
     ctx.slots.register({
       name: 'root',

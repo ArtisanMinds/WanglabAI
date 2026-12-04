@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { IconGlobeOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconBrowseOutlineRegular, IconGlobeOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ToolCallViewProps } from '../../contract/slots.ts'
 import { webCardModel, webFetchHref } from '../models/web-card-model.ts'
@@ -34,11 +34,12 @@ export function WebRow({ toolName, block, useContextMenu, sessionId, inspect, us
   const href = webFetchHref(block)
   const model = toolRowModel(toolName, block)
   const web = webCardModel(block)
+  // A classified transport failure leads with its localized summary; the expanded output keeps the code and detail.
   const code = 'kind' in block ? block.error?.code : undefined
   const failureKey = model.state === 'error' && toolName === 'web_fetch' && code !== undefined && isFetchFailureCode(code)
     ? WEB_FETCH_FAILURE_KEYS[code]
     : undefined
-  const icon = <IconGlobeOutlineRegular size={14} />
+  const icon = toolName === 'web_fetch' ? <IconBrowseOutlineRegular size={14} /> : <IconGlobeOutlineRegular size={14} />
   return (
     <ToolRow
       urlContextMenuProps={getTriggerProps(href === undefined ? undefined : { kind: 'url', value: { sessionId, url: href } })}

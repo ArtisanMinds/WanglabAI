@@ -13,13 +13,13 @@ import type { DragEvent, ReactNode } from 'react'
 import clsx from 'clsx'
 import type { RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
 import type {
-  PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore, TranslateNS, InjectFace,
+  PropsLocale, PropsRenderFactories, PropsRenderSlots, PropsRuntime, PropsStore, TranslateNS, InjectFace,
 } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   Checkbox, FileTypeIcon, IconFolderCloseRegular, IconFolderOpenRegular, IconRefreshOutlineRegular, Tooltip, Toast, classifyFileType,
   StateDot, IconEllipsisOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconDiffOutlineRegular, PathLabel,
   Button, IconTrashOutlineRegular, IconCloseOutlineRegular, IconDownloadOutlineRegular,
-  IconChevronUpOutlineRegular, IconChevronDownOutlineRegular,
+  IconChevronUpOutlineRegular, IconChevronDownOutlineRegular, IconSearchOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
 import type { WorkspaceDirectoryEntry } from '@deepseek-ai/dsh-api-workspace-files/types'
@@ -43,6 +43,7 @@ import css from './FilesBody.module.css'
 export type FilesBodyProps =
   & PropsRuntime<'sidebar.right.pane.tab'>
   & PropsRenderSlots<'sidebar.right.tab.files.actions'>
+  & PropsRenderFactories
   & PropsStore<ReturnType<typeof createFilesStore>>
   & InjectFace<FilesInjected>
   & FileChangesInjected
@@ -214,7 +215,7 @@ function Level({ path, tree }: { path: string; tree: TreeContext }): ReactNode {
 /** The file tree's body: the workspace root and whatever the reader has opened under it. */
 export function FilesBody({
   useTabInfo, sessionId, useSessions, useStore, actions,
-  attach, hold, bodyDrawn, scrolled, refresh, setAutoRefresh, toggle, t, renderSlot, management, useWorkspaceLabels, useFileChanges, insertReference, inputActions,
+  attach, hold, bodyDrawn, focus, placeBeside, scrolled, refresh, setAutoRefresh, toggle, t, renderSlot, renderFactorySlot, management, useWorkspaceLabels, useFileChanges, insertReference, inputActions,
 }: FilesBodyProps): ReactNode {
   const timeLocale = t('file.timeLocale')
   const timeFormats = useMemo(() => ({
@@ -223,6 +224,19 @@ export function FilesBody({
   }), [timeLocale])
   const { tab, panel } = useTabInfo()
   const paneId = panel.id
+  const searchBarOpen = useStore(store => store.byPane[paneId]?.searchBarOpen) === true
+  const searchQuery = useStore(store => store.byPane[paneId]?.query) ?? ''
+  const navigatorActive = searchBarOpen || searchQuery !== ''
+  const bodyElement = useRef<HTMLDivElement | null>(null)
+  const previousQuery = useRef(searchQuery)
+  useEffect(() => {
+    if (!navigatorActive && previousQuery.current !== '') bodyElement.current?.focus()
+    previousQuery.current = searchQuery
+  }, [navigatorActive, searchQuery])
+  const openSearchResult = useCallback((address: string): void => {
+    if (panel.isFloating) tab.actions.openResource(address)
+    else tab.actions.openResource(address, { paneId: panel.id })
+  }, [tab.actions, panel.id, panel.isFloating])
   const reportedFailures = useRef(new WeakSet<RemoteFailure>())
   const [failureToast, setFailureToast] = useState<{ text: string; sequence: number }>()
   const [referenceError, setReferenceError] = useState<string>()
@@ -316,9 +330,10 @@ export function FilesBody({
       setFailureToast(previous => ({ text: failureLine(t, failure), sequence: (previous?.sequence ?? 0) + 1 }))
     }
   }, [state?.levels, t])
-  const bodyRef = useCallback((body: HTMLDivElement | null) => { bodyDrawn(paneId, tab.contentId, body) },
+  const bodyRef = useCallback((body: HTMLDivElement | null) => { bodyElement.current = body; bodyDrawn(paneId, tab.contentId, body) },
     [bodyDrawn, paneId, tab.contentId])
   useEffect(() => attach(paneId, tab.id, signal), [attach, paneId, tab.id, signal])
+  useEffect(() => cwd === undefined ? undefined : placeBeside(tab.id), [cwd, placeBeside, tab.id])
   useEffect(() => cwd === undefined || signal.aborted ? undefined : hold(paneId, cwd, scope),
     [cwd, scope, paneId, signal, hold])
 
@@ -549,6 +564,13 @@ export function FilesBody({
             {refreshing ? <StateDot state="ongoing" /> : <IconRefreshOutlineRegular />}
           </button>
         </Tooltip>
+        <Tooltip label={t('search.placeholder')} side="bottom" delayMs={500}>
+          <button type="button" className={css.tool} aria-label={t('search.placeholder')}
+            aria-expanded={searchBarOpen} data-files-search-toggle onClick={(event) => {
+              if (searchBarOpen) { event.currentTarget.focus(); actions.searchBarShown(paneId, false) }
+              else focus(paneId)
+            }}><IconSearchOutlineRegular /></button>
+        </Tooltip>
         {management?.listChanges !== undefined && <Tooltip label={t('file.changes')} side="bottom"><button type="button" className={css.tool}
           aria-label={t('file.changes')} aria-pressed={changesOpen} onClick={() => { setChangesOpen(value => !value) }}><IconDiffOutlineRegular /></button></Tooltip>}
         {management !== undefined && <WorkspaceActions root={state.root} operations={management}
@@ -571,7 +593,10 @@ export function FilesBody({
         actions={[{ label: t('file.undo'), prefix: ' · ', onClick: () => { void undoTrash(undoToast.restore) } }]}
         onDone={() => { setUndoToast(undefined) }} />}
       {referenceError !== undefined && <p className={css.note} role="alert">{referenceError}</p>}
-      <div className={css.sortBar} hidden={changesOpen} role="toolbar" aria-label={t('file.sort')}>
+      {navigatorActive && !changesOpen && renderFactorySlot('sidebar.files.navigator', {
+        useTabInfo, page: true, onOpen: openSearchResult,
+      })}
+      <div className={css.sortBar} hidden={changesOpen || navigatorActive} role="toolbar" aria-label={t('file.sort')}>
         {(['name', 'time'] as const).map(key => <Tooltip key={key}
           label={t(nextFileTreeSort(state.sort, key).direction === 'asc' ? 'file.sortAscending' : 'file.sortDescending')}
           side="bottom" portal>
@@ -584,11 +609,13 @@ export function FilesBody({
           </Button>
         </Tooltip>)}
       </div>
-      <div
+      {!navigatorActive && <div
         ref={bodyRef}
         className={clsx(css.body, changesOpen && css.hiddenBody)}
         hidden={changesOpen}
         data-files-body
+        data-files-view="tree"
+        tabIndex={-1}
         onContextMenu={(event) => {
           if (management === undefined || selectionBusy) return
           event.preventDefault()
@@ -602,8 +629,8 @@ export function FilesBody({
       >
         {batchError !== undefined && <p className={css.batchError} role="alert">{batchError}</p>}
         <ul className={css.level}><Level path={state.root} tree={tree} /></ul>
-      </div>
-      {!changesOpen && management !== undefined && (selectableEntries.length > 0 || selectedEntries.size > 0) && <div className={css.selectionBar} role="toolbar" aria-label={t('file.selection')}>
+      </div>}
+      {!changesOpen && !navigatorActive && management !== undefined && (selectableEntries.length > 0 || selectedEntries.size > 0) && <div className={css.selectionBar} role="toolbar" aria-label={t('file.selection')}>
         <Checkbox className={css.selectAll} label={t('file.selectAll')} checked={allVisibleSelected}
           indeterminate={!allVisibleSelected && selectableEntries.some(entry => selectedEntries.has(entry.path))}
           disabled={selectionBusy}

@@ -1423,7 +1423,7 @@ class DockerBackend(Backend):
         # Global Terminal mounts may include host paths such as the Docker socket
         # and must not leak into every user's isolated runtime.
         if self._mounts and not agent_workspace_mode:
-            host_config["Mounts"] = self._mounts
+            host_config["Mounts"] = [mount.for_instance(user_id, instance_name, context_id) for mount in self._mounts]
         if (settings.log_level or "").strip().upper() in _QUIET_LOG_LEVELS:
             host_config["LogConfig"] = {"Type": "none"}
 
@@ -1535,6 +1535,7 @@ class DockerBackend(Backend):
 
         max_conflict_retries = 3
         container = None
+        created = False
         expected_image_id = None
         if agent_workspace_mode:
             try:
@@ -1546,6 +1547,7 @@ class DockerBackend(Backend):
         for attempt in range(max_conflict_retries + 1):
             try:
                 container = await docker.containers.create(config, name=instance_name)
+                created = True
                 await container.start()
                 break
             except aiodocker.exceptions.DockerError as exc:
@@ -1608,38 +1610,38 @@ class DockerBackend(Backend):
             raise RuntimeError(f"Failed to provision or adopt container {instance_name}")
 
         result = await self._extract_instance_info(container, instance_name, api_key)
-        await self._wait_until_ready(
-            result,
-            timeout=60 if agent_workspace_mode else 15,
-        )
+        try:
+            await self._wait_until_ready(result)
+        except ProvisioningError:
+            if created:
+                try:
+                    await container.delete(force=True)
+                except aiodocker.exceptions.DockerError as exc:
+                    if exc.status != 404:
+                        log.warning("Could not remove unready container %s: %s", instance_name, exc)
+            raise
         return result
 
-    async def _wait_until_ready(self, instance: dict, timeout: int = 15) -> None:
+    async def _wait_until_ready(self, instance: dict) -> None:
         """Poll the container's /health endpoint until it responds."""
 
         url = f"http://{instance['host']}:{instance['port']}/health"
-        deadline = asyncio.get_event_loop().time() + timeout
-        # Keep one connection open while the image starts. Creating a client for
-        # every probe adds a TCP handshake and, on a cold Docker network, can
-        # turn a sub-second readiness race into an extra half-second delay.
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(connect=1.0, read=2.0, write=2.0, pool=1.0),
-            limits=httpx.Limits(max_connections=1, max_keepalive_connections=1),
-        ) as client:
-            attempts = 0
-            while asyncio.get_event_loop().time() < deadline:
-                try:
-                    resp = await client.get(url)
-                    if resp.status_code == 200:
-                        log.info("Container %s is ready", instance["instance_name"])
-                        return
-                except Exception:
-                    pass
-                attempts += 1
-                # Probe aggressively while the two in-container services are
-                # starting, then back off to avoid hammering a slow runtime.
-                await asyncio.sleep(0.1 if attempts < 20 else 0.25)
-        log.warning("Container %s did not become ready within %ds", instance["instance_name"], timeout)
+        timeout = settings.provision_timeout_seconds
+        try:
+            async with asyncio.timeout(timeout), httpx.AsyncClient(timeout=3) as client:
+                while True:
+                    try:
+                        resp = await client.get(url)
+                        if resp.status_code == 200:
+                            log.info("Container %s is ready", instance["instance_name"])
+                            return
+                    except httpx.TransportError:
+                        pass
+                    await asyncio.sleep(0.5)
+        except TimeoutError as exc:
+            raise ProvisioningError(
+                f"Container {instance['instance_name']} did not become ready within {timeout:g}s"
+            ) from exc
 
     async def _extract_instance_info(
         self,

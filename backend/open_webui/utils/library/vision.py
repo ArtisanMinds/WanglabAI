@@ -15,14 +15,15 @@ from pathlib import Path
 
 from open_webui.utils.library.layout import crop_page, merge_crop_regions, page_crops
 from open_webui.utils.library.model_gateway import cache_key, json_response
-from open_webui.utils.library.parse import PARSE_VERSION, block_id, parse_pdf_isolated
+from open_webui.utils.library.parse import block_id, parse_pdf_isolated
 
 VISION_VERSION = "page-vision-v1"
 KINDS = {"paragraph", "heading", "caption", "table", "formula", "figure", "footnote"}
 
 
 def vision_version(model_id: str) -> str:
-    return f"{PARSE_VERSION}+{VISION_VERSION}-{cache_key(model_id)[:12]}"
+    # Native paragraph changes must not invalidate already billed visual pages.
+    return f"pymupdf-2.2-doclayout-v4+{VISION_VERSION}-{cache_key(model_id)[:12]}"
 
 
 SYSTEM = (

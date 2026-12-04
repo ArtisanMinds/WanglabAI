@@ -146,7 +146,7 @@ describe('summary context overflow', () => {
   it.each([
     new LlmError('credentials expired', 'AUTH'),
     new LlmError('provider unavailable', 'SERVER'),
-    new LlmError('summary truncated', 'MAX_TOKENS'),
+    Object.assign(new Error('summary truncated'), { code: 'MAX_TOKENS' }),
     Object.assign(new Error('unclassified failure'), { code: CONTEXT_WINDOW_EXCEEDED_CODE }),
   ])('does not shorten for other failures: %s', async (error) => {
     const h = harness(['user', 'user', 'user', 'user'])

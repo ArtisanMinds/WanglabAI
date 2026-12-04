@@ -153,10 +153,10 @@ async def log_process(background_process, on_finish=None) -> None:
         background_process.exit_code = await runner.wait()
     except asyncio.CancelledError:
         background_process.status = "killed"
-        runner.kill(force=True)
+        await runner.kill(force=True)
         raise
     except Exception as exc:
-        runner.kill(force=True)
+        await runner.kill(force=True)
         log.warning("Command %s failed: %s", background_process.id, exc)
     finally:
         try:
@@ -174,7 +174,7 @@ async def log_process(background_process, on_finish=None) -> None:
                 # Readers may treat done as the final snapshot: publish it only
                 # after the end record and the last output have reached disk.
                 if background_process.status == "running":
-                    background_process.status = "done"
+                    background_process.status = "killed" if background_process.kill_requested else "done"
                 background_process.finished_at = time.time()
                 background_process.notify_output()
                 if on_finish:

@@ -18,6 +18,7 @@ import { filesFace } from '../src/client/face.ts'
 import type { FilesInjected } from '../src/client/face.ts'
 import { FilesBody } from '../src/client/FilesBody.tsx'
 import type { FilesBodyProps } from '../src/client/FilesBody.tsx'
+import { memoryBook, scriptedSearch } from './search-fixture.client.ts'
 import { zh } from '../src/client/locales.ts'
 import { createFilesStore } from '../src/client/store.ts'
 import { scriptedList } from './scripted-list.client.ts'
@@ -68,7 +69,7 @@ function harness(cwd: string | null, refreshShortcut?: ReturnType<FilesBodyProps
   const script = scriptedList()
   const bindFace = filesFace(script.list, script.watch,
     { getSnapshot: () => () => true, subscribe: () => () => {} },
-    () => ({ getSnapshot: () => ({ address: 'sidebar://files', params: undefined, revision: 0 }), subscribe: () => () => {} }))
+    () => ({ getSnapshot: () => ({ address: 'sidebar://files', params: undefined, revision: 0 }), subscribe: () => () => {} }), scriptedSearch().search, memoryBook())
   const handle = createFilesStore()
   const instance = handle.create(SESSION)
   const face = bindFace(SESSION, instance, () => () => {})
@@ -103,6 +104,7 @@ function harness(cwd: string | null, refreshShortcut?: ReturnType<FilesBodyProps
     }),
     useWorkspaceLabels: <S,>(select: (value: { embedded: boolean; bySession: Record<string, { root: string; label: string | null }> }) => S) => select({ embedded: false, bySession: {} }),
     renderSlot: () => null,
+    renderFactorySlot: () => null,
     sessionId: SESSION,
     useSessions: <S,>(sel: (s: SessionListState) => S) => sel(sessions),
     useStore: hookOf(instance),

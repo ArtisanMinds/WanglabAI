@@ -66,15 +66,28 @@ def context(monkeypatch, tmp_path):
 
     monkeypatch.setattr(sharing, "Files", Files)
     monkeypatch.setattr(sharing, "Storage", Storage)
-    monkeypatch.setitem(
-        sys.modules,
-        "open_webui.models.chats",
-        SimpleNamespace(
-            Chats=SimpleNamespace(
-                get_shared_chat_metadata_by_share_id=lambda _id: retained["current"]
-            ),
+    from open_webui.models.chats import Chats
+
+    monkeypatch.setattr(
+        Chats,
+        "get_shared_chat_metadata_by_share_id",
+        lambda _id: retained["current"],
+    )
+    from open_webui.routers import agent_files
+
+    monkeypatch.setattr(
+        agent_files,
+        "_workspace_scope",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            root="/workspace/chat",
+            terminal_path=lambda path: f"/workspace/chat/{path}",
         ),
     )
+
+    async def empty_workspace(*_args, **_kwargs):
+        return []
+
+    monkeypatch.setattr(agent_files, "_workspace_archive_entries", empty_workspace)
     monkeypatch.setitem(
         sys.modules,
         "open_webui.routers.dsh_web",

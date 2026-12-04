@@ -15,14 +15,18 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 type Props = ComponentProps<typeof ExtensionControl>
 const sessionId = 'image-session' as SessionId
 
-function mount(preset: 'minimal' | 'standard', locale: 'en' | 'zh' = 'en', enabled = false) {
+function mount(preset: 'minimal' | 'standard', locale: 'en' | 'zh' = 'en', enabled = false,
+  team?: { enabled: boolean }, agentsEnabled = true) {
   let catalog: readonly SessionToolChoice[] = [
     { name: 'read', description: '', enabled: true, required: true },
     { name: 'web_search', description: '', enabled: true, required: preset === 'standard' },
     { name: 'web_fetch', description: '', enabled: true, required: preset === 'standard' },
         { name: 'web_research', description: '', enabled: false, required: false },
     { name: 'generate_image', description: '', enabled, required: false },
-    ...(preset === 'standard' ? [{ name: 'subagent', description: '', enabled: true, required: false, group: 'subagents' as const }] : []),
+    ...(preset === 'standard' ? [
+      { name: 'subagent', description: '', enabled: agentsEnabled, required: false, group: 'subagents' as const },
+      ...team === undefined ? [] : [{ name: 'team_task_list', description: '', enabled: false, required: false, group: 'subagents' as const }],
+    ] : []),
   ]
   const state: SessionListState = {
     ids: [sessionId], phase: 'ready', projectionsBySession: {},
@@ -41,14 +45,17 @@ function mount(preset: 'minimal' | 'standard', locale: 'en' | 'zh' = 'en', enabl
   }
   // Unused framework props are outside this menu's presentation fixture.
   const props = { sessionId, useSession: selector => selector(session), useInput: selector => selector(input),
-    useProjection: (_key, selector) => selector?.(undefined),
+    useProjection: (key, selector) => {
+      const value = key === 'agentTeam' ? team : undefined
+      return selector === undefined ? value : selector(value as never)
+    },
     useSessions: selector => selector(state), listTools, selectTools,
     insertGoal: () => true, t: makeTranslate(locale === 'en' ? en : zh) } as Props
   const view = render(<ExtensionControl {...props} />)
   const open = async () => {
     fireEvent.click(screen.getByRole('button', { name: locale === 'en' ? 'Extensions' : '拓展' }))
-    const item = screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: locale === 'en' ? 'Image generation' : '智能生图' })
-    await waitFor(() => { expect(item.getAttribute('aria-disabled')).toBe('false') })
+    const item = await screen.findByRole<HTMLButtonElement>('menuitemcheckbox', { name: locale === 'en' ? 'Image generation' : '智能生图' })
+    await waitFor(() => { expect(item.disabled).toBe(false) })
     return item
   }
   return { view, props, selectTools, listTools, open, enableProfessional }
@@ -60,8 +67,8 @@ describe('image generation extension', () => {
     fireEvent.click(await fixture.open())
     const selected = ['read', 'web_search', 'web_fetch', 'generate_image', ...(preset === 'standard' ? ['subagent'] : [])]
     await waitFor(() => { expect(fixture.selectTools).toHaveBeenCalledWith(selected) })
-    const item = screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Image generation' })
-    await waitFor(() => { expect(item.getAttribute('aria-disabled')).toBe('false') })
+    const item = await screen.findByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Image generation' })
+    await waitFor(() => { expect(item.disabled).toBe(false) })
     fireEvent.click(item)
     await waitFor(() => { expect(fixture.selectTools).toHaveBeenLastCalledWith(selected.filter(name => name !== 'generate_image')) })
   })
@@ -79,7 +86,7 @@ describe('image generation extension', () => {
     fixture.selectTools.mockRejectedValueOnce(new Error('Save failed'))
     fireEvent.click(await fixture.open())
     await screen.findByRole('menuitem', { name: 'Save failed' })
-    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Image generation' }))
+    fireEvent.click(screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Image generation' }))
     await waitFor(() => { expect(fixture.selectTools).toHaveBeenCalledTimes(2) })
     expect(fixture.selectTools.mock.calls[1]).toEqual(fixture.selectTools.mock.calls[0])
   })
@@ -96,7 +103,7 @@ describe('image generation extension', () => {
     expect(document.activeElement).toBe(item)
     expect(screen.getByRole('tooltip').textContent).toBe('Use an image model to generate or edit images')
     fireEvent.click(item)
-    await waitFor(() => { expect(item.getAttribute('aria-disabled')).toBe('false') })
+    await waitFor(() => { expect(item.disabled).toBe(false) })
     expect(item.getAttribute('aria-checked')).toBe('true')
     expect(screen.getByRole('menu')).toBeTruthy()
     fireEvent.keyDown(item, { key: 'Tab' })
@@ -111,8 +118,8 @@ describe('image generation extension', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Extensions' }))
     const retry = await screen.findByRole('menuitem', { name: 'Retry' })
     fireEvent.click(retry)
-    const item = screen.getByRole('menuitemcheckbox', { name: 'Image generation' })
-    await waitFor(() => { expect(item.getAttribute('aria-disabled')).toBe('false') })
+    const item = await screen.findByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Image generation' })
+    await waitFor(() => { expect(item.disabled).toBe(false) })
     expect(fixture.listTools).toHaveBeenCalledTimes(2)
     expect(screen.queryByRole('menuitem', { name: 'Retry' })).toBeNull()
   })
@@ -131,13 +138,53 @@ describe('image generation extension', () => {
         phase: phase === 'adjudicating' || phase === 'submitting' ? phase : 'plain' }),
     }
     fixture.view.rerender(<ExtensionControl {...props} />)
-    const item = screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Image generation' })
+    const item = await screen.findByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Image generation' })
     expect(item.getAttribute('aria-disabled')).toBe('true')
     expect(item.getAttribute('aria-description')).toBe('Available after the current response finishes')
     fireEvent.click(item)
     expect(fixture.selectTools).not.toHaveBeenCalled()
     fixture.view.rerender(<ExtensionControl {...fixture.props} />)
-    expect(item.getAttribute('aria-disabled')).toBe('false')
+    expect(item.disabled).toBe(false)
+  })
+})
+
+describe('embedded subagents', () => {
+  it('uses one existing switch for subagents and shared tasks', async () => {
+    const fixture = mount('standard', 'en', false, { enabled: false }, false)
+    const selectTeamMode = vi.fn(async () => {})
+    fixture.view.rerender(<ExtensionControl {...fixture.props} selectTeamMode={selectTeamMode} />)
+    await fixture.open()
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'Agent teamwork' })).toBeNull()
+    const toggle = screen.getByRole('menuitemcheckbox', { name: 'Subagents' })
+    expect(toggle.getAttribute('aria-haspopup')).toBeNull()
+    fireEvent.click(toggle)
+    await waitFor(() => { expect(fixture.selectTools).toHaveBeenCalledWith(['read', 'web_search', 'web_fetch', 'subagent', 'team_task_list'], true) })
+    expect(selectTeamMode).toHaveBeenCalledExactlyOnceWith(true)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('turns off shared tasks with subagents and retains failures for retry', async () => {
+    const fixture = mount('standard', 'en', false, { enabled: true })
+    const selectTeamMode = vi.fn(async () => {})
+    selectTeamMode.mockRejectedValueOnce(new Error('Save failed'))
+    fixture.view.rerender(<ExtensionControl {...fixture.props} selectTeamMode={selectTeamMode} />)
+    await fixture.open()
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Subagents' }))
+    await screen.findByRole('menuitem', { name: 'Save failed' })
+    expect(fixture.selectTools).not.toHaveBeenCalled()
+    const toggle = screen.getByRole('menuitemcheckbox', { name: 'Subagents' })
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(toggle)
+    await waitFor(() => { expect(fixture.selectTools).toHaveBeenCalledWith(['read', 'web_search', 'web_fetch'], false) })
+    expect(selectTeamMode).toHaveBeenLastCalledWith(false)
+  })
+
+  it('keeps subagents out of Chat', async () => {
+    const fixture = mount('minimal', 'en', false, { enabled: false })
+    fixture.view.rerender(<ExtensionControl {...fixture.props} selectTeamMode={vi.fn(async () => {})} />)
+    await fixture.open()
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'Subagents' })).toBeNull()
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'Agent teamwork' })).toBeNull()
   })
 })
 
@@ -146,17 +193,17 @@ describe('combined Search extension', () => {
     const fixture = mount('minimal', locale)
     await fixture.open()
     const label = locale === 'en' ? 'Search' : '联网搜索'
-    const item = screen.getByRole('menuitemcheckbox', { name: label })
+    const item = screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: label })
     expect(screen.queryByRole('menuitemcheckbox', { name: locale === 'en' ? 'Fetch' : '抓取' })).toBeNull()
     expect(item.getAttribute('aria-checked')).toBe('true')
     fireEvent.click(item)
     await waitFor(() => { expect(fixture.selectTools).toHaveBeenCalledWith(['read'], undefined, { fetch: false }) })
-    await waitFor(() => { expect(item.getAttribute('aria-disabled')).toBe('false') })
+    await waitFor(() => { expect(item.disabled).toBe(false) })
     expect(item.getAttribute('aria-checked')).toBe('false')
     fixture.view.unmount()
     render(<ExtensionControl {...fixture.props} />)
     await fixture.open()
-    const restored = screen.getByRole('menuitemcheckbox', { name: label })
+    const restored = screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: label })
     expect(restored.getAttribute('aria-checked')).toBe('false')
     fireEvent.click(restored)
     await waitFor(() => { expect(fixture.selectTools).toHaveBeenLastCalledWith(['read', 'web_search', 'web_fetch'], undefined, { fetch: true }) })
@@ -166,10 +213,10 @@ describe('combined Search extension', () => {
     const fixture = mount('minimal', 'en', true)
     await fixture.open()
     fixture.selectTools.mockRejectedValueOnce(new Error('Save failed'))
-    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Search' }))
+    fireEvent.click(screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Search' }))
     await screen.findByRole('menuitem', { name: 'Save failed' })
-    expect(screen.getByRole('menuitemcheckbox', { name: 'Search' }).getAttribute('aria-checked')).toBe('true')
-    expect(screen.getByRole('menuitemcheckbox', { name: 'Image generation' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Search' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Image generation' }).getAttribute('aria-checked')).toBe('true')
   })
 
   it('omits web switches in Work and retains both required tools', async () => {
@@ -189,7 +236,7 @@ describe('market extension', () => {
       data: { type: 'wangh:dsh:open-extensions', sessionId } }))
     const menu = await screen.findByRole('menu')
     expect(menu).toBeTruthy()
-    const item = await screen.findByRole('menuitemcheckbox', { name: 'Professional search' })
+    const item = await screen.findByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Professional search' })
     await waitFor(() => { expect(item.getAttribute('aria-checked')).toBe('true') })
     expect(fixture.listTools).toHaveBeenCalledOnce()
   })

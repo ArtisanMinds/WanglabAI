@@ -1,10 +1,10 @@
 /** Typed `load_workspace_dependencies` payload preparation failures. */
 
-import { HarnessError } from '@deepseek-ai/dsh-llm'
+import { HarnessError } from '@deepseek-ai/dsh-error'
 
 /**
  * Every {@link WorkspaceDependencyError} code:
- * - `WORKSPACE_DEPENDENCY_INVALID_PAYLOAD`: `runtime.json` is missing, malformed, or
+ * - `WORKSPACE_DEPENDENCY_INVALID_PAYLOAD`: `runtime.json` is missing, unreadable, malformed, or
  *   inconsistent, or a payload entry or interpreter alias is missing or of the wrong kind; reinstall or
  *   rebuild the payload.
  * - `WORKSPACE_DEPENDENCY_UNSUPPORTED_PLATFORM`: the payload targets another platform or architecture.

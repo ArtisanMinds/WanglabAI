@@ -537,7 +537,7 @@ export function orderedVisibleChatNodes(
       && location.turn.end?.data.reason.kind === 'forked') emptyForks.add(location.turn.turn)
   }
   for (const node of nodes) {
-    if (node.kind === 'turn-process' || node.kind === 'turn-tail' || node.kind === 'system-prompt') continue
+    if (node.kind === 'turn-process' || node.kind === 'turn-tail' || node.kind === 'system-prompt' || node.kind === 'inherited-history') continue
     const turn = locationCoordinates(node.location).turn
     if (turn !== undefined) emptyForks.delete(turn)
   }

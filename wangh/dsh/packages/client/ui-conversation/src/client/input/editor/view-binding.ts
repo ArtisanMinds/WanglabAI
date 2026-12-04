@@ -141,7 +141,6 @@ export function installDraftKeymap(
 ): () => void {
   return registerComposerKeymap(editor, {
     arbitrate: (key, composing) => keyboard.arbitrate(key, composing),
-    recallHistory: direction => !gate.current.locked && !gate.current.machineBusy && keyboard.recallHistory(direction),
     space: () => {
       if (gate.current.machineBusy || gate.current.locked) return false
       return keyboard.space()
@@ -152,6 +151,10 @@ export function installDraftKeymap(
       const ctrlEnter = gate.current.preferences?.().ctrlEnterToSend === true
       if (ctrlEnter) return accelerated ? event?.shiftKey === true : undefined
       return event?.shiftKey === true ? undefined : accelerated
+    },
+    recallHistory: (direction) => {
+      if (gate.current.machineBusy || gate.current.locked) return false
+      return keyboard.recallHistory(direction)
     },
     canSubmit: () => !gate.current.locked && !gate.current.machineBusy,
     submit: (accelerated) => {

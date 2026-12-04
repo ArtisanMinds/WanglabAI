@@ -24,10 +24,11 @@ describe('docked composer seat styles', () => {
   it('keeps the seat at one stacking rank in every state', () => {
     expect(seat).toMatch(/position:\s*sticky;/)
     expect(seat).toMatch(/z-index:\s*9;/)
-    // No other rule ranks the seat, so opening a menu inside it changes nothing.
+    // The embedded paper view uses the same rank as the active composer.
     const ranked = [...conversationCss.matchAll(/([^{}]*\.composerSeat[^{}]*)\{([^}]*)\}/g)]
       .filter(([, , body]) => body !== undefined && /z-index/.test(body))
-    expect(ranked).toHaveLength(1)
+    expect(ranked).toHaveLength(2)
+    for (const [, , body] of ranked) expect(body).toMatch(/z-index:\s*9;/)
   })
 
   it('rests the seat at the floor without depending on a View to fill the column', () => {

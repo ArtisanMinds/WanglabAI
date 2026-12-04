@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 /** Accepted-text recall through the resident editor, including account and window persistence. */
+import { setImmediate } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { fireEvent } from '@testing-library/react'
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
@@ -47,10 +48,11 @@ function fixture(overrides: Partial<SessionInputDeps> = {}) {
     root.focus()
     shell.editor.update(() => { $selectDetectSpan({ start, end }) }, { discrete: true })
   }
-  function key(key: 'ArrowUp' | 'ArrowDown', props: Record<string, boolean> = {}) {
+  async function key(key: 'ArrowUp' | 'ArrowDown', props: Record<string, boolean> = {}) {
     const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...props })
     root.dispatchEvent(event)
     shell.editor.read(() => {})
+    await setImmediate()
     return event.defaultPrevented
   }
   return { shell, root, menu, select, key }
@@ -67,7 +69,7 @@ it('records accepted text without pasted-file attachments or rejected sends', as
   await vi.waitFor(() => expect(f.shell.snapshot.draft).toBe(''))
   expect(loadPromptHistory()).toEqual(['translate with both languages'])
   f.select(0)
-  f.key('ArrowUp')
+  await f.key('ArrowUp')
   expect(f.shell.snapshot.draft).toBe('translate with both languages')
   expect(f.shell.snapshot.attachmentIds).toEqual([])
 
@@ -78,7 +80,7 @@ it('records accepted text without pasted-file attachments or rejected sends', as
   expect(loadPromptHistory()).toEqual(['translate with both languages'])
 })
 
-it('uses first/last lines and restores the complete draft, caret and current attachments', () => {
+it('uses first/last lines and restores the complete draft, caret and current attachments', async () => {
   rememberPrompt('older', [])
   rememberPrompt('newer', [])
   const f = fixture()
@@ -86,82 +88,82 @@ it('uses first/last lines and restores the complete draft, caret and current att
   f.shell.setDraft(draft)
   f.shell.addAttachments(['current.pdf' as DraftAttachmentId])
   f.select(14)
-  expect(f.key('ArrowUp')).toBe(false)
+  expect(await f.key('ArrowUp')).toBe(false)
   expect(f.shell.snapshot.draft).toBe(draft.text)
   f.select(4)
-  expect(f.key('ArrowUp')).toBe(true)
+  expect(await f.key('ArrowUp')).toBe(true)
   expect(f.shell.snapshot.draft).toBe('newer')
-  f.key('ArrowUp')
+  await f.key('ArrowUp')
   expect(f.shell.snapshot.draft).toBe('older')
-  f.key('ArrowUp')
+  await f.key('ArrowUp')
   expect(f.shell.snapshot.draft).toBe('older')
-  f.key('ArrowDown')
+  await f.key('ArrowDown')
   expect(f.shell.snapshot.draft).toBe('newer')
-  f.key('ArrowDown')
+  await f.key('ArrowDown')
   expect(f.shell.draftSnapshot).toEqual(draft)
   expect(f.shell.snapshot.attachmentIds).toEqual(['current.pdf'])
   expect(f.shell.caretSpan()).toEqual({ start: 4, end: 4 })
 })
 
-it('keeps native movement within recalled multiline text and exits recall after editing', () => {
+it('keeps native movement within recalled multiline text and exits recall after editing', async () => {
   rememberPrompt('a\nb', [])
   const f = fixture()
   f.shell.setDraft('draft')
   f.select(0)
-  f.key('ArrowUp')
+  await f.key('ArrowUp')
   f.select(0)
-  expect(f.key('ArrowDown')).toBe(false)
+  expect(await f.key('ArrowDown')).toBe(false)
   f.select(3)
   f.shell.paste(' changed')
-  expect(f.key('ArrowDown')).toBe(false)
+  expect(await f.key('ArrowDown')).toBe(false)
   expect(f.shell.snapshot.draft).toBe('a\nb changed')
 })
 
-it('preserves selection, modified arrows, completion menus and Chinese composition', () => {
+it('preserves selection, modified arrows, completion menus and Chinese composition', async () => {
   rememberPrompt('previous', [])
   const f = fixture()
   f.shell.setDraft('draft')
   f.select(0, 2)
-  expect(f.key('ArrowUp')).toBe(false)
+  expect(await f.key('ArrowUp')).toBe(false)
   f.select(0)
   for (const modifier of ['shiftKey', 'ctrlKey', 'metaKey', 'altKey']) {
-    expect(f.key('ArrowUp', { [modifier]: true })).toBe(false)
+    expect(await f.key('ArrowUp', { [modifier]: true })).toBe(false)
   }
   f.menu.open = true
-  f.key('ArrowUp')
+  await f.key('ArrowUp')
   expect(f.shell.snapshot.draft).toBe('draft')
   f.menu.open = false
   fireEvent.compositionStart(f.root)
-  f.key('ArrowUp', { isComposing: true })
+  await f.key('ArrowUp', { isComposing: true })
   fireEvent.compositionEnd(f.root)
-  f.key('ArrowUp')
+  await f.key('ArrowUp')
   expect(f.shell.snapshot.draft).toBe('draft')
 })
 
-it('reads other windows on entry while keeping a browsing snapshot and account isolation', () => {
+it('reads other windows on entry while keeping a browsing snapshot and account isolation', async () => {
   vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'wangh:user-a:chat-one')
   const first = fixture()
   const second = fixture()
   first.shell.setDraft('saved draft')
   rememberPrompt('from another window', [])
   first.select(0)
-  first.key('ArrowUp')
+  await first.key('ArrowUp')
   expect(first.shell.snapshot.draft).toBe('from another window')
   rememberPrompt('latest from another window', [])
-  first.key('ArrowDown')
+  await first.key('ArrowDown')
   expect(first.shell.snapshot.draft).toBe('saved draft')
-  first.key('ArrowUp')
+  await first.key('ArrowUp')
   expect(first.shell.snapshot.draft).toBe('latest from another window')
   vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'wangh:user-a:chat-two')
   second.shell.setDraft('')
   second.select(0)
-  second.key('ArrowUp')
+  await second.key('ArrowUp')
   expect(second.shell.snapshot.draft).toBe('latest from another window')
   vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'wangh:user-b:chat-three')
   expect(loadPromptHistory()).toEqual([])
 })
 
-it('keeps visual caret movement inside a soft-wrapped line', () => {
+it('keeps visual caret movement inside a soft-wrapped line', async () => {
   rememberPrompt('previous', [])
   const f = fixture()
   f.shell.setDraft('soft wrapped text')
@@ -175,21 +177,21 @@ it('keeps visual caret movement inside a soft-wrapped line', () => {
     if (prior) Object.defineProperty(Range.prototype, 'getClientRects', prior)
     else Reflect.deleteProperty(Range.prototype, 'getClientRects')
   })
-  expect(f.key('ArrowUp')).toBe(false)
+  expect(await f.key('ArrowUp')).toBe(false)
   bounds.mockReturnValue(new DOMRect(0, 0, 1, 20))
-  expect(f.key('ArrowUp')).toBe(true)
+  expect(await f.key('ArrowUp')).toBe(true)
   expect(f.shell.snapshot.draft).toBe('previous')
 })
 
-it('retains original structured references when returning to the draft', () => {
+it('retains original structured references when returning to the draft', async () => {
   rememberPrompt('previous', [])
   const f = fixture()
   const draft = { text: 'check @src/a.py', references: [{ source: 'reference', ref: '@src/a.py',
     label: 'a.py', clipboardText: '@src/a.py', offset: 6, length: 9, appearance: 'file' as const }] }
   f.shell.setDraft(draft)
   f.select(3)
-  f.key('ArrowUp')
-  f.key('ArrowDown')
+  await f.key('ArrowUp')
+  await f.key('ArrowDown')
   expect(f.shell.draftSnapshot).toEqual(draft)
   expect(f.shell.editor.getEditorState().read(() => {
     const selection = $getSelection()

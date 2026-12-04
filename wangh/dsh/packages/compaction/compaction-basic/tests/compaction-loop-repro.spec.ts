@@ -4,7 +4,8 @@ import { Context } from '@deepseek-ai/cordis'
 import { toolPairingBalancedAfter, toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
 import { createUserMessage, createSystemMessage, CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, resolveRetryPolicy , createMessage } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, GenerateOptions, LlmResolvedModelInfo, ResolvedRetryPolicy, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { ToolCallId, LlmAdapter } from '@deepseek-ai/dsh-llm'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { type ToolCallId, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import { installModelSelectionOverride, type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
@@ -12,7 +13,7 @@ import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-test
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import * as LlmRetry from '@deepseek-ai/dsh-llm-retry'
-import { Session, SessionId, type SessionEvent, type SurfaceEvent } from '@deepseek-ai/dsh-session'
+import { Session, type SessionId, type SessionEvent, type SurfaceEvent } from '@deepseek-ai/dsh-session'
 
 /**
  * CBR-001 regression through the real loop. A replacement checkpoint has a high
@@ -53,7 +54,7 @@ class StepwiseToolAdapter extends LlmAdapter {
     const n = this.calls
     this.calls += 1
     if (n < this.toolSteps) {
-      const id = ToolCallId(`c${n}`)
+      const id = brandString<ToolCallId>(`c${n}`)
       const args = `{"i":${n}}`
       yield { type: 'block-start', index: 0, blockType: 'text' }
       yield { type: 'block-end', index: 0, block: { type: 'text', text: `step ${n}` } }
@@ -182,17 +183,22 @@ function waitForIdle(ctx: Context, agent: Agent): Promise<void> {
 }
 
 function overflowHistorySeed(): readonly SessionEvent[] {
-  const session = Session.create(SessionId('overflow-history-seed'))
+  const session = Session.create(brandString<SessionId>('overflow-history-seed'))
   for (let turn = 1; turn <= 2; turn += 1) {
     const sentinel = turn === 1 ? 'OLD HISTORY SENTINEL' : 'RECENT HISTORY'
     session.append('turn/start', {
       turn,
     })
+    session.append('step/start', { turn, step: 1 })
+    if (turn === 1) {
+      session.append('system/message', {
+        turn, step: 1, message: createMessage({ role: 'system', content: [], source: { kind: 'system-prompt', sections: [] } }),
+      }, { surfaceOp: 'append' })
+    }
     session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: `${sentinel} ${'old context '.repeat(200)}` }],
       source: { kind: 'user' },
     }), { surfaceOp: 'append' })
-    session.append('step/start', { turn, step: 1 })
     session.append('assistant/message', {
       stream: [],
       turn,
@@ -216,12 +222,12 @@ describe('CBR-001: a real-loop checkpoint is a valid boundary on both sides', ()
   it('compacts restored history before sending through a replacement run route', async () => {
     const { ctx, adapter } = await harness(0, 2048)
     try {
-      const seed = Session.create(SessionId('retired-run-history'), overflowHistorySeed())
+      const seed = Session.create(brandString<SessionId>('retired-run-history'), overflowHistorySeed())
       seed.append('request/header', {
         header: { config: { provider: 'retired-run', model: 'mock', maxTokens: 100000 } }, reason: 'change',
       })
       const { agent: owner } = await ctx.agentLoop.createAgent(ctx, {
-        sessionId: SessionId('replacement-run'), seed: seed.snapshotEvents(),
+        sessionId: brandString<SessionId>('replacement-run'), seed: seed.snapshotEvents(),
         agentOptions: { provider: 'mock', model: 'mock' },
       })
       installModelSelectionOverride(owner.ctx, () => ({ provider: 'mock', model: 'mock' }))
@@ -247,7 +253,7 @@ describe('CBR-001: a real-loop checkpoint is a valid boundary on both sides', ()
   it('uses the recorded model selection for post-step pressure', async () => {
     const { ctx } = await harness(8)
     try {
-      const agent = await ctx.agentLoop.create(SessionId('routed-pressure'), {
+      const agent = await ctx.agentLoop.create(brandString<SessionId>('routed-pressure'), {
         provider: 'unconfigured-agent-fallback',
         model: 'unconfigured-agent-fallback',
       })
@@ -269,7 +275,7 @@ describe('CBR-001: a real-loop checkpoint is a valid boundary on both sides', ()
   it('runs automatic pressure between the completed tool step and the next step', async () => {
     const { ctx } = await harness(8)
     try {
-      const agent = await ctx.agentLoop.create(SessionId('post-step-order'), { provider: 'mock', model: 'mock' })
+      const agent = await ctx.agentLoop.create(brandString<SessionId>('post-step-order'), { provider: 'mock', model: 'mock' })
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'do tool work' }], source: { kind: 'user' } }))
       await waitForIdle(ctx, agent)
 
@@ -301,7 +307,7 @@ describe('CBR-001: a real-loop checkpoint is a valid boundary on both sides', ()
   it('the head checkpoint the loop lands is a balanced cut on both sides', async () => {
     const { ctx } = await harness(8)
     try {
-      const agent = await ctx.agentLoop.create(SessionId('repro'), { provider: 'mock', model: 'mock' })
+      const agent = await ctx.agentLoop.create(brandString<SessionId>('repro'), { provider: 'mock', model: 'mock' })
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'do a long multi-step task' }], source: { kind: 'user' } }))
       await waitForIdle(ctx, agent)
 
@@ -381,7 +387,7 @@ describe('summary routing after a smaller model rejects the history', () => {
       headroomTokens: 0, maxTokens: 1024, retainTokens: 0, maxOverflowRetries, pressureConfirmations: 1,
     })
     const compact = ctx.compaction as BasicCompactionEngine
-    const agent = await ctx.agentLoop.create(SessionId(`switch-${maxOverflowRetries}`), { provider: 'big', model: 'big' })
+    const agent = await ctx.agentLoop.create(brandString<SessionId>(`switch-${maxOverflowRetries}`), { provider: 'big', model: 'big' })
     const prompt = async (text: string): Promise<void> => {
       agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
       await agent.whenIdle()
@@ -450,7 +456,7 @@ describe('summary routing after a smaller model rejects the history', () => {
 })
 
 describe('token pressure after loop-admitted system prompts', () => {
-  it.each([false, true])('counts initial and replaced prompts once with retry=%s', async (retry) => {
+  it.each([false, true])('counts accumulated prompt updates once with retry=%s', async (retry) => {
     const ctx = new Context()
     const requests: GenerateOptions[] = []
     const usage = { inputTokens: 1000, cacheReadTokens: 100, outputTokens: 10 }
@@ -480,11 +486,12 @@ describe('token pressure after loop-admitted system prompts', () => {
         agent.session.append('system/message', {
           turn,
           step,
-          message: createSystemMessage('retry guidance'),
+          // Attributed without sections: a message without `source.sections` would request a rebuild.
+          message: { ...createSystemMessage('retry guidance'), source: { kind: 'system-prompt', sections: [] } },
         }, { surfaceOp: { op: 'replace', startSeq: node, endSeq: node }, sourceEventSeqs: [node] })
         return { kind: 'retry' }
       })
-      const agent = await ctx.agentLoop.create(SessionId('prompt-pressure'), { provider: 'mock', model: 'mock' })
+      const agent = await ctx.agentLoop.create(brandString<SessionId>('prompt-pressure'), { provider: 'mock', model: 'mock' })
       // Eager replay must observe the same anchor as a fresh reader of the finished log.
       ctx.tokenMeter.measure(agent.session)
       for (const nextPrompt of [prompt, 'expanded guidance '.repeat(20), 'short', '']) {
@@ -498,7 +505,7 @@ describe('token pressure after loop-admitted system prompts', () => {
         expect(measured.baseline).toEqual({ kind: 'usage', tokens: 1110, usage })
         expect(measured.surfaceDeltaTokens).toBe(0)
         expect(measured.totalTokens).toBe(1110)
-        const replay = Session.create(SessionId('prompt-pressure-replay'), agent.session.snapshotEvents())
+        const replay = Session.create(brandString<SessionId>('prompt-pressure-replay'), agent.session.snapshotEvents())
         expect(ctx.tokenMeter.measure(replay)).toMatchObject({
           baseline: measured.baseline, surfaceDeltaTokens: 0, totalTokens: 1110, nodes: measured.nodes,
         })
@@ -506,7 +513,8 @@ describe('token pressure after loop-admitted system prompts', () => {
       const events = agent.session.snapshotEvents()
       const prompts = events.filter(event => event.type === 'system/message')
       expect(prompts[0]?.surfaceOp).toBe('append')
-      expect(prompts.slice(1).every(event => typeof event.surfaceOp === 'object')).toBe(true)
+      expect(prompts.filter(event => typeof event.surfaceOp === 'object')).toHaveLength(retry ? 1 : 0)
+      expect(prompts.filter(event => event.surfaceOp === 'append')).toHaveLength(4)
       for (const event of prompts) {
         expect(events.find(start => start.type === 'step/start'
           && start.data.turn === event.data.turn && start.data.step === event.data.step)?.seq)
@@ -516,9 +524,15 @@ describe('token pressure after loop-admitted system prompts', () => {
       expect(requests.every(request => request.temperature === 0.5)).toBe(true)
       expect(events.filter(event => event.type === 'assistant/attempt')).toHaveLength(retry ? 1 : 0)
       expect(events.filter(event => event.type === 'step/start')).toHaveLength(4)
-      expect(requests[0]?.messages[0]?.content).toEqual([{ type: 'text', text: 'initial guidance '.repeat(8) }])
-      if (retry) expect(requests[1]?.messages[0]?.content).toEqual(requests[0]?.messages[0]?.content)
-      expect(requests.at(-1)?.messages.some(message => message.role === 'system')).toBe(false)
+      expect(requests[0]?.messages[0]?.content.at(-1)).toEqual({ type: 'text', text: 'initial guidance '.repeat(8).trim() })
+      if (retry) {
+        expect(requests[1]?.messages[0]?.content).toEqual([{ type: 'text', text: 'retry guidance' }])
+        expect(requests[1]?.messages.filter(message => message.role === 'system')).toHaveLength(1)
+      }
+      const finalPrompts = requests.at(-1)?.messages.filter(message => message.role === 'system')
+      expect(finalPrompts).toHaveLength(4)
+      expect(finalPrompts?.at(-1)?.content.map(block => block.type === 'text' ? block.text : '').join(''))
+        .toBe('From this point onward, none of the earlier system-prompt sections apply.')
     } finally {
       await ctx.fiber.dispose()
     }
@@ -546,7 +560,7 @@ describe('context-overflow recovery across the real loop and compaction-basic', 
 
       try {
         const { agent } = await ctx.agentLoop.createAgent(ctx, {
-          sessionId: SessionId(`overflow-${delivery}`),
+          sessionId: brandString<SessionId>(`overflow-${delivery}`),
           seed: overflowHistorySeed(),
           agentOptions: {
             provider: 'unconfigured-agent-fallback',
@@ -623,7 +637,7 @@ describe('context-overflow recovery across the real loop and compaction-basic', 
 
     try {
       const { agent } = await ctx.agentLoop.createAgent(ctx, {
-        sessionId: SessionId('alternating-recovery'),
+        sessionId: brandString<SessionId>('alternating-recovery'),
         seed: overflowHistorySeed(),
         agentOptions: { provider: 'mock', model: 'mock' },
       })

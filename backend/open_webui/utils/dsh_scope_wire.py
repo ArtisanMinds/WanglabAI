@@ -27,6 +27,7 @@ BROWSER_ARGUMENTS = {
     'agentPresets/list': (frozenset([]), frozenset([])),
     'agentPresets/read': (frozenset(['agentPreset']), frozenset(['agentPreset'])),
     'agentPresets/select': (frozenset(['agentId', 'agentPreset']), frozenset(['agentId', 'agentPreset'])),
+    'agentTeams/setEnabled': (frozenset(['agentId', 'enabled']), frozenset(['agentId', 'enabled'])),
     'commands/execute': (frozenset(['agentId', 'line', 'submittedAttachments']), frozenset(['agentId', 'line', 'submittedAttachments'])),
     'commands/list': (frozenset(['agentId']), frozenset(['agentId'])),
     'directoryPicker/createDirectory': (frozenset(['path', 'name']), frozenset(['path', 'name'])),
@@ -46,6 +47,7 @@ BROWSER_ARGUMENTS = {
     'session/cancel': (frozenset(['request']), frozenset(['request'])),
     'session/create': (frozenset(['request']), frozenset(['request'])),
     'session/editAssistantText': (frozenset(['request']), frozenset(['request'])),
+    'session/events': (frozenset(['request']), frozenset(['request'])),
     'session/fork': (frozenset(['request']), frozenset(['request'])),
     'session/history': (frozenset(['request']), frozenset(['request'])),
     'session/list': (frozenset(['request']), frozenset(['request'])),
@@ -83,6 +85,7 @@ BROWSER_ARGUMENTS = {
     'workspaceFiles/list': (frozenset(['workspaceFileScopeId', 'path']), frozenset(['workspaceFileScopeId', 'path'])),
     'workspaceFiles/read': (frozenset(['workspaceFileScopeId', 'path', 'range']), frozenset(['workspaceFileScopeId', 'path', 'range'])),
     'workspaceFiles/readBytes': (frozenset(['workspaceFileScopeId', 'path', 'options']), frozenset(['workspaceFileScopeId', 'path', 'options'])),
+    'workspaceFiles/search': (frozenset(['workspaceFileScopeId', 'request']), frozenset(['workspaceFileScopeId', 'request'])),
     'workspaceFiles/stat': (frozenset(['workspaceFileScopeId', 'path']), frozenset(['workspaceFileScopeId', 'path'])),
 }
 
@@ -91,7 +94,7 @@ BROWSER_ARGUMENTS = {
 BROWSER_METHODS = frozenset({
     'officeToPdf/generation', 'officeToPdf/render',
     'session/list', 'session/search', 'session/create', 'session/history',
-    'session/page', 'session/projections', 'session/modelCatalog',
+    'session/page', 'session/events', 'session/projections', 'session/modelCatalog',
     'session/selectModel', 'session/editAssistantText', 'session/setPermission',
     'session/rename', 'session/fork', 'session/prompt', 'session/attachment',
     'session/updateQueue', 'session/cancel', 'session/toolCatalog',
@@ -100,12 +103,13 @@ BROWSER_METHODS = frozenset({
     'sessionReferenceResolver/candidates', 'agentPresets/list', 'agentPresets/read',
     'agentPresets/select', 'permissionPresets/catalog', 'settings/describe',
     'subagents/prompt', 'subagents/interruptByParent',
+    'agentTeams/setEnabled',
     'directoryPicker/list', 'directoryPicker/createDirectory', 'directoryPicker/pick',
     'workspace/archiveSession', 'workspace/unarchiveSession', 'workspace/pinSession',
     'workspace/unpinSession', 'workspace/insertSessionBefore',
     'job/kill', 'userQuestions/answer',
     *{f'goals/{name}' for name in ('get', 'create', 'edit', 'pause', 'resume', 'complete', 'clear')},
-    *{f'workspaceFiles/{name}' for name in ('read', 'readBytes', 'stat', 'list')},
+    *{f'workspaceFiles/{name}' for name in ('read', 'readBytes', 'stat', 'list', 'search')},
 })
 
 # rc1 resolves these calls without a Session; create also accepts a bound Session.
@@ -118,7 +122,7 @@ _GLOBAL_ACCESS_METHODS = frozenset({
 _GLOBAL_STREAMS = frozenset({'session/control', 'workspace/follow', 'remoteAccess/follow'})
 _SESSION_STREAMS = frozenset({'session/follow', 'job/list', 'job/follow', 'workspaceFiles/changes'})
 _READ_ACCESS_NAMES = frozenset({
-    'generation', 'list', 'search', 'history', 'page', 'projections', 'modelCatalog',
+    'generation', 'list', 'search', 'history', 'page', 'events', 'projections', 'modelCatalog',
     'toolCatalog', 'attachment', 'read', 'readBytes', 'stat', 'catalog', 'describe', 'get',
 })
 
@@ -127,7 +131,7 @@ def scoped_access_baseline(session_ids: Iterable[str], *, read_only: bool = Fals
     """Describe existing embedded capabilities for only this chat's owned Sessions."""
     global_actions = (BROWSER_METHODS & _GLOBAL_ACCESS_METHODS) | _GLOBAL_STREAMS
     session_actions = ((BROWSER_METHODS - _GLOBAL_ACCESS_METHODS)
-        | _SESSION_STREAMS | {'session/create', 'fileUploads/upload'})
+        | _SESSION_STREAMS | {'session/create', 'fileUploads/upload', 'userQuestions/attachWait'})
     if read_only:
         global_actions = {action for action in global_actions
             if action in _GLOBAL_STREAMS or action.rsplit('/', 1)[-1] in _READ_ACCESS_NAMES}
@@ -182,6 +186,8 @@ def internal_request(envelope: object) -> dict:
         data = args.get('request', {})
     elif method == 'agentPresets/select':
         data = {'sessionId': args.get('agentId'), 'agentPreset': args.get('agentPreset')}
+    elif method == 'agentTeams/setEnabled':
+        data = {'sessionId': args.get('agentId'), 'enabled': args.get('enabled')}
     elif method.startswith('directoryPicker/'):
         data = dict(args)
     elif method.startswith(('workspaceFiles/', 'terminal/')) or method == 'officeToPdf/render':
@@ -317,6 +323,9 @@ class ScopedStreams:
         elif endpoint == 'workspaceFiles/changes':
             valid = (set(args) == {'workspaceFileScopeId', 'path'} and self.readable(args.get('workspaceFileScopeId'))
                 and workspace_path_allowed(self.workspace_root, args.get('path')))
+        elif endpoint == 'userQuestions/attachWait':
+            valid = (set(args) == {'agentId', 'callId'} and self.allowed(args.get('agentId'))
+                and isinstance(args.get('callId'), str) and 0 < len(args['callId']) <= 256)
         else:
             valid = endpoint in _GLOBAL_STREAMS | {'$events'} and not args
         if valid:

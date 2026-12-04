@@ -226,3 +226,26 @@ async def test_running_container_with_wrong_mounts_is_preserved_but_not_adopted(
     assert not old.deleted
     await service.reconcile()
     assert not service._instances and not old.deleted
+
+
+def test_isolated_extra_mount_uses_existing_user_and_instance_paths():
+    from terminals.utils.docker_mounts import parse_docker_mounts
+
+    mount, shared = parse_docker_mounts(
+        '[{"source":"/fixture/data","target":"/data","isolated":true},'
+        '{"source":"/fixture/shared","target":"/shared"}]'
+    )
+    first_name = backend.DockerBackend._container_name('default', 'first-user', 'chat:one')
+    second_name = backend.DockerBackend._container_name('default', 'first-user', 'chat:two')
+    first = mount.for_instance('first-user', first_name, 'chat:one')
+    second = mount.for_instance('first-user', second_name, 'chat:two')
+    assert first['Source'] == '/fixture/data/' + first_name
+    assert second['Source'] == '/fixture/data/' + second_name
+    assert first['Source'] != second['Source']
+    assert first['ReadOnly'] is True
+    assert first['BindOptions'] == {'CreateMountpoint': True}
+    assert mount.for_instance('first-user', first_name, 'default')['Source'] == '/fixture/data/first-user'
+    assert mount.for_instance('second-user', second_name, 'default')['Source'] == '/fixture/data/second-user'
+    assert shared.for_instance('first-user', first_name, 'chat:one') == {
+        'Type': 'bind', 'Source': '/fixture/shared', 'Target': '/shared', 'ReadOnly': True,
+    }

@@ -59,7 +59,7 @@ The package separates an abstract discovery service from a shared, browser-safe 
 |---|---|
 | [`src/index.ts`](src/index.ts) | Abstract `FileReferenceService` and `FILE_REFERENCE_PROMPT` |
 | [`src/grammar.ts`](src/grammar.ts) | `activeAtToken` recognition and `formatFileMention` rendering |
-| [`src/types.ts`](src/types.ts) | `FileReferenceCandidate` result type (path, optional display label, kind) |
+| [`src/types.ts`](src/types.ts) | `FileReferenceCandidate` results (path, optional display label, kind) and `ActiveAtToken` mention-token records |
 
 ### Main flow
 

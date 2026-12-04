@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from open_webui.utils.library import guide, layout, model_gateway, parse, vision
+from open_webui.utils.library import source_text
 
 
 def mixed_pdf(path):
@@ -27,6 +28,101 @@ def mixed_pdf(path):
         doc.new_page(width=400,height=600)
         doc.save(path)
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_sparse_native_page_number_over_scan_is_sent_to_existing_recognition_flow(tmp_path, monkeypatch):
+    import pymupdf
+
+    path = tmp_path / "page-number-over-scan.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=400, height=600)
+        page.draw_rect(pymupdf.Rect(0, 0, 400, 600), color=(0, 0, 0), fill=(0.98, 0.98, 0.98))
+        pixmap = page.get_pixmap()
+        page.insert_text((30, 40), "1", fontsize=10)
+        page.insert_image(pymupdf.Rect(0, 0, 400, 600), pixmap=pixmap)
+        doc.save(path)
+
+    with pymupdf.open(path) as doc:
+        assert source_text.has_sparse_native_text_over_image(doc[0])
+
+    monkeypatch.setattr(source_text, "ocr_textpage", lambda page, language=None: None)
+    parsed = parse.parse_pdf(path, document_id="sparse-scan", user_id="test")
+    assert parsed["pages"][0]["extraction"] == "needs_ocr"
+    assert parsed["metadata"]["needs_recognition_pages"] == [0]
+    assert parsed["metadata"]["complete"] is False
+
+    # Local OCR may return a page containing only the existing page number.
+    # That must not certify the scan image as fully recognized.
+    monkeypatch.setattr(source_text, "ocr_textpage", lambda page, language=None: page.get_textpage())
+    parsed_with_partial_ocr = parse.parse_pdf(path, document_id="sparse-scan", user_id="test")
+    assert parsed_with_partial_ocr["pages"][0]["extraction"] == "needs_ocr"
+    assert parsed_with_partial_ocr["metadata"]["needs_recognition_pages"] == [0]
+    assert parsed_with_partial_ocr["metadata"]["complete"] is False
+
+
+def test_text_page_with_large_figure_is_not_sparse_native_scan(tmp_path):
+    import pymupdf
+
+    path = tmp_path / "text-and-figure.pdf"
+    paragraph = ("A full text paragraph explains the method, its dataset, and the measured result. "
+                 "The figure below compares the experimental conditions and outcomes in detail.")
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=400, height=600)
+        page.insert_textbox(pymupdf.Rect(30, 40, 370, 130), paragraph, fontsize=11)
+        page.draw_rect(pymupdf.Rect(30, 180, 370, 560), fill=(0.1, 0.4, 0.8))
+        doc.save(path)
+
+    with pymupdf.open(path) as doc:
+        assert not source_text.has_sparse_native_text_over_image(doc[0])
+
+
+def test_sparse_scan_ocr_preserves_native_text_and_only_ocr_image_regions(tmp_path, monkeypatch):
+    import pymupdf
+
+    path = tmp_path / "page-number-over-scan.pdf"
+    tessdata = tmp_path / "tessdata"
+    tessdata.mkdir()
+    (tessdata / "eng.traineddata").write_bytes(b"fixture")
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=400, height=600)
+        page.draw_rect(pymupdf.Rect(0, 0, 400, 600), fill=(0.98, 0.98, 0.98))
+        pixmap = page.get_pixmap()
+        page.insert_text((30, 40), "1", fontsize=10)
+        page.insert_image(pymupdf.Rect(0, 0, 400, 600), pixmap=pixmap)
+        doc.save(path)
+
+    calls = []
+    def record_ocr(page, *, full, **kwargs):
+        calls.append((full, kwargs.get("language"), kwargs.get("dpi")))
+        return object()
+
+    monkeypatch.setattr(pymupdf.Page, "get_textpage_ocr", record_ocr)
+    monkeypatch.setenv("LIBRARY_OCR_TESSDATA", str(tessdata))
+    monkeypatch.setenv("LIBRARY_OCR_LANGUAGE", "eng")
+    with pymupdf.open(path) as doc:
+        source_text.ocr_textpage(doc[0])
+    assert calls == [(False, "eng", 300)]
+
+
+def test_ocr_library_failure_keeps_page_on_recognition_path(tmp_path, monkeypatch):
+    import pymupdf
+
+    path = tmp_path / "ocr-failure.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=400, height=600)
+        page.insert_text((30, 40), "1", fontsize=10)
+        page.insert_image(pymupdf.Rect(0, 0, 400, 600), pixmap=page.get_pixmap())
+        doc.save(path)
+
+    with pymupdf.open(path) as doc:
+        monkeypatch.setenv("LIBRARY_OCR_TESSDATA", str(tmp_path))
+        monkeypatch.setattr(pymupdf.Page, "get_textpage_ocr",
+                            lambda *args, **kwargs: (_ for _ in ()).throw(
+                                pymupdf.mupdf.FzErrorLibrary("tessdata failed")))
+        assert source_text.ocr_textpage(doc[0]) is None
+    parsed = parse.parse_pdf(path, document_id="ocr-failure", user_id="test")
+    assert parsed["pages"][0]["extraction"] == "needs_ocr"
+    assert parsed["metadata"]["needs_recognition_pages"] == [0]
 
 
 def test_mixed_pdf_explicit_scan_page_and_column_reading_order(tmp_path):
@@ -126,6 +222,8 @@ def test_recognition_only_scan_then_reuses_saved_page_and_coordinates(tmp_path):
     assert result['blocks'][0]['bbox']==[0.07,0.1,0.8,0.15]
     assert result['pages'][0]['extraction']=='text_layer'
     assert result['metadata']['complete'] is True
+    legacy_version = f"pymupdf-2.2-doclayout-v4+page-vision-v1-{model_gateway.cache_key('vision-model')[:12]}"
+    assert result['parse_version'] == checkpoints['1']['parse_version'] == legacy_version
     cached={**parsed,'recognized_pages':checkpoints}
     result2=asyncio.run(vision.recognize_pdf(path,document_id='d',user_id='u',expected_sha256=digest,
         model_id='vision-model',complete=complete,existing=cached))
@@ -184,6 +282,7 @@ def test_gateway_multimodal_keeps_payer_and_rejects_text_only_model(monkeypatch)
         return {'id':'vision-receipt','choices':[{'message':{'content':'{"regions":[]}'},'finish_reason':'stop'}]}
     monkeypatch.setitem(sys.modules,'open_webui.routers.openai',SimpleNamespace(generate_chat_completion=generate))
     monkeypatch.setitem(sys.modules,'open_webui.utils.agent_runtime',SimpleNamespace(is_image_model=lambda model:False))
+    monkeypatch.setattr(model_gateway, 'text_reasoning_levels', lambda *_args: ())
     app=SimpleNamespace(state=SimpleNamespace(MODELS={
         'vision':{'info':{'meta':{'capabilities':{'vision':True}}}},
         'text':{'info':{'meta':{'capabilities':{'vision':False}}}}}))

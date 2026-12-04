@@ -1,17 +1,23 @@
 - banner:
   - navigation "セッション階層": "Using ONE run_code program: run"
   - text: PTC モード
+  - button "セッションパネル"
   - button "その他の操作"
   - button "右サイドバーを開く"
   - tablist:
     - tab "チャット" [selected]
     - tab "軌跡"
   - button "その他の会話ビュー"
-- text: "Using ONE run_code program: run bash `echo CODE_ROUND_OK`, then read the file missing.txt catching its error in the program. Return an object with both outcomes. Then reply DONE and stop. {{clock}}"
+- navigation "ターン移動":
+  - button "ターン 1 へ移動"
+- text: "Using ONE run_code program: run bash `echo CODE_ROUND_OK`, then read the file missing.txt catching its error in the program. Use `inspect(...)` to display an object with both outcomes. Then reply DONE and stop. {{clock}}"
 - button "コピー"
 - status: 完了
 - button "完了まで {{duration}}" [expanded]
 - button "コードを実行しました、コマンドを実行しました、ファイルを読み取りました" [expanded]
+- button "コンテキスト注入 runtime-context"
+- button "コンテキスト注入 skill-catalog"
+- button "コンテキスト注入 time-context"
 - 'button "思考 The user wants me to write a single `run_code` program that:"'
 - button "コード Run bash echo and catch missing file read"
 - button "Bash Echo CODE_ROUND_OK" [expanded]
@@ -27,12 +33,16 @@
 - button "良い回答"
 - button "悪い回答"
 - button "新しい会話に分岐"
+- button "Time {{duration}}"
 - text: {{clock}}
+- button "Expand input"
 - textbox "メッセージを送信するかタスクを実行、/ コマンド、@ ファイルやセッション"
-- button "ファイルを追加またはコマンドを実行"
+- button "Add attachments"
 - 'button "アクセスモード、現在: ワークスペース書き込み"': ワークスペース書き込み
+- button "Extensions"
 - button "モデルを選択、現在 DeepSeek-V4-Flash": DeepSeek-V4-Flash
+- button "コンテキストの6.9%を使用中"
+- status
 - button "メッセージを送信" [disabled]
 - button "1ターン 2ステップ · {{throughput}} tok/s": 1ターン 2ステップ{{throughput}} tok/s
 - button "17.5K tok · キャッシュヒット 52%": 17.5K tokキャッシュヒット 52%
-- button "コンテキストの7%を使用中": 7%

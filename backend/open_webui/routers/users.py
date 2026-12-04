@@ -5,11 +5,10 @@ from decimal import Decimal
 from typing import Optional, List
 from sqlalchemy.orm import Session
 import base64
-import io
 
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import Response, StreamingResponse, FileResponse
+from fastapi.responses import Response, FileResponse
 from pydantic import BaseModel, ConfigDict
 
 
@@ -588,14 +587,13 @@ def get_user_profile_image_by_id(user_id: str, user=Depends(get_verified_user)):
                 try:
                     header, base64_data = user.profile_image_url.split(",", 1)
                     image_data = base64.b64decode(base64_data)
-                    image_buffer = io.BytesIO(image_data)
                     media_type = header.split(";")[0].lstrip("data:").lower()
 
                     if media_type not in PROFILE_IMAGE_ALLOWED_MIME_TYPES:
                         return FileResponse(f"{STATIC_DIR}/user.png")
 
-                    return StreamingResponse(
-                        image_buffer,
+                    return Response(
+                        content=image_data,
                         media_type=media_type,
                         headers={
                             "Content-Disposition": "inline",

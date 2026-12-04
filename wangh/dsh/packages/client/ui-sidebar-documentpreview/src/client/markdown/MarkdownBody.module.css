@@ -47,5 +47,7 @@
 
 .editorTools { display: flex; justify-content: flex-end; margin-bottom: 8px; }
 .editorAction { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; cursor: pointer; }
-.editorAction:hover { background: var(--dsw-alias-interactive-bg-hover); }
+@media (hover: hover) {
+  .editorAction:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
 .editorAction:disabled { opacity: .45; cursor: default; }

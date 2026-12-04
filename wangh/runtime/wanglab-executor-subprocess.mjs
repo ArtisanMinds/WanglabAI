@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { PassThrough, Writable } from 'node:stream';
+import { Duplex, PassThrough, Writable } from 'node:stream';
 import { posix } from 'node:path';
 import { executionSpec } from './wanglab-executor-workspace.mjs';
 import z from '@deepseek-ai/schemastery';
@@ -192,18 +192,26 @@ class RemoteOutputReader {
 }
 
 class DeferredInput extends Writable {
-	constructor(handle) {
+	constructor(handle, channel) {
 		super({ decodeStrings: false });
 		this.handle = handle;
+		this.channel = channel;
 	}
 
 	_write(chunk, _encoding, callback) {
-		this.handle.sendInput(Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk), false)
+		const data = this.channel === 'control' ? Buffer.from(chunk).toString('base64')
+			: Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+		this.handle.sendInput(data, false, this.channel)
 			.then(() => callback(), callback);
 	}
 
 	_final(callback) {
-		this.handle.sendInput('', true).then(() => callback(), callback);
+		this.handle.sendInput('', true, this.channel).then(() => callback(), callback);
+	}
+
+	_destroy(error, callback) {
+		if (this.channel !== 'control' || this.handle.settled || this.writableFinished) { callback(error); return; }
+		this.handle.sendInput('', true, this.channel).then(() => callback(error), failure => callback(error ?? failure));
 	}
 }
 
@@ -233,6 +241,8 @@ class RemoteProcessHandle {
 		this.terminateRequested = false;
 		this.stdoutOffset = 0;
 		this.stderrOffset = 0;
+		this.controlOffset = 0;
+		this.settled = false;
 		this.stdoutReader = typeof spec.stdio.stdout === 'object'
 			? new RemoteOutputReader(spec.stdio.stdout.maxBytes)
 			: undefined;
@@ -246,11 +256,20 @@ class RemoteProcessHandle {
 			...(this.stderrReader ? { stderr: this.stderrReader } : {})
 		};
 		this.stdin = spec.stdio.stdin === 'pipe' ? new DeferredInput(this) : undefined;
+		this.toControl = spec.stdio.control === 'pipe' ? new DeferredInput(this, 'control') : undefined;
+		this.fromControl = spec.stdio.control === 'pipe' ? new PassThrough() : undefined;
+		this.control = this.toControl === undefined ? undefined
+			: Duplex.from({ writable: this.toControl, readable: this.fromControl });
+		// Like subprocess-ssh, allocation can fail before callers attach listeners.
+		for (const stream of [this.stdin, this.stdout, this.stderr, this.toControl, this.fromControl, this.control]) stream?.on('error', () => {});
 		this.ready = Promise.withResolvers();
 		this.ready.promise.catch(() => {});
 		const onAbort = () => this.terminate();
 		spec.signal?.addEventListener('abort', onAbort, { once: true });
-		this.done = this.run().finally(() => spec.signal?.removeEventListener('abort', onAbort));
+		this.done = this.run().finally(() => {
+			this.settled = true;
+			spec.signal?.removeEventListener('abort', onAbort);
+		});
 		this.done.catch(() => {});
 		if (spec.signal?.aborted) this.terminate();
 	}
@@ -271,7 +290,8 @@ class RemoteProcessHandle {
 					stdio: {
 						stdin: this.spec.stdio.stdin,
 						stdout: outputMode(this.spec.stdio.stdout),
-						stderr: outputMode(this.spec.stdio.stderr)
+						stderr: outputMode(this.spec.stdio.stderr),
+						...(this.control === undefined ? {} : { control: 'pipe' })
 					}
 				},
 				signal: this.spec.signal,
@@ -288,14 +308,34 @@ class RemoteProcessHandle {
 					{ body: {
 						stdoutOffset: this.stdoutOffset,
 						stderrOffset: this.stderrOffset,
+						...(this.control === undefined ? {} : { controlOffset: this.controlOffset }),
 						waitMs: 250
 					}, targetPath: this.spec.cwd }
 				);
 				this.consume('stdout', status.stdout, this.spec.stdio.stdout);
 				this.consume('stderr', status.stderr, this.spec.stdio.stderr);
+				if (this.control !== undefined) {
+					if (status.control?.lossy) throw new Error('executor control pipe lost output');
+					const bytes = Buffer.from(status.control?.data ?? '', 'base64');
+					if (bytes.length && !this.fromControl.destroyed) {
+						await new Promise((resolve, reject) => {
+							const finish = error => {
+								this.fromControl.off('close', closed);
+								error && !this.fromControl.destroyed ? reject(error) : resolve();
+							};
+							const closed = () => finish();
+							this.fromControl.once('close', closed);
+							this.fromControl.write(bytes, finish);
+						});
+					}
+					this.controlOffset = Number(status.control?.next_offset ?? this.controlOffset);
+					if (status.control?.eof) this.fromControl.end();
+				}
 				if (status.outcome) {
+					this.settled = true;
 					this.stdout?.end();
 					this.stderr?.end();
+					this.fromControl?.end();
 					return {
 						exitCode: status.outcome.exit_code ?? null,
 						signal: status.outcome.signal ?? null
@@ -306,6 +346,8 @@ class RemoteProcessHandle {
 			this.ready.reject(error);
 			this.stdout?.destroy(error);
 			this.stderr?.destroy(error);
+			this.toControl?.destroy(error);
+			this.fromControl?.destroy(error);
 			throw error;
 		}
 	}
@@ -323,18 +365,19 @@ class RemoteProcessHandle {
 		this[`${stream}Offset`] = Number(frame?.next_offset ?? this[`${stream}Offset`]);
 	}
 
-	async sendInput(data, close) {
+	async sendInput(data, close, channel) {
 		await this.ready.promise;
 		return this.router.request(
 			this.runId,
 			`/executor/v1/processes/${encodeURIComponent(this.remoteId)}/input`,
-			{ body: { data, close }, targetPath: this.spec.cwd }
+			{ body: { data, close, ...(channel === undefined ? {} : { channel }) }, targetPath: this.spec.cwd }
 		);
 	}
 
 	terminate() {
 		if (this.terminateRequested) return;
 		this.terminateRequested = true;
+		this.control?.destroy();
 		void this.ready.promise.then(() => this.terminateRemote()).catch(() => {});
 	}
 
@@ -393,6 +436,8 @@ class RemoteTerminalHandle {
 				env: spec.env,
 				rows: spec.rows,
 				cols: spec.cols,
+				terminalType: spec.terminalType,
+				shellActivity: spec.shellActivity,
 				graceMs: spec.graceMs
 			},
 			signal: spec.signal,
@@ -462,6 +507,24 @@ class RemoteTerminalHandle {
 			processGroupId: foreground.process_group_id,
 			inputWaiting: foreground.input_waiting === true
 		};
+	}
+
+	async resize(cols, rows) {
+		if (this.closing) throw new Error('executor terminal is closing');
+		await this.tracked(this.router.request(
+			this.runId,
+			`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/resize`,
+			{ body: { cols, rows }, persistentTerminal: true, targetPath: this.spec.cwd }
+		));
+	}
+
+	async inspectActivity() {
+		if (this.closing) throw new Error('executor terminal is closing');
+		return this.tracked(this.router.request(
+			this.runId,
+			`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/activity`,
+			{ body: {}, persistentTerminal: true, targetPath: this.spec.cwd }
+		));
 	}
 
 	async signalForeground(signal) {

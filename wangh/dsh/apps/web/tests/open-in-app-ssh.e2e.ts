@@ -1,4 +1,5 @@
 /** SSH launch behavior over a recorded conversation and the shipped Web plugin rows. */
+/** SSH launch behavior over a recorded conversation and the shipped Web plugin rows. */
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -65,6 +66,12 @@ describe.skipIf(MODE === 'record')('web e2e: Open In under SSH', () => {
     const snapshot = (await captureStableAria(page, 'role=banner', scaffold.workspaceCwd))
       .split(SEED_ID).join('{{seededId}}')
     await compareOrRefreshGolden(join(SNAPSHOT_DIR, 'header.expected.md'), snapshot, MODE)
+    await page.getByRole('button', { name: 'More actions', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Copy Session as Markdown', exact: true }).waitFor()
+    expect(await page.getByRole('menuitem', { name: 'Open in', exact: true }).count()).toBe(0)
+    await compareOrRefreshGolden(join(import.meta.dirname, 'expected/context-menus/ssh-header.txt'),
+      await captureStableAria(page, '[data-context-menu]', scaffold.workspaceCwd), MODE)
+    await page.keyboard.press('Escape')
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])
     await assertFixtureInventory(SNAPSHOT_DIR, ['header.expected.md'])

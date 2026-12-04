@@ -7,9 +7,10 @@ import type { Session, SessionSeq } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import type { ContextPressureProjection, TokenUsageProjection } from '@deepseek-ai/dsh-token-meter/client'
-import { RetryId } from '@deepseek-ai/dsh-llm-retry'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { RetryId } from '@deepseek-ai/dsh-llm-retry/types'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
-import { CompactionId } from '@deepseek-ai/dsh-compaction'
+import type { CompactionId } from '@deepseek-ai/dsh-compaction/types'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -91,7 +92,7 @@ function appendSummaryMeter(ctx: Context, session: Session, start: SessionSeq, e
   const endIdx = nodes.findIndex(node => node.seq === end)
   const shadowed = nodes.slice(startIdx, endIdx + 1)
   session.append('compaction/summary', {
-    compactionId: CompactionId('token-usage-summary'),
+    compactionId: brandString<CompactionId>('token-usage-summary'),
     summary: [{ type: 'text', text: 'summary' }],
     shadowedRange: { start, end },
     shadowedSeqs: shadowed.map(node => node.seq),
@@ -115,7 +116,7 @@ describe('tokenUsage session projection', () => {
     const { ctx, session } = await harness()
     expect(projected(ctx, session)).toEqual(ZERO)
     session.append('llm/retry-started', {
-      retryId: RetryId('token-meter-no-usage-retry'),
+      retryId: brandString<RetryId>('token-meter-no-usage-retry'),
       turn: 1,
       step: 1,
       retry: 1,
@@ -176,7 +177,7 @@ describe('tokenUsage session projection', () => {
 
   it('accumulates retried attempts while replacing samples within each attempt', async () => {
     const { ctx, session } = await harness()
-    const retryId = RetryId('token-meter-retry')
+    const retryId = brandString<RetryId>('token-meter-retry')
     session.append('turn/start', { turn: 1 })
     startStep(session, 1, 1)
     usageChunk(session, {
@@ -517,7 +518,7 @@ describe('contextPressure session projection', () => {
     startStep(session, 1, 1)
     usageChunk(session, { inputTokens: 900, outputTokens: 20 }, 1, 1)
     session.append('step/end', { turn: 1, step: 1 })
-    const compactionId = CompactionId('active-compaction')
+    const compactionId = brandString<CompactionId>('active-compaction')
     session.append('compaction/start', { compactionId, turn: null })
     expect(pressure(ctx, session).compacting).toBe(true)
 
@@ -525,7 +526,7 @@ describe('contextPressure session projection', () => {
     expect(checkpoint.contextPressure?.ver).toBe(7)
     expect(ctx.sessionProjections.viewCheckpoint(checkpoint).contextPressure?.compacting).toBe(true)
 
-    session.append('compaction/end', { compactionId: CompactionId('another-compaction'), turn: null })
+    session.append('compaction/end', { compactionId: brandString<CompactionId>('another-compaction'), turn: null })
     expect(pressure(ctx, session).compacting).toBe(true)
     session.append('compaction/end', { compactionId, turn: null, error: 'cancelled' })
     expect(pressure(ctx, session).compacting).toBeUndefined()
@@ -586,7 +587,7 @@ describe('contextPressure session projection', () => {
       const originalTokens = ctx.tokenMeter.measure(session).surfaceTokens
       let replaced = original
       for (const [index, text] of ['first checkpoint', 'shorter'].entries()) {
-        const compactionId = CompactionId(`repeated-checkpoint-${index}`)
+        const compactionId = brandString<CompactionId>(`repeated-checkpoint-${index}`)
         const beforeTokens = pressure(ctx, session).projectedTokens!
         session.append('compaction/start', { compactionId, turn: null })
         session.append('compaction/summary', {

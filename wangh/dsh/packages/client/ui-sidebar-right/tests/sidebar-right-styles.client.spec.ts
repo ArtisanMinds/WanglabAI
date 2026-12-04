@@ -1,29 +1,43 @@
-/** Right sidebar slide style contracts. */
+/** Right sidebar slide and reveal-flash style contracts. */
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 const css = readFileSync(fileURLToPath(new URL('../src/client/shell/SidebarRight.module.css', import.meta.url)), 'utf8')
   .replace(/\/\*[\s\S]*?\*\//g, ' ')
-
-/** Each innermost rule in source order: its selector list and normalized declarations. */
-const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selectorList = '', body = '']) => ({
-  selectors: selectorList.replace(/^[\s\S]*@media[^{]*$/, '').split(',').map(value => value.trim()),
-  declarations: new Map(body.split(';').filter(part => part.includes(':')).map((part) => {
-    const colon = part.indexOf(':')
-    return [part.slice(0, colon).trim(), part.slice(colon + 1).trim().replace(/\s+/g, ' ')] as const
-  })),
-}))
+const host = String.raw`:global\(\[data-dockkit-host='dock'\]\)`
 
 describe('SidebarRight.module.css', () => {
-  const items = [":global([data-dockkit-host='dock'])", ':global([data-dockkit-empty])', ':global([data-dockkit-divider])', '.returnBar']
+  it('keeps panel width local except for closed docks and items joining an animated opening', () => {
+    const distance = String.raw`--dsh-sidebar-width:\s*var\(--dsh-sidebar-right-panel-width\);`
+    expect(css).toMatch(/@property --dsh-sidebar-right-panel-width\s*\{\s*syntax: '<length>';\s*inherits: false;\s*initial-value: 0px;/)
+    expect(css).toMatch(/\.panel\s*\{[^{}]*\bwidth: var\(--dsh-sidebar-right-panel-width\);/)
+    expect(css).toMatch(new RegExp(String.raw`\.panel:not\(\[data-sidebar-right-open\]\)\s*\{\s*${distance}\s*}`))
+    // Reduced motion need not produce a transitionend to clear the opening marker.
+    expect(css).toMatch(new RegExp(String.raw`@media \(prefers-reduced-motion: no-preference\)\s*\{\s*`
+      + String.raw`\.panel\[data-sidebar-right-opening\]\s*\{\s*${distance}\s*}\s*}`))
+    expect(css.match(/--dsh-sidebar-width:/g)).toHaveLength(2)
+  })
 
-  it('removes the open and close slides for reduced motion', () => {
-    const reduce = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'))
-    const selectors = [...items.map(item => `.panel ${item}`), ...items.map(item => `.panel[data-sidebar-right-open] ${item}`)]
-    const motion = rules.find(rule => rule.selectors.join() === selectors.join())
-    expect(motion).toBeDefined()
-    expect(reduce).toContain(selectors[selectors.length - 1])
-    expect(motion?.declarations.get('transition')).toBe('none')
+  it('starts docked items mounted by an opening at the closed position', () => {
+    expect(css).toMatch(new RegExp(String.raw`\.panel\[data-sidebar-right-open\] :global\(\[data-sidebar-right-settling\]\)\s*\{`
+      + String.raw`\s*transform: translateX\(var\(--dsh-sidebar-width\)\);\s*visibility: hidden;\s*transition: none;\s*}`))
+  })
+
+  it('removes the open slide as well as the close slide for reduced motion', () => {
+    expect(css).toMatch(new RegExp(String.raw`@media \(prefers-reduced-motion: reduce\)\s*\{[^{}]*`
+      + String.raw`\.panel\[data-sidebar-right-open\] ${host}[^{}]*\{\s*transition: none;\s*}`))
+  })
+
+  it('draws the reveal glow inside a docked pane above sticky code banners, and outside a floating panel over its own shadow', () => {
+    const pane = String.raw`\.panel :global\(\[data-dockkit-pane\]\[data-sidebar-right-flash\]\)`
+    const float = String.raw`\.panel :global\(\[data-dockkit-float\]\[data-sidebar-right-flash\]\)`
+    const layer = new RegExp(String.raw`${pane}::after\s*\{([^{}]*)}`).exec(css)?.[1] ?? ''
+    expect(layer).toMatch(/content: '';\s*position: absolute;\s*inset: 0;\s*z-index: 7;\s*pointer-events: none;/)
+    expect(layer).toMatch(/--sidebar-right-flash-from:\s*inset /)
+    expect(css).toMatch(new RegExp(String.raw`${pane}\s*\{\s*position: relative;\s*}`))
+    const panel = new RegExp(String.raw`${float}\s*\{(\s*--sidebar-right-flash-from[^{}]*)}`).exec(css)?.[1] ?? ''
+    expect(panel).toMatch(/--sidebar-right-flash-from:\s*var\(--dsw-elevation-prominent\),/)
+    expect(panel).toMatch(/--sidebar-right-flash-to:\s*var\(--dsw-elevation-prominent\),/)
   })
 })

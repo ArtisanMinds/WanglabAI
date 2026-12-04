@@ -1,4 +1,5 @@
 /** Profile defaults and explicit overrides for the shipped Browser entry. */
+/** Profile defaults and explicit overrides for the shipped Browser entry. */
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
@@ -20,13 +21,13 @@ it.each([
   expect(rows).toHaveLength(1)
   expect(rows[0]!.name).toBe('@deepseek-ai/dsh-client-ui-sidebar-browser')
   const configured = applyEntryPatches(rows, override === undefined ? [] : [{ id: 'ui-sidebar-browser', disabled: override }],
-    (message) => { throw new Error(message) })
+    (message) => { throw new Error(message) }).data
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   if (profile !== undefined) {
     ctx.provide('profileContext', {
       name: profile, dir: '/profile', patchPath: '/profile/cordis.patch.yml', installAnchor: '/profile/package.json',
-      cwd: '/workspace', home: '/home', startedBundles: [], overlays: [], telemetryDisabledEnv: undefined,
+      cwd: '/workspace', home: '/home', startedBundles: [], overlayPaths: [], telemetryDisabledEnv: undefined,
     })
   }
   ctx.baseUrl = 'file:///'

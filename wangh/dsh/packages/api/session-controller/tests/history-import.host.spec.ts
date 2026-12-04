@@ -22,14 +22,14 @@ async function fixture(): Promise<Context> {
 }
 
 /** Exact event layout produced by Python history_events for one completed turn. */
-function request(withImage = false, interrupted = false): SessionImportHistoryRequest {
+function request(withImage = false, interrupted = false, text = 'Original prompt'): SessionImportHistoryRequest {
   return {
     sessionId: SessionId('history-060-fixture-import'), cwd: '/workspace/original',
     agentPreset: 'minimal', formatVersion: 0, createdAt: 1000,
     events: [
       { type: 'turn/start', seq: 0, time: 1000, data: { turn: 1 } },
       { type: 'user/message', seq: 1, time: 1000, surfaceOp: 'append', data: {
-        id: 'fixture-user', role: 'user', content: [{ type: 'text', text: 'Original prompt' },
+        id: 'fixture-user', role: 'user', content: [{ type: 'text', text },
           ...withImage ? [{ type: 'image', attachment: {
             attachmentId: 'openwebui:fixture-user:fixture-file', mediaType: 'image/png',
             bytes: 68, width: 1, height: 1, name: 'original.png',
@@ -97,5 +97,18 @@ describe('WebUI history importer', () => {
     expect(JSON.stringify(events)).toContain('openwebui:fixture-user:fixture-file')
     expect(JSON.stringify(events)).toContain('original.png')
     expect(events.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'interrupted' } } })
+  })
+
+  it('persists and reads a historical conversation larger than the image budget', async () => {
+    const ctx = await fixture()
+    const content = 'x'.repeat(20 * 1024 * 1024 + 1)
+    const imported = request(false, false, content)
+
+    await new SessionHistoryImporter(ctx).import(imported, new AbortController().signal)
+    await using handle = await ctx.sessionPersistence.open(imported.sessionId, 'read')
+    const { events } = await handle.read(0)
+    const restored = events.find(event => event.type === 'user/message')
+    expect(restored?.type === 'user/message' ? restored.data.content : undefined)
+      .toEqual([{ type: 'text', text: content }])
   })
 })

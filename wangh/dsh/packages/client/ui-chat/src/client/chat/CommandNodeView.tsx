@@ -1,5 +1,6 @@
+import type { CompactionRowInjected } from './CompactionItem.tsx'
 import { memo, useMemo } from 'react'
-import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
   ChatNodeViewProps, CommandRowOwnerProps,
 } from '../contract/slots.ts'
@@ -25,8 +26,9 @@ export const CommandNodeView = memo(function CommandNodeView({ node, renderSlot,
 
 /** One integrated `/compact` command and compaction transaction renderer. */
 export const ManualCompactionNodeView = memo(function ManualCompactionNodeView({
-  node, useSession, t,
-}: ChatNodeViewProps<'manual-compaction'>) {
+  node, useSession, openCompaction, useCompactionPreview, t,
+}: ChatNodeViewProps<'manual-compaction'> & InjectFace<CompactionRowInjected>) {
+  const available = useCompactionPreview(value => value)
   const serverClock = useSession(s => s.serverClock)
   const data = node.data
   return (
@@ -35,6 +37,7 @@ export const ManualCompactionNodeView = memo(function ManualCompactionNodeView({
         node={data.command}
         {...data.compaction === null ? {} : { compaction: data.compaction }}
         serverClock={serverClock}
+        openCompaction={available ? openCompaction : undefined}
         t={t}
       />
     </div>

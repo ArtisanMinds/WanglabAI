@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// @vitest-environment jsdom
 import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -172,6 +173,7 @@ function mount(
     onDelete: vi.fn<TaskManagerPageProps['onDelete']>(async () => 'deleted'),
     onRetry: vi.fn(async () => {}),
     onNewTask: vi.fn(),
+    onUseRecommendation: vi.fn(),
     onClearEnded: vi.fn(async () => {}),
     onCreateTask: vi.fn<TaskManagerPageProps['onCreateTask']>(async () => ({ created: at })),
     onOpenSession: vi.fn(),
@@ -317,17 +319,14 @@ function editorPrompt(root: HTMLElement): string | undefined {
 function expectDetailOrder(detail: HTMLElement, dictionary: Dictionary, name: string): void {
   const tabs = within(detail).getByRole('tablist', { name: detailViewLabels(dictionary).tablist })
   const body = detail.querySelector<HTMLElement>(`.${css.detailScroll}`)!
-  const heading = body.querySelector<HTMLElement>(`.${css.detailHeader}`)
-  const title = within(body).getByRole('heading', { level: 2 })
+  const title = within(body).getByRole<HTMLInputElement>('textbox', { name: dictionary['detail.name'] })
   const nextRun = body.querySelector<HTMLElement>(`.${css.nextRun}`)!
-  expect(title.textContent).toBe(name)
+  expect(title.value).toBe(name)
   expect(follows(tabs, title)).toBe(true)
-  // The mock nests `.detail-heading` as the scrolling rule view's first content,
-  // so the task name sits inside `.detail-scroll`, not in a bar above it.
-  expect(heading).not.toBeNull()
-  expect(heading?.parentElement).toBe(body)
-  expect(body.firstElementChild).toBe(heading)
-  expect(heading?.contains(title)).toBe(true)
+  // The existing editor owns the task name at the start of the scrolling rule form.
+  const form = title.closest('fieldset')!
+  expect(form.parentElement).toBe(body)
+  expect(form.firstElementChild?.contains(title)).toBe(true)
   expect(follows(title, nextRun)).toBe(true)
   expect(follows(nextRun, body.querySelector('textarea')!)).toBe(true)
 }
@@ -573,8 +572,7 @@ describe('Task manager catalog', () => {
     expect(taskNames()).toEqual(['Send summary', 'Release review'])
     fireEvent.click(screen.getByRole('button', { name: 'Release review' }))
     const detail = screen.getByRole('complementary')
-    // The detail names the task in its own heading, not through the list row's label.
-    expect(within(detail).getByRole('heading', { level: 2 }).textContent).toBe('Release review')
+    expect(within(detail).getByRole<HTMLInputElement>('textbox', { name: en['detail.name'] }).value).toBe('Release review')
     // The editable field still shows the complete stored instruction.
     expect(editorPrompt(detail)).toBe(named.prompt)
   })
@@ -706,6 +704,11 @@ describe('Task manager catalog', () => {
     expect(taskNames()).toEqual([])
     fireEvent.change(input, { target: { value: 'numbers' } })
     expect(taskNames()).toEqual(['Quarterly report'])
+    // Names match fuzzily; the long instruction matches only contiguous text.
+    fireEvent.change(input, { target: { value: 'qrtly' } })
+    expect(taskNames()).toEqual(['Quarterly report'])
+    fireEvent.change(input, { target: { value: 'sndnum' } })
+    expect(taskNames()).toEqual([])
   })
 
   it('combines search with the status filter and keeps both behind the empty state action', () => {
@@ -832,6 +835,70 @@ describe('Task manager catalog', () => {
     expect(paths?.[17]?.getAttribute('fill')).toBe('var(--dsw-alias-illustration-detail)')
     expect(paths?.[18]?.getAttribute('fill')).toBe('var(--dsw-alias-illustration-inset)')
     expect(emptyNewTaskButton().textContent).toBe(en['empty.action'])
+  })
+
+  const RECOMMENDATION_IDS = ['dailyBrief', 'weeklyReview', 'issueScan', 'pluginCompat', 'topicTracking',
+    'branchCleanup', 'weather', 'workout'] as const
+
+  function recommendations(dictionary: Dictionary = en): HTMLElement | null {
+    return screen.queryByRole('region', { name: dictionary['recommend.heading'] })
+  }
+
+  it('lists the built-in recommendations under the empty Enabled view and prefills each request', () => {
+    const h = mount({ records: [] }, en, {}, { startAtAll: false })
+    const buttons = within(recommendations()!).getAllByRole('button')
+    expect(buttons.map(button => button.getAttribute('aria-label')))
+      .toEqual(RECOMMENDATION_IDS.map(id => en[`recommend.${id}.title`]))
+    for (const [index, id] of RECOMMENDATION_IDS.entries()) {
+      const button = buttons[index]!
+      // The description and the run time are separate references, so a screen reader pauses between them.
+      expect(button.getAttribute('aria-describedby')!.split(' ').map(ref => document.getElementById(ref)?.textContent))
+        .toEqual([en[`recommend.${id}.description`], en[`recommend.${id}.schedule`]])
+      expect(button.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(3)
+      fireEvent.click(button)
+      expect(h.props.onUseRecommendation).toHaveBeenLastCalledWith(en[`recommend.${id}.prompt`])
+    }
+    expect(h.props.onUseRecommendation).toHaveBeenCalledTimes(RECOMMENDATION_IDS.length)
+    expect(h.props.onNewTask).not.toHaveBeenCalled()
+    expect(emptyNewTaskButton().textContent).toBe(en['empty.action'])
+  })
+
+  it('shows the recommendations under the empty All view in the active language', () => {
+    mount({ records: [] }, zh)
+    const section = recommendations(zh)!
+    expect(within(section).getByRole('button', { name: zh['recommend.weather.title'] })).toBeDefined()
+    expect(section.textContent).toContain(zh['recommend.weather.schedule'])
+  })
+
+  it.each([
+    ['paused', 'list.emptyPaused'],
+    ['ended', 'list.emptyInactive'],
+  ] as const)('omits the recommendations from the empty %s view', (status, title) => {
+    mount({ records: [] })
+    const statuses = screen.getByRole('group', { name: en['statusFilter.label'] })
+    fireEvent.click(within(statuses).getByRole('button', { name: en[`status.${status}`] }))
+    expect(screen.getByRole('status').textContent).toContain(en[title])
+    expect(recommendations()).toBeNull()
+  })
+
+  it('omits the recommendations while rows are listed, a search matches nothing, or the catalog loads', () => {
+    const h = mount({ records })
+    expect(recommendations()).toBeNull()
+    fireEvent.change(screen.getByRole('searchbox', { name: en['search.label'] }), { target: { value: 'no such task' } })
+    expect(screen.getByRole('status').textContent).toContain(en['list.noMatches'])
+    expect(recommendations()).toBeNull()
+    h.view.unmount()
+    mount({ records: [], status: 'loading' })
+    expect(recommendations()).toBeNull()
+  })
+
+  it('lists every recommendation under the empty Enabled view while paused and ended tasks use their titles', () => {
+    mount({ records: [
+      { ...paused, title: en['recommend.dailyBrief.title'] },
+      { ...ended, title: en['recommend.weather.title'] },
+    ] }, en, {}, { startAtAll: false })
+    expect(within(recommendations()!).getAllByRole('button').map(button => button.getAttribute('aria-label')))
+      .toEqual(RECOMMENDATION_IDS.map(id => en[`recommend.${id}.title`]))
   })
 
   it('distinguishes an empty catalog, loading, and a failed read', () => {
@@ -1129,7 +1196,7 @@ describe.each([['English', en], ['Chinese', zh]] as const)('task detail views in
     }
     // Records replaces the task name, the next-run line, and the instruction.
     expect(visibleText(detail, dictionary['detail.nextRun'])).toHaveLength(0)
-    expect(detail.querySelector(`.${css.readonlyName}`)).toBeNull()
+    expect(within(detail).queryByRole('textbox', { name: dictionary['detail.name'] })).toBeNull()
     expect(detail.querySelector(`.${css.nextRun}`)).toBeNull()
     expect(editorPrompt(detail)).toBeUndefined()
     expect(recordPanel.textContent).not.toContain(at.prompt)
@@ -1150,7 +1217,7 @@ describe.each([['English', en], ['Chinese', zh]] as const)('task detail views in
     mount({ records: [{ ...at, lastDelivery: delivery }] }, dictionary)
     fireEvent.click(screen.getByRole('button', { name: 'Review release' }))
     const detail = screen.getByRole('complementary', { name: dictionary['detail.label'] })
-    const name = (): string | null | undefined => detail.querySelector<HTMLElement>(`.${css.readonlyName}`)?.textContent
+    const name = (): string | undefined => within(detail).queryByRole<HTMLInputElement>('textbox', { name: dictionary['detail.name'] })?.value
     expect(name()).toBe('Review release')
     expect(nextRunTime(detail)?.dateTime).toBe(at.scheduledAt)
     fireEvent.click(within(detail).getByRole('tab', { name: labels.records }))
@@ -1522,7 +1589,7 @@ describe('Task manager details', () => {
     const strip = detail.querySelector(`.${css.detailTabsBar}`)!
     expect(strip.contains(within(detail).getByRole('button', { name: dictionary['detail.more'] }))).toBe(true)
     expect(strip.contains(within(detail).getByRole('button', { name: dictionary['detail.close'] }))).toBe(true)
-    expect(detail.querySelector('header')?.contains(strip)).toBe(false)
+    expect(detail.querySelector(`.${css.detailScroll}`)?.contains(strip)).toBe(false)
     const menu = openMore(dictionary)
     expect(within(menu).getByRole('menuitem', { name: dictionary['delete.action'] })).toBeDefined()
     fireEvent.keyDown(menu, { key: 'Escape' })
@@ -1791,13 +1858,13 @@ describe('Task detail metrics', () => {
     expect(instruction).toMatch(/field-sizing:\s*content;/)
     expect(instruction).toMatch(/padding:\s*12px;/)
     expect(instruction).toMatch(/border:\s*0\.5px solid var\(--dsw-alias-border-l3\);/)
-    expect(instruction).toMatch(/border-radius:\s*16px;/)
+    expect(instruction).toMatch(/border-radius:\s*var\(--dsw-radius-lg\);/)
     // The mock inherits the instruction's 14px text and pins its own 24px leading.
     expect(instruction).toMatch(/font-size:\s*14px;/)
     expect(instruction).toMatch(/line-height:\s*24px;/)
     expect(stylesheet).toMatch(/\.instruction:hover\s*\{[^}]*border-color:\s*var\(--dsw-alias-border-l2\);/)
     expect(stylesheet).toMatch(/\.instruction:focus\s*\{[^}]*border-color:\s*var\(--dsw-alias-state-business-primary\);/)
-    expect(stylesheet).toMatch(/\.ruleRows\s*\{[^}]*border-radius:\s*16px;/)
+    expect(stylesheet).toMatch(/\.ruleRows\s*\{[^}]*border-radius:\s*var\(--dsw-radius-lg\);/)
   })
 })
 
@@ -1820,7 +1887,7 @@ describe('Mock detail metrics shared with the task list', () => {
     expect(notice).toMatch(/gap:\s*9px;/)
     expect(notice).toMatch(/align-items:\s*flex-start;/)
     expect(notice).toMatch(/background:\s*var\(--dsw-specific-sidebar-fill\);/)
-    expect(notice).toMatch(/border-radius:\s*10px;/)
+    expect(notice).toMatch(/border-radius:\s*var\(--dsw-radius-lg\);/)
     expect(notice).toMatch(/margin:\s*0 0 20px;/)
     // The notice keeps the colour this box had before it took the mock's
     // surface fill; the retired deletion-failure variant leaves no rule behind.
@@ -1861,7 +1928,7 @@ describe('Mock detail metrics shared with the task list', () => {
     // jsdom computes no layout, so the values are read from the applied
     // stylesheet the way the detail-metric assertions above read it.
     expect(rule('pageScroll')).toMatch(/overflow:\s*auto;/)
-    expect(rule('pageContent')).toMatch(/max-width:\s*960px;/)
+    expect(rule('pageContent')).toMatch(/max-width:\s*calc\(960px \+ 2 \* clamp\(24px, 4vw, 48px\)\);/)
     expect(rule('pageContent')).toMatch(/margin:\s*0 auto;/)
     // The Plugins page's own column inset, shared by both first-level pages:
     // inline and bottom only, because the heading row owns the top inset.
@@ -1889,7 +1956,7 @@ describe('Mock detail metrics shared with the task list', () => {
     expect(headerAction).toMatch(/height:\s*32px;/)
     expect(headerAction).toMatch(/font-size:\s*13px;/)
     expect(headerAction).toMatch(/padding:\s*0 12px;/)
-    expect(headerAction).toMatch(/border-radius:\s*16px;/)
+    expect(headerAction).toMatch(/border-radius:\s*var\(--dsw-radius-md\);/)
     const headingTitle = /\.pageHeading h1\s*\{([^}]*)\}/.exec(stylesheet)?.[1] ?? ''
     // The first-level title step is the Plugins page's `pageTitle`, not the
     // mock's larger page heading; the equality case below pins that pair.
@@ -1901,7 +1968,7 @@ describe('Mock detail metrics shared with the task list', () => {
     const tab = rule('filterTab')
     expect(tab).toMatch(/height:\s*28px;/)
     expect(tab).toMatch(/padding:\s*0 10px;/)
-    expect(tab).toMatch(/border-radius:\s*14px;/)
+    expect(tab).toMatch(/border-radius:\s*var\(--dsw-radius-sm\);/)
     expect(tab).toMatch(/font-size:\s*14px;/)
     // The selected chip keeps the chip's own weight; only the fill marks it.
     expect(rule('filterTabActive')).not.toMatch(/font-weight/)
@@ -1915,12 +1982,12 @@ describe('Mock detail metrics shared with the task list', () => {
     expect(field).toMatch(/height:\s*var\(--task-search-height\);/)
     expect(field).toMatch(/padding:\s*0 10px;/)
     expect(field).toMatch(/border:\s*0\.5px solid var\(--dsw-alias-border-l3\);/)
-    expect(field).toMatch(/border-radius:\s*12px;/)
+    expect(field).toMatch(/border-radius:\s*var\(--dsw-radius-md\);/)
     expect(stylesheet).toMatch(/\.searchField:hover\s*\{[^}]*border-color:\s*var\(--dsw-alias-border-l2\);/)
     expect(stylesheet)
       .toMatch(/\.searchField:focus-within\s*\{[^}]*border-color:\s*var\(--dsw-alias-state-business-primary\);/)
     expect(stylesheet).toMatch(/\.searchField > :first-child svg\s*\{[^}]*width:\s*14px;/)
-    expect(stylesheet).toMatch(/\.searchField input::placeholder\s*\{[^}]*color:\s*var\(--dsw-alias-label-caption\);/)
+    expect(stylesheet).toMatch(/\.searchField input::placeholder\s*\{[^}]*color:\s*var\(--dsw-alias-label-tertiary\);/)
     expect(stylesheet).toMatch(/\.searchField input::-webkit-search-cancel-button\s*\{[^}]*display:\s*none;/)
     expect(rule('searchClear')).toMatch(/margin-right:\s*-6px;/)
     expect(rule('searchClear')).toMatch(/color:\s*var\(--dsw-alias-label-tertiary\);/)
@@ -1934,7 +2001,7 @@ describe('Mock detail metrics shared with the task list', () => {
     expect(row).toMatch(/width:\s*100%;/)
     expect(row).not.toMatch(/margin:/)
     expect(row).toMatch(/padding:\s*8px;/)
-    expect(row).toMatch(/border-radius:\s*12px;/)
+    expect(row).toMatch(/border-radius:\s*var\(--dsw-radius-lg\);/)
     expect(row).not.toMatch(/border(?:-(?!radius)|:)/)
     expect(stylesheet)
       .toMatch(/\.row:hover\s*\{[^}]*background:\s*var\(--dsw-alias-interactive-bg-hover\);/)
@@ -2041,7 +2108,7 @@ describe('Task manager deletion', () => {
     // The row leaves the list, and the detail keeps the task until the Host answers.
     expect(taskNames()).toEqual([])
     expect(screen.getByRole('status').textContent).toContain(en['list.empty'])
-    expect(screen.getByRole('heading', { level: 2, name: 'Review release' })).toBeDefined()
+    expect(within(screen.getByRole('complementary')).getByRole<HTMLInputElement>('textbox', { name: en['detail.name'] }).value).toBe('Review release')
     const detail = screen.getByRole('complementary')
     expect(within(detail).getByRole('textbox', { name: en['detail.name'] }).closest('fieldset')!.disabled).toBe(true)
     expect(within(detail).getByRole('button', { name: en['detail.close'] }).hasAttribute('disabled')).toBe(true)
@@ -2057,7 +2124,7 @@ describe('Task manager deletion', () => {
     const dialog = openDelete()
     const cancel = within(dialog).getByRole('button', { name: en['delete.cancel'] })
     const confirm = within(dialog).getByRole('button', { name: en['delete.confirm'] })
-    const content = dialog.querySelector(`.${css.confirmContent}`)!
+    const content = dialog.querySelector<HTMLElement>(`.${css.confirmContent}`)!
     expect(dialog.classList.contains(css.confirmDialog!)).toBe(true)
     expect(content.textContent).toContain(at.prompt)
     expect(content.contains(cancel)).toBe(false)
@@ -2070,9 +2137,16 @@ describe('Task manager deletion', () => {
     // installed. The dialog's cap must follow the padding of the Modal layer
     // that holds it, and the scrolling content must sit inside that cap instead
     // of pinning a number that a wrong layer padding could not contradict.
-    installStyles({ confirmDialog: css.confirmDialog, confirmContent: css.confirmContent })
+    installStyles({ confirmDialog: css.confirmDialog, confirmContent: css.confirmContent, confirmPrompt: css.confirmPrompt })
     expect(getComputedStyle(dialog).maxHeight).toBe(`calc(100dvh - ${MODAL_LAYER_PADDING * 2}px)`)
     expect(getComputedStyle(content).overflowY).toBe('auto')
+    // The instruction is a three-line excerpt, so a long one cannot stretch the dialog.
+    const prompt = within(content).getByText(/^Review release/)
+    const clamp = getComputedStyle(prompt)
+    expect(clamp.display).toBe('-webkit-box')
+    expect(clamp.getPropertyValue('-webkit-box-orient')).toBe('vertical')
+    expect(clamp.overflow).toBe('hidden')
+    expect(clamp.getPropertyValue('-webkit-line-clamp')).toBe('3')
     const footer = dialog.lastElementChild as HTMLElement
     expect(getComputedStyle(footer).flexShrink).toBe('0')
     fireEvent.click(confirm)
@@ -2227,7 +2301,7 @@ describe('Task manager deletion', () => {
     // The attempt ended with the list still reporting the row, so nothing was
     // deleted and the detail stays open on the task.
     expect(screen.getByRole('complementary')).toBeDefined()
-    expect(screen.getByRole('heading', { level: 2, name: 'Review release' })).toBeDefined()
+    expect(within(screen.getByRole('complementary')).getByRole<HTMLInputElement>('textbox', { name: en['detail.name'] }).value).toBe('Review release')
     openMore()
     expect(screen.getByRole('menuitem', { name: en['delete.action'] }).hasAttribute('disabled')).toBe(false)
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
@@ -2249,7 +2323,7 @@ describe('Task manager deletion', () => {
       await pending.promise
     })
     // The outcome answers a detail that is gone, so the detail of the other task stays open.
-    expect(screen.getByRole('heading', { level: 2, name: 'Check metrics' })).toBeDefined()
+    expect(within(screen.getByRole('complementary')).getByRole<HTMLInputElement>('textbox', { name: en['detail.name'] }).value).toBe('Check metrics')
   })
 })
 

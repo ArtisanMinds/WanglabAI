@@ -3,6 +3,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import re
 import sys
 import time
@@ -12,6 +13,164 @@ from types import SimpleNamespace
 import pytest
 
 from wangh.runtime import gateway
+
+
+@pytest.mark.asyncio
+async def test_executor_control_is_binary_duplex_with_independent_eof(tmp_path, monkeypatch):
+    claims = {"run": "control-run", "session": "control-session", "cwd": str(tmp_path)}
+    monkeypatch.setattr(gateway, "_executor_claims", lambda _headers: claims)
+    child = """import os,socket,time
+s=socket.socket(fileno=7)
+print(os.environ['DSH_SUBPROCESS_CONTROL'], flush=True)
+os.write(2,b'separate stderr')
+while chunk:=s.recv(65536): s.sendall(chunk)
+s.shutdown(socket.SHUT_WR)
+time.sleep(10)
+"""
+    created = await gateway.executor_spawn_process(JsonRequest({
+        "argv": [sys.executable, "-c", child], "cwd": str(tmp_path), "graceMs": 1000,
+        "stdio": {"stdin": "ignore", "stdout": "pipe", "stderr": "pipe", "control": "pipe"},
+    }))
+    process_id = created["id"]
+    managed = gateway._executor_processes[process_id]
+    payload = bytes(range(256)) * 1024
+    try:
+        await gateway.executor_process_input(JsonRequest({"channel": "control", "data": base64.b64encode(payload).decode()}), process_id)
+        await gateway.executor_process_input(JsonRequest({"channel": "control", "data": "", "close": True}), process_id)
+        result = bytearray()
+        for _ in range(100):
+            polled = await gateway.executor_poll_process(JsonRequest({"controlOffset": len(result), "waitMs": 10}), process_id)
+            assert polled["control"]["lossy"] is False
+            result.extend(base64.b64decode(polled["control"]["data"]))
+            if polled["control"]["eof"]:
+                break
+        else:
+            pytest.fail("control EOF must be visible while the child is alive")
+        assert result == payload
+        assert polled["outcome"] is None
+        assert base64.b64decode(polled["stdout"]["data"]) == b"pipe\n"
+        assert base64.b64decode(polled["stderr"]["data"]) == b"separate stderr"
+    finally:
+        await managed.terminate()
+        gateway._executor_processes.pop(process_id, None)
+    assert managed.process.returncode < 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [16 * 1024 * 1024 + 13, 20 * 1024 * 1024 + 13])
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_executor_control_backpressure_preserves_more_than_transport_buffer(tmp_path, monkeypatch, size, cancel):
+    claims = {"run": "control-run", "session": "control-session", "cwd": str(tmp_path)}
+    monkeypatch.setattr(gateway, "_executor_claims", lambda _headers: claims)
+    child = f"import socket; s=socket.socket(fileno=7); s.sendall(b'x'*{size}); s.shutdown(socket.SHUT_WR)"
+    created = await gateway.executor_spawn_process(JsonRequest({
+        "argv": [sys.executable, "-c", child], "cwd": str(tmp_path), "graceMs": 50,
+        "stdio": {"stdin": "ignore", "stdout": "pipe", "stderr": "pipe", "control": "pipe"},
+    }))
+    managed = gateway._executor_processes[created["id"]]
+    try:
+        for _ in range(200):
+            if managed.control_output.total_bytes >= managed.control_output.max_bytes - 65536:
+                break
+            await asyncio.sleep(0.01)
+        assert 16 * 1024 * 1024 - 65536 <= managed.control_output.total_bytes <= 16 * 1024 * 1024
+        assert managed.control_output.base_offset == 0
+        if size < 17 * 1024 * 1024:
+            for _ in range(100):
+                if managed.process.returncode is not None:
+                    break
+                await asyncio.sleep(.01)
+            assert managed.process.returncode == 0
+            await asyncio.sleep(.1)
+            assert managed.done.done() is False
+        if cancel:
+            assert await asyncio.wait_for(gateway.executor_terminate_process(JsonRequest({}), created["id"]), 2) == {"status": True}
+            assert managed.process.returncode is not None
+            assert managed.control_eof is True
+            assert managed.done.exception() is None
+            return
+        received = bytearray()
+        for _ in range(200):
+            polled = await gateway.executor_poll_process(JsonRequest({"controlOffset": len(received), "waitMs": 10}), created["id"])
+            assert polled["control"]["lossy"] is False
+            received.extend(base64.b64decode(polled["control"]["data"]))
+            if polled["control"]["eof"]:
+                break
+        assert received == b"x" * size
+        assert polled["control"]["eof"] is True
+        managed.read_control(0)
+        assert managed.control_offset > 0
+    finally:
+        await managed.terminate()
+        gateway._executor_processes.pop(created["id"], None)
+
+
+@pytest.mark.asyncio
+async def test_executor_control_reset_with_unread_input_ends_and_cleans_process(tmp_path, monkeypatch):
+    claims = {"run": "control-run", "session": "control-session", "cwd": str(tmp_path)}
+    monkeypatch.setattr(gateway, "_executor_claims", lambda _headers: claims)
+    child = "import socket,time; s=socket.socket(fileno=7); s.sendall(b'ready'); time.sleep(.2); s.close(); time.sleep(10)"
+    created = await gateway.executor_spawn_process(JsonRequest({
+        "argv": [sys.executable, "-c", child], "cwd": str(tmp_path), "graceMs": 1000,
+        "stdio": {"stdin": "ignore", "stdout": "pipe", "stderr": "pipe", "control": "pipe"},
+    }))
+    managed = gateway._executor_processes[created["id"]]
+    try:
+        while managed.control_output.total_bytes < 5:
+            await asyncio.sleep(.005)
+        await managed.write_control(b"unread input", False)
+        for _ in range(100):
+            if managed.control_eof:
+                break
+            await asyncio.sleep(.01)
+        assert managed.control_eof is True
+        assert managed.process.returncode is None
+        assert await gateway.executor_terminate_process(JsonRequest({}), created["id"]) == {"status": True}
+        assert managed.process.returncode < 0
+        assert managed.done.exception() is None
+    finally:
+        await managed.terminate()
+        gateway._executor_processes.pop(created["id"], None)
+
+
+@pytest.mark.asyncio
+async def test_executor_control_pending_write_settles_when_process_is_cancelled(tmp_path, monkeypatch):
+    claims = {"run": "control-run", "session": "control-session", "cwd": str(tmp_path)}
+    monkeypatch.setattr(gateway, "_executor_claims", lambda _headers: claims)
+    created = await gateway.executor_spawn_process(JsonRequest({
+        "argv": [sys.executable, "-c", "import time; time.sleep(10)"], "cwd": str(tmp_path), "graceMs": 100,
+        "stdio": {"stdin": "ignore", "stdout": "pipe", "stderr": "pipe", "control": "pipe"},
+    }))
+    managed = gateway._executor_processes[created["id"]]
+    writing = asyncio.create_task(managed.write_control(b"x" * (1024 * 1024), False))
+    try:
+        await asyncio.sleep(.05)
+        assert writing.done() is False
+        await asyncio.wait_for(managed.terminate(), 2)
+        with pytest.raises(gateway.HTTPException) as error:
+            await asyncio.wait_for(writing, 2)
+        assert error.value.status_code == 409
+        assert managed.done.exception() is None
+    finally:
+        await managed.terminate()
+        await asyncio.gather(writing, return_exceptions=True)
+        gateway._executor_processes.pop(created["id"], None)
+
+
+@pytest.mark.asyncio
+async def test_executor_control_spawn_failure_closes_descriptors_and_rejects_marker(tmp_path, monkeypatch):
+    claims = {"run": "control-run", "session": "control-session", "cwd": str(tmp_path)}
+    monkeypatch.setattr(gateway, "_executor_claims", lambda _headers: claims)
+    body = {"argv": ["/nonexistent-wanglab-control-test"], "cwd": str(tmp_path), "graceMs": 100,
+            "stdio": {"stdin": "ignore", "stdout": "pipe", "stderr": "pipe", "control": "pipe"}}
+    before = len(os.listdir("/proc/self/fd"))
+    with pytest.raises(Exception) as error:
+        await gateway.executor_spawn_process(JsonRequest(body))
+    assert error.value.status_code == 400
+    assert len(os.listdir("/proc/self/fd")) == before
+    body["env"] = {"dsh_subprocess_control": "pipe"}
+    with pytest.raises(Exception, match="reserved"):
+        await gateway.executor_spawn_process(JsonRequest(body))
 
 
 class JsonRequest(SimpleNamespace):
@@ -147,6 +306,8 @@ async def test_executor_terminal_runs_in_claimed_cwd(tmp_path: Path, monkeypatch
                 "argv": ["/bin/sh"],
                 "cwd": str(cwd),
                 "env": {"TERM": "dumb"},
+                "terminalType": "xterm-256color",
+                "shellActivity": True,
                 "rows": 24,
                 "cols": 80,
                 "graceMs": 1000,
@@ -154,8 +315,11 @@ async def test_executor_terminal_runs_in_claimed_cwd(tmp_path: Path, monkeypatch
         )
     )
     terminal_id = str(created["id"])
+    initial = await gateway.executor_terminal_activity(JsonRequest({}), terminal_id)
+    assert initial["state"] == "unknown"
+    await gateway.executor_terminal_resize(JsonRequest({"cols": 111, "rows": 37}), terminal_id)
     await gateway.executor_terminal_input(
-        JsonRequest({"data": "pwd; printf 'remote-pty-ready\\n'; exit\n"}),
+        JsonRequest({"data": "pwd; stty size; printf 'term=%s\\n' \"$TERM\"; printf 'remote-pty-ready\\n'; exit\n"}),
         terminal_id,
     )
 
@@ -164,7 +328,10 @@ async def test_executor_terminal_runs_in_claimed_cwd(tmp_path: Path, monkeypatch
     assert outcome == {"exit_code": 0, "signal": None}
     assert str(cwd) in text
     assert "remote-pty-ready" in text
+    assert "37 111" in text
+    assert "term=xterm-256color" in text
     await gateway.executor_terminate_terminal(JsonRequest({}), terminal_id)
+    assert (await gateway.executor_terminal_activity(JsonRequest({}), terminal_id))["state"] == "idle"
     gateway._executor_terminals.pop(terminal_id, None)
 
 
@@ -328,6 +495,13 @@ async def test_executor_terminal_handles_are_scoped_to_run_session_and_cwd(
                     JsonRequest({"offset": 0, "waitMs": 0}), terminal_id
                 )
             assert getattr(error.value, "status_code", None) == 404
+            for operation, body in (
+                (gateway.executor_terminal_activity, {}),
+                (gateway.executor_terminal_resize, {"cols": 80, "rows": 24}),
+            ):
+                with pytest.raises(Exception) as error:
+                    await operation(JsonRequest(body), terminal_id)
+                assert getattr(error.value, "status_code", None) == 404
     finally:
         current["claims"] = claims_a
         await gateway.executor_terminate_terminal(JsonRequest({}), terminal_id)

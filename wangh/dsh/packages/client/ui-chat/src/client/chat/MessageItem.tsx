@@ -2,15 +2,16 @@ import { memo, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { PendingSubmission } from '@deepseek-ai/dsh-api-session-controller/client'
 import { displayFailure, modelFailureKind } from '@deepseek-ai/dsh-util-values/src/model-failure.ts'
-import type { PropsRenderFactories, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsRenderFactories, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { UserTextFacts } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import { JsonBlock, StateDot, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconBranchOutlineRegular, JsonBlock, StateDot, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
   ChatNodeOwnerProps, ChatNodeViewProps, ChatViewSlotProps, UserContentAttachment, UserContentData, UserContentInput,
 } from '../contract/slots.ts'
 import type { ModelRetryNode, TurnErrorNode, UserMessageNode } from '../contract/snapshot.ts'
 import { RunningStatus } from './RunningStatus.tsx'
-import { CompactionItem } from './CompactionItem.tsx'
+import { CommandStatusRow } from './CommandStatusRow.tsx'
+import { CompactionItem, type CompactionRowInjected } from './CompactionItem.tsx'
 import { ContextInjectionRow } from './ContextInjectionRow.tsx'
 import { MessageIconActions } from './MessageIconActions.tsx'
 import css from './MessageItem.module.css'
@@ -522,11 +523,34 @@ export const ContextMessageNodeView = memo(function ContextMessageNodeView({ nod
 })
 
 /** Automatic compaction keyed Chat renderer. */
-export const CompactionNodeView = memo(function CompactionNodeView({ node, useSession, t }: ChatNodeViewProps<'compaction'>) {
+export const CompactionNodeView = memo(function CompactionNodeView({
+  node, openCompaction, useCompactionPreview, useSession, t,
+}: ChatNodeViewProps<'compaction'> & InjectFace<CompactionRowInjected>) {
+  const available = useCompactionPreview(value => value)
   const serverClock = useSession(s => s.serverClock)
-  return node.data.kind === 'compaction-progress'
-    ? <RunningStatus kind="compaction" startTime={node.data.time} serverClock={serverClock} t={t} />
-    : <CompactionItem node={node.data} t={t} />
+  const data = node.data
+  if (data.kind === 'compaction-progress') {
+    const title = t('message.compaction.commandTitle')
+    if (data.status === 'running') return <RunningStatus kind="compaction" startTime={data.time} serverClock={serverClock} t={t} />
+    const error = data.status === 'interrupted' ? t('message.taskStopped') : data.error
+    return <CommandStatusRow title={title} state={error === undefined ? 'ok' : 'error'} summary={error ?? t('command.done')}
+      body={error?.includes('\n') ? error : null} t={t} />
+  }
+  return <CompactionItem node={data} openCompaction={available ? openCompaction : undefined} t={t} />
+})
+
+/** Divider between a forked Session's inherited history and its own messages. */
+export const InheritedHistoryNodeView = memo(function InheritedHistoryNodeView({ t }: ChatNodeViewProps<'inherited-history'>) {
+  return (
+    <div className={css.inheritedHistoryRow} role="separator" aria-label={t('message.inheritedHistory')}>
+      <span className={css.inheritedHistoryLine} aria-hidden />
+      <span className={css.inheritedHistoryCaption} aria-hidden>
+        <IconBranchOutlineRegular className={css.inheritedHistoryIcon} />
+        <span className={css.inheritedHistoryLabel}>{t('message.inheritedHistory')}</span>
+      </span>
+      <span className={css.inheritedHistoryLine} aria-hidden />
+    </div>
+  )
 })
 
 /** Correlated retry-chain keyed Chat renderer. */

@@ -3,6 +3,7 @@
 The upstream paragraph gap/indent and soft-hyphen rules are applied to native
 PDF spans, keeping their source rectangles and fonts for citations and export.
 Source: subproject/library/PDFMathTranslate, adb34842a3fd, AGPL-3.0.
+Unicode line-end joining follows Readest's src/utils/pdfText.ts (AGPL-3.0).
 """
 
 from __future__ import annotations
@@ -21,9 +22,9 @@ def join_lines(lines: list[str]) -> str:
             continue
         if text.endswith("\u00ad"):
             text = text[:-1] + line
-        elif re.search(r"[A-Za-z][a-z]+-$", text) and re.match(r"[a-z]", line):
-            # Same soft-hyphen continuation rule as PDFMathTranslate OCR.
-            text = text[:-1] + line
+        elif re.search(r"[^\W\d_]{2}[-\u2010]$", text) and line[0].isalpha():
+            # Keep PDF ligatures; an uppercase continuation retains its hyphen.
+            text = (text[:-1] if line[0].islower() else text) + line
         elif text and (_script(text[-1]) == "cjk" or _script(line[0]) == "cjk"):
             text += line
         else:
@@ -113,9 +114,11 @@ def reconstruct_paragraphs(raw_blocks, tables, width, height, max_chars, layout_
                     if line["layout_region"] is not None else line["order_bbox"]), "lines": []}
             groups[identity]["lines"].append(line)
         ordered = [line for group in reading_order(list(groups.values()))
-                   for line in reading_order(group["lines"], key="order_bbox")]
+                   for line in reading_order(group["lines"], key="order_bbox", separate_footers=False)]
     else:
-        ordered = reading_order(lines, key="order_bbox")
+        # Footer placement applies to complete paragraphs in parse_pdf. Moving
+        # individual bottom lines first would interleave a two-column body.
+        ordered = reading_order(lines, key="order_bbox", separate_footers=False)
     paragraphs, batch, length = [], [], 0
 
     def flush():

@@ -26,6 +26,43 @@ def finish_jobs(lab):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("saved_version", [
+    "pymupdf-2.2-doclayout-v4",
+    "pymupdf-2.2-doclayout-v4+page-vision-v1-saved+ai-guide-v8",
+])
+async def test_native_parser_update_keeps_saved_reader_source_and_translations(lab, saved_version):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http, guided=True)
+        path = f"/library/papers/{paper['id']}"
+        with lab.db() as db:
+            document = db.get(models.LibraryDocument, paper["document_id"])
+            document.parse_version = saved_version
+            source_version = f"{document.sha256}:{saved_version}"
+            db.query(models.LibraryBlock).filter_by(document_id=document.id).update({"parse_version": saved_version})
+            db.get(models.LibraryArtifact, "t0").source_version = source_version
+            row = db.get(models.LibraryPaper, paper["id"])
+            row.metadata_json = {**row.metadata_json, "guide": {
+                **row.metadata_json["guide"], "source_version": source_version}}
+            db.commit()
+
+        opened = await http.get(path)
+        assert opened.status_code == 200, opened.text
+        assert opened.json()["source_version"] == source_version
+        assert opened.json()["parse_version"] == saved_version
+        blocks = await http.get(f"{path}/blocks")
+        assert blocks.status_code == 200, blocks.text
+        assert blocks.json()["parse_version"] == saved_version
+        assert [item["id"] for item in blocks.json()["items"]] == ["b0", "b1"]
+        translations = await http.get(f"{path}/artifacts", params={"kind": "translation", "reading": True})
+        assert translations.status_code == 200, translations.text
+        assert [item["data"]["translation"] for item in translations.json()["items"]] == ["注意与负荷"]
+        with lab.db() as db:
+            assert db.get(models.LibraryDocument, paper["document_id"]).parse_version == saved_version
+            assert db.query(models.LibraryJob).filter_by(paper_id=paper["id"]).count() == 0
+
+
+@pytest.mark.asyncio
 async def test_replacing_the_pdf_keeps_the_paper_and_lists_the_previous_version(lab):
     async with client(lab) as http:
         act(lab, "alice")

@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`dsh-tool-web` 让模型使用 `web_search` 搜索 web，并使用 `web_fetch` 取回页面。当 agent（智能体）需要当前信息或完整来源文本时选择它，并通过包配置独立启用任一工具。结果会把提供方控制的文本标记为外部不可信数据，而抓取到的 HTML 会排除活动与隐藏内容。如果配置的提供方缺失或不可用，工具仍保持可见，并返回模型可据此采取行动的结构化错误；选中的提供方无法为其操作鉴权的工具不会提供给该请求。超时与输出大小上限属于部署设置。可选的搜索参数 `count` 可在管理员上限内请求 1–20 条结果；省略时使用管理员默认值。
+`dsh-tool-web` 让模型使用 `web_search` 搜索，并用 `web_fetch` 取回页面。当需要当前信息或来源文本时选择它；两项工具可独立启用。结果把提供方文本标记为外部不可信数据，抓取的 HTML 排除活动与隐藏内容。提供方不可用时返回结构化错误；没有凭据的提供方会从请求中撤下其工具。超时和输出上限按部署配置。可选的搜索参数 `count` 可在管理员上限内请求 1–20 条结果；省略时使用管理员默认值。
 
 ## 目录
 
@@ -33,11 +33,12 @@ kind: "package-reference"
 
 ### 最小配置
 
-加载 web 服务、至少一个后端与本包；两个工具默认都会注册。
+加载 web 服务、至少一个后端与本包；两个工具默认都会注册。下面的 DeepSeek 后端要求挂载 [`dsh-deepseek-auth`](../../account/deepseek-auth/README.zh.md) 以取得凭据。
 
 ```yaml
 - name: '@deepseek-ai/dsh-web'
-- name: '@deepseek-ai/dsh-web-search-exa'
+- name: '@deepseek-ai/dsh-deepseek-auth'
+- name: '@deepseek-ai/dsh-web-deepseek-api'
 - name: '@deepseek-ai/dsh-tool-web'
 ```
 
@@ -115,7 +116,7 @@ schema 校验会在执行前拒绝缺失或非数组的 `queries` 字段以及�
 
 ### 搜索流程
 
-`web_search` 校验参数（非空数组、数量上限、非空白字符串），把完全相同的重复查询折叠为首现位置，然后通过 `ctx.web` 并发执行 1 至 `searchMaxQueries` 个不同搜索。失败通过融合信号中止批次；调用会等待每个已启动搜索结算后才返回首次失败。成功结果按排名轮询合并、按 URL 去重、在 `searchMaxResults` 处截断，并格式化为面向模型的文本。
+`web_search` 校验参数（非空数组、数量上限、非空白字符串），把完全相同的重复查询折叠为首现位置，然后通过 `ctx.web` 并发执行 1 至 `searchMaxQueries` 个不同搜索。每个搜索请求都在 `llmProvider` 中携带发起调用的 Session 最近一次模型请求（即调用该工具的请求）的提供方路由，因此 `ctx.web` 选中的就是该步骤就绪判断所询问的提供方。失败通过融合信号中止批次；调用会等待每个已启动搜索结算后才返回首次失败。成功结果按排名轮询合并、按 URL 去重、在 `searchMaxResults` 处截断，并格式化为面向模型的文本。
 
 ### 就绪流程
 
@@ -220,7 +221,7 @@ Use web_fetch first to read a known HTTP(S) URL. Only after that URL explicitly 
 
 #### Token 影响
 
-数据相关结果会重复发送直到压缩（compaction）；查询请求扇出由 `searchMaxQueries` 限制，来源数量由 `searchMaxResults` 限制。摘要总长度最多为 `searchMaxResults` × `searchSummaryMaxChars` 个字符，默认 6,400。
+数据相关结果会重复发送直到压缩（compaction）；查询请求扇出由 `searchMaxQueries` 限制，来源数量由 `searchMaxResults` 限制。摘要总长度最多为 `searchMaxResults` × `searchSummaryMaxChars` 个字符，默认 8,000。
 
 #### KV Cache 影响
 
@@ -276,6 +277,7 @@ schema 校验会在执行前拒绝缺失或非数组的 `queries` 字段以及�
 这些限制说明工具在哪些情况下不完整或需要部署配合。它们是当前包约束。
 
 - **没有覆盖整个批次的原生搜索计数器**：`searchMaxQueries` 限制 `ctx.web.search` 调用数，但提供方可以在每次调用内执行多次原生搜索；例如，配置了 `maxUses` 的以模型为后端的提供方最多可以执行 `searchMaxQueries × maxUses` 次原生搜索，`searchMaxResults` 只限制返回给调用方的组合来源。部署通过这些独立的消费方与提供方设置控制成本，因为服务不知道提供方内部的搜索计量单位。
+- **一个查询失败会使整次调用失败**——一次调用中的查询并发执行，首个提供方失败会中止其余查询并丢弃已成功的结果。因此提供方限流会使调用失败；[`dsh-web-deepseek-api`](../web-deepseek-api/README.zh.md#known-limitations-and-deferred-work) 在单个进程内把自己的 Search 请求限制在账号的 5 QPS 以内。
 - **HTML→markdown 转换会省略无法安全表示的输入**——[turndown](https://github.com/mixmark-io/turndown) 会通过真实 DOM 转换至多 `fetchMaxOutputChars` 个源字符。512 层嵌套守卫与转换异常会产生固定省略标记，而不是返回原始 HTML；表格 `colspan` 仍不受支持，因为 GFM 无法表示跨列单元格（[已归档的依赖决策](../../../.agents/notes/archived/simplification/2026-07-26-turndown-for-tool-web-html-markdown.md)）。
 - **部署控制搜索成本与输出大小**：可选搜索参数 `count` 受管理员上限约束，`web_fetch` 只接受 `url`（没有 `format`／`prompt`／LLM（大语言模型）摘要模式）。
 - **抓取不请求审批**——随产品交付的 `cordis`、`code` 与 `standard` preset 在所有 sandbox 和审批模式下公开 `web_fetch`。HTTP 提供方不限制目标地址，因此模型可以访问 loopback 与内网主机，并向任何可访问的 URL 发送数据。需要逐次确认的部署必须添加 `tools/pre-execute` 策略或禁用抓取。

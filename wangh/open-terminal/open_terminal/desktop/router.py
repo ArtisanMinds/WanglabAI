@@ -24,6 +24,7 @@ from fastapi import (
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, model_validator
 
+from open_terminal.desktop.audio import DesktopAudio
 from open_terminal.dependencies import get_filesystem, matches_api_key, verify_api_key
 from open_terminal.env import (
     BROWSER_NO_SANDBOX, DESKTOP_ENVIRONMENT, DESKTOP_MODE, MULTI_USER,
@@ -53,12 +54,7 @@ def gnome_session():
 
 
 def virtual_environment():
-    if DESKTOP_ENVIRONMENT == "gnome" or (
-        DESKTOP_ENVIRONMENT == "auto" and shutil.which("gnome-shell")
-        and (not MULTI_USER or gnome_session())
-    ):
-        return "gnome"
-    return "xfce"
+    return "gnome" if DESKTOP_ENVIRONMENT == "gnome" else "xfce"
 
 
 def virtual_backend():
@@ -91,7 +87,7 @@ def available():
     if sys.platform == "linux" and virtual_backend() == "wayland":
         return not MULTI_USER and bool(importlib.util.find_spec("dbus_next")) and all(
             shutil.which(name) for name in (
-                "gnome-shell", "dbus-daemon", "pipewire", "wireplumber", "gst-launch-1.0", "x11vnc",
+                "gnome-shell", "dbus-daemon", "pipewire", "wireplumber", "gst-launch-1.0",
             )
         )
     return sys.platform == "linux" and bool(
@@ -117,7 +113,7 @@ class Desktop:
         self.fs = fs
         self.runtime = Path(tempfile.mkdtemp(prefix="open-terminal-desktop-"))
         self.processes = []
-        self.audio_process = None
+        self.audio = DesktopAudio(self)
         self.actions = asyncio.Lock()
         self.peers = set()
         self.env = {
@@ -130,7 +126,12 @@ class Desktop:
 
     @property
     def command_env(self):
-        return {"DISPLAY": self.env["DISPLAY"], "XAUTHORITY": self.env["XAUTHORITY"]}
+        return {key: self.env[key] for key in (
+            "DISPLAY", "XAUTHORITY", "PULSE_SERVER", "PULSE_SINK", "PULSE_SOURCE",
+            "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION",
+            "XDG_SESSION_TYPE", "XDG_MENU_PREFIX", "GDK_BACKEND", "QT_QPA_PLATFORM",
+            "TERMINAL", "XDG_CONFIG_DIRS",
+        ) if key in self.env}
 
     async def spawn(self, *command, **kwargs):
         if self.fs.username:
@@ -204,6 +205,8 @@ class Desktop:
             await self.stop_process(process)
 
     async def start(self, *, shell=True):
+        if shell and virtual_environment() == "xfce":
+            self.configure_xfce()
         if self.fs.username:
             import pwd
 
@@ -213,6 +216,7 @@ class Desktop:
                 "sudo",
                 "-n",
                 "chown",
+                "-R",
                 f"{account.pw_uid}:{os.getegid()}",
                 str(self.runtime),
             )
@@ -273,7 +277,7 @@ class Desktop:
             raise RuntimeError("Desktop display did not start")
         if not shell:
             return
-        await self.start_audio()
+        await self.audio.start()
         environment = virtual_environment()
         if environment == "gnome":
             session = gnome_session()
@@ -314,85 +318,44 @@ class Desktop:
         except (TimeoutError, RuntimeError) as exc:
             raise RuntimeError(f"{environment} desktop did not start: " + (self.runtime / "session.log").read_text(errors="replace")[-2000:]) from exc
 
+    def configure_xfce(self):
+        # startxfce4 preserves inherited GNOME values unless we replace them.
+        self.env.update(
+            XDG_CURRENT_DESKTOP="XFCE", XDG_SESSION_DESKTOP="xfce",
+            DESKTOP_SESSION="xfce", XDG_SESSION_TYPE="x11", XDG_MENU_PREFIX="xfce-",
+            GDK_BACKEND="x11", QT_QPA_PLATFORM="xcb",
+        )
+        config = self.runtime / "config"
+        (config / "xfce4").mkdir(parents=True, exist_ok=True)
+        directories = os.environ.get("XDG_CONFIG_DIRS") or "/etc/xdg"
+        helpers = ""
+        for directory in directories.split(":"):
+            path = Path(directory) / "xfce4/helpers.rc"
+            if path.is_file():
+                helpers = path.read_text()
+                break
+        # Ubuntu's x-terminal-emulator alternative can select systemd-only Ptyxis.
+        helpers = "\n".join(line for line in helpers.splitlines() if line.partition("=")[0].strip() != "TerminalEmulator")
+        if shutil.which("xfce4-terminal"):
+            self.env["TERMINAL"] = "xfce4-terminal"
+            (config / "xfce4/helpers.rc").write_text(helpers + "\nTerminalEmulator=xfce4-terminal\n")
+        autostart = config / "autostart"
+        autostart.mkdir(exist_ok=True)
+        # These manage host hardware or unlock login secrets, not virtual devices.
+        for name in (
+            "nm-applet", "blueman", "xfce4-power-manager", "light-locker", "xfce4-screensaver",
+            "gnome-keyring-pkcs11", "gnome-keyring-secrets", "gnome-keyring-ssh",
+            "org.gnome.SettingsDaemon.Color", "xiccd",
+        ):
+            (autostart / f"{name}.desktop").write_text("[Desktop Entry]\nType=Application\nHidden=true\n")
+        self.env["XDG_CONFIG_DIRS"] = f"{config}:{directories}"
+
     @property
     def audio_available(self):
-        return self.audio_process is not None and self.audio_process.returncode is None
-
-    async def start_audio(self):
-        if not all(shutil.which(name) for name in ("pulseaudio", "ffmpeg", "pactl")):
-            return
-        socket = self.runtime / "audio.sock"
-        self.env.update(
-            PULSE_SERVER=f"unix:{socket}",
-            PULSE_SINK="desktop",
-            PULSE_SOURCE="desktop.monitor",
-        )
-        try:
-            with (self.runtime / "audio.log").open("wb") as output:
-                self.audio_process = await self.spawn(
-                    "pulseaudio",
-                    "--daemonize=no",
-                    "--use-pid-file=no",
-                    "--exit-idle-time=-1",
-                    "--disable-shm=yes",
-                    "--log-target=stderr",
-                    "-n",
-                    "--load=module-null-sink sink_name=desktop rate=48000 channels=2",
-                    # Only this workspace's Unix socket; clients run as its OS user.
-                    f"--load=module-native-protocol-unix socket={socket} auth-cookie-enabled=0",
-                    stdout=output,
-                    stderr=output,
-                )
-            for _ in range(50):
-                if self.audio_process.returncode is not None:
-                    raise RuntimeError("Desktop audio server exited")
-                if socket.exists():
-                    await self.run("pactl", "info")
-                    return
-                await asyncio.sleep(0.1)
-            raise RuntimeError("Desktop audio server did not start")
-        except (OSError, RuntimeError, TimeoutError):
-            log.warning(
-                "Desktop audio unavailable; continuing without sound", exc_info=True
-            )
-            if self.audio_process:
-                await self.stop_process(self.audio_process)
-            self.audio_process = None
-            for key in ("PULSE_SERVER", "PULSE_SINK", "PULSE_SOURCE"):
-                self.env.pop(key, None)
+        return self.audio.available
 
     async def stream_audio(self, ws):
-        process = await self.spawn(
-            "ffmpeg", "-nostdin", "-loglevel", "error",
-            "-f", "pulse", "-sample_rate", "48000", "-channels", "2",
-            "-fragment_size", "3840", "-i", "desktop.monitor",
-            "-c:a", "libopus", "-b:a", "64k", "-vbr", "off",
-            "-application", "lowdelay", "-frame_duration", "20",
-            "-f", "webm", "-live", "1", "-cluster_time_limit", "100",
-            "-flush_packets", "1", "pipe:1",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        self.peers.add(ws)
-
-        async def outgoing():
-            # Forward the WebM stream unchanged; the browser handles Opus decoding.
-            while data := await process.stdout.read(4096):
-                await asyncio.wait_for(ws.send_bytes(data), 2)
-
-        async def incoming():
-            while (await ws.receive())["type"] != "websocket.disconnect":
-                pass
-
-        tasks = [asyncio.create_task(outgoing()), asyncio.create_task(incoming())]
-        try:
-            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            self.peers.discard(ws)
-            await self.stop_process(process)
+        await self.audio.stream(ws)
 
     async def screenshot(self):
         path = self.runtime / "screenshot.png"
@@ -432,8 +395,7 @@ class Desktop:
                 await peer.close(code=1012)
         for process in reversed(self.processes):
             await self.stop_process(process)
-        if self.audio_process:
-            await self.stop_process(self.audio_process)
+        await self.audio.close()
         if self.fs.username:
             await self.run("rm", "-rf", "--", str(self.runtime))
         else:
@@ -500,6 +462,7 @@ async def connect(request: Request, fs: UserFS = Depends(get_filesystem)):
         "platform": sys.platform,
         "mode": DESKTOP_MODE,
         "audio": getattr(desktop, "audio_available", False),
+        "cursor": getattr(desktop, "draws_cursor", False),
         "clipboard": getattr(desktop, "clipboard", desktop.transport == "vnc"),
     }
 
@@ -696,8 +659,10 @@ async def stream(ws: WebSocket):
             await desktop.stream_audio(ws)
         else:
             await desktop.stream(ws)
-    except (WebSocketDisconnect, TimeoutError, OSError, ValueError, HTTPException):
+    except WebSocketDisconnect:
         pass
+    except (TimeoutError, OSError, RuntimeError, ValueError, HTTPException) as exc:
+        log.warning("Desktop stream ended: %s: %s", type(exc).__name__, exc)
     finally:
         with contextlib.suppress(Exception):
             await ws.close(code=1011)

@@ -4,14 +4,13 @@ import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { applyEntryPatches, entryListSchema } from '@deepseek-ai/cordis-plugin-include'
-import { load } from 'js-yaml'
+import { applyEntryPatches, parseEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 import WanglabAttachmentStore from '../wanglab-attachments.mjs'
 
 test('the deployed patch mounts the historical attachment and Executor spill providers', () => {
-    const patches = load(readFileSync(new URL('../wanglab.patch.yml', import.meta.url), 'utf8'), { schema: entryListSchema })
-    const originals = ['attachment-local', 'spill-local'].map(id => ({ id, name: `@deepseek-ai/dsh-${id}` }))
-    const entries = applyEntryPatches(originals, patches, () => {})
+    const patches = parseEntryYaml(readFileSync(new URL('../wanglab.patch.yml', import.meta.url), 'utf8'))
+    const originals = ['attachment-local', 'spill-local', 'remote-connection', 'ui-connector-account'].map(id => ({ id, name: `@deepseek-ai/dsh-${id}` }))
+    const { data: entries } = applyEntryPatches(originals, patches, () => {})
     assert(entries.filter(entry => originals.some(original => original.id === entry.id)).every(entry => entry.disabled))
     assert.equal(entries.find(entry => entry.id === 'wanglab-attachments').name, '/opt/wangh/wanglab-attachments.mjs')
     assert.equal(entries.find(entry => entry.id === 'wanglab-executor-spill').name, '/opt/wangh/wanglab-executor-spill.mjs')

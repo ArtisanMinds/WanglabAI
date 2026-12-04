@@ -42,6 +42,15 @@
 - id: ui-settings-account
   disabled: true
 
+# Browser login and device pairing belong to OpenWebUI's account boundary.
+- id: remote-connection
+  disabled: true
+
+# Connector login and credentials use OpenWebUI's existing account management.
+# Its standalone watch otherwise closes the chat-scoped Remote carrier.
+- id: ui-connector-account
+  disabled: true
+
 # Each authenticated run binds its account's authorized candidate routes.
 # This seed enables the tool schema; the main model selects a route per task.
 - id: subagent-model-selection-settings
@@ -118,6 +127,13 @@
 - id: subprocess
   name: '@deepseek-ai/dsh-subprocess-local'
   disabled: true
+
+- id: ptc-runtime
+  config:
+    launch:
+      kind: node-script
+      executable: node
+      bootstrapPath: /opt/dsh-runtime/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js
 
 # The runner executes in the user's executor. Its mount namespace also
 # confines truncate operations on the candidate host's older Landlock ABI.

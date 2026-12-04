@@ -1,10 +1,12 @@
 - banner:
   - button "Open right sidebar"
-- text: Into the Unknown Preview
+- text: Create Future Here
 - button "Choose workspace": workspace
-- button "Standard mode"
-- textbox "Describe what you want to build, / commands, @ files or sessions"
-- button "Add files or run commands"
-- 'button "Access mode, current: Workspace Write"': Workspace Write
+- button "Work"
+- button "Expand input"
+- textbox "Describe what you want to build, @ files or sessions"
+- button "Add attachments"
+- 'button "Access mode, current: Workspace"': Workspace
+- button "Extensions"
 - button "Select model, current DeepSeek-V4-Flash": DeepSeek-V4-Flash
 - button "Send message" [disabled]

@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import shlex
 import shutil
@@ -7,6 +8,48 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 
 import pytest
+
+
+def test_executor_entrypoint_uses_asyncio_for_inherited_control_channel(tmp_path):
+    source = Path(__file__).parents[1] / "executor-entrypoint.sh"
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    terminal = binaries / "open-terminal-entrypoint.sh"
+    terminal.write_text("#!/bin/sh\nexec sleep 30\n")
+    terminal.chmod(0o755)
+    capture = tmp_path / "gateway-launch.json"
+    uvicorn = binaries / "uvicorn"
+    uvicorn.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json,os,sys\n"
+        "from pathlib import Path\n"
+        "Path(os.environ['WANGLAB_TEST_GATEWAY_CAPTURE']).write_text(json.dumps({"
+        "'args':sys.argv[1:],'mode':os.environ['AGENT_GATEWAY_MODE']}))\n"
+    )
+    uvicorn.chmod(0o755)
+    script = tmp_path / "executor-entrypoint.sh"
+    script.write_text(
+        source.read_text().replace("/app/open-terminal-entrypoint.sh", str(terminal))
+        .replace("cd /opt/wangh", f"cd {runtime}")
+    )
+    environment = {
+        **os.environ,
+        "PATH": f"{binaries}:{os.environ['PATH']}",
+        "AGENT_WORKSPACE": str(tmp_path / "workspace"),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "XDG_CACHE_HOME": str(tmp_path / "cache"),
+        "WANGLAB_BROWSER_EGRESS_PROXY": "false",
+        "WANGLAB_TEST_GATEWAY_CAPTURE": str(capture),
+    }
+    result = subprocess.run(["bash", str(script)], env=environment, capture_output=True, timeout=5)
+    assert result.returncode == 0, result.stderr.decode()
+    launched = json.loads(capture.read_text())
+    assert launched["mode"] == "executor"
+    assert launched["args"][0] == "gateway:app"
+    loop_index = launched["args"].index("--loop")
+    assert launched["args"][loop_index + 1] == "asyncio"
 
 
 @pytest.fixture

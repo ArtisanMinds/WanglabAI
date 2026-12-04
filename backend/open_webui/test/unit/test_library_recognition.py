@@ -24,9 +24,9 @@ async def test_opted_in_scan_recognition_preserves_text_and_prepares_search_with
     path = setup.tmp_path / "mixed.pdf"
     mixed_pdf(path)
     calls = []
-    def gateway(request, user, *, job_id, purpose):
+    def gateway(request, user, *, job_id, purpose, **kwargs):
         assert user.id == "alice" and purpose == "recognize"
-        async def complete(model_id, system, prompt, *, images):
+        async def complete(model_id, system, prompt, *, images, **kwargs):
             calls.append(json.loads(prompt)["page"])
             assert images[0].startswith("data:image/png;base64,")
             return {"text": json.dumps({"regions": [{"kind": "paragraph", "bbox": [70, 100, 800, 150],

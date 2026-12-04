@@ -12,7 +12,7 @@ import type { TurnGenerationOptions } from '@deepseek-ai/dsh-client-ui-conversat
 import { formatDuration } from './StatsPills.tsx'
 import { formatRunDuration, formatTokensPerSecond } from './message-chrome.ts'
 import { formatCacheHitPercent, formatTokens } from './token-format.ts'
-import { MEASURE_STYLE, useStatDialog } from './stat-dialog.ts'
+import { useStatDialog } from './stat-dialog.ts'
 import css from './TurnUsagePanel.module.css'
 import dialogCss from './stat-dialog.module.css'
 
@@ -65,7 +65,7 @@ function toolLabel(name: string, t: ChatViewSlotProps['t']): string {
  * @returns The trigger and, while open, its portaled dialog anchored above the trigger.
  */
 export function TurnUsagePanel({ usage, options, cost, t }: TurnUsagePanelProps) {
-  const { open, setOpen, rootRef, panelRef, pos } = useStatDialog()
+  const { open, setOpen, rootRef, panelRef, anchorName } = useStatDialog()
 
   const cacheHit = usage?.cacheReadTokens === undefined
     ? null
@@ -78,7 +78,7 @@ export function TurnUsagePanel({ usage, options, cost, t }: TurnUsagePanelProps)
     .map(effort => effort.charAt(0).toUpperCase() + effort.slice(1)).join(', ') || options?.reasoningEffort || ''
 
   return (
-    <span ref={rootRef} className={css.root}>
+    <span ref={rootRef} style={{ anchorName }} className={css.root}>
       <button
         type="button"
         className={css.trigger}
@@ -96,7 +96,7 @@ export function TurnUsagePanel({ usage, options, cost, t }: TurnUsagePanelProps)
           className={dialogCss.panel}
           role="dialog"
           aria-label={t('message.turnUsage.title')}
-          style={pos ?? MEASURE_STYLE}
+          style={{ positionAnchor: anchorName }}
         >
           <div className={dialogCss.title}>
             <span className={dialogCss.titleLabel}>
@@ -159,14 +159,14 @@ export function TurnUsagePanel({ usage, options, cost, t }: TurnUsagePanelProps)
  * @returns The clock-and-duration trigger and, while open, its portaled dialog anchored above the trigger.
  */
 export function TurnTimePanel({ runMs, tokensPerSecond, ttftMs, toolUsage, t }: TurnTimePanelProps) {
-  const { open, setOpen, rootRef, panelRef, pos } = useStatDialog()
+  const { open, setOpen, rootRef, panelRef, anchorName } = useStatDialog()
   const groupedTools = new Map<string, number>()
   for (const tool of toolUsage?.tools ?? []) {
     const label = toolLabel(tool.name, t)
     groupedTools.set(label, (groupedTools.get(label) ?? 0) + tool.calls)
   }
   return (
-    <span ref={rootRef} className={css.root}>
+    <span ref={rootRef} style={{ anchorName }} className={css.root}>
       <button
         type="button"
         className={css.trigger}
@@ -184,7 +184,7 @@ export function TurnTimePanel({ runMs, tokensPerSecond, ttftMs, toolUsage, t }: 
           className={dialogCss.panel}
           role="dialog"
           aria-label={t('message.turnTime.title')}
-          style={pos ?? MEASURE_STYLE}
+          style={{ positionAnchor: anchorName }}
         >
           <div className={dialogCss.title}>
             <span className={dialogCss.titleLabel}>

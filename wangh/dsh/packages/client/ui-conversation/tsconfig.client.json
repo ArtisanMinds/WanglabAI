@@ -10,13 +10,22 @@
   ],
   "references": [
     {
+      "path": "../config"
+    },
+    {
       "path": "../../../vendor/schemastery"
     },
     {
       "path": "../../api/remotes/tsconfig.client.json"
     },
     {
+      "path": "../../team/agent-team"
+    },
+    {
       "path": "../../api/session-controller/tsconfig.client.json"
+    },
+    {
+      "path": "../ui-session-status/tsconfig.client.json"
     },
     {
       "path": "../../api/workspace-controller/tsconfig.client.json"
@@ -114,6 +123,7 @@
     }
   ],
   "exclude": [
-    "src/index.ts"
+    "src/index.ts",
+    "src/host"
   ]
 }

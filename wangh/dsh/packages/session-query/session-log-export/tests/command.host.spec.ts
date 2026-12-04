@@ -36,13 +36,13 @@ describe('/export Web download command', () => {
 
   it('can hide the command while retaining the authenticated download route', async () => {
     const ctx = new Context()
-    let route: unknown
+    const routes: unknown[] = []
     ctx.provide('commands', { register: () => { throw new Error('command must be disabled') } } as never)
     ctx.provide('connection', {
-      fetch: { register: (value: unknown) => { route = value; return () => Promise.resolve() } },
+      fetch: { register: (value: unknown) => { routes.push(value); return () => Promise.resolve() } },
     } as never)
     const fiber = await ctx.plugin(SessionLogDownload, { registerCommand: false })
-    expect(route).toMatchObject({ path: '/api/session.export', methods: ['GET', 'HEAD'] })
+    expect(routes).toEqual(expect.arrayContaining([expect.objectContaining({ path: '/api/session.export', methods: ['GET', 'HEAD'] })]))
     await fiber.dispose()
   })
 })

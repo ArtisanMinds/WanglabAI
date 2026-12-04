@@ -43,9 +43,9 @@ export interface Config {
   search?: boolean
   /** Register `web_fetch`. Defaults to true. */
   fetch?: boolean
-  /** Upper bound on sources returned by one `web_search` call. */
+  /** Upper bound on sources returned by one `web_search` call. Defaults to 8. */
   searchMaxResults?: number
-  /** Upper bound on queries accepted by one `web_search` call. */
+  /** Upper bound on queries accepted by one `web_search` call. Defaults to 4. */
   searchMaxQueries?: number
   /** Cap on each model-facing source summary, including the truncation marker. Defaults to 800. */
   searchSummaryMaxChars?: number

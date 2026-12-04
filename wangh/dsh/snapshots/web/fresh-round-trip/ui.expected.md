@@ -1,12 +1,15 @@
 - banner:
   - navigation "Session hierarchy": Use the bash tool to
-  - text: Standard mode
+  - text: Work
+  - button "Session panel"
   - button "More actions"
   - button "Open right sidebar"
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"
   - button "More conversation views"
+- navigation "Turn navigation":
+  - button "Jump to turn 1"
 - text: "Use the bash tool to run exactly: echo WEB_E2E_OK. Then reply with the single word DONE and stop. {{clock}}"
 - button "Copy"
 - status: Completed
@@ -16,12 +19,16 @@
 - button "Good response"
 - button "Bad response"
 - button "Branch into a new conversation"
+- button "Time {{duration}}"
 - text: {{clock}}
-- textbox "Message or run a task, / commands, @ files or sessions"
-- button "Add files or run commands"
-- 'button "Access mode, current: Workspace Write"': Workspace Write
+- button "Expand input"
+- textbox "Message or run a task, @ files or sessions"
+- button "Add attachments"
+- 'button "Access mode, current: Workspace"': Workspace
+- button "Extensions"
 - button "Select model, current DeepSeek-V4-Flash": DeepSeek-V4-Flash
+- button "6.2% of context used"
+- status
 - button "Send message" [disabled]
 - button "1 turns 2 steps · {{throughput}} toks/s": 1 turns 2 steps{{throughput}} toks/s
-- button "15.8K toks · Cache hit 99%": 15.8K tokCache hit 99%
-- button "6% of context used": 6%
+- button "15.8K toks · Cache hit 99%": 15.8K toksCache hit 99%

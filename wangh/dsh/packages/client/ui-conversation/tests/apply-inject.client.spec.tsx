@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 import { createEmbeddedPreferences } from '../../ui-settings/src/client/embedded-preferences.ts'
+import * as messageQuotes from '@deepseek-ai/dsh-message-quotes/client'
+import { syncedConfig } from '@deepseek-ai/dsh-client-test-runtime'
+import { apply as applyMenus, inject as injectMenus } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import { render, cleanup } from '@testing-library/react'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { $getRoot, $isTextNode, PASTE_COMMAND } from 'lexical'
@@ -8,6 +11,7 @@ import { registerComposerKeymap } from '../src/client/input/editor/keymap.ts'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { CommandContribution, CommandUiContract } from '@deepseek-ai/dsh-client-ui-commands/client'
+import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { ISession, SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
@@ -16,14 +20,24 @@ import {
 } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionBehaviorOverrides } from '@deepseek-ai/dsh-client-test-runtime'
 import {
-  apply, inject, type ComposerBarInjected, type ConversationInjected,
+  apply, inject, type ComposerBarInjected, type ConversationInjected, type ConversationShellInjected,
   type ConversationSessionHeaderInjected, type ConversationSessionInjected, type ViewTab,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { createConversationStore } from '../src/client/stores.ts'
+
+declare module '@deepseek-ai/dsh-client-ui-slots' {
+  interface SlotMap {
+    'quote-probe': { kind: 'single'; scope: 'session' }
+  }
+}
 import type { SessionInputShell } from '../src/client/input/facade.ts'
 import { RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
+import { SessionSeq } from '@deepseek-ai/dsh-session/types'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { InboxWireState } from '@deepseek-ai/dsh-agent/types'
+import { continuationTurn } from './continuation-fixture.ts'
 
 usePinnedBrowserLanguages('zh-CN')
 
@@ -40,7 +54,7 @@ function sessionFakeFor() {
   } satisfies SessionBehaviorOverrides
 }
 
-async function bench(configure?: (runtime: SlotTestRuntime) => void | Promise<void>) {
+async function bench(configure?: (runtime: SlotTestRuntime) => void | Promise<void>, renderQuote = false) {
   const runtime = await SlotTestRuntime.create()
   await configure?.(runtime)
   if (runtime.ctx.get('remote.session') === undefined) runtime.remote.provideNamespaces({ session: {} })
@@ -70,7 +84,7 @@ async function bench(configure?: (runtime: SlotTestRuntime) => void | Promise<vo
   const opened = vi.fn<(id: SessionId) => void>()
   let mainReference: SessionReference | undefined
   const replaceMain = (id: SessionId, beforeOpen?: (id: SessionId) => void): void => {
-    const next = runtime.sessions.retain(id, { source: 'mainView' })
+    const next = runtime.sessions.retain(id, { source: 'mainView', facets: { conversation: true } })
     try {
       beforeOpen?.(id)
     } catch (error: unknown) {
@@ -101,11 +115,19 @@ async function bench(configure?: (runtime: SlotTestRuntime) => void | Promise<vo
   const locale = new LocaleRuntime(runtime.ctx)
   runtime.ctx.provide('locale', locale)
   runtime.slots.installLocale(locale)
+  runtime.ctx.provide('shortcuts', { catalog: createSnapshotStore([]) })
+  await runtime.mount({ inject: [...injectMenus], apply: applyMenus }, syncedConfig({ resolutionTimeoutMs: 1000 }))
   await runtime.root.declare({
     'main': { kind: 'keyed', scope: 'root' },
-  }, (_props: { renderSlot?: unknown }) => null)
+    'quote-probe': { kind: 'single', scope: 'session' },
+  }, ({ renderFactorySlot, SessionProvider }) => renderQuote ? (
+    <SessionProvider session={rootReference}>
+      {renderFactorySlot('conversation.user.text', { text: '> @literal /review', facts: {} })}
+    </SessionProvider>
+  ) : null)
 
-  const feature = await runtime.mount({ inject: [...inject], apply })
+  const feature = await runtime.mount({ inject: [...inject], apply }, syncedConfig({ busyEnter: 'queue', maxConcurrentFileUploads: 2 }))
+  await runtime.mount(messageQuotes)
   runtime.renderRoot()
   const entryOf = (key: 'main.conversation' | 'conversation.session' | 'conversation.session.header' | 'conversation.composer.bar') =>
     runtime.slots.entries(key)[0]!
@@ -123,6 +145,11 @@ async function bench(configure?: (runtime: SlotTestRuntime) => void | Promise<vo
     return (definition.inject as unknown as (
       sessionId: SessionId | undefined,
     ) => ConversationInjected)(id)
+  }
+  /** Pick a Workspace as the main occurrence does: the shell opens it and adopts the draft of the Session shown. */
+  const selectWorkspace = (id: SessionId | undefined, workspaceId: WorkspaceId): Promise<void> => {
+    const shell = runtime.slots.spec('main.conversation') as { inject: ConversationShellInjected }
+    return shell.inject.openWorkspace(workspaceId, residentApi(id).moveDraft)
   }
   const headerApi = (id: SessionId) => {
     const entry = entryOf('conversation.session.header')
@@ -144,7 +171,7 @@ async function bench(configure?: (runtime: SlotTestRuntime) => void | Promise<vo
   const viewSource = (id: SessionId): ObservableSnapshot<readonly ViewTab[]> =>
     conversationApi(id).injected.hooks.conversationViews
   return {
-    runtime, feature, slots: runtime.slots, entryOf, conversationApi, headerApi, residentApi, composerApi,
+    runtime, feature, slots: runtime.slots, entryOf, conversationApi, headerApi, residentApi, composerApi, selectWorkspace,
     inputApi, viewSource, sessionFake, connectWorkspace, rootUpload, uploads, rootReference, references, opened,
   }
 }
@@ -238,6 +265,381 @@ describe('embedded market draft bridge', () => {
       tools: ['web_research', 'terminal', 'subagent'], subagentsEnabled: true })
     expect(b.draft()).toContain('Read this annual report')
     expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('enables investment research once and prepares an unsent draft (already on: %s)', async (enabled) => {
+    const b = await marketBench()
+    const skillId = 'investment-assistant'
+    b.catalog.skills.push({ name: skillId, enabled: false })
+    if (enabled) b.toolCatalog.mockResolvedValueOnce({ ok: true, value: { tools: [{ name: 'web_research', enabled }] } })
+    b.receive({ ...b.request, skillId, prompt: 'Compare two companies' })
+    await b.expectReply(true)
+    expect(b.selectSkills).toHaveBeenCalledOnce()
+    if (enabled) expect(b.selectTools).not.toHaveBeenCalled()
+    else expect(b.selectTools).toHaveBeenCalledExactlyOnceWith({ sessionId: ROOT,
+      tools: ['web_research', 'terminal'], subagentsEnabled: false })
+    expect(b.postMessage).toHaveBeenCalledWith(expect.objectContaining({ openExtensions: true }), window.location.origin)
+    expect(b.draft()).toBe('/investment-assistant Compare two companies\n\n')
+    expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+  })
+
+  it('keeps the investment draft usable for uploaded reports without a professional dataset service', async () => {
+    const b = await marketBench()
+    const skillId = 'investment-assistant'
+    b.catalog.skills.push({ name: skillId, enabled: true })
+    b.toolCatalog.mockResolvedValueOnce({ ok: true, value: { tools: [] } })
+    b.receive({ ...b.request, skillId, prompt: 'Read this filing' })
+    await b.expectReply(true)
+    expect(b.selectTools).not.toHaveBeenCalled()
+    expect(b.draft()).toContain('Read this filing')
+    expect(b.postMessage).toHaveBeenCalledWith(expect.objectContaining({ openExtensions: false }), window.location.origin)
+  })
+
+  it.each([true, false])('inserts the requested skill with enabled=%s without changing the mode', async (enabled) => {
+    const b = await marketBench({ enabled })
+    b.receive({ ...b.request, newWorkDraft: true })
+    await b.expectReply(true)
+    expect(b.listSkills).toHaveBeenCalledExactlyOnceWith({ sessionId: ROOT }, expect.any(AbortSignal))
+    if (enabled) {
+      expect(b.selectSkills).not.toHaveBeenCalled()
+      expect(b.calls).toEqual(['list'])
+    } else {
+      expect(b.selectSkills).toHaveBeenCalledExactlyOnceWith({ sessionId: ROOT,
+        skills: ['already-enabled', 'video-production'] })
+      expect(b.calls).toEqual(['list', 'skills'])
+    }
+    expect(b.draft()).toBe('/video-production Make a short video.\n\n')
+    expect(b.editorText()).toBe(b.draft())
+    expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+  })
+
+  it('inserts only the command when the example has no prompt', async () => {
+    const b = await marketBench()
+    b.receive({ ...b.request, prompt: '' })
+    await b.expectReply(true)
+    expect(b.selectSkills).not.toHaveBeenCalled()
+    expect(b.draft()).toBe('/video-production ')
+    expect(b.editorText()).toBe(b.draft())
+  })
+
+  it.each(['list', 'skills'] as const)('retains the draft and rejects the request when %s fails', async (stage) => {
+    const b = await marketBench({ enabled: false })
+    const failure = { ok: false as const, error: new RemoteError('gateway/internal', `${stage} unavailable`, {}) }
+    if (stage === 'list') b.listSkills.mockResolvedValueOnce(failure)
+    if (stage === 'skills') b.selectSkills.mockResolvedValueOnce(failure)
+    b.inputApi(ROOT).actions.setDraft('Keep my draft')
+    b.receive()
+    await b.expectReply(false)
+    expect(b.postMessage).toHaveBeenCalledWith(expect.objectContaining({ error: `${stage} unavailable` }), window.location.origin)
+    expect(b.draft()).toBe('Keep my draft')
+    expect(b.editorText()).toBe('Keep my draft')
+    if (stage !== 'skills') expect(b.selectSkills).not.toHaveBeenCalled()
+    expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+  })
+
+  it.each(['origin', 'source'] as const)('ignores a market request from another %s', async (mismatch) => {
+    const b = await marketBench()
+    b.receive(b.request,
+      mismatch === 'origin' ? 'https://other.invalid' : window.location.origin,
+      mismatch === 'source' ? null : window.parent)
+    await b.runtime.flush()
+    expect(b.listSkills).not.toHaveBeenCalled()
+    expect(b.postMessage).not.toHaveBeenCalled()
+    expect(b.draft()).toBe('')
+  })
+
+  it('rejects a request for another Session at once without touching the draft', async () => {
+    const b = await marketBench()
+    b.receive({ ...b.request, sessionId: 'another-session' })
+    await b.expectReply(false, b.request.requestId, 'another-session' as SessionId)
+    expect(b.listSkills).not.toHaveBeenCalled()
+    expect(b.draft()).toBe('')
+  })
+
+  it('reads the catalog once when the market opens, without touching the draft', async () => {
+    const b = await marketBench()
+    b.receive({ type: 'wangh:dsh:market-prewarm', sessionId: ROOT })
+    await vi.waitFor(() => { expect(b.listSkills).toHaveBeenCalledOnce() })
+    expect(b.postMessage).not.toHaveBeenCalled()
+    expect(b.draft()).toBe('')
+  })
+
+  it('ignores a warm-up for another Session', async () => {
+    const b = await marketBench()
+    b.receive({ type: 'wangh:dsh:market-prewarm', sessionId: 'another-session' })
+    await b.runtime.flush()
+    expect(b.listSkills).not.toHaveBeenCalled()
+    expect(b.postMessage).not.toHaveBeenCalled()
+  })
+
+  it('aborts an outstanding catalog read and removes the listener on disposal', async () => {
+    const b = await marketBench()
+    const pending = Promise.withResolvers<MarketResult<MarketCatalog>>()
+    b.listSkills.mockReturnValueOnce(pending.promise)
+    b.inputApi(ROOT).actions.setDraft('Keep my draft')
+    const state = b.inputApi(ROOT).state
+    b.receive()
+    await vi.waitFor(() => { expect(b.listSkills).toHaveBeenCalledOnce() })
+    const signal = b.listSkills.mock.calls[0]![1]
+    await b.feature.dispose()
+    expect(signal.aborted).toBe(true)
+    pending.resolve({ ok: true, value: b.catalog })
+    await b.runtime.flush()
+    b.receive({ ...b.request, requestId: 'after-disposal' })
+    await b.runtime.flush()
+    expect(state.getSnapshot().draft).toBe('Keep my draft')
+    expect(b.listSkills).toHaveBeenCalledOnce()
+    expect(b.selectSkills).not.toHaveBeenCalled()
+    expect(b.postMessage).not.toHaveBeenCalled()
+  })
+
+  it('does not insert or reply to the previous Session after navigation', async () => {
+    const b = await marketBench()
+    const pending = Promise.withResolvers<MarketResult<MarketCatalog>>()
+    b.listSkills.mockReturnValueOnce(pending.promise)
+    b.inputApi(ROOT).actions.setDraft('Root draft')
+    b.receive()
+    await vi.waitFor(() => { expect(b.listSkills).toHaveBeenCalledOnce() })
+    const other = 'market-other' as SessionId
+    await b.runtime.sessions.add({ id: other, session: {} })
+    b.runtime.ctx.uiWorkspace.openSession(other)
+    await b.runtime.flush()
+    expect(b.runtime.ctx.uiSession.adapter.current.getSnapshot().key).toBe(other)
+    b.inputApi(other).actions.setDraft('Other draft')
+    pending.resolve({ ok: true, value: b.catalog })
+    await b.runtime.flush()
+    expect(b.draft()).toBe('Root draft')
+    expect(b.inputApi(other).state.getSnapshot().draft).toBe('Other draft')
+    expect(b.postMessage).not.toHaveBeenCalled()
+    expect(b.selectSkills).not.toHaveBeenCalled()
+    b.receive({ ...b.request, sessionId: other, requestId: 'market-other', prompt: '' })
+    await b.expectReply(true, 'market-other', other)
+    expect(b.inputApi(other).state.getSnapshot().draft).toBe('/video-production Other draft')
+    expect(b.draft()).toBe('Root draft')
+  })
+
+  it.each(['skills'] as const)('mounts Conversation before remote.%s arrives and enables the bridge when it is provided', async (missing) => {
+    const b = await marketBench({ missing })
+    expect(b.entryOf('conversation.session')).toBeDefined()
+    b.inputApi(ROOT).actions.setDraft('Keep my draft')
+    b.receive()
+    await b.runtime.flush()
+    expect(b.listSkills).not.toHaveBeenCalled()
+    expect(b.postMessage).not.toHaveBeenCalled()
+    await provideMarketNamespaces(b.runtime, { [missing]: b.namespaces[missing] })
+    await b.runtime.flush()
+    b.receive()
+    await b.expectReply(true)
+    expect(b.draft()).toBe('/video-production Make a short video.\n\nKeep my draft')
+    expect(b.editorText()).toBe(b.draft())
+  })
+})
+
+describe('embedded host draft bridge', () => {
+  it('adds a cropped figure and its compact reference together, once, without sending', async () => {
+    const b = await marketBench({ missing: 'skills' })
+    const input = b.inputApi(ROOT)
+    input.actions.setDraft('Explain this result')
+    const insertion = { type: 'wangh:dsh:insert-draft', sessionId: ROOT, requestId: 'material-1', text: '',
+      passage: { paperId: 'paper-a', filename: 'paper.pdf', page: 5, endPage: 5, label: 'Figure 1 · p. 5',
+        text: 'Detailed evidence', translated: false, regionId: 'page-5/fig-1', documentId: 'doc-a' },
+      image: { name: 'figure.png', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' } }
+    b.receive(insertion)
+    b.receive(insertion)
+    await vi.waitFor(() => expect(b.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      requestId: 'material-1', ok: true }), window.location.origin))
+    expect(b.draft()).toBe('Explain this result @Figure 1 · p. 5 ')
+    expect(input.state.getSnapshot().attachmentIds).toHaveLength(1)
+    expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+  })
+
+  it('appends host context once per request id, before the skill market is available', async () => {
+    const b = await marketBench({ missing: 'skills' })
+    const insertion = { type: 'wangh:dsh:insert-draft', sessionId: ROOT, requestId: 'paper-1', text: 'Paper A, page 4' }
+    b.receive(insertion)
+    b.receive(insertion)
+    await vi.waitFor(() => {
+      expect(b.postMessage.mock.calls.filter(([message]) =>
+        (message as { type?: string }).type === 'wangh:dsh:insert-draft-result')).toHaveLength(2)
+    })
+    expect(b.postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:insert-draft-result', sessionId: ROOT,
+      requestId: 'paper-1', ok: true }, window.location.origin)
+    expect(b.draft()).toBe('Paper A, page 4\n\n')
+    expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+  })
+
+  it('refuses context addressed to another Session', async () => {
+    const b = await marketBench()
+    b.receive({ type: 'wangh:dsh:insert-draft', sessionId: 'other', requestId: 'paper-2', text: 'Paper B' })
+    await vi.waitFor(() => {
+      expect(b.postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:insert-draft-result', sessionId: 'other',
+        requestId: 'paper-2', ok: false }, window.location.origin)
+    })
+    expect(b.draft()).toBe('')
+  })
+
+  it('inserts a single compact passage reference and expands its evidence only on send', async () => {
+    const b = await marketBench({ missing: 'skills' })
+    const input = b.inputApi(ROOT)
+    const { injected } = b.conversationApi(ROOT)
+    const persist = vi.fn()
+    const unbind = injected.bindDraftPersistence(persist)
+    input.actions.setDraft('What does this show?')
+    const insertion = { type: 'wangh:dsh:insert-draft', sessionId: ROOT, requestId: 'paper-passage', text: '',
+      passage: { paperId: 'paper-42', filename: 'Paper [A].pdf', page: 4, endPage: 5,
+        label: 'Translation · pp. 4–5', text: 'Selected evidence\nSecond line', translated: true } }
+    b.receive(insertion)
+    b.receive(insertion)
+    await vi.waitFor(() => {
+      expect(b.postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:insert-draft-result', sessionId: ROOT,
+        requestId: insertion.requestId, ok: true }, window.location.origin)
+    })
+    expect(b.draft()).toBe('What does this show? @Translation · pp. 4–5 ')
+    expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+    const stored = persist.mock.lastCall?.[0]
+    expect(stored?.references).toHaveLength(1)
+    unbind()
+    input.actions.setDraft('')
+    input.actions.setDraft(JSON.parse(JSON.stringify(stored)))
+    expect(b.draft()).toBe('What does this show? @Translation · pp. 4–5 ')
+    input.actions.submit()
+    await vi.waitFor(() => {
+      expect(b.sessionFake.prompt).toHaveBeenCalledWith([{
+        type: 'text', text: 'What does this show? \n\nTranslated passage from [Paper \\[A\\].pdf (pp. 4-5)](/library/papers/paper-42?page=4)\n\n> Selected evidence\n> Second line',
+      }], 'queue', expect.any(AbortSignal), expect.any(String))
+    })
+  })
+})
+
+describe('Conversation inject API', () => {
+  it.each(['zh', 'en'])('submits empty continuation input in the %s locale', async (locale) => {
+    const b = await bench()
+    onTestFinished(() => b.runtime.dispose())
+    await b.runtime.sessions.replaceEvents(ROOT, continuationTurn({ kind: 'error', error: { code: 'SERVER', message: 'busy' } }))
+    await b.runtime.sessions.setProjection(ROOT, 'conversationContinuation', SessionSeq(5))
+    const composer = b.composerApi(ROOT)
+    b.runtime.ctx.locale.setLocale(locale)
+    const pending = Promise.withResolvers<Awaited<ReturnType<ISession['prompt']>>>()
+    onTestFinished(() => { pending.resolve({ ok: true, value: { accepted: true } }) })
+    b.sessionFake.prompt.mockImplementationOnce(() => pending.promise)
+    composer.retry!(SessionSeq(5))
+    composer.retry!(SessionSeq(5))
+    expect(composer.keyboard!.snapshot.phase).toBe('sending')
+    await vi.waitFor(() => { expect(b.sessionFake.prompt).toHaveBeenCalledOnce() })
+    expect(b.sessionFake.prompt.mock.calls[0]?.[0]).toEqual([])
+    expect(b.sessionFake.prompt.mock.calls[0]?.[1]).toBe('queue')
+    pending.resolve({ ok: true, value: { accepted: true } })
+    await vi.waitFor(() => { expect(composer.keyboard!.snapshot.phase).toBe('plain') })
+    expect(composer.keyboard!.snapshot.draft).toBe('')
+  })
+
+  it('rechecks the addressed failure, draft, and live activity before continuing', async () => {
+    const b = await bench()
+    onTestFinished(() => b.runtime.dispose())
+    await b.runtime.sessions.replaceEvents(ROOT, continuationTurn({ kind: 'error', error: { code: 'TIMEOUT', message: 'timeout' } }))
+    await b.runtime.sessions.setProjection(ROOT, 'conversationContinuation', SessionSeq(5))
+    const composer = b.composerApi(ROOT)
+    const input = b.inputApi(ROOT)
+    composer.retry!(SessionSeq(1))
+    input.actions.setDraft('Keep my new instruction')
+    composer.retry!(SessionSeq(5))
+    expect(input.state.getSnapshot().draft).toBe('Keep my new instruction')
+    input.actions.setDraft('')
+    await b.runtime.sessions.updateSessionSnapshot(ROOT, (state) => { state.running = true })
+    composer.retry!(SessionSeq(5))
+    await b.runtime.sessions.updateSessionSnapshot(ROOT, (state) => { state.running = false })
+    await b.runtime.sessions.appendEvent(ROOT, {
+      type: 'event', event: { type: 'turn/start', seq: SessionSeq(6), time: 1, data: { turn: 2 } },
+    })
+    await b.runtime.sessions.setProjection(ROOT, 'conversationContinuation', null)
+    composer.retry!(SessionSeq(5))
+    expect(input.state.getSnapshot().draft).toBe('')
+    expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+  })
+
+  it('keeps continuation available with injected mode context but excludes pending human steering', async () => {
+    const b = await bench()
+    onTestFinished(() => b.runtime.dispose())
+    await b.runtime.sessions.setProjection(ROOT, 'conversationContinuation', SessionSeq(5))
+    const composer = b.composerApi(ROOT)
+    const context = { id: 'context', role: 'user', content: [{ type: 'text', text: 'approval policy context' }], source: { kind: 'user-approval' } }
+    const inbox: InboxWireState = { 'next-turn': [], 'next-step': [context] }
+    await b.runtime.sessions.setProjection(ROOT, 'inbox', inbox)
+    const user = createUserMessage({ content: [{ type: 'text', text: 'new instruction' }], source: { kind: 'user' } })
+    await b.runtime.sessions.setProjection(ROOT, 'inbox', { ...inbox, 'next-step': [context, user] })
+    composer.retry!(SessionSeq(5))
+    expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+    await b.runtime.sessions.setProjection(ROOT, 'inbox', inbox)
+    composer.retry!(SessionSeq(5))
+    await vi.waitFor(() => { expect(b.sessionFake.prompt).toHaveBeenCalledOnce() })
+    expect(b.sessionFake.prompt.mock.calls[0]?.[0]).toEqual([])
+  })
+
+  it.each(['next-turn', 'pending', 'block', 'attachment', 'subagent', 'removed', 'closed'] as const)(
+    'rejects a stale continuation click after %s changes', async (condition) => {
+      const b = await bench()
+      onTestFinished(() => b.runtime.dispose())
+      await b.runtime.sessions.setProjection(ROOT, 'conversationContinuation', SessionSeq(5))
+      const composer = b.composerApi(ROOT)
+      switch (condition) {
+        case 'pending':
+          await b.runtime.sessions.updateSessionSnapshot(ROOT, (state) => { state.pendingSubmissions = [{ requestId: 'pending' as SessionRequestId, placement: 'transcript', time: 0, text: 'newer message', attachments: [] }] })
+          break
+        case 'next-turn':
+          await b.runtime.sessions.setProjection(ROOT, 'inbox', { 'next-turn': [createUserMessage({ content: [{ type: 'text', text: 'queued' }], source: { kind: 'user' } })], 'next-step': [] })
+          break
+        case 'block':
+          b.runtime.ctx.conversation.blocks.set(ROOT, { reason: 'Choose a model' })
+          break
+        case 'attachment':
+          expect(composer.addFiles?.([new File([Uint8Array.of(1)], 'draft.pdf', { type: 'application/pdf' })])).toBeNull()
+          break
+        case 'subagent':
+          await b.runtime.sessions.updateSessionSnapshot(ROOT, (state) => { state.subagent = { address: { parentSessionId: ROOT, childSessionId: ROOT, mode: 'continuable' } } })
+          break
+        case 'removed':
+          await b.runtime.sessions.updateSessionSnapshot(ROOT, (state) => { state.removed = true })
+          break
+        case 'closed':
+          await b.runtime.sessions.updateSessionSnapshot(ROOT, (state) => { state.openState = 'error' })
+          break
+      }
+      const before = b.inputApi(ROOT).state.getSnapshot().draft
+      composer.retry!(SessionSeq(5))
+      expect(b.inputApi(ROOT).state.getSnapshot().draft).toBe(before)
+      expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['refused', 'failed'] as const)('keeps continuation input empty and exposes submission failure when %s', async (outcome) => {
+    const b = await bench()
+    onTestFinished(() => b.runtime.dispose())
+    await b.runtime.sessions.setProjection(ROOT, 'conversationContinuation', SessionSeq(5))
+    const composer = b.composerApi(ROOT)
+    if (outcome === 'refused') b.sessionFake.prompt.mockImplementationOnce(async () => {
+      const error = new RemoteError('gateway/internal', 'request refused', {})
+      await b.runtime.sessions.updateSessionSnapshot(ROOT, (state) => { state.promptError = { op: 'send', error } })
+      return { ok: false, error }
+    })
+    else b.sessionFake.prompt.mockRejectedValueOnce(new Error('connection lost'))
+    composer.retry!(SessionSeq(5))
+    await vi.waitFor(() => { expect(b.sessionFake.prompt).toHaveBeenCalledOnce(); expect(composer.keyboard!.snapshot.phase).toBe('plain') })
+    expect(composer.keyboard!.snapshot.draft).toBe('')
+    if (outcome === 'refused') expect(b.runtime.sessions.binding(ROOT)!.session.getSnapshot().promptError?.error.message).toBe('request refused')
+    else expect(composer.hooks.notices.getSnapshot()).toMatchObject({ level: 'error', text: 'connection lost' })
+    composer.retry!(SessionSeq(5))
+    await vi.waitFor(() => { expect(b.sessionFake.prompt).toHaveBeenCalledTimes(2) })
+  })
+
+  it('renders literal quote text through the actual Factory and keyed node registration', async () => {
+    const b = await bench(undefined, true)
+    onTestFinished(() => b.runtime.dispose())
+    const errors = vi.fn()
+    const unsubscribe = b.slots.onEntryError(errors)
+    onTestFinished(unsubscribe)
+    await vi.waitFor(() => { expect(document.querySelector('[data-quote-preview-text]')?.textContent).toBe('@literal /review') })
+    expect(document.querySelector('[data-slot-error]')).toBeNull()
+    expect(errors).not.toHaveBeenCalled()
   })
 
   it.each([true, false])('enables investment research once and prepares an unsent draft (already on: %s)', async (enabled) => {
@@ -664,7 +1066,7 @@ describe('Conversation inject API', () => {
       expect(activate).toHaveBeenLastCalledWith('custom')
       activate.mockClear()
 
-      using mainReference = b.runtime.sessions.retain(ROOT, { source: 'mainView' })
+      using mainReference = b.runtime.sessions.retain(ROOT, { source: 'mainView', facets: { conversation: true } })
       await b.runtime.flush()
       expect(mainReference.sessionId).toBe(ROOT)
       expect(activate).not.toHaveBeenCalled()
@@ -793,7 +1195,7 @@ describe('Conversation inject API', () => {
       text.select(0, 2)
     }, { discrete: true })
     const off = registerComposerKeymap(editor, {
-      arbitrate: () => 'pass', space: () => false, dismissPopup: () => {},
+      arbitrate: () => 'pass', space: () => false, dismissPopup: () => {}, recallHistory: () => false,
       canSubmit: () => true, submit: () => {}, pasteText: (text) => { composer.keyboard!.paste(text) },
       intakeFiles: (files, directories) => { expect(composer.addFiles?.(files, directories)).toBeNull() },
     })
@@ -807,10 +1209,12 @@ describe('Conversation inject API', () => {
       })), getData: () => '',
     } })
     editor.update(() => { editor.dispatchCommand(PASTE_COMMAND, event) }, { discrete: true })
-    expect(state.getSnapshot().draft).toBe('读取 @a.txt @"my project/" @b.txt ')
-    const view = render(<div>{createUserTextFixture()({ text: state.getSnapshot().draft, facts: {} })}</div>)
+    // The Session works in `/proj`; each path still stays absolute, so it names the same file after the Session moves.
+    expect(state.getSnapshot().draft).toBe('读取 @/proj/a.txt @"/proj/my project/" @/proj/b.txt ')
+    const renderText = createUserTextFixture()
+    const view = render(<div>{renderText({ text: state.getSnapshot().draft, facts: {} })}</div>)
     expect(view.container.querySelector('[data-ref-chip="folder"]')?.textContent).toBe('my project')
-    expect(view.container.querySelector('[data-ref-chip="folder"]')?.getAttribute('title')).toBe('@"my project/"')
+    expect(view.container.querySelector('[data-ref-chip="folder"]')?.getAttribute('title')).toBe('@"/proj/my project/"')
   })
 
   it('rejects the whole file batch before changing the draft when a later path is unrepresentable', async () => {
@@ -853,7 +1257,6 @@ describe('Conversation inject API', () => {
 
   it('moves a draft only when Workspace navigation changes Session', async () => {
     const b = await bench()
-    const resident = b.residentApi(ROOT)
     const { state, actions } = b.inputApi(ROOT)
     actions.setDraft('carry me')
     expect(b.composerApi(ROOT).addFiles?.([
@@ -862,7 +1265,7 @@ describe('Conversation inject API', () => {
     await vi.waitFor(() => { expect(b.rootUpload).toHaveBeenCalledOnce() })
 
     b.connectWorkspace.mockResolvedValueOnce(ROOT)
-    await resident.selectWorkspace('workspace-1' as WorkspaceId)
+    await b.selectWorkspace(ROOT, 'workspace-1' as WorkspaceId)
     expect(b.opened).toHaveBeenCalledWith(ROOT)
     expect(state.getSnapshot().draft).toBe('carry me')
 
@@ -877,12 +1280,33 @@ describe('Conversation inject API', () => {
     b.uploads.set(other, targetUpload)
     await b.runtime.sessions.add({ id: other, session: {} })
     b.connectWorkspace.mockResolvedValueOnce(other)
-    await resident.selectWorkspace('workspace-2' as WorkspaceId)
+    await b.selectWorkspace(ROOT, 'workspace-2' as WorkspaceId)
     expect(b.opened).toHaveBeenCalledWith(other)
     expect(state.getSnapshot().draft).toBe('')
     expect(b.inputApi(other).state.getSnapshot().draft).toBe('carry me')
     await vi.waitFor(() => { expect(targetUpload).toHaveBeenCalledOnce() })
     expect(b.inputApi(other).state.getSnapshot().attachmentIds).toHaveLength(1)
+    await b.runtime.dispose()
+  })
+
+  it('leaves a draft whose message is still being sent with its Session', async () => {
+    const b = await bench()
+    const pending = Promise.withResolvers<Awaited<ReturnType<ISession['prompt']>>>()
+    b.sessionFake.prompt.mockReturnValueOnce(pending.promise)
+    const { state, actions } = b.inputApi(ROOT)
+    actions.setDraft('in flight')
+    actions.submit()
+    await vi.waitFor(() => { expect(b.sessionFake.prompt).toHaveBeenCalledOnce() })
+    expect(state.getSnapshot().phase).toBe('sending')
+    const other = 'sending-target' as SessionId
+    await b.runtime.sessions.add({ id: other, session: {} })
+    b.connectWorkspace.mockResolvedValueOnce(other)
+    await b.selectWorkspace(ROOT, 'workspace-sending' as WorkspaceId)
+    expect(b.opened).toHaveBeenCalledWith(other)
+    expect(b.inputApi(other).state.getSnapshot().draft).toBe('')
+    expect(state.getSnapshot().draft).toBe('in flight')
+    pending.resolve({ ok: true, value: { accepted: true } })
+    await vi.waitFor(() => { expect(state.getSnapshot()).toMatchObject({ phase: 'plain', draft: '' }) })
     await b.runtime.dispose()
   })
 
@@ -898,7 +1322,7 @@ describe('Conversation inject API', () => {
     const other = 'structured-target' as SessionId
     await b.runtime.sessions.add({ id: other, session: {} })
     b.connectWorkspace.mockResolvedValueOnce(other)
-    await b.residentApi(ROOT).selectWorkspace('workspace-structured' as WorkspaceId)
+    await b.selectWorkspace(ROOT, 'workspace-structured' as WorkspaceId)
     expect(b.inputApi(other).state.getSnapshot().draft).toBe(draft.text)
     expect(b.inputApi(other).state.getSnapshot().occurrences).toMatchObject(draft.references)
     expect(b.inputApi(ROOT).state.getSnapshot().draft).toBe('')
@@ -909,12 +1333,12 @@ describe('Conversation inject API', () => {
   it('supports no-Session navigation and propagates Workspace connection failure', async () => {
     const b = await bench()
     b.connectWorkspace.mockResolvedValueOnce(ROOT)
-    await b.residentApi(undefined).selectWorkspace('workspace-0' as WorkspaceId)
+    await b.selectWorkspace(undefined, 'workspace-0' as WorkspaceId)
     expect(b.opened).toHaveBeenCalledWith(ROOT)
 
     const opens = b.opened.mock.calls.length
     b.connectWorkspace.mockRejectedValueOnce(new Error('offline'))
-    await expect(b.residentApi(ROOT).selectWorkspace('workspace-4' as WorkspaceId))
+    await expect(b.selectWorkspace(ROOT, 'workspace-4' as WorkspaceId))
       .rejects.toThrow('offline')
     expect(b.opened).toHaveBeenCalledTimes(opens)
     await b.runtime.dispose()

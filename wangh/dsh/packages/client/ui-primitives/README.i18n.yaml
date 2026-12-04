@@ -15,26 +15,26 @@
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
 /deepseek-ai-dsh-client-ui-primitives/use-this-package:
-  en: ead6be55c7c9d7cf
-  zh: 125ad36db7328551
+  en: f4b8f00c40213dc1
+  zh: 7d12e0b41beabda4
 /deepseek-ai-dsh-client-ui-primitives/use-this-package/component-catalog:
-  en: 9eb42481efd7717e
-  zh: e6a531782b0a0a3c
+  en: 2c62a5b67215fc8a
+  zh: 0aebfbab9ce45964
 /deepseek-ai-dsh-client-ui-primitives/use-this-package/controls-and-icons:
   en: 4169396145f90ed6
   zh: 253a06fc6c5eb877
 /deepseek-ai-dsh-client-ui-primitives/use-this-package/rendering-agent-output:
-  en: 7c737c6fbbfe2033
-  zh: 8c936d7628ebde01
+  en: 54f9a84af93dbd29
+  zh: b64a9c1dbfcb1aa7
 /deepseek-ai-dsh-client-ui-primitives/use-this-package/localizing-copy:
-  en: 81e58c7b342baf3c
-  zh: 6cd47b16124b215c
+  en: feafe4919db13609
+  zh: 5216b661f4f84220
 /deepseek-ai-dsh-client-ui-primitives/understand-the-implementation:
-  en: 73b4a95f7db7c62e
-  zh: a27e5d8e0d000300
+  en: 4e9c7dcbca4dbc93
+  zh: 36d2b0b62270c356
 /deepseek-ai-dsh-client-ui-primitives/understand-the-implementation/source-map:
-  en: fd510d34404eb090
-  zh: d05b0890db929ae6
+  en: a39e67d79e171221
+  zh: 593e260c073336f9
 /deepseek-ai-dsh-client-ui-primitives/understand-the-implementation/input-modality:
   en: cb61e1a37d6c27e5
   zh: 1f3fa79dd5ab2e45
@@ -45,8 +45,8 @@
   en: c4eee6b376235454
   zh: 025f5e57c1fcafc0
 /deepseek-ai-dsh-client-ui-primitives/further-exploration:
-  en: 4a0201adb82c8f6f
-  zh: e397f855c14aabd1
+  en: 7720d08909327516
+  zh: d125bd83b9e9ae7c
 /deepseek-ai-dsh-client-ui-primitives/model-experience:
   en: 3120df665299c634
   zh: 1d9f365d091d0d2a
@@ -54,8 +54,8 @@
   en: ca75c51c89c2c9b0
   zh: de54f3467ef3b9be
 /deepseek-ai-dsh-client-ui-primitives/known-limitations-and-deferred-work:
-  en: 6b4d21406db53e7c
-  zh: aa130102a8f7cd13
+  en: 96ab15bc5b281c46
+  zh: b1e073e60e348b0e
 /deepseek-ai-dsh-client-ui-primitives/known-limitations-and-deferred-work/dev-note:
   en: e67f633dc6fe7773
   zh: 3bb0c20c93f16f98

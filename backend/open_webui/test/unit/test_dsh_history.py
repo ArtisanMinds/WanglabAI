@@ -441,6 +441,24 @@ def test_non_image_history_uses_the_same_import_route(route):
     assert route.binding.call_args.kwargs["model_id"] == "text-model"
 
 
+def test_legacy_history_larger_than_20_mib_is_imported_without_upload_limit(route):
+    # The 20 MiB image/request budget is not a conversation-history limit.
+    content = "x" * (20 * 1024 * 1024 + 1)
+    route.read.return_value.chat = {
+        "models": ["text-model"],
+        "messages": [{"id": "large-prompt", "role": "user", "content": content}],
+    }
+    route.catalog.return_value = {"text-model": {"id": "text-model"}}
+
+    opened = invoke()
+
+    assert opened["imported"] is True
+    events = route.rpc.call_args.args[2]["events"]
+    prompt = next(event for event in events if event["type"] == "user/message")
+    assert len(prompt["data"]["content"][0]["text"]) == len(content)
+    route.binding.assert_called_once()
+
+
 def test_removed_historical_model_uses_typed_user_preferences(route):
     route.catalog.return_value = {
         "first-model": {"id": "first-model"},

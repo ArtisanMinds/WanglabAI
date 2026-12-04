@@ -54,7 +54,7 @@ function failureFrom(match: ConversationMatch): TurnErrorState['failure'] | unde
   if (match.event.type !== 'turn/end') return undefined
   const failure = endFailure(match.event.data.reason)
   if (failure === undefined) return undefined
-  const display = displayFailure(failure)
+  const display = failure.code === 'INTERRUPTED' ? failure : displayFailure(failure)
   return {
     seq: match.event.seq,
     time: match.event.time,

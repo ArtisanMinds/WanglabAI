@@ -6,10 +6,6 @@ const conversationCss = readFileSync(fileURLToPath(new URL(
   '../src/client/skeleton/ConversationRoot.module.css',
   import.meta.url,
 )), 'utf8')
-const conversationSource = readFileSync(fileURLToPath(new URL(
-  '../src/client/skeleton/ConversationRoot.tsx',
-  import.meta.url,
-)), 'utf8')
 
 /** Return one stylesheet rule body for an exact class selector. */
 function rule(css: string, selector: string): string {
@@ -18,15 +14,17 @@ function rule(css: string, selector: string): string {
   return match?.[1] ?? ''
 }
 
-describe('conversation preference-controlled width styles', () => {
-  it('keeps width drag targets out of the conversation', () => {
-    expect(conversationCss).not.toMatch(/\.widthHandle\b/)
-    expect(conversationSource).not.toContain('widthHandle')
+describe('conversation width handle styles', () => {
+  it('keeps the gutter hit target narrow', () => {
+    for (const side of ['left', 'right']) {
+      expect(conversationCss).toMatch(new RegExp(`\\.widthHandle\\[data-side='${side}'\\]\\s*\\{[^}]*width:\\s*min\\(\\s*10px`, 's'))
+    }
   })
 
   it('shares the preference width axis with the composer', () => {
     const body = rule(conversationCss, '.body')
-    expect(body).toMatch(/--dsh-chat-content-width:\s*var\(\s*--dsh-chat-user-width,/)
+    expect(body).toMatch(/--dsh-chat-content-width-resolved:\s*var\(\s*--dsh-chat-user-width,/)
+    expect(body).toContain('--dsh-chat-content-width: var(--dsh-chat-content-width-resolved)')
     expect(body).toContain('--dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px)')
   })
 

@@ -69,6 +69,12 @@ export class SidebarSessionViews {
   /** Plugin shutdown releases every view, including any awaiting a React unmount. */
   dispose(): void {
     this.closed = true
+    this.clear()
+  }
+
+  /** Withdraw every view and release its subscriptions before changing the chat-scoped carrier. */
+  clear(): void {
+    this.selected = undefined
     this.views.clear()
     this.source.set([])
     for (const view of this.viewsByReference.values()) view.dispose()

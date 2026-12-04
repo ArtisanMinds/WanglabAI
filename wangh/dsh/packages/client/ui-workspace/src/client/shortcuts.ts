@@ -55,6 +55,7 @@ export function createWorkspaceShortcutControls(): WorkspaceShortcutControls {
  * @param controls - browser-owned opening requests.
  * @param archiveSession - shared archive action, including running-work confirmation and notices.
  * @param reportForkFailure - publish a classified failure through the frame-wide notice channel.
+ * @param markSession - shared reading action; only failed writes raise a notice.
  */
 export function installWorkspaceShortcuts(
   ctx: Context,
@@ -62,6 +63,7 @@ export function installWorkspaceShortcuts(
   controls: ReturnType<typeof createWorkspaceShortcutControls>,
   archiveSession: (sessionId: SessionId) => void,
   reportForkFailure: (reason: 'unavailable' | 'failed') => void,
+  markSession: (sessionId: SessionId, unread: boolean) => void,
 ): void {
   // WangH owns new, fork, rename and archive through OpenWebUI, and the
   // workspace rail is hidden when embedded. Registering these here would act on
@@ -121,4 +123,30 @@ export function installWorkspaceShortcuts(
         archiveSession(target.id)
       } }
   })
+  ctx.effect(() => ctx.shortcuts.register({
+    id: 'session.toggleRead' as ShortcutCommandId,
+    label: () => t('shortcut.toggleRead'), aliases: ['mark as read', 'mark as unread', 'toggle unread'],
+    defaults: {
+      'desktop:macos': { code: 'KeyU', modifiers: ['primary', 'shift'] },
+      'desktop:windows': { code: 'KeyU', modifiers: ['primary', 'shift'] },
+      'web:macos': { code: 'KeyU', modifiers: ['primary', 'shift'] },
+      'web:windows': { code: 'KeyU', modifiers: ['primary', 'shift'] },
+    },
+    regions: ['page', 'editable'], modals: [],
+    resolve: (context) => {
+      const target = current()
+      if (target === undefined || target.blank) return { status: 'blocked', reason: t('shortcut.noSession') }
+      // Like the row menu, a Peer that may not mark reading has no reading command.
+      if (!ctx.remoteAccess.source('session', target.id, 'sessionStatus/mark').getSnapshot()) return { status: 'pass' }
+      if (context.modal !== null) return { status: 'blocked', reason: t('shortcut.closeDialog') }
+      if (ctx.layout.panelInfo.getSnapshot().activePanelId !== null) return { status: 'blocked', reason: t('shortcut.closePanel') }
+      if (ctx.workspaces.list.getSnapshot().archivedSessionIds.includes(target.id)) {
+        return { status: 'blocked', reason: t('shortcut.archivedReading') }
+      }
+      const status = ctx.uiSession.sessionStatus
+      if (!status.readingReady.getSnapshot()) return { status: 'blocked', reason: t('shortcut.readingUnavailable') }
+      const unread = status.getSnapshot().get(target.id)?.completionUnread === true
+      return { status: 'handled', run: () => { markSession(target.id, !unread) } }
+    },
+  }), 'ui-workspace: session.toggleRead')
 }

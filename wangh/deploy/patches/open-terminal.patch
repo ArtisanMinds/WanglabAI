@@ -278,10 +278,10 @@ index 0000000..ca21a28
 +ENTRYPOINT ["/usr/bin/tini", "--", "/app/entrypoint.sh"]
 +CMD ["run"]
 diff --git a/README.md b/README.md
-index 0e8b8d0..1043455 100644
+index 2845548..3d2d663 100644
 --- a/README.md
 +++ b/README.md
-@@ -1,140 +1,15 @@
+@@ -1,164 +1,57 @@
 -# Open Terminal
 +# WangH OpenTerminal integration
  
@@ -289,21 +289,30 @@ index 0e8b8d0..1043455 100644
 +This directory contains the OpenTerminal executor used by WangH. The HTTP API requires the executor's API key; WangH resolves the authenticated user and chat before forwarding requests.
  
 -[Documentation](https://docs.openwebui.com/features/open-terminal/) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/open-webui/open-terminal/issues)
-+## Process and terminal ownership
++The local source is Open Terminal **0.18.9**, adopted from `subproject/open-terminal`
++at `a23c902f9e078da2c5792b059ece097eb6ff2856`. Build the runtime with the root
++`Dockerfile` target `executor`; its `open-terminal-source` stage installs this
++package over the pinned base image. The production image and resource settings
++come from `wangh/deploy/production/compose.json`. This source update does not
++change a running deployment.
  
 -[![Open Terminal in Open WebUI](https://docs.openwebui.com/assets/images/open-terminal-file-browser-54b7cab404a39c11532ca356b40ff6ed.png)](https://docs.openwebui.com/features/open-terminal/)
-+Background processes and browser PTYs retain their `X-User-Id` and `X-Session-Id` owners. Listing, reading, writing, killing, and WebSocket attachment require the same identifiers. Private per-user executors omit `X-User-Id` consistently on HTTP and WebSocket requests; `X-Session-Id` still separates conversations sharing project files. Recreating a live PTY identifier returns 409 instead of replacing its process. Model subprocesses and browser terminals retain their separate lifecycle APIs.
++## Process and terminal ownership
  
 -[![PyPI](https://img.shields.io/pypi/v/open-terminal)](https://pypi.org/project/open-terminal/)
 -[![License](https://img.shields.io/github/license/open-webui/open-terminal)](LICENSE)
 -[![GitHub stars](https://img.shields.io/github/stars/open-webui/open-terminal?style=social)](https://github.com/open-webui/open-terminal)
-+## File comparison
++Background processes and browser PTYs retain their `X-User-Id` and `X-Session-Id` owners. Listing, reading, writing, killing, and WebSocket attachment require the same identifiers. Private per-user executors omit `X-User-Id` consistently on HTTP and WebSocket requests; `X-Session-Id` still separates conversations sharing project files. Recreating a live PTY identifier returns 409 instead of replacing its process. Model subprocesses and browser terminals retain their separate lifecycle APIs.
  
 -## Installation
-+The internal `POST /files/compare` operation accepts `original`, `revised`, optional `root`, and `ignore_whitespace`. WangH supplies the authorized workspace root and checks both paths before provisioning an executor. OpenTerminal checks filesystem permissions and real paths again, including symbolic-link escapes. The operation reads files and never rewrites them.
++Several viewers can attach to the same owned PTY. Each tracks its output cursor
++and acknowledgements; closing one viewer preserves the shell and the other
++viewers. Detached shells retain bounded output for reconnection. Command Stop
++waits up to three seconds before forcing termination, then waits for the log's
++final output before publishing the stopped state.
  
 -### Docker
-+Comparison reuses [upstream OpenTerminal's implementation](../../subproject/open-terminal/open_terminal/utils/file_compare.py) at commit `542094a`. A separate Python process extracts text or spreadsheet cell values and returns line differences. Formatting, images, layout, and formula expressions are outside its comparison scope. Empty extraction and unsupported binary formats return an error rather than a misleading empty comparison.
++## Workspace search
  
 -```bash
 -docker run -d --name open-terminal --restart unless-stopped \
@@ -312,9 +321,20 @@ index 0e8b8d0..1043455 100644
 -  -e OPEN_TERMINAL_API_KEY=your-secret-key \
 -  ghcr.io/open-webui/open-terminal:latest
 -```
--
++The ordinary `GET /files/search` keeps its ranked filename results. The internal
++`workspace=true` mode ports DSH's `packages/api/workspace-files/src/search.ts`
++to this executor and returns `{matches, truncated, incomplete}` with relative
++paths. `excluded_paths` is a JSON array of literal names or root-relative paths;
++`show_hidden` and `respect_gitignore` select the native ripgrep options. VCS
++metadata is excluded, directories derive from matching listed-file ancestors,
++and results sort by depth then path. A search considers at most 100,000 files,
++returns at most 512 matches, and has a 30-second deadline. Timeout and caller
++disconnect terminate and reap ripgrep. No search runs against the shared DSH
++host filesystem.
+ 
 -The API is available at `http://localhost:8000`, with interactive docs at [/docs](http://localhost:8000/docs). The volume keeps your files between container updates. Replace `your-secret-key` with your own key.
--
++## Coding-agent processes
+ 
 -| Image tag | Includes |
 -| --- | --- |
 -| `latest` | Full toolkit: Python, Node.js, build tools, browser, desktop, and document tools |
@@ -323,23 +343,41 @@ index 0e8b8d0..1043455 100644
 -| `slim` | Minimal Debian environment with git, curl, and jq |
 -| `alpine` | Minimal Alpine environment with git, curl, and jq |
 -| `openshift` | Minimal image for OpenShift restricted non-root policies |
--
++Upstream's native adapters are present in `open_terminal/agents`. Codex uses
++`codex app-server --listen stdio://`; Claude Code uses `claude` with native
++`stream-json` input/output. Agent sessions enforce the same user and chat owners.
++`OPEN_TERMINAL_ENABLE_AGENTS=false` disables discovery and launch, and
++`OPEN_TERMINAL_AGENTS=codex,claude-code` limits the provider list.
+ 
 -Use `:agents` to run `codex` or `claude` from a terminal, signing in with your own account. See the [deployment guide](docs/deployment.md) for agent setup, image capabilities, custom packages, and updates.
--
++WangH currently exposes its existing browser PTY and DSH routes. The new native
++agent routes are not connected to its chat UI, and the executor image does not
++install Codex or Claude Code. A user-installed CLI can run directly inside the
++existing PTY's filesystem permission boundary. Connecting a native agent to chat
++requires selecting it as the conversation executor and mapping its approvals,
++history, usage and cancellation; nesting it inside the DSH model loop would
++duplicate those responsibilities.
+ 
 -### Python
--
++## File comparison
+ 
 -Requires Python 3.11+.
--
++The internal `POST /files/compare` operation accepts `original`, `revised`, optional `root`, and `ignore_whitespace`. WangH supplies the authorized workspace root and checks both paths before provisioning an executor. OpenTerminal checks filesystem permissions and real paths again, including symbolic-link escapes. The operation reads files and never rewrites them.
+ 
 -```bash
 -# uv (replace your-secret-key)
 -uvx open-terminal@latest run --host 0.0.0.0 --port 8000 --api-key your-secret-key
--
++Comparison reuses [upstream OpenTerminal's implementation](../../subproject/open-terminal/open_terminal/utils/file_compare.py) at commit `542094a`. A separate Python process extracts text or spreadsheet cell values and returns line differences. Formatting, images, layout, and formula expressions are outside its comparison scope. Empty extraction and unsupported binary formats return an error rather than a misleading empty comparison.
+ 
 -# Or pip
 -pip install open-terminal
 -open-terminal run --host 0.0.0.0 --port 8000
 -```
 -
--Linux defaults to a separate desktop, preferring GNOME and falling back to XFCE. Both use the noVNC viewer, including GNOME on Wayland-only systems such as Ubuntu 26.04. GNOME Wayland additionally requires `x11vnc` for its VNC transport; see [desktop setup](docs/configuration.md#desktop) for all required packages. Keep your existing display manager if prompted during installation. Docker `latest` includes XFCE and its dependencies. Sharing your actual logged-in desktop requires `--desktop-mode host`.
+-The [Open Machine alias package](packages/open-machine) provides the same CLI as
+-`open-machine` and depends on `open-terminal`.
+-
+-Linux defaults to a separate XFCE desktop. Select GNOME explicitly with `--desktop-environment gnome`. On Debian and Ubuntu, `open-terminal install-deps` installs the packages for the desktop and Chrome tabs; see [desktop setup](docs/configuration.md#desktop) for other systems. Keep your existing display manager if prompted during installation. Docker `latest` includes XFCE and its dependencies. Sharing your actual logged-in desktop requires `--desktop-mode host`.
 -
 -If no API key is configured, one is generated and printed at startup. For Docker, find it with `docker logs open-terminal`.
 -
@@ -362,6 +400,16 @@ index 0e8b8d0..1043455 100644
 -Use port `0` to select an available port. The bind address and port are logged at startup.
 -With `--ipc`, `--host` requires an explicit `--port`; `--cftunnel` is not supported.
 -
+-To reach an IPC server on another machine over SSH, forward to the socket. If that machine's SSH server
+-blocks socket forwarding (`AllowStreamLocalForwarding no`), run `open-terminal bridge` over SSH instead.
+-It relays its stdin and stdout to the socket, so the client speaks HTTP over the SSH session:
+-
+-```bash
+-ssh user@host open-terminal bridge /path/to/private-directory/api.sock
+-```
+-
+-`bridge` supports Unix sockets only.
+-
 -## Connect to Open WebUI
 -
 -1. Open **Settings → Admin → Integrations → Open Terminal**.
@@ -376,6 +424,10 @@ index 0e8b8d0..1043455 100644
 -
 -Install and sign in to the agent CLIs as the user running Open Terminal. In a compatible Open WebUI checkout, selecting this terminal adds its discovered models to the existing model selector as `<agent>/<model>`. Agent conversations run in the terminal's current directory, with streaming output, native tool/extension approvals, attachments, Stop, and conversation continuation.
 -
+-Discovery launches installed agent CLIs to ask for their models. Set `OPEN_TERMINAL_ENABLE_AGENTS=false` to disable coding agents
+-or `OPEN_TERMINAL_AGENTS=claude-code,codex` to allow specific providers. Custom ACP agents use IDs such as `acp-kiro`.
+-An empty list allows all providers when coding agents are enabled. Restart Open Terminal after changing these settings.
+-
 -| Agent | Native interface | Executable override |
 -| --- | --- | --- |
 -| Codex | `codex app-server --listen stdio://` | `OPEN_TERMINAL_CODEX_COMMAND` |
@@ -386,14 +438,17 @@ index 0e8b8d0..1043455 100644
 -| Cline | `cline --acp` | `OPEN_TERMINAL_CLINE_COMMAND` |
 -| Gemini CLI | `gemini --acp` | `OPEN_TERMINAL_GEMINI_COMMAND` |
 -| Pi | `pi --mode rpc` | `OPEN_TERMINAL_PI_COMMAND` |
+-| Hermes | `hermes acp` | `OPEN_TERMINAL_HERMES_COMMAND` |
+-| Antigravity | `agy acp` | `OPEN_TERMINAL_ANTIGRAVITY_COMMAND` |
+-| GitHub Copilot | `copilot --acp` | `OPEN_TERMINAL_COPILOT_COMMAND` |
+-| Goose | `goose acp` | `OPEN_TERMINAL_GOOSE_COMMAND` |
+-| Qwen Code | `qwen --acp` | `OPEN_TERMINAL_QWEN_COMMAND` |
 -
--These adapters target current CLI protocols. ACP model discovery prefers session config options and also reads the native `models` field still advertised by current agents such as Gemini. Pi requires the current RPC `agent_settled` completion event and `--session-id` support. There are no hardcoded model lists. Log in through the CLI before using WebUI; the integration does not run interactive login flows. ACP agents execute their own filesystem and terminal tools in this environment. Pi follows its native tool policy; WebUI forwards extension confirmation dialogs but does not add a separate per-tool permission layer.
+-Any other ACP agent, such as those in the [ACP Registry](https://agentclientprotocol.com/get-started/registry), can be added without a code change. List them in `OPEN_TERMINAL_ACP_AGENTS` as a JSON object of ids, display names and launch commands:
 -
--ACP history replay is suppressed when resuming an already saved WebUI conversation. If an agent does not advertise native resume, the next turn receives the saved conversation text instead. Agent-specific editor extensions beyond ACP's standard permissions and form elicitation are not implemented.
--
--The same flow works through Tether's saved connection and outbound relay; the hosted server does not need to reach the local machine's IP. All three applications need the agent-capable changes. Provider CLIs and their login credentials stay in the terminal environment; no provider SDK is required in WebUI. Executable overrides above accept a path to the installed CLI.
--
--The authenticated `/agents` catalog advertises installed providers and models. `POST /agents/{provider}/sessions` starts an owned process; `/agents/sessions/{id}` inspects or deletes it. Its `/connect` WebSocket carries native JSONL inside sequenced input/output frames with acknowledgements and replay. Sessions require `X-User-Id` and `X-Session-Id` ownership headers (single-user clients may omit `X-User-Id`). WebSocket clients send an initial `{ "type": "auth", "token": "<API key>", "cursor": 0 }` frame. Agent turns use a single backend task and resume the provider's saved conversation on the next turn; branching/regeneration requires a new chat.
+-```bash
+-OPEN_TERMINAL_ACP_AGENTS='{"droid": {"name": "Factory Droid", "command": "droid exec --output-format acp-daemon"}, "kiro": {"name": "Kiro", "command": "kiro-cli acp"}}'
+-```
 -
 -### Server settings
 -
@@ -416,6 +471,10 @@ index 0e8b8d0..1043455 100644
 -
 -[Open an issue](https://github.com/open-webui/open-terminal/issues) for bugs or setup problems. Report vulnerabilities privately through [GitHub Security Advisories](https://github.com/open-webui/open-terminal/security/advisories/new).
 -
+-## Contributing
+-
+-We don't accept pull requests except in exceptional cases. [Open an issue](https://github.com/open-webui/open-terminal/issues) describing the bug or idea first.
+-
 -## Star History
 -
 -<a href="https://star-history.com/#open-webui/open-terminal&Date">
@@ -431,7 +490,7 @@ index 0e8b8d0..1043455 100644
 -[MIT](LICENSE). Bundled third-party tools retain their own licenses and terms.
 +Each input is limited to 50 MiB, two million extracted characters, and 50,000 lines. Extraction and diffing share a 60-second timeout; at most two comparisons run per executor. WangH accepts serialized results up to 16 MiB. Timeout or disconnect kills and awaits the child process. The gateway and Terminals policy proxy propagate cancellation before response headers arrive, including a response racing with cancellation. The frontend displays a bounded subset of rows while keeping the complete difference counts.
 diff --git a/open_terminal/env.py b/open_terminal/env.py
-index b98886d..9dec1b1 100644
+index e7ba169..7218a66 100644
 --- a/open_terminal/env.py
 +++ b/open_terminal/env.py
 @@ -1,14 +1,19 @@
@@ -457,9 +516,9 @@ index b98886d..9dec1b1 100644
          env["OPEN_TERMINAL_BROWSER_NO_SANDBOX"] = "true"
      if extra:
          env.update(extra)
-@@ -78,6 +83,15 @@ MAX_TERMINAL_SESSIONS = int(
-     )
+@@ -78,6 +83,15 @@ MAX_TERMINAL_SESSIONS = os.environ.get(
  )
+ MAX_TERMINAL_SESSIONS = int(MAX_TERMINAL_SESSIONS) if MAX_TERMINAL_SESSIONS != "" else None
  
 +# Wanglab: cap concurrently running /execute background processes per
 +# OpenTerminal instance. 0 keeps the upstream behaviour (unlimited).
@@ -485,7 +544,7 @@ index b98886d..9dec1b1 100644
  _execute_timeout = os.environ.get(
      "OPEN_TERMINAL_EXECUTE_TIMEOUT",
 diff --git a/open_terminal/main.py b/open_terminal/main.py
-index bce63b1..97ab5ba 100644
+index a4810a4..619b9e7 100644
 --- a/open_terminal/main.py
 +++ b/open_terminal/main.py
 @@ -1,4 +1,5 @@
@@ -494,13 +553,13 @@ index bce63b1..97ab5ba 100644
  from importlib.metadata import version as _pkg_version
  import fnmatch
  import heapq
-@@ -21,25 +22,29 @@ import sys
- import time
+@@ -22,29 +23,34 @@ import time
  import uuid
  from dataclasses import dataclass, field
--from typing import Optional
-+from typing import Annotated, BinaryIO, Optional
- from urllib.parse import quote as url_quote
+ from datetime import datetime, timezone
+-from typing import Literal, Optional
++from typing import Annotated, BinaryIO, Literal, Optional
+ from urllib.parse import quote as url_quote, unquote
  
  from fastapi import Depends, FastAPI, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
  from fastapi.exceptions import RequestValidationError
@@ -518,21 +577,26 @@ index bce63b1..97ab5ba 100644
  from open_terminal.agents.router import router as agent_router
  from open_terminal.dependencies import get_filesystem, matches_api_key, verify_api_key
 -from open_terminal.env import API_KEY, BINARY_FILE_MIME_PREFIXES, CORS_ALLOWED_ORIGINS, ENABLE_BROWSER, ENABLE_DESKTOP, ENABLE_NOTEBOOKS, ENABLE_SYSTEM_PROMPT, ENABLE_TERMINAL, EXECUTE_DESCRIPTION, EXECUTE_TIMEOUT, FILE_BROWSER_ROOT, LOG_DIR, MAX_TERMINAL_SESSIONS, MULTI_USER, OPEN_TERMINAL_INFO, PROCESS_LOG_RETENTION, SESSION_CWD_TTL, SYSTEM_PROMPT, TERMINAL_TERM
--from open_terminal.env import sanitized_environ
 +from open_terminal.env import API_KEY, BINARY_FILE_MIME_PREFIXES, CORS_ALLOWED_ORIGINS, ENABLE_BROWSER, ENABLE_DESKTOP, ENABLE_NOTEBOOKS, ENABLE_SYSTEM_PROMPT, ENABLE_TERMINAL, EXECUTE_DESCRIPTION, EXECUTE_TIMEOUT, FILE_BROWSER_ROOT, LOG_DIR, MAX_PROCESSES, MAX_TERMINAL_SESSIONS, MULTI_USER, OPEN_TERMINAL_INFO, PROCESS_LOG_RETENTION, SESSION_CWD_TTL, SYSTEM_PROMPT, TERMINAL_TERM
- from open_terminal.utils.runner import PipeRunner, ProcessRunner, create_runner, read_pty, write_pty, PtyRunner
--from open_terminal.utils.fs import UserFS, FullFileResponse as FileResponse, TemporaryFileResponse, text_file_response, line_range_offsets
+ from open_terminal.env import sanitized_environ
+ from open_terminal.utils.runner import PipeRunner, ProcessRunner, create_runner, read_pty, write_pty, PtyRunner, windows_command_shell
+-from open_terminal.utils.fs import UserFS, FullFileResponse as FileResponse, TemporaryFileResponse, edit_patch, text_file_response, line_range_offsets
 -from open_terminal.utils.limits import (CHUNK_SIZE, NormalizeNullQueryMiddleware, run_io, run_worker)
 -from open_terminal.utils.file_compare import CompareRequest, run_comparison
 +from open_terminal.utils.runner import subprocess_environment, workspace_terminal_command
 +from open_terminal.env import WORKSPACE_TERMINAL
-+from open_terminal.utils.fs import UserFS, FullFileResponse, TemporaryFileResponse, text_file_response, line_range_offsets
++from open_terminal.utils.fs import UserFS, FullFileResponse, TemporaryFileResponse, edit_patch, text_file_response, line_range_offsets
 +from open_terminal.utils.limits import CHUNK_SIZE, NormalizeNullQueryMiddleware, run_io, run_worker
 +from open_terminal.utils.office_preview import OFFICE_EXTENSIONS, MAX_PREVIEW_BYTES, cached_office_preview, render_office_preview
  from open_terminal.utils.git import GitRepository
  from open_terminal.utils.system import collect_system_info, foreground_process
  from open_terminal.utils.events import system_events
-@@ -75,6 +80,23 @@ except ImportError:
+-from open_terminal.utils.search import search_entries, matching_files, ranked_page
++from open_terminal.utils.search import search_entries, matching_files, ranked_page, search_workspace
+ from open_terminal.utils.skills import join_skill_path, list_skill_resources, parse_skill_frontmatter
+ from open_terminal.utils.setup import setup_status, start_directory
+ 
+@@ -77,6 +83,23 @@ except ImportError:
      _PTY_AVAILABLE = False  # Windows
  
  
@@ -555,8 +619,8 @@ index bce63b1..97ab5ba 100644
 +
  def get_system_info() -> str:
      """Gather runtime system metadata for the OpenAPI description."""
-     shell = os.environ.get("SHELL", "/bin/sh")
-@@ -163,31 +185,6 @@ def get_file_browser_root(fs: UserFS) -> dict[str, str] | None:
+     values = _system_prompt_variables()
+@@ -164,31 +187,6 @@ def get_file_browser_root(fs: UserFS) -> dict[str, str] | None:
      return {"path": root_path, "label": label}
  
  
@@ -588,7 +652,7 @@ index bce63b1..97ab5ba 100644
  @asynccontextmanager
  async def lifespan(app):
      maintenance = asyncio.create_task(_maintenance_loop())
-@@ -359,14 +356,14 @@ class BackgroundProcess:
+@@ -360,14 +358,14 @@ class BackgroundProcess:
      id: str
      command: str
      runner: ProcessRunner
@@ -602,10 +666,10 @@ index bce63b1..97ab5ba 100644
      log_path: Optional[str] = field(default=None, repr=False)
 -    user_id: str = ""
 -    session_id: str = ""
+     started_at: float = field(default_factory=time.time, repr=False)
      changed: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
- 
-     def notify_output(self):
-@@ -375,6 +372,7 @@ class BackgroundProcess:
+     kill_requested: bool = False
+@@ -378,6 +376,7 @@ class BackgroundProcess:
  
  
  _processes: dict[str, BackgroundProcess] = {}
@@ -613,7 +677,7 @@ index bce63b1..97ab5ba 100644
  _process_list_changed = asyncio.Event()
  
  
-@@ -598,6 +596,24 @@ async def _list_skills_in_dir(fs: UserFS, root: str, scope: str) -> list[SkillSu
+@@ -600,6 +599,24 @@ async def _list_skills_in_dir(fs: UserFS, root: str, scope: str) -> list[SkillSu
  # Files
  # ---------------------------------------------------------------------------
  
@@ -638,7 +702,7 @@ index bce63b1..97ab5ba 100644
  
  @app.get(
      "/files/cwd",
-@@ -718,6 +734,31 @@ async def list_files(
+@@ -724,6 +741,31 @@ async def list_files(
      return {"dir": target, "writable": await fs.is_writable(target), "entries": entries}
  
  
@@ -670,7 +734,7 @@ index bce63b1..97ab5ba 100644
  @app.websocket("/events")
  async def ws_events(ws: WebSocket):
      payload = await _authenticate_websocket(ws)
-@@ -881,13 +922,6 @@ async def git_action(http_request: Request, action: str, payload: GitActionReque
+@@ -887,13 +929,6 @@ async def git_action(http_request: Request, action: str, payload: GitActionReque
      return await GitRepository(fs, payload.root, cwd).action(action, payload.files, payload.message, branch, target)
  
  
@@ -684,7 +748,7 @@ index bce63b1..97ab5ba 100644
  @app.get(
      "/files/read",
      operation_id="read_file",
-@@ -944,7 +978,7 @@ async def read_file(
+@@ -950,7 +985,7 @@ async def read_file(
          finally:
              os.unlink(extracted_path)
      if any(mime.startswith(prefix) for prefix in BINARY_FILE_MIME_PREFIXES):
@@ -693,7 +757,7 @@ index bce63b1..97ab5ba 100644
      raise HTTPException(415, f"Unsupported binary file type: {mime} ({os.path.getsize(target)} bytes)")
  
  
-@@ -977,8 +1011,109 @@ async def display_file(
+@@ -983,8 +1018,109 @@ async def display_file(
      return {"path": target, "exists": exists}
  
  
@@ -804,7 +868,7 @@ index bce63b1..97ab5ba 100644
      include_in_schema=False,
      dependencies=[Depends(verify_api_key)],
  )
-@@ -998,27 +1133,59 @@ async def view_file(
+@@ -1004,27 +1140,59 @@ async def view_file(
  
      if preview:
          ext = os.path.splitext(target)[1].lower()
@@ -876,7 +940,52 @@ index bce63b1..97ab5ba 100644
      include_in_schema=False,
      dependencies=[Depends(verify_api_key)],
  )
-@@ -1552,6 +1719,7 @@ async def upload_file(
+@@ -1408,7 +1576,7 @@ async def search_files(
+     http_request: Request,
+     query: str = Query("", description="Filename search term."),
+     path: str = Query(".", description="Directory to search within."),
+-    limit: int = Query(20, description="Maximum number of matches to return.", ge=1, le=100),
++    limit: int = Query(20, description="Maximum number of matches to return.", ge=1, le=512),
+     type: Optional[str] = Query(
+         "any",
+         description="Type filter: 'file', 'directory', or 'any'.",
+@@ -1416,6 +1584,9 @@ async def search_files(
+     ),
+     show_hidden: bool = Query(False, description="Include hidden dotfiles and dot-directories."),
+     fs: UserFS = Depends(get_filesystem),
++    workspace: bool = False,
++    excluded_paths: str = "[]",
++    respect_gitignore: bool = False,
+ ):
+     session_id = http_request.headers.get("x-session-id")
+     session_cwd = _get_session_cwd(session_id, fs) if session_id else None
+@@ -1423,6 +1594,25 @@ async def search_files(
+     if not fs.is_path_allowed(target) or not await aiofiles.os.path.isdir(target):
+         raise HTTPException(status_code=404, detail="Search directory not found")
+ 
++    if workspace:
++        if not query.strip():
++            raise HTTPException(400, "query must not be blank")
++        if type != "any":
++            raise HTTPException(400, "Workspace search does not accept a type filter")
++        try:
++            exclusions = json.loads(excluded_paths)
++        except json.JSONDecodeError as exc:
++            raise HTTPException(400, "excluded_paths must be a JSON array of strings") from exc
++        if not isinstance(exclusions, list) or any(not isinstance(value, str) or "\0" in value for value in exclusions):
++            raise HTTPException(400, "excluded_paths must be a JSON array of strings")
++        if not fs.is_path_allowed(os.path.realpath(target)):
++            raise HTTPException(404, "Search directory not found")
++        return await search_workspace(
++            fs, target, query.strip(), exclusions, show_hidden, respect_gitignore,
++            limit=limit if "limit" in http_request.query_params else 512,
++            request=http_request,
++        )
++
+     def _search_sync():
+         query_lower = query.strip().lower()
+         def candidates():
+@@ -1578,6 +1768,7 @@ async def upload_file(
      http_request: Request,
      directory: str = Query(..., description="Destination directory for the file."),
      fs: UserFS = Depends(get_filesystem),
@@ -884,7 +993,7 @@ index bce63b1..97ab5ba 100644
  ):
      try:
          content_type, _ = parse_options_header(http_request.headers.get("content-type"))
-@@ -1575,37 +1743,58 @@ async def upload_file(
+@@ -1601,37 +1792,58 @@ async def upload_file(
      filename = os.path.basename(file.filename or "upload")
      directory = fs.resolve_path(directory)
      path = os.path.normpath(os.path.join(directory, filename))
@@ -961,7 +1070,7 @@ index bce63b1..97ab5ba 100644
  
  
  @app.post(
-@@ -1622,16 +1811,29 @@ async def archive_paths(
+@@ -1648,16 +1860,29 @@ async def archive_paths(
  
      if not request.paths:
          raise HTTPException(status_code=400, detail="No paths provided")
@@ -993,7 +1102,7 @@ index bce63b1..97ab5ba 100644
          archive_name = os.path.basename(resolved[0].rstrip("/\\")) or "archive"
      else:
          archive_name = "download"
-@@ -1640,28 +1842,57 @@ async def archive_paths(
+@@ -1666,28 +1891,57 @@ async def archive_paths(
      os.close(fd)
      stop = threading.Event()
  
@@ -1058,7 +1167,7 @@ index bce63b1..97ab5ba 100644
                          while chunk := source.read(CHUNK_SIZE):
                              if stop.is_set():
                                  return
-@@ -1693,7 +1924,7 @@ async def archive_paths(
+@@ -1719,7 +1973,7 @@ async def archive_paths(
          401: {"description": "Invalid or missing API key."},
      },
  )
@@ -1067,7 +1176,7 @@ index bce63b1..97ab5ba 100644
      _cleanup_expired()
      return [
          {
-@@ -1704,8 +1935,8 @@ async def list_processes(http_request: Request):
+@@ -1730,8 +1984,8 @@ async def list_processes(http_request: Request):
              "log_path": background_process.log_path,
          }
          for background_process in _processes.values()
@@ -1078,7 +1187,7 @@ index bce63b1..97ab5ba 100644
      ]
  
  
-@@ -1823,7 +2054,17 @@ async def execute(
+@@ -1849,7 +2103,17 @@ async def execute(
          ge=1,
      ),
  ):
@@ -1096,7 +1205,7 @@ index bce63b1..97ab5ba 100644
      fs = get_filesystem(http_request)
      session_id = http_request.headers.get("x-session-id")
      session_cwd = _get_session_cwd(session_id, fs) if session_id else None
-@@ -1842,7 +2083,14 @@ async def execute(
+@@ -1868,7 +2132,14 @@ async def execute(
              # Lets windows opened by commands appear on the user's running desktop.
              env = {**desktop.command_env, **(request.env or {})}
  
@@ -1112,7 +1221,7 @@ index bce63b1..97ab5ba 100644
  
      process_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
      log_path = os.path.join(LOG_DIR, "processes", f"{process_id}.jsonl")
-@@ -1888,7 +2136,7 @@ async def execute(
+@@ -1914,7 +2185,7 @@ async def execute(
  )
  async def get_status(
      process_id: str,
@@ -1121,7 +1230,7 @@ index bce63b1..97ab5ba 100644
      wait: Optional[float] = Query(
          None,
          description="Seconds to wait for the process to finish before returning. Returns early if the process exits. Null to return immediately.",
-@@ -1906,7 +2154,7 @@ async def get_status(
+@@ -1932,7 +2203,7 @@ async def get_status(
          ge=1,
      ),
  ):
@@ -1130,7 +1239,7 @@ index bce63b1..97ab5ba 100644
  
      if wait is None and EXECUTE_TIMEOUT:
          wait = EXECUTE_TIMEOUT
-@@ -1939,8 +2187,8 @@ async def get_status(
+@@ -1965,8 +2236,8 @@ async def get_status(
          401: {"description": "Invalid or missing API key."},
      },
  )
@@ -1141,7 +1250,7 @@ index bce63b1..97ab5ba 100644
      if background_process.status != "running":
          raise HTTPException(status_code=400, detail="Process has already exited")
  
-@@ -1975,16 +2223,14 @@ async def send_input(process_id: str, body: InputRequest, http_request: Request)
+@@ -2001,10 +2272,10 @@ async def send_input(process_id: str, body: InputRequest, http_request: Request)
  )
  async def kill_process(
      process_id: str,
@@ -1149,19 +1258,12 @@ index bce63b1..97ab5ba 100644
 +    request: Request,
      force: bool = Query(False, description="Send SIGKILL instead of SIGTERM."),
  ):
--    background_process = _get_process(process_id, http_request)
--    if background_process.status == "running":
-+    background_process = _get_process(process_id, request)
-+    if not background_process.log_task.done():
-         background_process.status = "killed"
-         background_process.runner.kill(force=force)
--        # The log task owns draining, reaping and closing the runner.
-         await asyncio.shield(background_process.log_task)
--    background_process.finished_at = time.time()
+-    await _kill_process(_get_process(process_id, http_request), force)
++    await _kill_process(_get_process(process_id, request), force)
      return {"status": "killed"}
  
  
-@@ -2139,8 +2385,9 @@ if ENABLE_TERMINAL:
+@@ -2177,8 +2448,9 @@ if ENABLE_TERMINAL:
      async def _cleanup_session(session_id: str):
          """Clean up a terminal session's resources.
  
@@ -1173,7 +1275,7 @@ index bce63b1..97ab5ba 100644
          that background jobs started inside the terminal (e.g. ``sleep 999 &``)
          are also reaped, and always call ``process.wait()`` to avoid zombies.
          """
-@@ -2188,6 +2435,9 @@ if ENABLE_TERMINAL:
+@@ -2226,6 +2498,9 @@ if ENABLE_TERMINAL:
      @app.post("/api/terminals", dependencies=[Depends(verify_api_key)], include_in_schema=False)
      async def create_terminal(request: Request):
          """Create a new terminal session and return its ID."""
@@ -1183,7 +1285,7 @@ index bce63b1..97ab5ba 100644
          if _TERMINAL_BACKEND is None:
              return JSONResponse(
                  {"error": "PTY not available on this platform (install pywinpty on Windows)"},
-@@ -2208,7 +2458,9 @@ if ENABLE_TERMINAL:
+@@ -2246,7 +2521,9 @@ if ENABLE_TERMINAL:
                  status_code=429,
              )
  
@@ -1194,7 +1296,7 @@ index bce63b1..97ab5ba 100644
  
          if _TERMINAL_BACKEND == "pty":
              try:
-@@ -2239,7 +2491,11 @@ if ENABLE_TERMINAL:
+@@ -2277,7 +2554,11 @@ if ENABLE_TERMINAL:
                      shell_cmd = [os.environ.get("SHELL", "/bin/sh")]
                      cwd = session_cwd or start_directory(fs.home)
  
@@ -1207,7 +1309,7 @@ index bce63b1..97ab5ba 100644
                  spawn_env.setdefault("TERM", TERMINAL_TERM)
                  process = subprocess.Popen(
                      shell_cmd,
-@@ -2248,9 +2504,7 @@ if ENABLE_TERMINAL:
+@@ -2286,9 +2567,7 @@ if ENABLE_TERMINAL:
                      stderr=slave_fd,
                      cwd=cwd,
                      env=spawn_env,
@@ -1218,7 +1320,7 @@ index bce63b1..97ab5ba 100644
                  )
              except Exception:
                  os.close(slave_fd)
-@@ -2272,7 +2526,7 @@ if ENABLE_TERMINAL:
+@@ -2310,7 +2589,7 @@ if ENABLE_TERMINAL:
  
          else:  # winpty
              shell = os.environ.get("COMSPEC", "cmd.exe")
@@ -1227,15 +1329,15 @@ index bce63b1..97ab5ba 100644
              spawn_env.setdefault("TERM", TERMINAL_TERM)
              pty_proc = _WinPtyProcess.spawn(
                  [shell],
-@@ -2291,6 +2545,7 @@ if ENABLE_TERMINAL:
+@@ -2329,6 +2608,7 @@ if ENABLE_TERMINAL:
          session.update(
              user_id=request.headers.get("x-user-id", ""),
              chat_id=request.headers.get("x-session-id", ""),
 +            sandbox_mode=sandbox_mode,
              output=bytearray(),
-             connected=False,
-             input_lock=asyncio.Lock(),
-@@ -2305,9 +2560,18 @@ if ENABLE_TERMINAL:
+             viewers=[],
+             owner=None,
+@@ -2344,9 +2624,18 @@ if ENABLE_TERMINAL:
              "id": session_id,
              "created_at": session["created_at"],
              "pid": session["pid"],
@@ -1254,7 +1356,7 @@ index bce63b1..97ab5ba 100644
      async def _read_terminal_output(session: dict):
          """Drain the PTY even while no viewer is attached."""
          try:
-@@ -2346,13 +2610,6 @@ if ENABLE_TERMINAL:
+@@ -2386,13 +2675,6 @@ if ENABLE_TERMINAL:
              return session["pty_process"].isalive()
  
  
@@ -1265,10 +1367,27 @@ index bce63b1..97ab5ba 100644
 -        )
 -
 -
-     def _set_terminal_active(session: dict, active: bool):
-         if active and not session.get("active", False):
+     # Sent by the terminal itself, not typed. Modified F3 looks like a cursor report on row 1.
+     _TERMINAL_REPLY = re.compile(
+         rb"(?:\x1b\[(?!1;[2-8]R)[?>=]?[0-9;]+(?:[cnRt]|\$y)|\x1b\[\?[0-9]+u"
+@@ -2402,16 +2684,6 @@ if ENABLE_TERMINAL:
+     _TERMINAL_FOCUS = re.compile(rb"\x1b\[[IO]")
+ 
+ 
+-    def _in_workspace(session: dict, request) -> bool:
+-        """Whether a model may reach the shell: in its chat, or in the workspace of its chat."""
+-        workspace = request.headers.get("x-workspace-id")
+-        return _owns_terminal(session, request) or (
+-            bool(workspace)
+-            and session["chat_id"] == workspace
+-            and session["user_id"] == request.headers.get("x-user-id", "")
+-        )
+-
+-
+     def _set_terminal_active(session: dict, viewer: dict, active: bool):
+         if active and not viewer["active"]:
              session["last_active"] = time.monotonic_ns()
-@@ -2360,9 +2617,11 @@ if ENABLE_TERMINAL:
+@@ -2420,9 +2692,11 @@ if ENABLE_TERMINAL:
  
  
      def _user_terminal(request: Request) -> dict:
@@ -1276,12 +1395,12 @@ index bce63b1..97ab5ba 100644
 +        # Detached shells keep running for reconnects but receive no tool input.
          sessions = [
              session for session in reversed(_terminal_sessions.values())
--            if _owns_terminal(session, request) and _session_is_alive(session)
-+            if _owns_terminal(session, request) and session["connected"] and _session_is_alive(session)
+-            if _in_workspace(session, request) and _session_is_alive(session)
++            if _owns_terminal(session, request) and session["viewers"] and _session_is_alive(session)
          ]
          if sessions:
              return max(sessions, key=lambda session: (session.get("active", False), session.get("last_active", 0)))
-@@ -2374,7 +2633,9 @@ if ENABLE_TERMINAL:
+@@ -2434,7 +2708,9 @@ if ENABLE_TERMINAL:
              if session["backend"] == "pty":
                  await write_pty(session["master_fd"], data)
              else:
@@ -1292,7 +1411,7 @@ index bce63b1..97ab5ba 100644
  
  
      @app.get("/api/terminals/user/output", operation_id="read_user_terminal", dependencies=[Depends(verify_api_key)])
-@@ -2434,13 +2695,15 @@ if ENABLE_TERMINAL:
+@@ -2494,13 +2770,15 @@ if ENABLE_TERMINAL:
              "id": session_id,
              "created_at": session["created_at"],
              "pid": session["pid"],
@@ -1309,7 +1428,7 @@ index bce63b1..97ab5ba 100644
              return JSONResponse({"error": "Session not found"}, status_code=404)
          await _cleanup_session(session_id)
          return {"status": "deleted"}
-@@ -2484,7 +2747,7 @@ if ENABLE_TERMINAL:
+@@ -2547,7 +2825,7 @@ if ENABLE_TERMINAL:
          changes as ``{"type": "process", "pid": ..., "name": ...}`` on Unix.
          """
          session = _terminal_sessions.get(session_id)
@@ -1318,7 +1437,7 @@ index bce63b1..97ab5ba 100644
              await ws.close(code=4004, reason="Session not found")
              return
  
-@@ -2496,13 +2759,6 @@ if ENABLE_TERMINAL:
+@@ -2559,13 +2837,6 @@ if ENABLE_TERMINAL:
          payload = await _authenticate_websocket(ws)
          if payload is None:
              return
@@ -1330,8 +1449,65 @@ index bce63b1..97ab5ba 100644
 -            return
 -
          backend = session["backend"]
-         if session["connected"]:
-             await ws.close(code=4009, reason="Session already connected")
+         stop_event = asyncio.Event()
+ 
+@@ -2751,20 +3022,19 @@ if ENABLE_TERMINAL:
+ 
+ 
+ # ---------------------------------------------------------------------------
+-# Sessions across chats
++# Sessions in the current chat
+ # ---------------------------------------------------------------------------
+-# Shells and commands outlive the chat that started them. These list and stop
+-# the caller's own, in every chat, for the UI only.
++# Shells and commands keep the same user and conversation ownership as their lifecycle APIs.
+ 
+ 
+ @app.get("/sessions", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+ async def list_sessions(request: Request):
+-    """List the caller's live shells and running commands in every chat."""
++    """List the caller's live shells and running commands in the current chat."""
+     user_id = request.headers.get("x-user-id", "")
+     sessions = []
+     if ENABLE_TERMINAL:
+         for session_id, session in list(_terminal_sessions.items()):
+-            if session["user_id"] == user_id and _session_is_alive(session):
++            if _owns_terminal(session, request) and _session_is_alive(session):
+                 # What the shell is running now, as its terminal tab shows it.
+                 current = await run_io(foreground_process, session["master_fd"]) if session["backend"] == "pty" else None
+                 sessions.append({
+@@ -2776,7 +3046,9 @@ async def list_sessions(request: Request):
+                     "created_at": session["created_at"],
+                 })
+     for background_process in _processes.values():
+-        if background_process.user_id == user_id and background_process.status == "running":
++        if (background_process.user_id == user_id
++            and background_process.session_id == request.headers.get("x-session-id", "")
++            and background_process.status == "running"):
+             sessions.append({
+                 "kind": "command",
+                 "id": background_process.id,
+@@ -2790,17 +3062,14 @@ async def list_sessions(request: Request):
+ 
+ @app.delete("/sessions/{kind}/{session_id}", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+ async def stop_session(kind: Literal["shell", "command"], session_id: str, request: Request):
+-    """Stop one of the caller's shells or commands, whichever chat it belongs to."""
+-    user_id = request.headers.get("x-user-id", "")
++    """Stop one of the caller's shells or commands in the current chat."""
+     if kind == "shell":
+         session = _terminal_sessions.get(session_id) if ENABLE_TERMINAL else None
+-        if session is None or session["user_id"] != user_id:
++        if session is None or not _owns_terminal(session, request):
+             raise HTTPException(status_code=404, detail="Session not found")
+         await _cleanup_session(session_id)
+     else:
+-        background_process = _processes.get(session_id)
+-        if background_process is None or background_process.user_id != user_id:
+-            raise HTTPException(status_code=404, detail="Session not found")
++        background_process = _get_process(session_id, request)
+         await _kill_process(background_process)
+     return {"status": "stopped"}
+ 
 diff --git a/open_terminal/utils/documents.py b/open_terminal/utils/documents.py
 index ac6c1c7..d8c1043 100644
 --- a/open_terminal/utils/documents.py
@@ -1422,12 +1598,12 @@ index 7b614a5..fdca1fc 100644
                  raise HTTPException(404, f"{Path(path).name}: File not found.")
          except PermissionError as exc:
 diff --git a/open_terminal/utils/fs.py b/open_terminal/utils/fs.py
-index 3afb0f5..d2ef92d 100644
+index ff78ccb..b9540d0 100644
 --- a/open_terminal/utils/fs.py
 +++ b/open_terminal/utils/fs.py
-@@ -13,12 +13,15 @@ so that files belong to the provisioned user, not the server process.
- 
+@@ -12,12 +12,15 @@ so that files belong to the provisioned user, not the server process.
  import asyncio
+ import difflib
  import os
 -import io
  import json
@@ -1442,7 +1618,7 @@ index 3afb0f5..d2ef92d 100644
  
  import aiofiles
  import aiofiles.os
-@@ -93,16 +96,6 @@ def text_chunks(source):
+@@ -104,16 +107,6 @@ def text_chunks(source):
          yield number, pending
  
  
@@ -1459,27 +1635,17 @@ index 3afb0f5..d2ef92d 100644
  def _build_text_file_response(path, display_path, start_line=None, end_line=None, normalize_newlines=True):
      """Build the original JSON response on disk, including arbitrarily long lines."""
      fd, temporary = tempfile.mkstemp(suffix=".json")
-@@ -207,9 +200,7 @@ class UserFS:
+@@ -218,8 +211,7 @@ class UserFS:
      async def _chown(self, path: str) -> None:
          """Fix ownership of *path* to the provisioned user.
  
--        Also sets group-write permission so the server process (which is
--        in the provisioned user's group) can overwrite the file on
--        subsequent writes.
+-        Also sets group read/write permissions so the server process can
+-        read and overwrite the file via the workspace's group.
 +        The server uses the user's group to read and overwrite uploaded files.
          """
          if self.username:
-             await asyncio.to_thread(
-@@ -219,7 +210,7 @@ class UserFS:
-             )
-             await asyncio.to_thread(
-                 subprocess.run,
--                ["sudo", "chmod", "g+w", path],
-+                ["sudo", "chmod", "g+rw", path],
-                 check=True, capture_output=True,
-             )
- 
-@@ -258,6 +249,65 @@ class UserFS:
+             in_home = os.path.commonpath([os.path.abspath(path), self.home]) == self.home
+@@ -271,6 +263,65 @@ class UserFS:
      # Read operations
      # ------------------------------------------------------------------
  
@@ -1545,7 +1711,7 @@ index 3afb0f5..d2ef92d 100644
      async def read(self, path: str) -> bytes:
          """Read raw bytes from *path*."""
          self._check_path(path)
-@@ -318,22 +368,24 @@ class UserFS:
+@@ -331,22 +382,24 @@ class UserFS:
          self._check_path(path)
          def _list_sync():
              entries = []
@@ -1586,7 +1752,7 @@ index 3afb0f5..d2ef92d 100644
              # Python's Unix stat lacks birth time on Linux; ask GNU stat in batches.
              if entries and entries[0]["created"] is None:
                  for offset in range(0, len(entries), 256):
-@@ -403,6 +455,41 @@ class UserFS:
+@@ -416,6 +469,41 @@ class UserFS:
              await f.write(data)
          await self._chown(path)
  
@@ -1629,7 +1795,7 @@ index 3afb0f5..d2ef92d 100644
          """Create directory *path* and parents."""
          self._check_path(path)
 diff --git a/open_terminal/utils/log.py b/open_terminal/utils/log.py
-index f75186d..7f6d5ea 100644
+index ed3b837..56a578f 100644
 --- a/open_terminal/utils/log.py
 +++ b/open_terminal/utils/log.py
 @@ -108,9 +108,10 @@ class BoundedLogWriter:
@@ -1660,7 +1826,7 @@ index f75186d..7f6d5ea 100644
          finally:
              runner.close()
 -            if background_process.status == "running":
--                background_process.status = "done"
+-                background_process.status = "killed" if background_process.kill_requested else "done"
 -            if writer:
 -                try:
 -                    await writer.write(json.dumps({"type": "end", "exit_code": background_process.exit_code, "log_rotated": writer.rotated, "ts": time.time()}) + "\n")
@@ -1682,7 +1848,7 @@ index f75186d..7f6d5ea 100644
 +                # Readers may treat done as the final snapshot: publish it only
 +                # after the end record and the last output have reached disk.
 +                if background_process.status == "running":
-+                    background_process.status = "done"
++                    background_process.status = "killed" if background_process.kill_requested else "done"
 +                background_process.finished_at = time.time()
 +                background_process.notify_output()
 +                if on_finish:
@@ -1883,30 +2049,25 @@ index 0000000..7164125
 +            output.close()
 +        raise
 diff --git a/open_terminal/utils/runner.py b/open_terminal/utils/runner.py
-index 0cb6e4f..1c8f89e 100644
+index 637fbe9..54d6122 100644
 --- a/open_terminal/utils/runner.py
 +++ b/open_terminal/utils/runner.py
-@@ -1,13 +1,48 @@
+@@ -1,6 +1,7 @@
  import asyncio
  import json
  import os
 +import re
  import shlex
+ import shutil
  import signal
- import subprocess
- import time
- from abc import ABC, abstractmethod
+@@ -11,6 +12,37 @@ from collections.abc import Mapping
  
--from open_terminal.env import sanitized_environ
+ from open_terminal.env import sanitized_environ
+ 
 +
 +def subprocess_environment() -> dict[str, str]:
-+    """Exclude ambient service credentials and Open Terminal server settings from commands."""
-+    return {
-+        key: value
-+        for key, value in os.environ.items()
-+        if not key.startswith("OPEN_TERMINAL_")
-+        and not re.search(r"KEY|PASSWORD|SECRET|TOKEN", key, re.IGNORECASE)
-+    }
++    """Use the same credential boundary for terminal and native agent commands."""
++    return sanitized_environ()
 +
 +
 +def workspace_terminal_command(
@@ -1933,10 +2094,11 @@ index 0cb6e4f..1c8f89e 100644
 +        command.extend(["--bind", "/tmp", "/tmp", "--bind", directory, directory])
 +    return [*command, "--", *argv]
 +
- 
++
  try:
      import fcntl
-@@ -27,6 +62,16 @@ except ImportError:
+     import pty
+@@ -29,6 +61,16 @@ except ImportError:
      _WINPTY_AVAILABLE = False
  
  
@@ -1953,7 +2115,7 @@ index 0cb6e4f..1c8f89e 100644
  async def read_pty(fd: int) -> bytes:
      """Wait for descriptor readiness without occupying a worker thread."""
      loop = asyncio.get_running_loop()
-@@ -115,8 +160,8 @@ class PtyRunner(ProcessRunner):
+@@ -123,8 +165,8 @@ class PtyRunner(ProcessRunner):
                  stdout=slave_fd,
                  stderr=slave_fd,
                  cwd=cwd,
@@ -1964,7 +2126,7 @@ index 0cb6e4f..1c8f89e 100644
              )
          except Exception:
              os.close(slave_fd)
-@@ -190,7 +235,7 @@ class PipeRunner(ProcessRunner):
+@@ -211,7 +253,7 @@ class PipeRunner(ProcessRunner):
          self._process: asyncio.subprocess.Process = None  # type: ignore[assignment]
          self._command = command
          self._cwd = cwd
@@ -1973,16 +2135,16 @@ index 0cb6e4f..1c8f89e 100644
  
      async def start(self) -> None:
          self._process = await asyncio.create_subprocess_shell(
-@@ -266,7 +311,7 @@ class WinPtyRunner(ProcessRunner):
+@@ -291,7 +333,7 @@ class WinPtyRunner(ProcessRunner):
      """Spawn a command under a Windows pseudo-terminal (ConPTY via pywinpty)."""
  
      def __init__(self, command: str, cwd: str | None, env: dict | None):
 -        spawn_env = sanitized_environ(env)
 +        spawn_env = {**subprocess_environment(), **(env or {})}
  
-         # Determine the executable and arguments.
-         # PtyProcess.spawn expects a list: [executable, *args]
-@@ -332,11 +377,6 @@ class WinPtyRunner(ProcessRunner):
+         shell = windows_command_shell(spawn_env)
+         executable = shutil.which(shell, path=spawn_env.get("PATH"))
+@@ -354,11 +396,6 @@ class WinPtyRunner(ProcessRunner):
      def pid(self) -> int:
          return self._pty.pid
  
@@ -1994,6 +2156,143 @@ index 0cb6e4f..1c8f89e 100644
  async def create_runner(
      command: str,
      cwd: str | None,
+diff --git a/open_terminal/utils/search.py b/open_terminal/utils/search.py
+index c2f039b..3e88e8d 100644
+--- a/open_terminal/utils/search.py
++++ b/open_terminal/utils/search.py
+@@ -1,5 +1,6 @@
+ """Incremental filesystem searches with disk-backed Git and ripgrep results."""
+ from contextlib import contextmanager
++import asyncio
+ import json
+ import os
+ import shutil
+@@ -7,6 +8,8 @@ import sqlite3
+ import subprocess
+ import tempfile
+ 
++from fastapi import HTTPException
++
+ from open_terminal.utils.limits import CHUNK_SIZE
+ 
+ 
+@@ -112,3 +115,116 @@ def ranked_page(candidates, offset, limit):
+         rows = db.execute("SELECT payload FROM results ORDER BY score, length, name, rowid LIMIT ? OFFSET ?", (limit, offset))
+         return {"results": [json.loads(row[0]) for row in rows],
+                 "next_offset": offset + limit if total > offset + limit else None}
++
++
++async def search_workspace(fs, root, query, excluded_paths, show_hidden, respect_gitignore,
++                           limit=512, max_entries=100000, timeout=30, request=None):
++    """Port DSH workspace-files/search.ts discovery into the filesystem's execution world."""
++    import re
++
++    def exclusion(path):
++        literal = re.sub(r"([\\*?\[\]{}!])", r"\\\1", path)
++        return "--glob=!" + ("/" if "/" in path else "") + literal
++
++    args = ["rg", "--files", "--sort=path", "--null", "--path-separator=/"]
++    if show_hidden:
++        args.append("--hidden")
++    if not respect_gitignore:
++        args.append("--no-ignore")
++    args.extend(exclusion(path) for path in [".git", ".svn", ".hg", ".bzr", ".jj", ".sl", *excluded_paths])
++    try:
++        process = await asyncio.create_subprocess_exec(
++            *args, cwd=root, stdin=asyncio.subprocess.DEVNULL,
++            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
++        )
++    except OSError as exc:
++        raise HTTPException(502, "Could not launch workspace file search") from exc
++
++    entries = {}
++    needle = query.lower()
++    by_path = "/" in query
++    stderr = bytearray()
++
++    def admit(path, kind):
++        name = path.rsplit("/", 1)[-1]
++        if needle in (path if by_path else name).lower():
++            entries[path] = {"path": path, "type": kind}
++
++    async def read_stderr():
++        while chunk := await process.stderr.read(CHUNK_SIZE):
++            stderr.extend(chunk[:max(0, 65536 - len(stderr))])
++
++    async def collect():
++        listed = 0
++        stopped = False
++        while True:
++            try:
++                raw = await process.stdout.readuntil(b"\0")
++            except asyncio.IncompleteReadError:
++                break
++            if listed == max_entries:
++                stopped = True
++                break
++            path = os.fsdecode(raw[:-1])
++            listed += 1
++            if not fs.is_path_allowed(os.path.realpath(os.path.join(root, path))):
++                continue
++            admit(path, "file")
++            end = path.rfind("/")
++            while end != -1:
++                admit(path[:end], "directory")
++                end = path.rfind("/", 0, end)
++        if stopped:
++            await stop()
++        else:
++            await process.wait()
++        if not stopped and process.returncode not in (0, 1, 2):
++            raise HTTPException(502, "Workspace file search failed: " + stderr.decode(errors="replace").strip())
++        matches = sorted(entries.values(), key=lambda entry: (entry["path"].count("/"), entry["path"]))
++        return {"matches": matches[:limit], "truncated": len(matches) > limit,
++                "incomplete": stopped or process.returncode == 2}
++
++    async def stop():
++        if process.returncode is None:
++            try:
++                process.terminate()
++            except ProcessLookupError:
++                pass
++            try:
++                await asyncio.wait_for(process.wait(), 0.3)
++            except TimeoutError:
++                try:
++                    process.kill()
++                except ProcessLookupError:
++                    pass
++        # Drain pipes before waiting: a full stdout transport can delay wait().
++        while await process.stdout.read(CHUNK_SIZE):
++            pass
++        await process.wait()
++
++    async def disconnected():
++        while (await request.receive())["type"] != "http.disconnect":
++            pass
++
++    diagnostic = asyncio.create_task(read_stderr())
++    task = asyncio.create_task(collect())
++    disconnect = asyncio.create_task(disconnected()) if request else None
++    try:
++        done, _ = await asyncio.wait(
++            {task, disconnect} if disconnect else {task}, timeout=timeout,
++            return_when=asyncio.FIRST_COMPLETED,
++        )
++        if not done:
++            raise HTTPException(408, "Workspace file search timed out")
++        if disconnect and disconnect in done:
++            raise HTTPException(499, "Workspace file search cancelled")
++        result = await task
++        await diagnostic
++        return result
++    finally:
++        task.cancel()
++        if disconnect:
++            disconnect.cancel()
++        await asyncio.gather(*([task, disconnect] if disconnect else [task]), return_exceptions=True)
++        await stop()
++        await diagnostic
 diff --git a/tests/test_document_revisions.py b/tests/test_document_revisions.py
 new file mode 100644
 index 0000000..f4c0d18
@@ -2615,10 +2914,10 @@ index 0000000..7119a05
 +        terminal.app.dependency_overrides.clear()
 diff --git a/tests/test_terminal_lifecycle.py b/tests/test_terminal_lifecycle.py
 new file mode 100644
-index 0000000..f5a37ef
+index 0000000..b0a870d
 --- /dev/null
 +++ b/tests/test_terminal_lifecycle.py
-@@ -0,0 +1,678 @@
+@@ -0,0 +1,818 @@
 +import asyncio
 +import importlib
 +import importlib.metadata
@@ -2757,33 +3056,54 @@ index 0000000..f5a37ef
 +
 +
 +@pytest.mark.asyncio
-+async def test_second_terminal_connection_keeps_first_shell(terminal, monkeypatch):
-+    session = {
-+        "backend": "pty",
-+        "process": SimpleNamespace(poll=lambda: None),
-+        "connected": True,
-+        "user_id": "user-a",
-+        "chat_id": "chat-a",
-+    }
-+    terminal._terminal_sessions["fixed-terminal-id"] = session
-+    cleanup = Mock()
-+    monkeypatch.setattr(terminal, "_cleanup_session", cleanup)
-+    websocket = SimpleNamespace(
-+        headers={"x-user-id": "user-a", "x-session-id": "chat-a"},
-+        accept=AsyncMock(),
-+        receive_json=AsyncMock(return_value={
-+            "type": "auth", "token": "terminal-test-key",
-+        }),
-+        close=AsyncMock(),
-+    )
++async def test_second_terminal_connection_keeps_first_shell(terminal, monkeypatch, tmp_path):
++    from open_terminal.utils.fs import UserFS
 +
-+    await terminal.ws_terminal(websocket, "fixed-terminal-id")
++    monkeypatch.setattr(terminal, "get_filesystem", lambda _request: UserFS(home=str(tmp_path)))
++    monkeypatch.setattr(terminal, "WORKSPACE_TERMINAL", False)
++    owner = {"x-user-id": "user-a", "x-session-id": "chat-a"}
++    await terminal.create_terminal(SimpleNamespace(headers=owner))
++    session = terminal._terminal_sessions["chat-a"]
++    pid = session["pid"]
++    queues = [asyncio.Queue(), asyncio.Queue()]
++    sent = [bytearray(), bytearray()]
++    tasks = []
++    monkeypatch.setattr(terminal, "_authenticate_websocket", AsyncMock(return_value={"resume": True}))
 +
-+    websocket.close.assert_awaited_once_with(
-+        code=4009, reason="Session already connected"
-+    )
-+    cleanup.assert_not_called()
-+    assert terminal._terminal_sessions["fixed-terminal-id"] is session
++    def socket(index):
++        async def send(data):
++            sent[index].extend(data)
++        return SimpleNamespace(headers=owner, send_bytes=send, send_json=AsyncMock(),
++            receive=queues[index].get, close=AsyncMock())
++
++    async def wait_for(predicate):
++        async with asyncio.timeout(3):
++            while not predicate():
++                await asyncio.sleep(0.01)
++
++    try:
++        tasks = [asyncio.create_task(terminal.ws_terminal(socket(i), "chat-a")) for i in range(2)]
++        await wait_for(lambda: len(session["viewers"]) == 2)
++        queues[0].put_nowait({"type": "websocket.receive", "bytes": b"printf 'viewer-shared\\n'\r"})
++        await wait_for(lambda: all(b"viewer-shared" in output for output in sent))
++        queues[1].put_nowait({"type": "websocket.disconnect"})
++        await asyncio.wait_for(tasks[1], 1)
++        assert len(session["viewers"]) == 1
++        assert terminal._terminal_sessions["chat-a"]["pid"] == pid
++        assert session["process"].poll() is None
++        queues[0].put_nowait({"type": "websocket.disconnect"})
++        await asyncio.wait_for(tasks[0], 1)
++        assert session["viewers"] == []
++        assert session["process"].poll() is None
++        sent[1].clear()
++        tasks.append(asyncio.create_task(terminal.ws_terminal(socket(1), "chat-a")))
++        await wait_for(lambda: b"viewer-shared" in sent[1])
++        assert session["pid"] == pid
++    finally:
++        for task in tasks:
++            task.cancel()
++        await asyncio.gather(*tasks, return_exceptions=True)
++        await terminal._cleanup_session("chat-a")
 +
 +
 +@pytest.mark.asyncio
@@ -2859,7 +3179,7 @@ index 0000000..f5a37ef
 +    runner = SimpleNamespace(
 +        pid=321,
 +        read_output=read_output,
-+        kill=Mock(side_effect=kill),
++        kill=AsyncMock(side_effect=kill),
 +        wait=AsyncMock(return_value=-15),
 +        close=Mock(),
 +    )
@@ -2900,10 +3220,12 @@ index 0000000..f5a37ef
 +    terminal._processes[process.id] = process
 +    request = SimpleNamespace(headers={"x-user-id": user_id, "x-session-id": chat_id})
 +    assert await terminal.list_processes(request) == []
++    assert await terminal.list_sessions(request) == []
 +    for operation in (
 +        lambda: terminal.get_status(process.id, request, wait=None, offset=0, tail=None),
 +        lambda: terminal.kill_process(process.id, request, force=True),
 +        lambda: terminal.send_input(process.id, terminal.InputRequest(input="exit\n"), request),
++        lambda: terminal.stop_session("command", process.id, request),
 +    ):
 +        with pytest.raises(terminal.HTTPException) as error:
 +            await operation()
@@ -2952,7 +3274,7 @@ index 0000000..f5a37ef
 +@pytest.mark.asyncio
 +async def test_user_shell_io_stays_with_the_connected_chat(terminal, monkeypatch):
 +    own = {
-+        "user_id": "user-a", "chat_id": "chat-a", "connected": True,
++        "user_id": "user-a", "chat_id": "chat-a", "viewers": [{}],
 +        "backend": "pty", "process": SimpleNamespace(poll=lambda: None),
 +        "sandbox_mode": "read-only", "output": bytearray(b"ready\r\n"),
 +    }
@@ -2969,7 +3291,7 @@ index 0000000..f5a37ef
 +        with pytest.raises(terminal.HTTPException) as failure:
 +            await terminal.read_user_terminal(SimpleNamespace(headers=headers))
 +        assert failure.value.status_code == 404
-+    own["connected"] = False
++    own["viewers"] = []
 +    with pytest.raises(terminal.HTTPException) as failure:
 +        await terminal.send_user_terminal_input(request, terminal.InputRequest(input="pwd\n"))
 +    assert failure.value.status_code == 404
@@ -3025,7 +3347,7 @@ index 0000000..f5a37ef
 +@pytest.mark.asyncio
 +async def test_lifespan_reaps_processes_terminals_and_proxy(terminal, monkeypatch):
 +    stopped = asyncio.Event()
-+    runner = SimpleNamespace(kill=Mock(side_effect=lambda **_: stopped.set()))
++    runner = SimpleNamespace(kill=AsyncMock(side_effect=lambda **_: stopped.set()))
 +    process = terminal.BackgroundProcess(id="active", command="wait", runner=runner)
 +    process.log_task = asyncio.create_task(stopped.wait())
 +    terminal._processes[process.id] = process
@@ -3258,7 +3580,7 @@ index 0000000..f5a37ef
 +async def test_slow_viewer_bounds_pending_output_without_blocking_input(terminal, monkeypatch, flow_control):
 +    session = {
 +        "user_id": "user-a", "chat_id": "chat-a", "backend": "pty", "master_fd": -1,
-+        "process": SimpleNamespace(poll=lambda: None), "connected": False,
++        "process": SimpleNamespace(poll=lambda: None), "viewers": [], "owner": None, "seen": 0,
 +        "output": bytearray(b"x" * (1024 * 1024)), "output_offset": 1024 * 1024,
 +        "output_changed": asyncio.Event(), "output_consumed": asyncio.Event(), "reader_done": False,
 +    }
@@ -3270,6 +3592,7 @@ index 0000000..f5a37ef
 +    entered = asyncio.Event()
 +    output = bytearray()
 +    advanced = asyncio.Event()
++    initial_output = asyncio.Event()
 +
 +    async def write(_session, data):
 +        assert data == b"ls\r"
@@ -3277,7 +3600,9 @@ index 0000000..f5a37ef
 +
 +    async def send(data):
 +        output.extend(data)
-+        if len(output) > 256 * 1024:
++        if len(output) == (256 * 1024 if flow_control else 1024 * 1024):
++            initial_output.set()
++        if len(output) == 512 * 1024:
 +            advanced.set()
 +
 +    monkeypatch.setattr(terminal, "_write_terminal", write)
@@ -3287,6 +3612,7 @@ index 0000000..f5a37ef
 +    serving = asyncio.create_task(terminal.ws_terminal(socket, "chat-a"))
 +    try:
 +        await asyncio.wait_for(entered.wait(), 1)
++        await asyncio.wait_for(initial_output.wait(), 1)
 +        assert len(output) == (256 * 1024 if flow_control else 1024 * 1024)
 +        if flow_control:
 +            incoming.put_nowait({"type": "websocket.receive", "text": json.dumps({"type": "ack", "cursor": 256 * 1024})})
@@ -3297,6 +3623,119 @@ index 0000000..f5a37ef
 +    finally:
 +        serving.cancel()
 +        await asyncio.gather(serving, return_exceptions=True)
++
++
++@pytest.mark.asyncio
++async def test_workspace_search_reuses_native_ignore_literal_excludes_and_depth_order(terminal, tmp_path):
++    from open_terminal.utils.fs import UserFS
++    from open_terminal.utils.search import search_workspace
++
++    paths = [
++        'src/deep/Button.tsx', 'BUTTON.md', 'notes.txt', 'src/button-group/a',
++        '.config/Button.ts', '.git/Button.ts', 'node_modules/Button.ts',
++        'app/node_modules/Button.ts', 'a/b/target.txt', 'c/a/b/target.txt',
++        'a/target.txt', 'a[1]/Button.ts', 'a1/Button.ts',
++    ]
++    for path in paths:
++        file = tmp_path / path
++        file.parent.mkdir(parents=True, exist_ok=True)
++        file.touch()
++    (tmp_path / 'empty-button').mkdir()
++    (tmp_path / 'link-button').symlink_to(tmp_path / 'src', target_is_directory=True)
++    fs = UserFS(home=str(tmp_path))
++    result = await search_workspace(fs, str(tmp_path), 'button', ['node_modules', 'a[1]'], False, False)
++    assert result == {
++        'matches': [
++            {'path': 'BUTTON.md', 'type': 'file'},
++            {'path': 'a1/Button.ts', 'type': 'file'},
++            {'path': 'src/button-group', 'type': 'directory'},
++            {'path': 'src/deep/Button.tsx', 'type': 'file'},
++        ],
++        'truncated': False, 'incomplete': False,
++    }
++    relative = await search_workspace(fs, str(tmp_path), 'A/B', ['a/b'], True, False)
++    assert relative['matches'] == [
++        {'path': 'c/a/b', 'type': 'directory'},
++        {'path': 'c/a/b/target.txt', 'type': 'file'},
++    ]
++    hidden = await search_workspace(fs, str(tmp_path), 'button', [], True, False)
++    assert {'path': '.config/Button.ts', 'type': 'file'} in hidden['matches']
++    assert not any(item['path'].startswith('.git/') for item in hidden['matches'])
++    (tmp_path / '.gitignore').write_text('*.log\n!keep.log\n')
++    (tmp_path / 'debug.log').touch()
++    (tmp_path / 'keep.log').touch()
++    ignored = await search_workspace(fs, str(tmp_path), '.log', [], False, True)
++    assert ignored['matches'] == [{'path': 'keep.log', 'type': 'file'}]
++    all_files = await search_workspace(fs, str(tmp_path), '.log', [], False, False)
++    assert [entry['path'] for entry in all_files['matches']] == ['debug.log', 'keep.log']
++
++
++@pytest.mark.asyncio
++async def test_workspace_search_caps_report_truncation_and_incompleteness_separately(terminal, tmp_path):
++    from open_terminal.utils.fs import UserFS
++    from open_terminal.utils.search import search_workspace
++    fs = UserFS(home=str(tmp_path))
++    for name in ('a.txt', 'b.txt', 'c.txt'):
++        (tmp_path / name).touch()
++    complete = await search_workspace(fs, str(tmp_path), '.txt', [], False, False, limit=1)
++    assert complete == {'matches': [{'path': 'a.txt', 'type': 'file'}], 'truncated': True, 'incomplete': False}
++    bounded = await search_workspace(fs, str(tmp_path), '.txt', [], False, False, limit=2, max_entries=1)
++    assert bounded == {'matches': [{'path': 'a.txt', 'type': 'file'}], 'truncated': False, 'incomplete': True}
++
++
++@pytest.mark.asyncio
++async def test_workspace_search_endpoint_keeps_ordinary_search_contract(terminal, monkeypatch, tmp_path):
++    from starlette.requests import Request
++    from open_terminal.utils.fs import UserFS
++    from fastapi import HTTPException
++    fs = UserFS(home=str(tmp_path))
++    (tmp_path / 'file.txt').touch()
++    blocked = asyncio.Event()
++    async def receive():
++        await blocked.wait()
++        return {'type': 'http.disconnect'}
++    request = Request({'type': 'http', 'headers': [], 'query_string': b''}, receive)
++    ordinary = await terminal.search_files(request, query='file', path='.', limit=20, type='any', show_hidden=False, fs=fs)
++    assert ordinary['results'][0]['path'] == str(tmp_path / 'file.txt')
++    workspace = await terminal.search_files(request, query='file', path='.', limit=20, type='any', show_hidden=False, fs=fs, workspace=True)
++    assert workspace == {'matches': [{'path': 'file.txt', 'type': 'file'}], 'truncated': False, 'incomplete': False}
++    for excluded in ('{}', '[1]', 'invalid'):
++        with pytest.raises(HTTPException) as error:
++            await terminal.search_files(request, query='file', path='.', limit=20, type='any', show_hidden=False, fs=fs, workspace=True, excluded_paths=excluded)
++        assert error.value.status_code == 400
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('cancelled', [False, True])
++async def test_workspace_search_deadline_and_cancellation_reap_process(terminal, monkeypatch, tmp_path, cancelled):
++    import sys
++    from open_terminal.utils.fs import UserFS
++    from open_terminal.utils.search import search_workspace
++    create = asyncio.create_subprocess_exec
++    launched = asyncio.Event()
++    processes = []
++
++    async def sleeping_search(*args, **kwargs):
++        process = await create(sys.executable, '-c', 'import time; time.sleep(60)', **kwargs)
++        processes.append(process)
++        launched.set()
++        return process
++
++    monkeypatch.setattr(asyncio, 'create_subprocess_exec', sleeping_search)
++    search = asyncio.create_task(search_workspace(
++        UserFS(home=str(tmp_path)), str(tmp_path), 'file', [], False, False,
++        timeout=30 if cancelled else 0.02,
++    ))
++    await launched.wait()
++    if cancelled:
++        search.cancel()
++        with pytest.raises(asyncio.CancelledError):
++            await search
++    else:
++        with pytest.raises(terminal.HTTPException) as error:
++            await search
++        assert error.value.status_code == 408
++    assert processes[0].returncode is not None
 diff --git a/tests/test_workspace_download.py b/tests/test_workspace_download.py
 new file mode 100644
 index 0000000..5d496ad

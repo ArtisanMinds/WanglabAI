@@ -81,7 +81,7 @@
   justify-content: space-between;
   gap: 16px;
   flex-shrink: 0;
-  padding: 20px 16px 0 24px;
+  padding: 20px 20px 0 24px;
 }
 
 .headingBlock {
@@ -145,8 +145,7 @@
   height: 24px;
   padding: 0;
   border: none;
-  border-radius: 999px;
-  corner-shape: round;
+  border-radius: var(--dsw-radius-sm);
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
@@ -237,7 +236,7 @@
      the first text line under the row's flex-start alignment. */
   margin-top: 2px;
   border-radius: var(--dsw-radius-xs);
-  background: var(--dsw-alias-bg-overlay);
+  background: var(--dsw-alias-bg-module-platform);
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
   font-weight: 500;
@@ -315,6 +314,70 @@
   font-size: 14px;
   line-height: 24px;
   font-weight: 400;
+  scroll-timeline: --description-copy block;
+  animation-name: description-clipped;
+  animation-fill-mode: both;
+  animation-timeline: --description-copy;
+}
+
+@keyframes description-clipped {
+  from, to {
+    margin-bottom: calc(-1lh - 2px);
+    clip-path: inset(0 0 calc(1lh + 2px) 0);
+    mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent calc(100% - 28px));
+    mask-size: 100% 1lh;
+    mask-repeat: no-repeat;
+  }
+}
+
+.descriptionToggle {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  animation-name: copy-toggle-shown;
+  animation-fill-mode: both;
+  animation-timeline: --description-copy;
+}
+
+/* Expanded copy keeps its collapse button on a line of its own below the text. */
+.optionRow[data-expanded] .option {
+  padding-bottom: 32px;
+}
+
+.questionTitle[data-expanded] .titlePreview,
+.optionRow[data-expanded] .description {
+  max-height: none;
+  animation: none;
+}
+
+/* Shares .iconButton's 24px compact control; hidden until its copy overflows or expands. */
+.copyToggle {
+  visibility: hidden;
+}
+
+@keyframes copy-toggle-shown {
+  from, to {
+    visibility: visible;
+  }
+}
+
+.questionTitle[data-expanded] .copyToggle,
+.optionRow[data-expanded] .copyToggle {
+  visibility: visible;
+  animation: none;
+}
+
+/* Without scroll timelines clipped copy cannot be told apart, so it shows in full. */
+@supports not (animation-timeline: scroll()) {
+  .titlePreview,
+  .description {
+    max-height: none;
+    animation: none;
+  }
+
+  .copyToggle {
+    display: none;
+  }
 }
 
 /* Read-only note standing in for a question the user skipped: it takes the
@@ -448,7 +511,7 @@
   gap: 12px;
   flex-shrink: 0;
   margin-top: 12px;
-  padding: 0 10px 0 18px;
+  padding: 0 24px 0 19px;
 }
 
 .feedback {

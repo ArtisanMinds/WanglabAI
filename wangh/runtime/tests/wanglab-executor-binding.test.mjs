@@ -86,3 +86,27 @@ test('requested paths expand only a leading ~ to the Executor home', async t => 
 		['lstat', '/home/user', undefined],
 	]);
 });
+
+test('pre-Agent session cwd canonicalization describes an absolute target without granting filesystem access', async t => {
+	const ctx = new Context();
+	t.after(() => ctx.fiber.dispose());
+	ctx.provide('agents', { currentInitiator: () => undefined });
+	ctx.provide('sandboxPolicy', { defaultMode: 'workspace-write', resolve: () => ({ mode: 'workspace-write' }) });
+	const remote = t.mock.method(globalThis, 'fetch', async () => { throw new Error('creation must not contact an Executor'); });
+	await ctx.plugin(WanglabExecutorFileSystem, { gatewayURL: 'http://gateway.test' });
+	const path = '/workspace/server-selected-conversation';
+	const target = await ctx.fs.resolve(path);
+	assert.equal(ctx.fs.processPath(target), path);
+	assert.equal(target.displayPath, path);
+	for (const operation of [
+		() => ctx.fs.resolve('relative'),
+		() => ctx.fs.resolve('/workspace/../other'),
+		() => ctx.fs.stat(target),
+		() => ctx.fs.readText(target),
+		() => ctx.fs.writeText(target, 'must not write'),
+	]) await assert.rejects(operation(), /no active Wanglab AgentRun route/);
+	const controller = new AbortController();
+	controller.abort();
+	await assert.rejects(ctx.fs.resolve(path, { signal: controller.signal }), { code: 'FS_ABORTED' });
+	assert.equal(remote.mock.callCount(), 0);
+});

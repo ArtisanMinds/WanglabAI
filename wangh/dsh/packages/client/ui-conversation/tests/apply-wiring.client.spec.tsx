@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
 import { createEmbeddedPreferences } from '../../ui-settings/src/client/embedded-preferences.ts'
-import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { onTestFinished } from 'vitest'
+import { syncedConfig } from '@deepseek-ai/dsh-client-test-runtime'
+import { apply as applyMenus, inject as injectMenus } from '@deepseek-ai/dsh-client-ui-context-menu/client'
+import { describe, expect, it, vi } from 'vitest'
 import {
   SlotTestRuntime, stubConfigForm, usePinnedBrowserLanguages,
 } from '@deepseek-ai/dsh-client-test-runtime'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { apply, inject, type ViewTab } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { apply, inject, type ConversationShellInjected, type ViewTab } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { ExtensionControlInjected } from '../src/client/skeleton/ExtensionControl.tsx'
 
 usePinnedBrowserLanguages('zh-CN')
 
@@ -28,13 +32,15 @@ async function bench(options: { declareConversation?: boolean; developerTools?: 
   const locale = new LocaleRuntime(runtime.ctx)
   runtime.ctx.provide('locale', locale)
   runtime.slots.installLocale(locale)
+  runtime.ctx.provide('shortcuts', { catalog: createSnapshotStore([]) })
+  await runtime.mount({ inject: [...injectMenus], apply: applyMenus }, syncedConfig({ resolutionTimeoutMs: 1000 }))
   if (options.declareConversation !== false) {
     await runtime.root.declare({
       'main': { kind: 'keyed', scope: 'root' },
       'settings.general.item': { kind: 'list', scope: 'root' },
     }, (_props: { renderSlot?: unknown }) => null)
   }
-  const feature = await runtime.mount({ inject: [...inject], apply })
+  const feature = await runtime.mount({ inject: [...inject], apply }, syncedConfig({ busyEnter: 'queue', maxConcurrentFileUploads: 2 }))
   if (options.declareConversation !== false) runtime.renderRoot()
   return { runtime, feature, developerTools }
 }
@@ -47,6 +53,19 @@ function entry(
 }
 
 describe('target-neutral Conversation apply wiring', () => {
+  it('calls the installed Team Remote from the embedded extension slot', async () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const b = await bench()
+    onTestFinished(() => b.runtime.dispose())
+    const setEnabled = vi.fn(async () => ({ ok: true as const, value: undefined }))
+    b.runtime.remote.provideNamespaces({ agentTeams: { setEnabled } })
+    const extensions = b.runtime.slots.entries('conversation.input.left').find(item => item.options.id === 'extensions')!
+    const selectTeamMode = extensions.inject!(SID as never).selectTeamMode as NonNullable<ExtensionControlInjected['selectTeamMode']>
+    await selectTeamMode(true)
+    expect(setEnabled).toHaveBeenCalledExactlyOnceWith(SID, true)
+  })
+
   it('keeps embedded Chat and Trajectory available without enabling developer tools', async () => {
     vi.stubGlobal('__DSH_EMBEDDED__', true)
     onTestFinished(() => { vi.unstubAllGlobals() })
@@ -89,8 +108,9 @@ describe('target-neutral Conversation apply wiring', () => {
     b.runtime.renderRoot()
     expect(b.runtime.slots.entries('main').map(row => row.options.key)).toEqual(['conversation'])
     expect(b.runtime.slots.entries('main.conversation')).toHaveLength(1)
-    expect(b.runtime.slots.spec('main.conversation'))
-      .toEqual({ kind: 'single', scope: 'session-maybe' })
+    const shell = b.runtime.slots.spec('main.conversation') as { inject: ConversationShellInjected }
+    expect(shell.inject.openWorkspace).toBeTypeOf('function')
+    expect(shell).toEqual({ kind: 'single', scope: 'session-maybe', inject: shell.inject })
     expect(b.runtime.factoryOf('conversation.content').slots)
       .toMatchObject({ views: { scope: 'session' } })
     expect(b.runtime.slots.entries('conversation.session')).toHaveLength(1)

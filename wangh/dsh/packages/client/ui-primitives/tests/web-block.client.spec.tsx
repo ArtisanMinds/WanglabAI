@@ -28,10 +28,10 @@ function WebBlock(props: WebBlockProps) {
 
 afterEach(cleanup)
 
-/** The path data of the mark a `url` link leads with for one destination. */
+/** Bundled SVG geometry of the mark a URL link leads with. */
 function glyphMark(href: string | undefined): string | null {
   const { container } = render(<LinkIconMedium kind="url" href={href} />)
-  return container.querySelector('path')!.getAttribute('d')
+  return container.querySelector('svg')!.innerHTML
 }
 
 function sources(count: number): WebSourceView[] {
@@ -109,8 +109,8 @@ describe('WebBlock search card', () => {
   })
 
   it("leads a source and a fetched url on a known site with that site's mark", () => {
-    /** The mark a link leads with, as its path data. */
-    const mark = (element: Element): string | null => element.querySelector('a svg path')!.getAttribute('d')
+    /** The bundled SVG geometry a link leads with. */
+    const mark = (element: Element): string | null => element.querySelector('a svg')!.innerHTML
     const view = render(<WebBlock kind="search" truncated={false} sources={[
       { url: 'https://github.com/org/repo', title: 'Repo' },
     ]} />)

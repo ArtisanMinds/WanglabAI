@@ -27,7 +27,9 @@ export type SubagentErrorCode =
   | 'PRESET_NOT_ALLOWED'
   /** The tool instance does not accept child model selection. */
   | 'MODEL_SELECTION_DISABLED'
-  /** The Session's model-selection policy does not authorize the requested child provider or route. */
+  /** The enabled Host model-selection setting has invalid routes; correct the setting before retrying. */
+  | 'INVALID_MODEL_SELECTION_SETTINGS'
+  /** The current Host model-selection setting does not authorize the requested child provider or route. */
   | 'MODEL_ROUTE_NOT_ALLOWED'
   /** The requested LLM provider is not registered with the LLM runtime. */
   | 'LLM_PROVIDER_NOT_FOUND'
@@ -43,8 +45,6 @@ export type SubagentErrorCode =
   | 'WORKING_DIRECTORY_UNAVAILABLE'
   /** The caller is not the exact live agent, or does not own the target in its subagent tree. */
   | 'UNAUTHORIZED'
-  /** The direct parent is no longer live, so the child message was not delivered. */
-  | 'PARENT_UNAVAILABLE'
   /** The tree's activation capacity is exhausted. */
   | 'ACTIVATION_LIMIT_REACHED'
   /** The target activation is closing. */

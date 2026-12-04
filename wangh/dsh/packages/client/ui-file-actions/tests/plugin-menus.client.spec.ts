@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 /** File-operation contributions survive removal of application-opening providers. */
-import { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { MenuRegistry } from '@deepseek-ai/dsh-client-ui-context-menu/src/client/registry.ts'
 import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
 import { apply } from '../src/client/index.ts'
 import type { FileActionSource } from '../src/types.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
@@ -43,7 +44,7 @@ it.each([false, true])('contributes original downloads without open-in-app (embe
     expect(ctx.slots.entries('contextMenu.icon').map(entry => entry.options.key)).toEqual([
       'file-actions.copy', 'file-actions.download', 'file-actions.save',
     ])
-    const file = registry.resolve({ kind: 'file', value: { sessionId: SessionId('files'), path: 'image.png' } })
+    const file = registry.resolve({ kind: 'file', value: { sessionId: brandString<SessionId>('files'), path: 'image.png' } })
     await file.ready
     expect(file.source.getSnapshot().map(action => action.id)).toEqual([
       'file-actions.file/copyImage', 'file-actions.file/download',
@@ -54,7 +55,7 @@ it.each([false, true])('contributes original downloads without open-in-app (embe
       else await source.read!(new AbortController().signal)
       return { status: 'requested' }
     })
-    const downloading = registry.resolve({ kind: 'file', value: { sessionId: SessionId('files'), path: 'report.txt' } })
+    const downloading = registry.resolve({ kind: 'file', value: { sessionId: brandString<SessionId>('files'), path: 'report.txt' } })
     await downloading.ready
     expect(downloading.source.getSnapshot().map(action => action.id)).toEqual(['file-actions.file/download'])
     downloading.select('file-actions.file/download')
@@ -62,15 +63,15 @@ it.each([false, true])('contributes original downloads without open-in-app (embe
     expect(save).toHaveBeenCalledOnce()
     if (embedded) {
       expect(readBytes).not.toHaveBeenCalled()
-      expect(fetch).toHaveBeenCalledWith(new URL('/api/v1/dsh/chats/owned-chat/_wangh/workspace/download?path=report.txt', location.origin).href,
-        expect.objectContaining({ method: 'HEAD', credentials: 'same-origin' }))
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(
+        `${location.origin}/api/v1/dsh/chats/owned-chat/_wangh/workspace/download?path=report.txt`,
+        { method: 'HEAD', credentials: 'same-origin', signal: expect.any(AbortSignal) },
+      )
       expect(click).toHaveBeenCalledOnce()
-      const source = save.mock.calls[0]![0]
-      vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'another-account')
-      await expect(source.download!(new AbortController().signal)).rejects.toThrow('File context changed')
-      expect(click).toHaveBeenCalledOnce()
-      vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'owned-account')
-    } else expect(readBytes).toHaveBeenCalledWith(SessionId('files'), 'report.txt', {}, expect.any(AbortSignal))
+    } else {
+      expect(readBytes).toHaveBeenCalledWith(brandString<SessionId>('files'), 'report.txt', {}, expect.any(AbortSignal))
+      expect(fetch).not.toHaveBeenCalled()
+    }
     save.mockRestore()
     const image = registry.resolve({ kind: 'image', value: { url: 'https://example.com/image.png' } })
     await image.ready

@@ -71,7 +71,10 @@
   border: none; border-radius: var(--dsw-radius-md);
   background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer;
 }
-.drill:hover, .drill:focus-visible { background: var(--dsw-alias-interactive-bg-hover); }
+.drill:focus-visible { background: var(--dsw-alias-interactive-bg-hover); }
+@media (hover: hover) {
+  .drill:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
 
 .back {
   display: flex;
@@ -88,7 +91,10 @@
   color: inherit;
   cursor: pointer;
 }
-.back:hover, .back:focus-visible { background: var(--dsw-alias-interactive-bg-hover); }
+.back:focus-visible { background: var(--dsw-alias-interactive-bg-hover); }
+@media (hover: hover) {
+  .back:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
 .choiceRow { flex-shrink: 0; }
 .trigger {
   max-inline-size: 100%;

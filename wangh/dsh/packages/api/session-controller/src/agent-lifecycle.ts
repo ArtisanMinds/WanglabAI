@@ -4,6 +4,7 @@ import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-jobs'
 import type {} from '@deepseek-ai/dsh-user-questions'
+import type {} from '@deepseek-ai/dsh-subagent'
 
 interface OwnedAgent { readonly handle: AgentHandle; lastUsedAt: number }
 interface Retirement { readonly agent: Agent; readonly completion: Promise<void> }
@@ -66,7 +67,7 @@ export class SessionAgentLifecycle {
       && Date.now() - record.lastUsedAt >= this.idleTimeoutMs && !this.hasLease(agent)
       && !(this.ctx.get('jobs')?.list(agent.id).some(job => job.status === 'running' || job.status === 'stopping') ?? false)
       && (this.ctx.sessionProjections.snapshot(agent.session, ['userQuestions']).values.userQuestions?.active.length ?? 0) === 0
-      && !this.ctx.agents.list().some(child => child !== agent && this.ctx.agents.isOwnedBy(child.id, agent))
+      && (this.ctx.get('subagents')?.capacityOf(agent).running ?? 0) === 0
   }
 
   private async reap(): Promise<void> {

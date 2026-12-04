@@ -1,5 +1,6 @@
 /** Host package-asset route: exported `./assets/*` files streamed under their revisioned names. */
 
+/** Host package-asset route: exported `./assets/*` files streamed under their revisioned names. */
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import type { ReadStream } from 'node:fs'
 import { request } from 'node:http'
@@ -142,7 +143,7 @@ async function composeHost(): Promise<Host> {
     internal,
     *entries() {
       for (const name of [NO_EXPORT_ID, ASSETS_ID]) {
-        yield { options: { name }, fiber: {}, disabled: false, parent: { tree: { ctx: { baseUrl } } } }
+        yield { options: { name }, fiber: { ctx: { fiber: {} } }, disabled: false, parent: { tree: { ctx: { baseUrl } } } }
       }
     },
   })

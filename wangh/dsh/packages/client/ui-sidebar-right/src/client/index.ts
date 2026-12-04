@@ -59,7 +59,7 @@ export type { GuideBodyProps, GuideInjected } from './tabs/guide/GuideBody.tsx'
 export type { ExpandButtonProps } from './shell/ExpandButton.tsx'
 export type { SidebarRightState, SurfaceState } from './stores.ts'
 export type {
-  ISidebarRight, SidebarRightOpenResourceOptions, SidebarRightOpenTabOptions,
+  ISidebarRight, SidebarRightOpenContentOptions, SidebarRightOpenResourceOptions, SidebarRightOpenTabOptions,
   SidebarRightPlacement, SidebarRightCloseHandler, SurfaceActions,
 } from './service.ts'
 export type {
@@ -132,9 +132,21 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => {
     const current = ctx.uiSession.adapter.current
     const sync = (): void => { views.select(current.getSnapshot().key as SessionId | undefined) }
+    let chatId = (globalThis as { __WANGH_WORKSPACE__?: { chatId?: string } }).__WANGH_WORKSPACE__?.chatId
+    const bound = (event: Event): void => {
+      const next = (event as CustomEvent<{ chatId?: string }>).detail?.chatId
+      if (next === undefined || next === chatId) return
+      chatId = next
+      views.clear()
+    }
     const unsubscribe = current.subscribe(sync)
+    if (embedded && typeof window !== 'undefined') window.addEventListener('wangh:workspace-bound', bound)
     sync()
-    return () => { unsubscribe(); views.dispose() }
+    return () => {
+      unsubscribe()
+      if (embedded && typeof window !== 'undefined') window.removeEventListener('wangh:workspace-bound', bound)
+      views.dispose()
+    }
   }, 'ui-sidebar-right: retained Session views')
   ctx.effect(() => ctx.slots.inject('contextMenu.icon', () => ctx.slots.register({
     name: 'contextMenu.icon', key: 'sidebar.close',

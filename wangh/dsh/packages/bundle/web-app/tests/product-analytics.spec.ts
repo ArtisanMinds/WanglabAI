@@ -14,7 +14,12 @@ afterEach(() => { vi.unstubAllEnvs() })
 
 it.each(['desktop', 'web'])('limits collection and its shutdown to the Desktop launch: %s', async (profile) => {
   const received = Promise.withResolvers<undefined>()
-  const server = createServer((req) => { req.resume(); req.once('end', () => { received.resolve(undefined) }) })
+  const disconnected = Promise.withResolvers<undefined>()
+  const server = createServer((req, res) => {
+    res.once('close', () => { disconnected.resolve(undefined) })
+    req.resume()
+    req.once('end', () => { received.resolve(undefined) })
+  })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   onTestFinished(async () => { const closed = once(server, 'close'); server.close(); server.closeAllConnections(); await closed })
@@ -26,7 +31,7 @@ it.each(['desktop', 'web'])('limits collection and its shutdown to the Desktop l
   onTestFinished(() => ctx.fiber.dispose())
   ctx.provide('profileContext', {
     name: profile, dir: '/profile', patchPath: '/profile/cordis.patch.yml', installAnchor: '/profile/package.json',
-    cwd: '/workspace', home: '/home', startedBundles: [], overlays: [], telemetryDisabledEnv: undefined,
+    cwd: '/workspace', home: '/home', startedBundles: [], overlayPaths: [], telemetryDisabledEnv: undefined,
   })
   const identity = vi.fn().mockResolvedValue(undefined)
   ctx.provide('deepseekAccount', { getDeviceIdentity: identity } as never)
@@ -83,4 +88,5 @@ it.each(['desktop', 'web'])('limits collection and its shutdown to the Desktop l
   const disposal = entry.fiber!.dispose()
   await received.promise
   await disposal
-})
+  await disconnected.promise
+}, 10_000)

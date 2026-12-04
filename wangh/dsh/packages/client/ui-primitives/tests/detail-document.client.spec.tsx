@@ -23,7 +23,9 @@ it('shows a placeholder, the document with resolved images, or a failure with a 
   const region = screen.getByRole('region', { name: 'Details' })
   expect(region.tabIndex).toBe(0)
   expect(region.contains(screen.getByRole('heading', { name: 'A' }))).toBe(true)
-  expect(screen.getByRole('img', { name: 'i' }).getAttribute('src')).toBe('https://host.example/a.png')
+  const image = new URL(screen.getByRole('img', { name: 'i' }).getAttribute('src')!)
+  expect(`${image.origin}${image.pathname}`).toBe('https://host.example/a.png')
+  expect(image.searchParams.get('load')).toMatch(/^\d+$/)
   expect(screen.queryByRole('link', { name: 'doc' })).toBeNull()
   // Raw HTML renders nothing: neither markup nor its literal text.
   expect(view.container.textContent).not.toContain('<')

@@ -1,11 +1,22 @@
 // @vitest-environment jsdom
 
+import { useState } from 'react'
+import type { PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { onTestFinished } from 'vitest'
+import * as attachmentPlugin from '../src/client/index.ts'
+
 import type { ComponentProps } from 'react'
-import type { FactoryComponentPropsOf } from '@deepseek-ai/dsh-client-ui-slots'
 import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
-import { AttachmentId } from '@deepseek-ai/dsh-attachment'
+import type { AttachmentId } from '@deepseek-ai/dsh-attachment/types'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
+import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
+import { en, zh } from '@deepseek-ai/dsh-client-ui-conversation/src/client/locales.ts'
+import { UiConversation } from '@deepseek-ai/dsh-client-ui-conversation/src/client/conversation/assembly.ts'
 import { ImageGallery, MessageImage } from '../src/MessageImage.tsx'
 import type { MessageImageLabels } from '../src/MessageImage.tsx'
 import { MessageImages, MessageImagesContent } from '../src/client/MessageImages.tsx'
@@ -22,7 +33,7 @@ const labels: MessageImageLabels = {
 }
 
 const attachment = {
-  attachmentId: AttachmentId(`sha256:${'a'.repeat(64)}`),
+  attachmentId: brandString<AttachmentId>(`sha256:${'a'.repeat(64)}`),
   mediaType: 'image/png' as const,
   bytes: 68,
   width: 640,
@@ -109,7 +120,7 @@ describe('MessageImage', () => {
     const original = Promise.withResolvers<string>()
     const load = vi.fn().mockReturnValueOnce(original.promise).mockResolvedValueOnce('blob:replacement')
     const view = render(<MessageImage {...imageBindings} image={{ attachment }} load={load} variant="single" labels={labels} />)
-    const replacement = { ...attachment, attachmentId: AttachmentId(`sha256:${'b'.repeat(64)}`) }
+    const replacement = { ...attachment, attachmentId: brandString<AttachmentId>(`sha256:${'b'.repeat(64)}`) }
     view.rerender(<MessageImage {...imageBindings} image={{ attachment: replacement }} load={load} variant="single" labels={labels} />)
     await view.findByAltText('history.png')
     await act(async () => { original.resolve('blob:retired') })
@@ -330,21 +341,24 @@ describe('ImageGallery', () => {
   })
 
   it('renders the conversation slot entry with translated labels', async () => {
-    const t = ((key: string, params?: Readonly<Record<string, unknown>>) => {
-      const translated: Record<string, string> = {
-        'image.label': '图片',
-        'image.openOriginal': '查看原图',
-        'image.loading': '图片加载中…',
-        'image.loadFailed': '图片加载失败，点击重试',
-        'image.preview': '原图预览',
-        'image.closePreview': '关闭原图预览',
-      }
-      if (key === 'image.openOriginalLabel') {
-        const label = params?.label
-        return `${typeof label === 'string' ? label : ''}，点击查看原图`
-      }
-      return translated[key] ?? key
-    }) as FactoryComponentPropsOf<'conversation.images.content'>['t']
+    const runtime = await SlotTestRuntime.create()
+    onTestFinished(() => runtime.dispose())
+    const locale = new LocaleRuntime(runtime.ctx)
+    locale.register('conversation', { en, zh })
+    locale.setLocale('zh')
+    runtime.ctx.provide('locale', locale)
+    new UiConversation(runtime.ctx, runtime.sessions)
+    runtime.slots.installLocale(locale)
+    await runtime.declare({ 'conversation.chat.message.images': { kind: 'single', scope: 'session' } })
+    runtime.ctx.provide('fileDrag', { actions: fileDrag, read: () => undefined })
+    runtime.ctx.provide('contextMenus', { open: vi.fn() } as never)
+    runtime.slots.provideRoot({ props: {
+      useContextMenu: contextMenuHook((target, point) => { runtime.ctx.contextMenus.open(target, point) }),
+    } })
+    await runtime.mount(attachmentPlugin)
+    await runtime.sessions.add({ id: 'message-images-test' })
+    runtime.sessions.retainFor(runtime.ctx, brandString<SessionId>('message-images-test'))
+    const t = makeTranslate(zh)
     const loadImage = vi.fn().mockResolvedValue('blob:slot-image')
     const renderFactorySlot = vi.fn((name, owner) => {
       expect(name).toBe('conversation.images.content')
@@ -359,4 +373,64 @@ describe('ImageGallery', () => {
     expect(view.container.querySelector('[data-align="end"]')).not.toBeNull()
     expect(renderFactorySlot).toHaveBeenCalledExactlyOnceWith('conversation.images.content', { images: [{ attachment }], loadImage, align: 'end' })
   })
+})
+
+it('uses complete Factory labels unchanged and restores defaults without remounting the image', async () => {
+    const runtime = await SlotTestRuntime.create()
+    onTestFinished(() => runtime.dispose())
+    const locale = new LocaleRuntime(runtime.ctx)
+    locale.register('conversation', { en, zh })
+    locale.setLocale('en')
+    runtime.ctx.provide('locale', locale)
+    runtime.slots.installLocale(locale)
+    runtime.ctx.provide('fileDrag', { actions: fileDrag, read: () => undefined })
+    runtime.ctx.provide('contextMenus', { open: vi.fn() } as never)
+    runtime.slots.provideRoot({ props: {
+      useContextMenu: contextMenuHook((target, point) => { runtime.ctx.contextMenus.open(target, point) }),
+    } })
+    await runtime.mount(attachmentPlugin)
+    const images = [{ preview: { url: 'blob:labels', name: 'preview.png' } }]
+    const loadImage = vi.fn(async () => 'blob:unused')
+    await runtime.root.declare({}, ({ renderFactorySlot }: PropsRuntime<'root'> & PropsRenderFactories) => {
+      const [custom, setCustom] = useState(true)
+      return <>
+        <button onClick={() => { setCustom(false) }}>Default labels</button>
+        {renderFactorySlot('conversation.images.content', {
+          images, loadImage, align: 'start', ...(custom ? { labels } : {}),
+        })}
+      </>
+    })
+    const view = runtime.renderRoot()
+    const image = view.getByAltText('preview.png')
+    fireEvent.contextMenu(image, { clientX: 7, clientY: 8 })
+    expect(vi.spyOn(runtime.ctx.contextMenus, 'open')).toHaveBeenCalledWith({ kind: 'image', value: { url: 'blob:labels', name: 'preview.png' } }, { x: 7, y: 8 })
+    const frame = view.getByRole('button', { name: 'preview.png，点击查看原图' })
+    expect(frame.getAttribute('title')).toBe(labels.open)
+    fireEvent.click(frame)
+    expect(view.getByRole('dialog', { name: labels.lightbox.dialog })).toBeTruthy()
+    fireEvent.contextMenu(view.getByRole('dialog').querySelector('img')!, { clientX: 13, clientY: 14 })
+    expect(vi.spyOn(runtime.ctx.contextMenus, 'open')).toHaveBeenLastCalledWith({ kind: 'image', value: { url: 'blob:labels', name: 'preview.png' } }, { x: 13, y: 14 })
+    fireEvent.click(view.getByRole('button', { name: labels.lightbox.close }))
+    fireEvent.click(view.getByRole('button', { name: 'Default labels' }))
+    const defaultFrame = view.getByRole('button', { name: 'preview.png, click to view original' })
+    expect(defaultFrame).toBe(frame)
+    expect(view.getByAltText('preview.png')).toBe(image)
+    expect(defaultFrame.getAttribute('title')).toBe('View original')
+    fireEvent.click(defaultFrame)
+    expect(view.getByRole('dialog', { name: 'Original image preview' })).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: 'Close original image preview' }))
+    expect(loadImage).not.toHaveBeenCalled()
+  })
+
+it('opens image menus from the thumbnail and lightbox using the original source', async () => {
+  const openImageMenu = vi.fn()
+  const view = render(<MessageImage
+    getTriggerProps={contextMenuHook(openImageMenu)().getTriggerProps} fileDrag={fileDrag} image={{ attachment }} load={vi.fn(async () => 'blob:original')}
+    variant="single" labels={labels} />)
+  const image = await view.findByAltText('history.png')
+  fireEvent.contextMenu(image, { clientX: 18, clientY: 29 })
+  expect(openImageMenu).toHaveBeenLastCalledWith({ kind: 'image', value: { url: 'blob:original', name: 'history.png', mediaType: attachment.mediaType } }, { x: 18, y: 29 })
+  fireEvent.click(image)
+  fireEvent.contextMenu(view.getByRole('dialog').querySelector('img')!, { clientX: 31, clientY: 42 })
+  expect(openImageMenu).toHaveBeenLastCalledWith({ kind: 'image', value: { url: 'blob:original', name: 'history.png', mediaType: attachment.mediaType } }, { x: 31, y: 42 })
 })

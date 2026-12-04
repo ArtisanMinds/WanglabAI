@@ -15,6 +15,7 @@ afterEach(() => {
   cleanup()
   vi.clearAllTimers()
   vi.useRealTimers()
+  vi.unstubAllGlobals()
 })
 
 describe('code-card controls', () => {
@@ -49,17 +50,27 @@ describe('code-card controls', () => {
   })
 
   it('shows hover tooltips for copying and wrapping and updates the wrapping action', () => {
+    vi.stubGlobal('ResizeObserver', class implements ResizeObserver {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element): void {
+        const size = { inlineSize: 80, blockSize: 24 }
+        this.callback([{ target, borderBoxSize: [size], contentBoxSize: [size],
+          devicePixelContentBoxSize: [size], contentRect: new DOMRect(0, 0, 80, 24) }], this)
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+    })
     render(<CodeBlock code="source" {...labels} />)
     const copy = screen.getByRole('button', { name: 'Copy' })
-    fireEvent.mouseEnter(copy)
+    fireEvent.pointerEnter(copy)
     expect(screen.getByRole('tooltip').textContent).toBe('Copy')
-    fireEvent.mouseLeave(copy)
+    fireEvent.pointerLeave(copy)
     const wrap = screen.getByRole('button', { name: 'Wrap lines: on' })
-    fireEvent.mouseEnter(wrap)
+    fireEvent.pointerEnter(wrap)
     expect(screen.getByRole('tooltip').textContent).toBe('Wrap lines: on')
     fireEvent.click(wrap)
     expect(screen.queryByRole('tooltip')).toBeNull()
-    fireEvent.mouseEnter(wrap)
+    fireEvent.pointerEnter(wrap)
     expect(screen.getByRole('tooltip').textContent).toBe('Wrap lines: off')
   })
 

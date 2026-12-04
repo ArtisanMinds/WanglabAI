@@ -68,6 +68,7 @@ export function apply(ctx: Context, config: Config): void {
     ].every(tool => ctx.tools.get(tool, context.scope) !== undefined)
       ? PROMPT_TEXT
       : '',
+    retirement: 'The session-query tool is no longer available. Its guidance no longer applies.',
   })
 
   ctx.tools.register(defineTool({

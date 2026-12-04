@@ -11,10 +11,18 @@ import { detailsCardModel, todosDetail } from '../src/client/tool/models/details
 import { DetailsRow, detailsToolview } from '../src/client/tool/toolviews/details-row.tsx'
 import { useDisclosure } from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/use-disclosure.ts'
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
+import { ToolDetails } from '../src/client/tool/components/ToolDetails.tsx'
 
 const t = makeTranslate(en, commonEn)
 const goal = { id: 'goal-1', revision: 2, objective: 'Ship compact cards', phase: 'active', roundsStarted: 2, maxGoalRounds: 8 }
 const schedule = { id: 'schedule-1', prompt: 'Review the build', kind: 'every', everySeconds: 3600, scheduledAt: '2026-09-10T09:00:00.000Z', state: 'scheduled', deliveryMode: 'session-local' }
+
+const task = {
+  id: 'task-1', kind: 'rrule', title: 'Queue check', prompt: 'Check the queue', rrule: 'DTSTART:20260916T010000Z\nRRULE:FREQ=DAILY;BYHOUR=1',
+  scheduledAt: '2026-09-16T01:00:00.000Z', target: { kind: 'session', sessionId: 'session-1' }, involvedSessionIds: ['session-1'],
+  status: 'active', createdAt: '2026-09-15T00:00:00.000Z', updatedAt: '2026-09-15T00:00:00.000Z',
+}
+const page = { shown: 2, total: 2, limit: 100, offset: 0 }
 
 function result(name: string, value: unknown, args = '{}'): ToolResultNode {
   return { kind: 'tool-result', seq: 10, time: 2000, callTime: 1000, callId: 'c1', name, args: PartialArguments.fromText(args), call: { name, argsRaw: args }, content: [{ type: 'text', text: JSON.stringify(value) }], isError: false, subCalls: [] }
@@ -33,11 +41,11 @@ describe('detailsCardModel', () => {
   it('keeps all reminders and their recorded state, including one-shot and empty lists', () => {
     const model = detailsCardModel(result('schedule_list', [schedule, { ...schedule, id: 'schedule-2', kind: 'at', state: 'overdue' }, { ...schedule, id: 'schedule-3', kind: 'after', afterSeconds: 30 }]), t, 'en')
     expect(model?.items).toHaveLength(3)
-    expect(model?.summary).toBe('3 reminders')
+    expect(model?.summary).toBe('3 automation tasks')
     expect(model?.items[0]?.fields).toContainEqual({ label: 'Repeat', value: 'Every 1 h' })
     expect(model?.items[1]?.fields).toContainEqual({ label: 'Status', value: 'Overdue, awaiting session resume' })
     expect(model?.items[2]?.fields).toContainEqual({ label: 'Repeat', value: 'Once' })
-    expect(detailsCardModel(result('schedule_list', []), t, 'en')).toMatchObject({ summary: '0 reminders', empty: 'No reminders' })
+    expect(detailsCardModel(result('schedule_list', []), t, 'en')).toMatchObject({ summary: '0 automation tasks', empty: 'No automation tasks' })
     expect(detailsCardModel(result('schedule_delete', { id: 'schedule-1', deleted: true }), t, 'en')?.items[0]?.fields).toContainEqual({ label: 'Status', value: 'Deleted' })
   })
 
@@ -111,30 +119,33 @@ describe('todosDetail', () => {
 })
 
 describe('DetailsRow', () => {
-  it('shows the recorded agent result time with neutral inactive activity', () => {
-    const block = { ...result('list_agents', null), content: [{ type: 'text' as const, text: 'a1 [inactive] — Review\na2 [running] — Build' }] }
-    render(<DetailsRow {...{ useDisclosure, toolName: 'list_agents', block, t } as Parameters<typeof DetailsRow>[0]} />)
-    fireEvent.click(screen.getByRole('button', { expanded: false }))
-    expect(screen.getByText(/^Status at call time · /u)).toBeTruthy()
-    expect(screen.getByText('Inactive').getAttribute('data-tone')).toBe('neutral')
-    expect(screen.getByText('Running').getAttribute('data-tone')).toBe('info')
-    expect(screen.queryByText('Completed')).toBeNull()
+  it('expands a Session message acceptance receipt and retains Inspect', () => {
+    const inspect = vi.fn()
+    const args = JSON.stringify({ session_id: 'session-recipient', message: 'Please review the result.' })
+    const block = result('session_send_message', { message_id: 'accepted-message' }, args)
+    render(<DetailsRow {...{ useDisclosure, toolName: 'session_send_message', block, inspect, t } as Parameters<typeof DetailsRow>[0]} />)
+    const header = screen.getByRole('button', { expanded: false })
+    expect(header.textContent).toContain('Send message')
+    expect(header.textContent).toContain('session-recipient · Accepted')
+    expect(screen.queryByText('accepted-message')).toBeNull()
+    fireEvent.keyDown(header, { key: 'Enter' })
+    expect(screen.getByText('accepted-message')).toBeTruthy()
+    expect(screen.getByText('Please review the result.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect' }))
+    expect(inspect).toHaveBeenCalledOnce()
   })
 
-  it.each([false, true])('shows generated images and their download link in the shared Markdown detail body (model copy: %s)', (modelCopy) => {
-    const url = '/api/v1/files/generated-1/content'
-    const block = { ...result('generate_image', null), content: [
-      { type: 'text' as const, text: `![Generated diagram](${url})\n\n[Download image](${url}?attachment=true)` },
-      ...modelCopy ? [
-        { type: 'text' as const, text: 'Generated image file ID: generated-1 (4x3 px)' },
-        { type: 'image' as const, attachment: { attachmentId: 'attachment-a', mediaType: 'image/png', bytes: 3, width: 4, height: 3 } },
-      ] : [],
-    ] }
-    render(<DetailsRow {...{ useDisclosure, toolName: 'generate_image', block, t } as Parameters<typeof DetailsRow>[0]} />)
-    expect(screen.getByText('Image generation')).toBeTruthy()
-    fireEvent.keyDown(screen.getByRole('button', { expanded: false }), { key: 'Enter' })
-    expect(screen.getByRole('img', { name: 'Generated diagram' }).getAttribute('src')).toBe(url)
-    expect(screen.getByRole('link', { name: 'Download image' }).getAttribute('href')).toBe(`${url}?attachment=true`)
+  it('shows the full agent description above its name without a disclosure', () => {
+    const description = 'Verify every construction bound. '.repeat(20)
+    const block = { ...result('list_agents', null), content: [{ type: 'text' as const, text: `reviewer/checker [running] — ${description}` }] }
+    const model = detailsCardModel(block, t, 'en')!
+    render(<ToolDetails model={model} t={t} />)
+    const name = screen.getByText('reviewer/checker')
+    const title = screen.getByText(description.trim())
+    expect(title.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByRole('listitem').textContent).toBe(`${description}Runningreviewer/checker`)
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.getByRole('listitem').querySelector('svg')).toBeNull()
   })
 
   it('expands fields with the keyboard and keeps Inspect available', () => {
@@ -149,30 +160,54 @@ describe('DetailsRow', () => {
     expect(inspect).toHaveBeenCalledOnce()
   })
 
-  it('presents teammate-coordination tools under the two-person team icon', () => {
-    const inspect = vi.fn()
-    const expectedIcon = render(<IconUsersOutlineRegular size={14} />).container.querySelector('svg')!.outerHTML
-    const view = render(<DetailsRow {...{ useDisclosure, toolName: 'wait_agent', block: result('wait_agent', { timedOut: true }), inspect, t } as Parameters<typeof DetailsRow>[0]} />)
-    expect(screen.getByText('Wait for subagent')).toBeTruthy()
-    expect(view.container.querySelector('svg')?.outerHTML).toBe(expectedIcon)
-  })
-
   it.each([
     ['subagent', 'Create subagent'],
     ['subagent_fork', 'Fork subagent'],
-  ] as const)('titles a %s background start by its description instead of the raw receipt', (name, title) => {
-    const args = JSON.stringify({ description: 'Review the parser', prompt: 'Read src/parser.ts and list risky branches.' })
-    const block: ToolResultNode = {
-      kind: 'tool-result', seq: 10, time: 2000, callTime: 1000, callId: 'c1', name, args: PartialArguments.fromText(args),
-      call: { name, argsRaw: args }, content: [{ type: 'text', text: 'started subagent child-1' }], isError: false, subCalls: [],
-    }
-    render(<DetailsRow {...{ useDisclosure, toolName: name, block, t } as Parameters<typeof DetailsRow>[0]} />)
-    expect(screen.getByText(title, { exact: true })).toBeTruthy()
-    expect(screen.getByText('Review the parser · Running in background')).toBeTruthy()
-    expect(screen.queryByText('started subagent child-1')).toBeNull()
-    fireEvent.keyDown(screen.getByRole('button', { expanded: false }), { key: 'Enter' })
-    expect(screen.getByText('Read src/parser.ts and list risky branches.')).toBeTruthy()
-    expect(screen.getByText('child-1')).toBeTruthy()
+    ['list_subagent_models', 'List models'],
+    ['session_send_message', 'Send message'],
+  ])('%s uses the two-person icon and its own title', (name, title) => {
+    const inspect = vi.fn()
+    const expectedIcon = render(<IconUsersOutlineRegular size={14} />).container.querySelector('svg')!.outerHTML
+    const props = { useDisclosure, toolName: name, block: result(name, { timedOut: true }), inspect, t } as Parameters<typeof DetailsRow>[0]
+    const view = render(<DetailsRow {...props} />)
+    expect(screen.getByText(title)).toBeTruthy()
+    expect(view.container.querySelector('svg')?.outerHTML).toBe(expectedIcon)
+  })
+
+  it.each([[false, 'Wait ended'], [true, 'Wait timed out']] as const)('shows one settled wait label with the team icon (%s)', (timedOut, label) => {
+    const inspect = vi.fn()
+    const expectedIcon = render(<IconUsersOutlineRegular size={14} />).container.querySelector('svg')!.outerHTML
+    const view = render(<DetailsRow {...{ useDisclosure, toolName: 'wait_agent', block: result('wait_agent', { timedOut }), inspect, t } as Parameters<typeof DetailsRow>[0]} />)
+    const header = screen.getByRole('button', { expanded: false })
+    expect(header.textContent).toBe(label)
+    expect(view.container.querySelector('svg')?.outerHTML).toBe(expectedIcon)
+    fireEvent.click(header)
+    expect(screen.getByRole('button', { expanded: true }).textContent).toBe(label)
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect' }))
+    expect(inspect).toHaveBeenCalledOnce()
+  })
+
+  it('shows a running wait without appending its timeout arguments', () => {
+    const block = { phase: 'start' as const, args: PartialArguments.fromText('{"timeout_ms":30000}'), callId: 'wait', name: 'wait_agent', argsRaw: '{"timeout_ms":30000}', turn: 1, step: 1, time: 1000, subCalls: [] }
+    render(<DetailsRow {...{ useDisclosure, toolName: 'wait_agent', block, t } as Parameters<typeof DetailsRow>[0]} />)
+    const header = screen.getByRole('button', { expanded: false })
+    expect(header.textContent).toBe('Waiting for messages…')
+  })
+
+  it.each([
+    ['cordis_inspect_list', {}, { providers: [] }],
+    ['cordis_inspect_query', { platform: 'host', provider: 'Service', method: 'listService' }, { provider: 'Service', method: 'listService', data: {} }],
+  ] as const)('keeps the %s title and details for the unified tool', (legacyName, query, value) => {
+    const legacy = result(legacyName, value, JSON.stringify(query))
+    const current = result('cordis_inspect', value, JSON.stringify(legacyName === 'cordis_inspect_list' ? {} : { query }))
+    expect(detailsCardModel(current, t, 'en')).toEqual(detailsCardModel(legacy, t, 'en'))
+    const oldView = render(
+      <DetailsRow {...{ useDisclosure, toolName: legacyName, block: legacy, t } as Parameters<typeof DetailsRow>[0]} />,
+    )
+    const title = screen.getByRole('button', { expanded: false }).textContent
+    oldView.unmount()
+    render(<DetailsRow {...{ useDisclosure, toolName: 'cordis_inspect', block: current, t } as Parameters<typeof DetailsRow>[0]} />)
+    expect(screen.getByRole('button', { expanded: false }).textContent).toBe(title)
   })
 
   it('registers the supported tool names through the scoped keyed slot', () => {
@@ -181,9 +216,36 @@ describe('DetailsRow', () => {
       for (const dispose of callback()) dispose()
     })
     detailsToolview.apply({ slots: { inject, register } } as never)
-    expect(register.mock.calls).toHaveLength(39)
-    expect(register.mock.calls.map(([spec]) => spec)).toContainEqual({ name: 'tool.call.toolview', key: 'subagent_fork', locale: 'conversation' })
-    expect(register.mock.calls.map(([spec]) => spec)).toContainEqual({ name: 'tool.call.toolview', key: 'cordis_inspect_query', locale: 'conversation' })
-    expect(register.mock.calls.map(([spec]) => spec)).toContainEqual({ name: 'tool.call.toolview', key: 'schedule_update', locale: 'conversation' })
+    expect(register.mock.calls).toHaveLength(43)
+    const specs = register.mock.calls.map(([spec]) => spec)
+    expect(specs).toContainEqual({ name: 'tool.call.toolview', key: 'generate_image', locale: 'conversation' })
+    expect(specs).toContainEqual({ name: 'tool.call.toolview', key: 'subagent_fork', locale: 'conversation' })
+    expect(specs).toContainEqual({ name: 'tool.call.toolview', key: 'session_send_message', locale: 'conversation' })
+    expect(specs).toContainEqual({ name: 'tool.call.toolview', key: 'cordis_inspect', locale: 'conversation' })
+    expect(specs).toContainEqual({ name: 'tool.call.toolview', key: 'cordis_inspect_query', locale: 'conversation' })
+    for (const key of ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'schedule_update', 'schedule_delete']) {
+      expect(specs).toContainEqual({ name: 'tool.call.toolview', key, locale: 'conversation' })
+    }
   })
 })
+
+
+
+  it('presents the Host task entries that the current tools return', () => {
+    const view = detailsCardModel(result('schedule_view', task), t, 'en')
+    expect(view?.items[0]?.title).toBe('Queue check')
+    expect(view?.items[0]?.fields).toContainEqual({ label: 'Repeat', value: 'Custom' })
+    expect(view?.items[0]?.fields).toContainEqual({ label: 'Status', value: 'Enabled' })
+    expect(detailsCardModel(result('schedule_create', task), t, 'en')).toEqual(view)
+    const paused = detailsCardModel(result('schedule_edit', { ...task, status: 'paused' }), t, 'en')
+    expect(paused?.items[0]?.fields).toContainEqual({ label: 'Status', value: 'Paused' })
+    const deleted = detailsCardModel(result('schedule_edit', { id: 'task-1', deleted: true }), t, 'en')
+    expect(deleted?.items[0]).toEqual({ title: 'task-1', fields: [{ label: 'Status', value: 'Deleted' }] })
+    const listed = detailsCardModel(result('schedule_list', { ...page, items: [task, { ...task, id: 'task-2', status: 'ended' }] }), t, 'en')
+    expect(listed?.summary).toBe('2 automation tasks')
+    expect(listed?.items[1]?.fields).toContainEqual({ label: 'Status', value: 'Ended' })
+    expect(detailsCardModel(result('schedule_list', { ...page, items: [], shown: 0, total: 0 }), t, 'en'))
+      .toMatchObject({ summary: '0 automation tasks', empty: 'No automation tasks' })
+    const cron = detailsCardModel(result('schedule_view', { ...task, kind: 'cron', rrule: undefined, expression: '0 9 * * 1-5', timeZone: 'Asia/Shanghai' }), t, 'en')
+    expect(cron?.items[0]?.fields).toContainEqual({ label: 'Repeat', value: t('detail.schedule.cron', { expression: '0 9 * * 1-5', zone: 'Asia/Shanghai' }) })
+  })

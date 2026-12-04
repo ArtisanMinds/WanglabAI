@@ -193,22 +193,27 @@
 
 	const previewFile = async (id: string) => {
 		const owner = previewOwner;
+		const request = generation;
+		const previewSession = frameSessionId;
 		try {
 			FileItemModal ??= (await import('$lib/components/common/FileItemModal.svelte')).default;
-			if (owner !== previewOwner || transitioning) return;
+			if (request !== generation || owner !== previewOwner || previewSession !== frameSessionId || transitioning) return;
 			previewFileItem = { id, type: 'file', name: $i18n.t('File') };
 			showFilePreview = true;
 		} catch {
-			toast.error($i18n.t('Failed to load file'));
+			if (request === generation && owner === previewOwner && previewSession === frameSessionId && !transitioning)
+				toast.error($i18n.t('Failed to load file'));
 		}
 	};
 
 	const previewImage = async (src: string, alt: string) => {
 		const owner = previewOwner;
+		const request = generation;
+		const previewSession = frameSessionId;
 		previewImageSource = src;
 		previewImageAlt = alt;
 		ImagePreview ??= (await import('$lib/components/common/ImagePreview.svelte')).default;
-		if (owner !== previewOwner || transitioning) return;
+		if (request !== generation || owner !== previewOwner || previewSession !== frameSessionId || transitioning) return;
 		showImagePreview = true;
 	};
 

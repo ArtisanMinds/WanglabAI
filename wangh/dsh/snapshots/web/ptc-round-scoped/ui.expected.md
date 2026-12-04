@@ -1,0 +1,48 @@
+- banner:
+  - navigation "Session hierarchy": "Using ONE run_code program: run"
+  - text: PTC mode
+  - button "Session panel"
+  - button "More actions"
+  - button "Open right sidebar"
+  - tablist:
+    - tab "Chat" [selected]
+    - tab "Trajectory"
+  - button "More conversation views"
+- navigation "Turn navigation":
+  - button "Jump to turn 1"
+- text: "Using ONE run_code program: run bash `echo CODE_ROUND_OK`, then read the file missing.txt catching its error in the program. Use `inspect(...)` to display an object with both outcomes. Then reply DONE and stop. {{clock}}"
+- button "Copy"
+- status: Completed
+- button "Completed in {{duration}}" [expanded]
+- button "Ran code, ran commands, read files" [expanded]
+- button "Context injection runtime-context"
+- button "Context injection skill-catalog"
+- button "Context injection time-context"
+- 'button "Think The user wants me to write a single `run_code` program that:"'
+- button "Code Run bash echo and catch missing file read"
+- button "Bash Echo CODE_ROUND_OK" [expanded]
+- text: Done workspace echo CODE_ROUND_OK
+- button "Copy"
+- text: CODE_ROUND_OK
+- button "Inspect"
+- text: Failed
+- 'button "Read Error: cannot read \"{{cwd}}/workspace/missing.txt\": not found"'
+- button "Think The program ran successfully. Let me now reply DONE as instructed."
+- paragraph: DONE
+- button "Copy"
+- button "Good response"
+- button "Bad response"
+- button "Branch into a new conversation"
+- button "Time {{duration}}"
+- text: {{clock}}
+- button "Expand input"
+- textbox "Message or run a task, @ files or sessions"
+- button "Add attachments"
+- 'button "Access mode, current: Workspace"': Workspace
+- button "Extensions"
+- button "Select model, current DeepSeek-V4-Flash": DeepSeek-V4-Flash
+- button "6.9% of context used"
+- status
+- button "Send message" [disabled]
+- button "1 turns 2 steps · {{throughput}} toks/s": 1 turns 2 steps{{throughput}} toks/s
+- button "17.5K toks · Cache hit 52%": 17.5K toksCache hit 52%

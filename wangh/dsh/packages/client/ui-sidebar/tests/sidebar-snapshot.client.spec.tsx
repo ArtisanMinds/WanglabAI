@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// @vitest-environment jsdom
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 /**
  * Local DOM snapshots of the sidebar shell through the real assembly path:
@@ -69,6 +70,18 @@ describe('sidebar shell snapshots', () => {
     // Wordmark + capsule both start a session in the expanded state.
     expect(slot.view.getAllByRole('button', { name: 'New session' })).toHaveLength(2)
     expect(slot.container).toMatchSnapshot()
+    await runtime.dispose()
+  })
+
+  it('renders the New-session content through the unoccupied session-action HOC layer', async () => {
+    const { runtime } = await bench({ locale: 'en' })
+    const slot = runtime.renderSlot('sidebar', { collapsed: false, width: 300, drawer: false })
+    const layer = slot.container.querySelector('[data-slot="sidebar.session.action"]')
+    // With no occupant the layer renders the owner's content unchanged, so the
+    // capsule keeps its box and no wrapper element joins the row.
+    expect(layer?.children).toHaveLength(1)
+    expect(layer?.firstElementChild?.getAttribute('aria-label')).toBe('New session')
+    expect(layer?.firstElementChild?.tagName).toBe('BUTTON')
     await runtime.dispose()
   })
 

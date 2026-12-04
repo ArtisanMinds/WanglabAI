@@ -96,10 +96,10 @@ it.each([false, true])('suppresses only generated equation numbers and retains a
       const automatic = block.querySelector('.eqn-num')!
       expect(automatic).not.toBeNull()
       expect(getComputedStyle(automatic).display).toBe('none')
-      expect(getComputedStyle(block.querySelector('.tag')!).marginInlineStart).not.toBe('2em')
+      expect(getComputedStyle(block.querySelector('.katex-tag')!).marginInlineStart).not.toBe('2em')
     }
     for (const [index, label] of [[2, '(1)'], [3, '(A)'], [4, '(B)']] as const) {
-      const tag = blocks[index]!.querySelector('.tag')!
+      const tag = blocks[index]!.querySelector('.katex-tag')!
       expect(tag.textContent).toContain(label)
       expect(getComputedStyle(tag).display).not.toBe('none')
       expect(getComputedStyle(tag).marginInlineStart).toBe('2em')
@@ -200,7 +200,7 @@ it.each(['MarkdownText', 'file preview'])('copies a partial %s formula selection
   const selection = document.getSelection()!
   selection.removeAllRanges()
   const range = document.createRange()
-  range.selectNodeContents(display.querySelector('.katex-html .base')!)
+  range.selectNodeContents(display.querySelector('.katex-html .katex-base')!)
   selection.addRange(range)
 
   const data = new Map<string, string>()

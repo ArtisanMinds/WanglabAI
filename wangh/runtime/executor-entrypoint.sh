@@ -66,6 +66,7 @@ pids+=("$!")
     cd /opt/wangh
     export AGENT_GATEWAY_MODE=executor
     exec uvicorn gateway:app \
+        --loop asyncio \
         --host 0.0.0.0 \
         --port 8000 \
         --no-access-log \

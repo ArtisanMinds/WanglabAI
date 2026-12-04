@@ -32,7 +32,7 @@ from terminals.utils.context import (
     DEFAULT_CONTEXT_ID,
     normalize_context_id,
 )
-from terminals.utils.policy_specs import PolicyNotFoundError, resolve_policy_spec
+from terminals.utils.policy_specs import PolicyNotFoundError, merge_policy_defaults, resolve_policy_spec
 from terminals.utils.proxy_io import send_with_disconnect
 from terminals.routers.auth import validate_token, verify_api_key, verify_spec_access, verify_user_id
 
@@ -116,8 +116,8 @@ async def _resolve_instance(
 ) -> InstanceInfo:
     """Return a running instance, auto-provisioning if needed."""
     backend = request.app.state.backend
-    if spec is None and settings.max_cpu:
-        spec = {"cpu_limit": settings.max_cpu}
+    if spec is None:
+        spec = merge_policy_defaults({})
     try:
         info = await backend.ensure_terminal(
             user_id, policy_id=policy_id, context_id=context_id, spec=spec

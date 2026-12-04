@@ -7,6 +7,8 @@
 import { describe, expect, vi } from 'vitest'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import type { ConnectionGeneration } from '@deepseek-ai/dsh-client-connection/client'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { createClientTest, webApp } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/index.ts'
 import type { PromptDeliveryCarrier } from '../src/client/sessions/session.ts'
@@ -50,15 +52,25 @@ describe('prompt redelivery', () => {
   it('resends the same request after the lost carrier returns and keeps the echo meanwhile', async ({ mock, start }) => {
     const { carrier, publish } = carrierStub(generation(1))
     const session = await sessionBench(mock, start, SID, { carrier })
-    mock.remote.session.prompt.mockImplementationOnce(() => {
+    await session.open()
+    mock.remote.session.prompt.mockImplementationOnce((request) => {
+      session.projections.apply('inbox', {
+        'next-turn': [createUserMessage({
+          source: { kind: 'user', rpcId: request.requestId },
+          content: [{ type: 'text', text: '断线时发送' }],
+        })],
+        'next-step': [],
+      }, SessionSeq(0))
       publish(undefined)
       return Promise.reject(new Error('network down'))
     })
-    const handle = session.beginSubmission({ mode: 'queue', text: '断线时发送', attachments: [] })
+    const onAccept = vi.fn()
+    const handle = session.beginSubmission({ mode: 'queue', text: '断线时发送', attachments: [], onAccept })
     const delivery = session.prompt([{ type: 'text', text: '断线时发送' }], 'queue', undefined, handle.requestId)
     await flush()
     expect(mock.log.requests('session/prompt')).toHaveLength(1)
     expect(session.getSnapshot().pendingSubmissions).toMatchObject([{ requestId: handle.requestId }])
+    expect(onAccept).toHaveBeenCalledOnce()
     expect(carrier.reconnect).not.toHaveBeenCalled()
 
     publish(generation(2))
@@ -68,6 +80,7 @@ describe('prompt redelivery', () => {
     expect(second).toEqual(first)
     expect(session.getSnapshot().promptError).toBeNull()
     expect(session.getSnapshot().pendingSubmissions).toMatchObject([{ requestId: handle.requestId }])
+    expect(onAccept).toHaveBeenCalledOnce()
   }, COLD_BOOT_TIMEOUT_MS)
 
   it('waits for the first ready generation when the prompt was sent while disconnected', async ({ mock, start }) => {

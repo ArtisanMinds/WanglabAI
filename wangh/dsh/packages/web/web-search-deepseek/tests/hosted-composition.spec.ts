@@ -18,6 +18,7 @@ import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import { MockAdapter, textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import { anthropicFrame, anthropicMessageStart, anthropicTextEvents, closeMockServers, mockServer } from '../../../llm/llm-pi-ai/tests/mock-server.ts'
 import * as Search from '../src/index.ts'
+import DeepSeekAuth from '@deepseek-ai/dsh-deepseek-auth'
 
 const disposers: (() => Promise<void>)[] = []
 afterEach(async () => {
@@ -46,6 +47,7 @@ async function boot(grantCredential: boolean, usesRunModel = true, child: {
     '    searchProvider: model-hosted',
     '    fetchProvider: model-hosted',
     '- name: test-http-fetch',
+    "- name: '@deepseek-ai/dsh-deepseek-auth'",
     "- name: '@deepseek-ai/dsh-web-search-deepseek'",
     "- name: '@deepseek-ai/dsh-tool-web'",
     '  config:',
@@ -85,6 +87,7 @@ async function boot(grantCredential: boolean, usesRunModel = true, child: {
     ['test-agent-loop', AgentLoop],
     ['@deepseek-ai/dsh-web', WebRuntime],
     ['@deepseek-ai/dsh-web-search-deepseek', Search],
+    ['@deepseek-ai/dsh-deepseek-auth', DeepSeekAuth],
     ['@deepseek-ai/dsh-tool-web', ToolWeb],
     ['@deepseek-ai/dsh-llm-pi-ai', LlmPiAi],
     ['test-http-fetch', { name: 'test-http-fetch', inject: ['web'], apply: (c: Context) => {

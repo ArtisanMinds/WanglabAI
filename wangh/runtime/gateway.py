@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import stat as stat_module
 import subprocess
 import tempfile
@@ -1422,6 +1423,9 @@ class _ExecutorProcess:
         stdout: _ExecutorOutput,
         stderr: _ExecutorOutput,
         grace_ms: int,
+        control_reader: asyncio.StreamReader | None = None,
+        control_writer: asyncio.StreamWriter | None = None,
+        control_output: _ExecutorOutput | None = None,
     ):
         self.id = process_id
         self.run_id = run_id
@@ -1431,6 +1435,14 @@ class _ExecutorProcess:
         self.stdout = stdout
         self.stderr = stderr
         self.grace_ms = grace_ms
+        self.control_reader = control_reader
+        self.control_writer = control_writer
+        self.control_output = control_output
+        self.control_offset = 0
+        self.control_eof = False
+        self.control_discard = False
+        self.control_changed = asyncio.Event()
+        self.control_lock = asyncio.Lock()
         self.finished_at: float | None = None
         self.termination_signal: str | None = None
         self.done = asyncio.create_task(self._wait())
@@ -1444,10 +1456,11 @@ class _ExecutorProcess:
             output.append(chunk)
 
     async def _wait(self) -> None:
-        pumps = (
+        pumps = [
             asyncio.create_task(self._pump(self.process.stdout, self.stdout)),
             asyncio.create_task(self._pump(self.process.stderr, self.stderr)),
-        )
+        ]
+        control_pump = asyncio.create_task(self._pump_control()) if self.control_reader is not None else None
         # asyncio's wait() also waits for inherited pipe descriptors to close.
         # A background child can keep those descriptors open after the command
         # exits, so observe the root return code before reaping its session.
@@ -1470,6 +1483,12 @@ class _ExecutorProcess:
             for task in pumps:
                 task.cancel()
             await asyncio.gather(*pumps, return_exceptions=True)
+        if control_pump is not None:
+            await control_pump
+        if self.control_writer is not None:
+            self.control_writer.close()
+            with suppress(ConnectionResetError):
+                await self.control_writer.wait_closed()
         self.finished_at = time.monotonic()
         if self.process.returncode is not None and self.process.returncode < 0:
             try:
@@ -1477,7 +1496,47 @@ class _ExecutorProcess:
             except ValueError:
                 self.termination_signal = "SIGKILL"
 
+    async def _pump_control(self) -> None:
+        assert self.control_reader is not None and self.control_output is not None
+        try:
+            while chunk := await self.control_reader.read(64 * 1024):
+                while self.control_output.total_bytes - self.control_offset + len(chunk) > self.control_output.max_bytes:
+                    if self.control_discard:
+                        self.control_eof = True
+                        return
+                    self.control_changed.clear()
+                    await self.control_changed.wait()
+                self.control_output.append(chunk)
+        except ConnectionResetError:
+            # A peer closing with unread input resets a Unix socket instead of
+            # returning an empty read. Both mean the control endpoint ended.
+            pass
+        self.control_eof = True
+
+    def read_control(self, offset: int) -> dict[str, object]:
+        assert self.control_output is not None
+        self.control_offset = max(self.control_offset, min(offset, self.control_output.total_bytes))
+        self.control_changed.set()
+        return {**self.control_output.read_from(offset), "eof": self.control_eof}
+
+    async def write_control(self, data: bytes, close: bool) -> None:
+        async with self.control_lock:
+            if self.control_writer is None or self.control_writer.is_closing() or self.process.returncode is not None:
+                raise HTTPException(status_code=409, detail="Executor process control pipe is closed")
+            try:
+                if close:
+                    if not self.control_writer.can_write_eof():
+                        raise HTTPException(status_code=409, detail="Executor process control pipe cannot close input")
+                    self.control_writer.write_eof()
+                else:
+                    self.control_writer.write(data)
+                await self.control_writer.drain()
+            except (BrokenPipeError, ConnectionResetError) as error:
+                raise HTTPException(status_code=409, detail="Executor process control pipe is closed") from error
+
     async def terminate(self) -> None:
+        self.control_discard = True
+        self.control_changed.set()
         if self.done.done():
             await self.done
             return
@@ -1655,6 +1714,25 @@ async def executor_spawn_process(request: Request) -> dict[str, object]:
     spill_root = Path(str(claims["cwd"])) / ".wangh-runtime" / "processes" / process_id
     stdout = _executor_output_config(stdio.get("stdout"), spill_root / "stdout.log")
     stderr = _executor_output_config(stdio.get("stderr"), spill_root / "stderr.log")
+    control_mode = stdio.get("control")
+    if control_mode is not None and control_mode != "pipe":
+        raise HTTPException(status_code=400, detail="Executor control mode is invalid")
+    if any(key.upper() == "DSH_SUBPROCESS_CONTROL" for key in environment):
+        raise HTTPException(status_code=400, detail="DSH_SUBPROCESS_CONTROL is reserved for subprocess control-channel setup")
+    control_parent = control_child = None
+    spawn_control = {}
+    if control_mode == "pipe":
+        control_parent, control_child = socket.socketpair()
+        environment["DSH_SUBPROCESS_CONTROL"] = "pipe"
+
+        def setup_control() -> None:
+            assert control_child is not None
+            os.dup2(control_child.fileno(), 7)
+            os.set_inheritable(7, True)
+            if control_child.fileno() != 7:
+                os.close(control_child.fileno())
+
+        spawn_control = {"preexec_fn": setup_control, "pass_fds": tuple(sorted({control_child.fileno(), 7}))}
     try:
         process = await asyncio.create_subprocess_exec(
             *argv,
@@ -1664,9 +1742,19 @@ async def executor_spawn_process(request: Request) -> dict[str, object]:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
+            **spawn_control,
         )
-    except (FileNotFoundError, PermissionError, OSError) as exc:
+    except (FileNotFoundError, PermissionError, OSError, subprocess.SubprocessError) as exc:
+        if control_parent is not None:
+            control_parent.close()
         raise HTTPException(status_code=400, detail=f"Executor spawn failed: {exc}") from exc
+    finally:
+        if control_child is not None:
+            control_child.close()
+    control_reader = control_writer = None
+    if control_parent is not None:
+        control_parent.setblocking(False)
+        control_reader, control_writer = await asyncio.open_connection(sock=control_parent)
     managed = _ExecutorProcess(
         process_id=process_id,
         run_id=str(claims["run"]),
@@ -1676,6 +1764,9 @@ async def executor_spawn_process(request: Request) -> dict[str, object]:
         stdout=stdout,
         stderr=stderr,
         grace_ms=grace_ms,
+        control_reader=control_reader,
+        control_writer=control_writer,
+        control_output=_ExecutorOutput(16 * 1024 * 1024, None, spill_root / "control.log") if control_reader is not None else None,
     )
     _executor_processes[process_id] = managed
     if isinstance(stdin_mode, dict):
@@ -1698,6 +1789,7 @@ async def executor_poll_process(
     try:
         stdout_offset = max(0, int(body.get("stdoutOffset") or 0))
         stderr_offset = max(0, int(body.get("stderrOffset") or 0))
+        control_offset = max(0, int(body.get("controlOffset") or 0))
         wait_ms = min(1000, max(0, int(body.get("waitMs") or 0)))
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail="Invalid process output offset") from exc
@@ -1712,6 +1804,7 @@ async def executor_poll_process(
         "stdout": managed.stdout.read_from(stdout_offset),
         "stderr": managed.stderr.read_from(stderr_offset),
         "outcome": managed.outcome(),
+        **({"control": managed.read_control(control_offset)} if managed.control_output is not None else {}),
     }
 
 
@@ -1724,6 +1817,15 @@ async def executor_process_input(
     body = await request.json()
     if not isinstance(body, dict) or not isinstance(body.get("data"), str):
         raise HTTPException(status_code=400, detail="Invalid process input")
+    if body.get("channel") == "control":
+        try:
+            data = base64.b64decode(body["data"], validate=True)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail="Invalid process control input") from error
+        await managed.write_control(data, body.get("close") is True)
+        return {"status": True}
+    if body.get("channel") not in {None, "stdin"}:
+        raise HTTPException(status_code=400, detail="Invalid process input channel")
     if managed.process.stdin is None or managed.process.returncode is not None:
         raise HTTPException(status_code=409, detail="Executor process stdin is closed")
     if body.get("close") is True:
@@ -1874,6 +1976,9 @@ class _ExecutorTerminal:
         self.operation_lock = asyncio.Lock()
         self.cleanup: asyncio.Task[None] | None = None
         self.root_started = (_proc_stat(process.pid) or (0, 0, "", ""))[3]
+        self.activity_revision = 0
+        self.activity_input_revision = 0
+        self.activity_key = None
         os.set_blocking(master_fd, False)
         asyncio.get_running_loop().add_reader(master_fd, self._read_ready)
         self.done = asyncio.create_task(self._wait())
@@ -1947,6 +2052,7 @@ class _ExecutorTerminal:
         async with self.operation_lock:
             if self.closing or self.process.returncode is not None or self.output_ended:
                 raise HTTPException(status_code=409, detail="Executor terminal is closed")
+            self.activity_input_revision += 1
             view = memoryview(encoded)
             while view:
                 try:
@@ -1966,6 +2072,36 @@ class _ExecutorTerminal:
                     raise HTTPException(
                         status_code=409, detail="Executor terminal is closed"
                     ) from error
+
+    async def resize(self, cols: int, rows: int) -> None:
+        async with self.operation_lock:
+            if self.closing or self.process.returncode is not None or self.output_ended:
+                raise HTTPException(status_code=409, detail="Executor terminal is closed")
+            fcntl.ioctl(
+                self.master_fd, termios.TIOCSWINSZ,
+                struct.pack("HHHH", rows, cols, 0, 0),
+            )
+
+    async def inspect_activity(self) -> dict[str, object]:
+        async with self.operation_lock:
+            members = await asyncio.to_thread(_session_members, self.process.pid)
+            state = "busy" if any(pid != self.process.pid for pid in members) else "unknown"
+            if self.cleanup is not None and self.cleanup.done() and not self.cleanup.cancelled() and self.cleanup.exception() is None:
+                state = "idle"
+            elif self.process.pid in members and not self.output_ended:
+                try:
+                    foreground = os.tcgetpgrp(self.master_fd)
+                    if foreground > 0 and foreground != self.process.pid:
+                        state = "busy"
+                except OSError:
+                    pass
+            # Like subprocess-local, output silence never proves that a live
+            # shell is idle. This remote provider has no shell prompt hook.
+            key = (state, self.activity_input_revision, tuple(sorted(members.items())))
+            if key != self.activity_key:
+                self.activity_key = key
+                self.activity_revision += 1
+            return {"state": state, "revision": self.activity_revision}
 
     async def inspect_foreground(self) -> dict[str, object] | None:
         async with self.operation_lock:
@@ -2010,6 +2146,7 @@ class _ExecutorTerminal:
                     status_code=409,
                     detail="Refusing to SIGKILL the terminal shell",
                 )
+            self.activity_input_revision += 1
             try:
                 os.killpg(process_group_id, requested)
             except ProcessLookupError as error:
@@ -2155,6 +2292,13 @@ async def executor_spawn_terminal(request: Request) -> dict[str, object]:
     if not cwd.is_dir():
         raise HTTPException(status_code=404, detail="Executor cwd was not found")
     environment = _executor_child_environment(body.get("env"))
+    terminal_type = body.get("terminalType")
+    if terminal_type is not None:
+        if not isinstance(terminal_type, str) or not terminal_type or "\x00" in terminal_type:
+            raise HTTPException(status_code=400, detail="Executor terminal type is invalid")
+        environment["TERM"] = terminal_type
+    if "shellActivity" in body and not isinstance(body["shellActivity"], bool):
+        raise HTTPException(status_code=400, detail="Executor shell activity option is invalid")
     terminal_id = uuid.uuid4().hex
     spill_root = Path(str(claims["cwd"])) / ".wangh-runtime" / "terminals" / terminal_id
     output = _ExecutorOutput(16 * 1024 * 1024, None, spill_root / "output.log")
@@ -2225,6 +2369,27 @@ async def executor_terminal_input(
         raise HTTPException(status_code=400, detail="Invalid terminal input")
     await managed.write(body["data"])
     return {"status": True}
+
+
+@app.post("/executor/v1/terminals/{terminal_id}/resize")
+async def executor_terminal_resize(request: Request, terminal_id: str) -> dict[str, bool]:
+    claims = _executor_claims(request.headers)
+    managed = _executor_terminal_for(claims, terminal_id)
+    body = await request.json()
+    if not isinstance(body, dict) or any(
+        not isinstance(body.get(key), int) or isinstance(body[key], bool) or not 1 <= body[key] <= 1000
+        for key in ("cols", "rows")
+    ):
+        raise HTTPException(status_code=400, detail="Executor terminal dimensions are invalid")
+    await managed.resize(body["cols"], body["rows"])
+    return {"status": True}
+
+
+@app.post("/executor/v1/terminals/{terminal_id}/activity")
+async def executor_terminal_activity(request: Request, terminal_id: str) -> dict[str, object]:
+    claims = _executor_claims(request.headers)
+    managed = _executor_terminal_for(claims, terminal_id)
+    return await managed.inspect_activity()
 
 
 @app.post("/executor/v1/terminals/{terminal_id}/foreground")

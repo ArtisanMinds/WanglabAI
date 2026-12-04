@@ -228,6 +228,90 @@ def _context():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('shared', [False, True])
+async def test_workspace_search_uses_selected_root_and_existing_file_scope(monkeypatch, shared):
+    context = _context()
+    scope = dsh_web.WorkspaceScope('user-a', None, None, '/home/user/workspace/.folders/selected',
+        history_roots=(context.workspace_root,)) if shared else None
+    monkeypatch.setattr(dsh_web, '_current_folder_file_scope', AsyncMock(return_value=scope))
+    monkeypatch.setattr(dsh_web, '_prepare_execution_workspace', AsyncMock(return_value=scope.root if shared else context.workspace_root))
+    monkeypatch.setattr(dsh_web, '_resolve_terminal_target', AsyncMock(return_value=_executor_target()))
+    root = scope.root if shared else context.workspace_root
+    terminal = AsyncMock(return_value=(200, json.dumps({'matches': [
+        {'path': 'docs/notes.md', 'type': 'file'},
+        {'path': '.dsh/private.md', 'type': 'file'},
+        {'path': '../foreign/notes.md', 'type': 'file'},
+        {'path': context.workspace_root + '/history-only.md', 'type': 'file'},
+    ], 'truncated': True, 'incomplete': True}).encode()))
+    monkeypatch.setattr(dsh_web, '_terminal_http', terminal)
+    query = {'query': ' notes ', 'excludedPaths': ['build[old]'], 'includeHidden': True, 'respectGitignore': False}
+    request = _rpc_request('workspaceFiles/search', {'workspaceFileScopeId': 'dsh-a', 'request': query})
+    response = await dsh_web._proxy_http(request, 'api/workspaceFiles/search', _user(), context=context)
+    value = _result(response)['value']
+    prefix = '.folder-files/' if shared else ''
+    expected = [{'path': prefix + 'docs/notes.md', 'type': 'file'}]
+    if not shared:
+        expected.append({'path': 'history-only.md', 'type': 'file'})
+    assert value == {'matches': expected, 'truncated': True, 'incomplete': True}
+    terminal.assert_awaited_once()
+    assert terminal.await_args.args[1:3] == ('GET', 'files/search')
+    sent = terminal.await_args.kwargs['query']
+    assert sent['path'] == root
+    assert sent['query'] == 'notes' and sent['workspace'] == 'true'
+    assert sent['show_hidden'] == 'true' and sent['respect_gitignore'] == 'false'
+    assert json.loads(sent['excluded_paths']) == ['build[old]', *sorted(dsh_web.PRIVATE_WORKSPACE_DIRECTORIES)]
+
+
+@pytest.mark.asyncio
+async def test_workspace_search_refuses_a_foreign_session_before_executor_discovery(monkeypatch):
+    terminal = AsyncMock()
+    monkeypatch.setattr(dsh_web, '_resolve_terminal_target', terminal)
+    response = await dsh_web._proxy_http(_rpc_request('workspaceFiles/search', {
+        'workspaceFileScopeId': 'foreign', 'request': {
+            'query': 'secret', 'excludedPaths': [], 'includeHidden': True, 'respectGitignore': False,
+        }}), 'api/workspaceFiles/search', _user(), context=_context())
+    assert _result(response)['error']['code'] == 'session-not-found'
+    terminal.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change', [
+    {'query': ' '}, {'includeHidden': 1}, {'respectGitignore': None},
+    {'excludedPaths': ['valid', 1]}, {'path': '/foreign'},
+])
+async def test_workspace_search_validates_native_preferences_before_executor_discovery(monkeypatch, change):
+    terminal = AsyncMock()
+    monkeypatch.setattr(dsh_web, '_resolve_terminal_target', terminal)
+    query = {'query': 'notes', 'excludedPaths': [], 'includeHidden': False, 'respectGitignore': True, **change}
+    response = await dsh_web._proxy_http(_rpc_request('workspaceFiles/search', {
+        'workspaceFileScopeId': 'dsh-a', 'request': query,
+    }), 'api/workspaceFiles/search', _user(), context=_context())
+    assert _result(response)['error']['code'] == 'gateway/bad-request'
+    terminal.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_workspace_search_closes_executor_request(monkeypatch):
+    monkeypatch.setattr(dsh_web, '_resolve_terminal_target', AsyncMock(return_value=_executor_target()))
+    cancelled = asyncio.Event()
+
+    async def search(*_a, **_kw):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr(dsh_web, '_terminal_http', search)
+    request = _rpc_request('workspaceFiles/search', {'workspaceFileScopeId': 'dsh-a', 'request': {
+        'query': 'notes', 'excludedPaths': [], 'includeHidden': False, 'respectGitignore': True,
+    }})
+    request.is_disconnected = AsyncMock(return_value=True)
+    response = await asyncio.wait_for(dsh_web._proxy_http(request, 'api/workspaceFiles/search', _user(), context=_context()), 1)
+    assert response.status_code == 499
+    assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("result_kind", ["directory", "file", "escape"])
 async def test_directory_selection_resolves_inside_the_authenticated_executor(
     monkeypatch, result_kind
@@ -1406,6 +1490,83 @@ async def test_read_file_returns_a_bounded_native_page_from_executor(monkeypatch
         "absolutePath": path, "version": '\"source\"', "bytes": 16,
         "offset": 1, "text": "# Executor file\n", "lines": 2, "eof": True}}
     assert opening.await_args.args[3] == path
+    source.release.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_read_file_can_follow_a_previous_conversation_root_read_only(monkeypatch):
+    context = _context()
+    previous = "/home/user/workspace/.wangh/chats/previous"
+    scope = agent_files.WorkspaceScope(
+        "user-a", None, None, "/home/user/workspace/.folders/selected", "folder",
+        history_roots=(previous,),
+    )
+    monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=scope))
+    monkeypatch.setattr(dsh_web, "_prepare_execution_workspace", AsyncMock(return_value=scope.root))
+    monkeypatch.setattr(agent_files, "resolve_imported_workspace_path", AsyncMock(side_effect=lambda _request, _user, _scope, path: path))
+    content = b"old conversation file\n"
+
+    async def chunks(_size):
+        yield content
+
+    source = SimpleNamespace(
+        status=200,
+        headers={"content-length": str(len(content)), "etag": '"history"'},
+        content=SimpleNamespace(iter_chunked=chunks),
+        release=Mock(),
+    )
+    opening = AsyncMock(return_value=source)
+    monkeypatch.setattr(dsh_web, "_open_scoped_workspace_download", opening)
+    body = json.dumps({
+        "type": "client-request", "rpcId": "rpc-a", "method": "workspaceFiles/read",
+        "payload": {"args": {"workspaceFileScopeId": "dsh-a", "path": previous + "/notes.txt", "range": {}}},
+    }).encode()
+
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    request = Request({"type": "http", "method": "POST", "path": "/",
+        "query_string": b"", "headers": [(b"content-type", b"application/json")]}, receive)
+    response = await dsh_web._proxy_http(
+        request,
+        "api/workspaceFiles/read", _user(), context=context,
+    )
+
+    result = _result(response)
+    assert result["ok"] is True
+    assert result["value"]["text"] == content.decode()
+    assert result["value"]["absolutePath"] == previous + "/notes.txt"
+    assert opening.await_args.kwargs["workspace_root"] == previous
+    source.release.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_shared_folder_file_content_reads_through_workspace_rpc(monkeypatch):
+    context = _context()
+    folder_root = "/home/user/workspace/.folders/selected"
+    context.session.context_state.update({"workspace_root": folder_root, "workspace_folder_id": "folder-a"})
+    scope = agent_files.WorkspaceScope("user-a", None, "folder-a", folder_root, "folder",
+        history_roots=(context.workspace_root,))
+    monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=scope))
+    monkeypatch.setattr(dsh_web, "_prepare_execution_workspace", AsyncMock(return_value=folder_root))
+    content = b"Shared folder paper notes\n"
+
+    async def chunks(_size):
+        yield content
+
+    source = SimpleNamespace(status=200, headers={"content-length": str(len(content)), "etag": '"shared"'},
+        content=SimpleNamespace(iter_chunked=chunks), release=Mock())
+    opening = AsyncMock(return_value=source)
+    monkeypatch.setattr(dsh_web, "_open_scoped_workspace_download", opening)
+    response = await dsh_web._proxy_http(
+        _rpc_request("workspaceFiles/read", {"workspaceFileScopeId": "dsh-a", "path": "paper/notes.md", "range": {}}),
+        "api/workspaceFiles/read", _user(), context=context)
+
+    value = _result(response)["value"]
+    assert value["text"] == content.decode()
+    assert value["absolutePath"] == f"{folder_root}/paper/notes.md"
+    assert opening.await_args.args[3] == value["absolutePath"]
+    assert opening.await_args.kwargs["workspace_root"] == folder_root
     source.release.assert_called_once()
 
 

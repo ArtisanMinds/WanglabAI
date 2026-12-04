@@ -36,8 +36,8 @@ it('separates inline and display caches and preserves explicit equation tags', (
   const first = render(<>{renderTexToReact(tagged, true)}</>)
   const second = render(<>{renderTexToReact(tagged, true)}</>)
   expect(generate).toHaveBeenCalledTimes(3)
-  expect(first.container.querySelector('.tag')?.textContent).toContain('(R)')
-  expect(second.container.querySelector('.tag')?.textContent).toContain('(R)')
+  expect(first.container.querySelector('.katex-tag')?.textContent).toContain('(R)')
+  expect(second.container.querySelector('.katex-tag')?.textContent).toContain('(R)')
   expect(second.container.querySelector('annotation')?.textContent).toBe(tagged)
 })
 

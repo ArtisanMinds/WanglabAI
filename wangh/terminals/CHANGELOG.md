@@ -5,6 +5,66 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2] - 2026-11-26
+
+### Added
+
+- Extra Docker folders can now be kept separate with `isolated: true`. User-scoped templates share a folder for the same user, while other scopes get a folder per machine. Existing extra folders stay shared unless you enable isolation. Restart affected machines through Machines API to apply the new folder setup.
+- You can now choose a Docker container-name prefix, such as `myteam`, instead of `terminal`. The default stays the same. Stop existing machines through Machines API before changing the prefix, then start them again to keep using their saved files.
+
+### Fixed
+
+- Fixed the first request failing when a Docker machine takes longer than 15 seconds to start. Machines API now waits until the machine is ready, for up to two minutes by default, and lets you adjust that wait. If startup times out, it reports the failure and removes the newly created container so the next attempt can start fresh. Saved workspace files are kept.
+- Fixed new machines failing to start on OpenShift because the supplied operator permissions were missing a required permission. Apply the updated operator deployment file to pick up the fix.
+
+## [0.5.1] - 2026-11-24
+
+### Added
+
+- Added **Retention period** under **Configure machine**, with **Server default**, **Never**, **14 days**, and **Custom duration** choices. You can set a default for the whole service and override it for each template. Choose **Never** to keep that template's workspaces indefinitely.
+- With **14 days** selected, cleanup deletes the machine and its workspace files after 14 days without machine use, whether the machine is running or stopped. Using it again resets the countdown. Your chat stays, but returning after cleanup gives you a fresh workspace. For a machine that has never been used, the countdown starts when it is created.
+- Retention also applies to existing workspaces. Turning it on or shortening the period can delete workspaces already past the limit on the next cleanup check. Stopping an idle machine still keeps its files unless retention is enabled. Deleting a chat does not yet trigger workspace deletion.
+
+### Fixed
+
+- Fixed Docker file cleanup continuing after a timeout while the same workspace could be reopened. Reopening now waits for file removal to finish.
+
+## [0.5.0] - 2026-11-23
+
+You'll now see **Machines API (Terminals)** in the admin page, browser tab, and docs, matching the Machines name in Open WebUI. **Your existing Terminals setup still works.** You can keep your connections, templates, saved files, scripts, and settings as they are. There's no need to rename everything or set it all up again.
+
+### Added
+
+- You can now use `/api/v1/machines` to manage templates and start, stop, restart, reset, or delete workspaces. The admin page and examples use it too. The old `/api/v1/terminals` address still works and reaches the same workspaces with the same permissions.
+- You can now use `MACHINES_*` settings for the service and Kubernetes operator. Your existing `TERMINALS_*` settings still work. Switch them over one at a time, or leave them as they are.
+- Connections can now use `X-Machine-*` names to select a template, chat, or model. The old `X-Terminal-*` names still work, and you can mix old and new names while updating a connection. If you send both names for the same selection, their values need to match.
+
+### Fixed
+
+- The admin page and status response now show the right version instead of an old release number.
+
+## [0.4.4] - 2026-11-19
+
+> [!WARNING]
+> Upgrading from 0.3.x or earlier still requires the [manual migration](#moving-to-040-manually). Updating the image alone is not enough. From an earlier 0.4.x release, update the image as usual.
+
+### Fixed
+
+- Fixed new Docker terminals skipping the administrator's storage cap when a template has no storage limit or was saved with a higher limit. New terminals now request the current cap, while smaller template limits are kept. Docker still needs host support to apply the limit and may run without it if it cannot apply it. Saved files in the home folder are not covered by this limit.
+- Fixed new Kubernetes storage exceeding the administrator's current cap when its size comes from the server default or an older saved template. This applies to both Kubernetes deployment modes. Smaller sizes are kept, and setups using only temporary storage stay that way. Existing storage is not resized.
+
+## [0.4.3] - 2026-11-18
+
+> [!WARNING]
+> Upgrading from 0.3.x or earlier still requires the [manual migration](#moving-to-040-manually). Updating the image alone is not enough. From an earlier 0.4.x release, update the image as usual.
+
+**Requires Open WebUI 0.13.4 or later**, now also stated at the top of the README.
+
+### Fixed
+
+- Fixed workspaces starting without the administrator's CPU and memory caps when template limits were blank or zero. Previously saved templates now also respect the current caps when a workspace is created, even if they were saved before the caps were set or lowered. Lower template limits are kept. Restart existing workspaces to apply these limits.
+- Fixed templates exceeding fractional CPU caps, such as a template requesting one CPU when the administrator allows only half a CPU.
+
 ## [0.4.2] - 2026-11-13
 
 > [!WARNING]

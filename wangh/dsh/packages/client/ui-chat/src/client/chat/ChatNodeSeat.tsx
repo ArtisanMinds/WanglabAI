@@ -49,7 +49,7 @@ function turnOf(node: ChatNode | undefined): number | undefined {
  */
 export const ChatNodeSeat = memo(function ChatNodeSeat({
   nodeKey, groupPart, useChatNode, useChatNodeProcess, usePresentation,
-  cwd, openFile, inspectCall, forkAt, editMessage,
+  cwd, openFile, openAttachment, inspectCall, forkAt, editMessage,
   loadImage, useStore, actions, renderSlot, t, useChatNodeBottom, deferCollapse, useGroupAction,
 }: ChatNodeSeatProps) {
   const bottom = useChatNodeBottom(nodeKey)
@@ -135,13 +135,14 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
       ...groupPart === undefined ? {} : { groupPart },
       cwd,
       openFile,
+      openAttachment,
       inspectCall,
       forkAt,
       editMessage,
       loadImage,
       turnProcess,
     }, [
-    node, groupPart, cwd, openFile, inspectCall, forkAt, editMessage,
+    node, groupPart, cwd, openFile, openAttachment, inspectCall, forkAt, editMessage,
     loadImage, turnProcess,
   ])
   if (routedNode === undefined || owner === null) return null

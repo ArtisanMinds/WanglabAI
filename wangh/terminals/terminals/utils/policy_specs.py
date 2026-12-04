@@ -2,7 +2,7 @@
 
 from terminals.config import settings
 from terminals.db.session import async_session
-from terminals.utils.parsing import parse_cpu_nanos
+from terminals.utils.parsing import parse_cpu_nanos, parse_kubernetes_quantity, parse_size
 
 
 class PolicyNotFoundError(Exception):
@@ -29,14 +29,29 @@ def merge_policy_defaults(policy_data: dict) -> dict:
     """Merge env var defaults with policy overrides."""
     defaults = {}
     image = settings.image
+    parse_storage = parse_size
     if settings.backend in ("kubernetes", "kubernetes-operator"):
         image = settings.effective_kubernetes_image
+        defaults["storage"] = settings.kubernetes_storage_size
+        parse_storage = parse_kubernetes_quantity
     if image:
         defaults["image"] = image
     result = {**defaults, **{k: v for k, v in policy_data.items() if v is not None}}
     cpu = effective_cpu_limit(result.get("cpu_limit"))
     if cpu is not None:
         result["cpu_limit"] = cpu
+    # Match upstream provisioning caps for saved policies as well as new ones.
+    storage_cap = settings.max_storage if settings.backend == "docker" or result.get("storage") else ""
+    for field, cap, parse in (
+        ("memory_limit", settings.max_memory, parse_size),
+        ("storage", storage_cap, parse_storage),
+    ):
+        if cap:
+            ceiling = parse(cap)
+            if ceiling <= 0:
+                raise ValueError(f"{field} cap must be positive")
+            if not result.get(field) or not 0 < parse(result[field]) <= ceiling:
+                result[field] = cap
     return result
 
 

@@ -1,7 +1,22 @@
 import pymupdf
+import pytest
 
 from open_webui.utils.library.parse import parse_pdf
 from open_webui.utils.library.paragraphs import join_lines
+
+
+@pytest.mark.parametrize("lines,expected", [
+    (["Speciﬁ-", "cally, we train a detector."], "Speciﬁcally, we train a detector."),
+    (["accurate plaque identiﬁ-", "cation matters."], "accurate plaque identiﬁcation matters."),
+    (["improve its therapeutic efﬁ-", "ciency."], "improve its therapeutic efﬁciency."),
+    (["A pre\u2010", "trained detector."], "A pretrained detector."),
+    (["Precise Magneto\u2010", "Collective Control"], "Precise Magneto\u2010Collective Control"),
+    (["A Smith-", "Jones reference."], "A Smith-Jones reference."),
+    (["The x-", "axis remains."], "The x- axis remains."),
+    (["The signed value is −", "two."], "The signed value is − two."),
+])
+def test_printed_ligatures_and_unicode_hyphens_keep_complete_words(lines, expected):
+    assert join_lines(lines) == expected
 
 
 def test_visual_line_breaks_do_not_split_a_sentence_or_word(tmp_path):
@@ -85,6 +100,41 @@ def test_columns_and_finished_paragraphs_do_not_merge(tmp_path):
         "Left column includes a long continuation with evidence.", "New paragraph remains separate.",
         "Right column includes a long continuation with evidence.", "New paragraph remains separate.",
     ]
+
+
+def test_native_body_at_column_bottom_stays_in_its_source_block(tmp_path):
+    path = tmp_path / "bottom-columns.pdf"
+    left = [
+        "Besides the demonstrated medical functions, with its superiority",
+        "in local on-demand drug delivery, the robot can avoid the risks and",
+        "complications of the second systematic exposure to tPA. Clinically,",
+        "after the first intravenous thrombolytic attempt does not achieve the",
+        "desired recanalization, it is unsafe to expose the whole vascular system",
+        "to tPA again immediately. This is due to the risks of internal",
+    ]
+    right = [
+        "hemorrhage from the repetitive, systematic exposure to the medicine.",
+        "Thus, the proposed robot here can function as a solution for such a",
+        "scenario. Furthermore, the customized concentrated drug can be",
+        "developed and loaded into the robot to improve its therapeutic effi-",
+        "ciency. For example, we demonstrated that the local application of",
+        "0.02 mg tPA could enable successful thrombolysis for thrombus.",
+    ]
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=600, height=800)
+        page.insert_text((40, 100), "An earlier section.", fontsize=11)
+        page.insert_text((40, 690), "\n".join(left), fontsize=8.2, lineheight=1.3)
+        page.insert_text((312, 690), "\n".join(right), fontsize=8.2, lineheight=1.3)
+        page.insert_text((40, 780), "Journal footer", fontsize=7)
+        pdf.save(path)
+    parsed = parse_pdf(path, document_id="bottom-columns", user_id="test")
+    assert [block["text"] for block in parsed["blocks"]] == [
+        "An earlier section.", join_lines(left), join_lines(right), "Journal footer",
+    ]
+    left_block, right_block = parsed["blocks"][1:3]
+    assert left_block["bbox"][2] < right_block["bbox"][0]
+    assert all(line["bbox"][0] < .1 for line in left_block["meta"]["source_lines"])
+    assert all(line["bbox"][0] > .5 for line in right_block["meta"]["source_lines"])
 
 
 def test_bold_run_in_sentence_and_regular_prose_share_one_paragraph(tmp_path):

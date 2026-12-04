@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import copy
 import logging
 import mimetypes
 import sys
@@ -13,7 +14,9 @@ import fnmatch
 import time
 
 import aiohttp
-from authlib.integrations.starlette_client import OAuth
+import jwt
+from authlib.integrations.starlette_client import OAuth, StarletteOAuth2App
+from authlib.jose import JsonWebKey
 from authlib.oidc.core import UserInfo
 from fastapi import (
     HTTPException,
@@ -69,6 +72,7 @@ from open_webui.env import (
     ENABLE_OAUTH_ID_TOKEN_COOKIE,
     ENABLE_OAUTH_EMAIL_FALLBACK,
     OAUTH_MAX_SESSIONS_PER_USER,
+    REDIS_KEY_PREFIX,
 )
 from open_webui.utils.misc import parse_duration
 from open_webui.utils.auth import get_password_hash, create_token
@@ -194,12 +198,35 @@ def is_in_blocked_groups(group_name: str, groups: list) -> bool:
 
 
 
+class OAuthLoginClient(StarletteOAuth2App):
+    """Verify ID tokens signed with the configured client secret too."""
+
+    async def parse_id_token(self, token: dict, nonce: Optional[str], **kwargs):
+        header = jwt.get_unverified_header(token["id_token"])
+        if not header["alg"].startswith("HS"):
+            return await super().parse_id_token(token, nonce, **kwargs)
+        options = {"kty": "oct"}
+        if "kid" in header:
+            options["kid"] = header["kid"]
+        secret_key = JsonWebKey.import_key(self.client_secret, options)
+        secret_client = copy.copy(self)
+        secret_client.server_metadata = {
+            **self.server_metadata,
+            "jwks": {"keys": [secret_key.as_dict(is_private=True)]},
+        }
+        return await StarletteOAuth2App.parse_id_token(
+            secret_client, token, nonce, **kwargs
+        )
+
+
 class OAuthManager:
     def __init__(self, app):
         self.oauth = OAuth()
+        self.oauth.oauth2_client_cls = OAuthLoginClient
         self.app = app
 
         self._clients = {}
+        self._refresh_locks: dict[str, asyncio.Lock] = {}
 
         for name, provider_config in OAUTH_PROVIDERS.items():
             if "register" not in provider_config:
@@ -279,27 +306,39 @@ class OAuthManager:
         Returns:
             dict: Refreshed token data, or None if refresh failed
         """
-        try:
-            # Perform the actual refresh
-            refreshed_token = await self._perform_token_refresh(session)
+        redis = self.app.state.redis
+        if redis:
+            refresh_lock = redis.lock(
+                f"{REDIS_KEY_PREFIX}:oauth:refresh_lock:{session.id}", timeout=60
+            )
+        else:
+            refresh_lock = self._refresh_locks.setdefault(session.id, asyncio.Lock())
 
-            if refreshed_token:
-                # Update the session with new token data
-                session = OAuthSessions.update_session_by_id(
-                    session.id, refreshed_token
-                )
-                log.info(f"Successfully refreshed token for session {session.id}")
-                return session.token
-            else:
-                log.error(f"Failed to refresh token for session {session.id}")
+        async with refresh_lock:
+            # A caller that waited must reuse the newly rotated token.
+            current_session = OAuthSessions.get_session_by_id(session.id)
+            if current_session and current_session.token != session.token:
+                return current_session.token
+
+            try:
+                refreshed_token = await self._perform_token_refresh(session)
+
+                if refreshed_token:
+                    session = OAuthSessions.update_session_by_id(
+                        session.id, refreshed_token
+                    )
+                    log.info(f"Successfully refreshed token for session {session.id}")
+                    return session.token
+                else:
+                    log.error(f"Failed to refresh token for session {session.id}")
+                    return None
+
+            except (aiohttp.ClientError, asyncio.TimeoutError):
+                # Keep the persisted grant when the provider is temporarily unavailable.
+                raise
+            except Exception as e:
+                log.error(f"Error refreshing token for session {session.id}: {e}")
                 return None
-
-        except (aiohttp.ClientError, asyncio.TimeoutError):
-            # Keep the persisted grant when the provider is temporarily unavailable.
-            raise
-        except Exception as e:
-            log.error(f"Error refreshing token for session {session.id}: {e}")
-            return None
 
     async def _perform_token_refresh(self, session) -> dict:
         """
@@ -1051,7 +1090,7 @@ class OAuthManager:
             sessions = OAuthSessions.get_sessions_by_user_id(user.id, db=db)
             provider_sessions = sorted(
                 [session for session in sessions if session.provider == provider],
-                key=lambda session: session.created_at,
+                key=lambda session: session.updated_at,
                 reverse=True,
             )
             # Keep the newest sessions up to the limit, prune the rest

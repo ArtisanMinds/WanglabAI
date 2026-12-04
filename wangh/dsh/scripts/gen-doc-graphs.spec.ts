@@ -30,8 +30,9 @@ const FIXTURE: Record<string, string> = {
   'vendor/cordis/src/context.ts': [
     'export class Context {',
     '  private brand!: void',
-    '  on(event: string | symbol, listener: () => void): void {}',
     '  bail(...args: unknown[]): void {}',
+    '  on(...args: unknown[]): void {}',
+    '  once(...args: unknown[]): void {}',
     '}',
     '',
   ].join('\n'),
@@ -81,6 +82,28 @@ const FIXTURE: Record<string, string> = {
     "unrelated.bail('pkgd/not-event')",
     '',
   ].join('\n'),
+  'packages/fix/bailtypes/src/receiver.ts': [
+    "import { Context } from '../../../../vendor/cordis/src/context.ts'",
+    'export declare const application: Context',
+    "export declare const event: 'bail/union-a' | 'bail/union-b'",
+    '',
+  ].join('\n'),
+  'packages/fix/bailcalls/src/index.ts': [
+    "import { application as receiver, event } from '../../bailtypes/src/receiver.ts'",
+    "receiver.bail('bail/direct')",
+    "receiver.bail({}, 'bail/scoped')",
+    'receiver.bail(event)',
+    "receiver.on('bail/direct', () => {})",
+    "receiver.once('bail/scoped', () => {})",
+    'declare const widened: string',
+    'receiver.bail(widened)',
+    'const ctx = { bail(...args: unknown[]): void {} }',
+    "ctx.bail('bail/unrelated')",
+    '// An untyped receiver cannot establish event API ownership.',
+    'declare const untyped: any',
+    "untyped.bail('bail/untyped')",
+    '',
+  ].join('\n'),
 }
 
 const root = mkdtempSync(join(tmpdir(), 'gen-doc-graphs-'))
@@ -123,6 +146,34 @@ describe('event relation call-site indexing', () => {
     expect([...relations.get('[PRIVATE_EVENT]')!.dispatchers.get('pkgd')!]).toEqual(['bail'])
     expect([...relations.get('[PRIVATE_EVENT]')!.listeners]).toEqual(['pkgd'])
     expect(relations.has('pkgd/not-event')).toBe(false)
+  })
+})
+
+describe('type-aware bail dispatch', () => {
+  function collectBailRelations() {
+    return new EventRelationCollector(project, sources.filter(source => source.pkg === 'bailcalls')).collect()
+  }
+
+  it.each(['bail/direct', 'bail/scoped', 'bail/union-a', 'bail/union-b'])(
+    'records %s from an imported Context receiver as a bail dispatcher',
+    (event) => {
+      expect(collectBailRelations().get(event)?.dispatchers).toEqual(new Map([
+        ['bailcalls', new Set(['bail'])],
+      ]))
+    },
+  )
+
+  it('keeps on and once registrations as listeners', () => {
+    const relations = collectBailRelations()
+    expect(relations.get('bail/direct')?.listeners).toEqual(new Set(['bailcalls']))
+    expect(relations.get('bail/scoped')?.listeners).toEqual(new Set(['bailcalls']))
+    expect(relations.get('bail/union-a')?.listeners.size).toBe(0)
+  })
+
+  it('excludes unrelated and untyped receivers and widened event names', () => {
+    expect([...collectBailRelations().keys()].sort()).toEqual([
+      'bail/direct', 'bail/scoped', 'bail/union-a', 'bail/union-b',
+    ])
   })
 })
 

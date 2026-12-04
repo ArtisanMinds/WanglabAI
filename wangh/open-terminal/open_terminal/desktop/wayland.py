@@ -13,6 +13,7 @@ from dbus_next.aio import MessageBus
 from fastapi import HTTPException
 
 from open_terminal.desktop.router import WIDTH, HEIGHT
+from open_terminal.desktop.audio import DesktopAudio
 from open_terminal.desktop.portal import PortalDesktop, PortalInput
 from open_terminal.desktop.vnc import RawVNC
 from open_terminal.env import sanitized_environ
@@ -24,19 +25,20 @@ DBUS = "org.freedesktop.DBus"
 
 
 class WaylandDesktop(PortalDesktop):
-    transport = "vnc"
     clipboard = False
 
     def __init__(self, fs):
         if fs.username:
             raise HTTPException(503, "GNOME Wayland virtual desktops require single-user mode; use XFCE for multi-user deployments.")
         super().__init__(fs)
+        self.transport = "vnc" if shutil.which("x11vnc") else "frames"
         self.runtime = Path(tempfile.mkdtemp(prefix="open-terminal-wayland-"))
         self.owner = None
         self.stream_path = None
         self.node_ready = asyncio.Event()
         self.services = {}
         self.vnc = None
+        self.audio = DesktopAudio(self)
         self.width = self.screen_width = WIDTH
         self.height = self.screen_height = HEIGHT
         self.failure = "The virtual GNOME Wayland desktop has stopped. Reconnect to start a new session."
@@ -66,15 +68,17 @@ class WaylandDesktop(PortalDesktop):
     def command_env(self):
         return self.env
 
-    async def launch(self, name, *command):
+    async def spawn(self, *command, **kwargs):
         env = sanitized_environ(self.env)
         # libpulse's SSH X11 probe deadlocks GNOME on its own on-demand Xwayland.
         env.pop("SSH_CONNECTION", None)
+        return await asyncio.create_subprocess_exec(
+            *command, env=env, cwd=self.env["HOME"], start_new_session=True, **kwargs,
+        )
+
+    async def launch(self, name, *command):
         with (self.runtime / f"{name}.log").open("wb") as output:
-            process = await asyncio.create_subprocess_exec(
-                *command, env=env, cwd=self.env["HOME"],
-                start_new_session=True, stdout=output, stderr=output,
-            )
+            process = await self.spawn(*command, stdout=output, stderr=output)
         self.processes.append(process)
         self.services[name] = process
         return process
@@ -88,14 +92,14 @@ class WaylandDesktop(PortalDesktop):
             await asyncio.sleep(0.1)
         raise RuntimeError(f"Timed out starting {name}")
 
-    async def invoke(self, destination, path, interface, member, signature="", body=None):
+    async def invoke(self, destination, path, interface, member, signature="", body=None, *, return_message=False):
         reply = await asyncio.wait_for(self.bus.call(Message(
             destination=destination, path=path, interface=interface,
             member=member, signature=signature, body=body or [],
         )), 10)
         if reply.message_type == MessageType.ERROR:
             raise RuntimeError(f"GNOME {member}: {reply.body[0] if reply.body else reply.error_name}")
-        return reply.body
+        return reply if return_message else reply.body
 
     async def bus_call(self, member, signature, body):
         return await self.invoke(DBUS, "/org/freedesktop/DBus", DBUS, member, signature, body)
@@ -111,6 +115,9 @@ class WaylandDesktop(PortalDesktop):
             self.closed = True
             self.latest = None
             self.first_frame.set()
+        elif (not self.closed and message.interface == REMOTE + ".Session"
+              and message.member == "SelectionTransfer" and message.path == self.session):
+            self.transfer_selection(message.body[1])
 
     async def start(self):
         self.loop = asyncio.get_running_loop()
@@ -123,12 +130,13 @@ class WaylandDesktop(PortalDesktop):
             pipewire = await self.launch("pipewire", "pipewire")
             await self.wait_socket("pipewire-0", pipewire)
             await self.launch("wireplumber", "wireplumber")
+            await self.audio.start(pipewire=True)
             compositor = await self.launch(
                 "gnome", "gnome-shell", "--headless", "--wayland",
                 f"--virtual-monitor={WIDTH}x{HEIGHT}", "--wayland-display=wayland-0",
             )
             self.bus = await asyncio.wait_for(
-                MessageBus(bus_address=self.env["DBUS_SESSION_BUS_ADDRESS"]).connect(), 10
+                MessageBus(bus_address=self.env["DBUS_SESSION_BUS_ADDRESS"], negotiate_unix_fd=True).connect(), 10
             )
             for _ in range(300):
                 if compositor.returncode is not None:
@@ -167,8 +175,10 @@ class WaylandDesktop(PortalDesktop):
             self.screen_width, self.screen_height = size
             self.input = PortalInput(self)
             await self.invoke(REMOTE, self.session, REMOTE + ".Session", "Start")
+            await self.invoke(REMOTE, self.session, REMOTE + ".Session", "EnableClipboard", "a{sv}", [{}])
             await asyncio.wait_for(self.node_ready.wait(), 15)
-            self.vnc = RawVNC(self)
+            if self.transport == "vnc":
+                self.vnc = RawVNC(self)
             await self.start_capture(env=self.env)
         except Exception as exc:
             details = []
@@ -185,6 +195,8 @@ class WaylandDesktop(PortalDesktop):
             raise RuntimeError(self.failure)
         if member == "NotifyPointerMotionAbsolute":
             signature, body = "sdd", [self.stream_path, body[1], body[2]]
+        elif member == "NotifyPointerAxis":
+            signature, body = "ddu", [*body, 0]
         elif member in ("NotifyKeyboardKeysym", "NotifyPointerButton"):
             signature = "ub" if member == "NotifyKeyboardKeysym" else "ib"
             body = [body[0], bool(body[1])]
@@ -194,13 +206,25 @@ class WaylandDesktop(PortalDesktop):
         if self.bus and self.session:
             await self.invoke(REMOTE, self.session, REMOTE + ".Session", "Stop")
 
+    def paste(self, text, shift=False):
+        # A clipboard transfer preserves Unicode and the active keyboard layout.
+        self.paste_clipboard(text, shift)
+
+    async def selection(self, member, signature, *body):
+        if member == "SetSelection":
+            body = ({"mime-types": body[0]["mime_types"]},)
+        return await self.invoke(REMOTE, self.session, REMOTE + ".Session", member, signature, list(body), return_message=True)
+
     def update_frame(self, data):
         super().update_frame(data)
         if self.vnc:
             self.vnc.update(data)
 
     async def stream(self, ws):
-        await self.vnc.stream(ws)
+        if self.vnc:
+            await self.vnc.stream(ws)
+        else:
+            await super().stream(ws)
 
     async def stop_process(self, process):
         if process.returncode is not None:
@@ -217,8 +241,10 @@ class WaylandDesktop(PortalDesktop):
 
     async def close(self):
         try:
+            await self.audio.close()
             if self.vnc:
                 await self.vnc.close()
+            self.closed = True
             await super().close()
         finally:
             shutil.rmtree(self.runtime, ignore_errors=True)

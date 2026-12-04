@@ -59,7 +59,7 @@ kind: "package-reference"
 |---|---|
 | [`src/index.ts`](src/index.ts) | 抽象 `FileReferenceService` 与 `FILE_REFERENCE_PROMPT` |
 | [`src/grammar.ts`](src/grammar.ts) | `activeAtToken` 识别与 `formatFileMention` 渲染 |
-| [`src/types.ts`](src/types.ts) | 带 `path`、可选 `label` 与 `kind` 的结果类型 `FileReferenceCandidate` |
+| [`src/types.ts`](src/types.ts) | `FileReferenceCandidate` 结果（路径、可选展示标签、类型）与 `ActiveAtToken` 提及令牌记录 |
 
 ### 主要流程
 

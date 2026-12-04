@@ -1,12 +1,20 @@
+import asyncio
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import aiohttp
 from aiohttp import web
 import pytest
 
 from open_webui.utils import oauth
+
+
+def _manager():
+    manager = object.__new__(oauth.OAuthManager)
+    manager.app = SimpleNamespace(state=SimpleNamespace(redis=None))
+    manager._refresh_locks = {}
+    return manager
 
 
 @pytest.mark.asyncio
@@ -56,7 +64,7 @@ async def test_refresh_authenticates_with_the_configured_method_and_keeps_the_se
             client_kwargs={"token_endpoint_auth_method": method, "scope": "openid profile"},
             _server_metadata_url=f"{base_url}/discovery",
         )
-        manager = object.__new__(oauth.OAuthManager)
+        manager = _manager()
         manager._clients = {"provider": client}
         session = SimpleNamespace(
             id="session-id", provider="provider", expires_at=0,
@@ -65,6 +73,7 @@ async def test_refresh_authenticates_with_the_configured_method_and_keeps_the_se
         monkeypatch.setattr(oauth, "OAUTH_ACCESS_TOKEN_REQUEST_INCLUDE_CLIENT_ID", include_client_id)
         monkeypatch.setattr(oauth.auth_manager_config, "OAUTH_REFRESH_TOKEN_INCLUDE_SCOPE", True)
         monkeypatch.setattr(oauth.OAuthSessions, "get_session_by_id_and_user_id", Mock(return_value=session))
+        monkeypatch.setattr(oauth.OAuthSessions, "get_session_by_id", Mock(return_value=session))
         update = Mock(side_effect=lambda session_id, token: SimpleNamespace(id=session_id, token=token))
         delete = Mock()
         monkeypatch.setattr(oauth.OAuthSessions, "update_session_by_id", update)
@@ -120,7 +129,7 @@ async def test_refresh_retains_grant_only_for_transient_http_failures(monkeypatc
     await site.start()
     try:
         base_url = f"http://127.0.0.1:{runner.addresses[0][1]}"
-        manager = object.__new__(oauth.OAuthManager)
+        manager = _manager()
         manager._clients = {"provider": SimpleNamespace(
             client_id="client", client_secret=None, client_kwargs={},
             _server_metadata_url=f"{base_url}/discovery",
@@ -128,6 +137,7 @@ async def test_refresh_retains_grant_only_for_transient_http_failures(monkeypatc
         session = SimpleNamespace(id="session", provider="provider", expires_at=0,
                                   token={"refresh_token": "only-saved-grant"})
         monkeypatch.setattr(oauth.OAuthSessions, "get_session_by_id_and_user_id", Mock(return_value=session))
+        monkeypatch.setattr(oauth.OAuthSessions, "get_session_by_id", Mock(return_value=session))
         delete, update = Mock(), Mock()
         monkeypatch.setattr(oauth.OAuthSessions, "delete_session_by_id", delete)
         monkeypatch.setattr(oauth.OAuthSessions, "update_session_by_id", update)
@@ -146,7 +156,7 @@ async def test_refresh_retains_grant_only_for_transient_http_failures(monkeypatc
 async def test_refresh_transport_failure_keeps_session(monkeypatch, failure):
     from unittest.mock import AsyncMock
 
-    manager = object.__new__(oauth.OAuthManager)
+    manager = _manager()
     session = SimpleNamespace(id="session", provider="provider", expires_at=0)
     monkeypatch.setattr(oauth.OAuthSessions, "get_session_by_id_and_user_id", Mock(return_value=session))
     delete = Mock()
@@ -154,3 +164,52 @@ async def test_refresh_transport_failure_keeps_session(monkeypatch, failure):
     monkeypatch.setattr(manager, "_perform_token_refresh", AsyncMock(side_effect=failure))
     assert await manager.get_oauth_token("user", session.id) is None
     delete.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("distributed", [False, True])
+async def test_concurrent_refresh_reuses_one_rotated_token(monkeypatch, distributed):
+    shared_lock = asyncio.Lock()
+    redis = SimpleNamespace(lock=Mock(return_value=shared_lock)) if distributed else None
+    manager = _manager()
+    manager.app.state.redis = redis
+    # Separate worker managers must coordinate through the same Redis lock.
+    second = _manager() if distributed else manager
+    second.app.state.redis = redis
+    stale = SimpleNamespace(id="session", provider="provider", expires_at=0,
+                            token={"refresh_token": "original"})
+    stored = stale
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def rotate(session):
+        started.set()
+        await release.wait()
+        assert session.token == {"refresh_token": "original"}
+        return {"access_token": "fresh", "refresh_token": "rotated"}
+
+    def save(session_id, token):
+        nonlocal stored
+        stored = SimpleNamespace(id=session_id, token=token)
+        return stored
+
+    monkeypatch.setattr(oauth.OAuthSessions, "get_session_by_id_and_user_id", Mock(return_value=stale))
+    monkeypatch.setattr(oauth.OAuthSessions, "get_session_by_id", lambda _: stored)
+    monkeypatch.setattr(oauth.OAuthSessions, "update_session_by_id", save)
+    delete = Mock()
+    monkeypatch.setattr(oauth.OAuthSessions, "delete_session_by_id", delete)
+    refresh = AsyncMock(side_effect=rotate)
+    manager._perform_token_refresh = refresh
+    second._perform_token_refresh = refresh
+
+    first = asyncio.create_task(manager.get_oauth_token("owner", "session"))
+    await started.wait()
+    other = asyncio.create_task(second.get_oauth_token("owner", "session"))
+    release.set()
+    assert await asyncio.gather(first, other) == [stored.token, stored.token]
+    refresh.assert_awaited_once()
+    delete.assert_not_called()
+    if distributed:
+        assert redis.lock.call_count == 2
+        redis.lock.assert_called_with(
+            f"{oauth.REDIS_KEY_PREFIX}:oauth:refresh_lock:session", timeout=60
+        )

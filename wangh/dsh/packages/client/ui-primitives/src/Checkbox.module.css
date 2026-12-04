@@ -2,11 +2,17 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-size: 14px;
   line-height: 20px;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
+}
+
+.control {
+  position: relative;
+  display: inline-flex;
+  flex: none;
 }
 
 .checkbox input {

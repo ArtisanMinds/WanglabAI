@@ -10,6 +10,7 @@ function unguardedHover(source: string): string[] {
     return { start: match.index + block.start, end: match.index + block.end }
   })
   return [...css.matchAll(/[^{}]*:hover[^{}]*\{/g)]
+    .filter(match => /:hover/.test(match[0].replace(/:not\(\s*:hover\s*\)/g, '')))
     .filter((match) => {
       const offset = match.index + match[0].indexOf(':hover')
       return !spans.some(span => span.start < offset && offset < span.end)
@@ -33,6 +34,12 @@ it('rejects unguarded hover and queries that also match devices without hover', 
       }
     }
   `)).toEqual([])
+})
+
+it('ignores hover negation while still rejecting positive hover on the same selector', () => {
+  expect(unguardedHover('.button:not(:hover):not(:focus-visible) { opacity: 1; }')).toEqual([])
+  expect(unguardedHover('.row:not(:hover) .button:hover { color: red; }'))
+    .toEqual(['.row:not(:hover) .button:hover'])
 })
 
 it('limits every client hover selector to hover-capable primary input', () => {

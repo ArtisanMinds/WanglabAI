@@ -247,7 +247,7 @@ it('refuses an inherited image tool before a child can use the parent run creden
   await agents.bindModel({ sessionId: parent.id, owner: 'run-a', selection: { provider: 'fixture', model: 'fixture-model' } })
   await agents.setTools({ sessionId: parent.id, tools: [], imageExecutor: credential() })
   const { agent: child } = await ctx.agents.create({
-    sessionId: SessionId('child-image'), parentAgent: parent, agentOptions: parent.options,
+    sessionId: SessionId('child-image'), agentOptions: parent.options,
     setup: (_agentCtx, child) => { bindScopeParent(child, parent) },
   })
   expect(ctx.tools.get('generate_image', child)).toBe(ctx.tools.get('generate_image', parent))

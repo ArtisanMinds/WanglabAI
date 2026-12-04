@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GoalSnapshot } from '@deepseek-ai/dsh-goal/client'
@@ -146,11 +145,19 @@ describe('GoalBar', () => {
     expect(screen.getByRole('textbox', { name: '目标内容' })).toBeTruthy()
   })
 
-  it('active goal: the pause action pauses', () => {
+  it('active goal: the pause action follows edit and clear, and pauses', () => {
     const actions = makeActions()
     render(<GoalBar goal={makeGoal()} activation="armed" {...actions} t={t} />)
+    expect(screen.getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['编辑目标', '清除目标', '暂停目标'])
     fireEvent.click(screen.getByRole('button', { name: '暂停目标' }))
     expect(actions.onPause).toHaveBeenCalledTimes(1)
+  })
+
+  it('active goal with unknown activation: keeps a disabled pause after edit and clear', () => {
+    const actions = makeActions()
+    render(<GoalBar goal={makeGoal()} {...actions} t={t} />)
+    expect(screen.getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['编辑目标', '清除目标', '暂停目标'])
+    expect(screen.getByRole('button', { name: '暂停目标' }).hasAttribute('disabled')).toBe(true)
   })
 
   it('active disarmed goal: "待继续的目标" with a resume action instead of pause', () => {
@@ -163,10 +170,11 @@ describe('GoalBar', () => {
     expect(screen.queryByRole('button', { name: '暂停目标' })).toBeNull()
   })
 
-  it('paused goal: "已暂停的目标" with a resume action before edit', () => {
+  it('paused goal: "已暂停的目标" with a resume action after edit and clear', () => {
     const actions = makeActions()
     render(<GoalBar goal={makeGoal({ phase: 'paused' })} {...actions} t={t} />)
     expect(screen.getByText('已暂停的目标')).toBeTruthy()
+    expect(screen.getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['编辑目标', '清除目标', '恢复目标'])
     fireEvent.click(screen.getByRole('button', { name: '恢复目标' }))
     expect(actions.onResume).toHaveBeenCalledTimes(1)
   })
@@ -175,13 +183,15 @@ describe('GoalBar', () => {
     vi.useFakeTimers()
     try {
       render(<GoalBar goal={makeGoal()} activation="armed" {...makeActions()} t={t} />)
-      fireEvent.mouseEnter(screen.getByRole('button', { name: '暂停目标' }))
+      vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+      fireEvent.pointerEnter(screen.getByRole('button', { name: '暂停目标' }), { pointerType: 'pen' })
       act(() => { vi.advanceTimersByTime(500) })
-      const tooltip = screen.getByRole('tooltip')
+      const tooltip = screen.getByRole('tooltip', { hidden: true })
       expect(tooltip.textContent).toBe('暂停目标')
       expect(tooltip.parentElement).toBe(document.body)
     } finally {
       vi.useRealTimers()
+      vi.unstubAllGlobals()
     }
   })
 

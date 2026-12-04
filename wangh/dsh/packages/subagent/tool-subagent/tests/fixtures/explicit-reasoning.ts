@@ -13,7 +13,7 @@ export const inject = ['agents', 'subagents', 'sessionProjections', 'subagentMod
 export function apply(ctx: Context): void {
   ctx.on('agent/created', async ({ agent }) => {
     const fiber = agent.ctx.inject(tool.inject, runtime => {
-      tool.apply(runtime, {
+      return tool.apply(runtime, {
         provider: 'spawn', modelSelection: true,
         maxDepth: 1,
         agentOptions: {

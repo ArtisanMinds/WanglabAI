@@ -38,6 +38,8 @@ def remote_request(method: str, payload: dict, rpc_id: str) -> dict:
         args = {"agentId": old.get("agentId", old.get("agent"))}
     elif endpoint == "agentPresets/select":
         args = {"agentId": payload["sessionId"], "agentPreset": payload["agentPreset"]}
+    elif endpoint == "agentTeams/setEnabled":
+        args = {"agentId": payload["sessionId"], "enabled": payload["enabled"]}
     elif endpoint in {"session/modelCatalog", "agentPresets/list"}:
         args = {}
     elif endpoint == "session/list":

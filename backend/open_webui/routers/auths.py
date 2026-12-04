@@ -270,6 +270,8 @@ async def update_timezone(
     db: Session = Depends(get_session),
 ):
     if session_user:
+        if form_data.timezone == session_user.timezone:
+            return {"status": True}
         Users.update_user_by_id(
             session_user.id,
             {"timezone": form_data.timezone},
@@ -575,6 +577,15 @@ async def signout(
         response.delete_cookie("oauth_session_id")
 
         session = OAuthSessions.get_session_by_id(oauth_session_id, db=db)
+        data = decode_token(token) if token else None
+        if session and data and session.user_id == data.get("id"):
+            sessions = OAuthSessions.get_sessions_by_user_id(session.user_id, db=db)
+            # Keep the only session for this provider for API-key calls.
+            if any(
+                other.provider == session.provider and other.id != session.id
+                for other in sessions
+            ):
+                OAuthSessions.delete_session_by_id(session.id, db=db)
 
         # If a custom end_session_endpoint is configured (e.g. AWS Cognito), redirect
         # there directly instead of attempting OIDC discovery.

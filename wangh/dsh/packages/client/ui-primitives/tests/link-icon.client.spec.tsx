@@ -24,7 +24,8 @@ describe('LinkIcon', () => {
   it.each(kinds)('%s uses bundled accessible artwork', kind => {
     const svg = render(<LinkIconRegular kind={kind} />).container.querySelector('svg')!
     expect(svg.getAttribute('aria-hidden')).toBe('true')
-    expect(svg.querySelector('path')).not.toBeNull()
+    if (kind === 'url') expect(svg.querySelector('use')?.getAttribute('href')).toBe('#dsw-icon-globe-outline-regular')
+    else expect(svg.querySelector('path')).not.toBeNull()
     expect(svg.querySelectorAll('image, script, foreignObject')).toHaveLength(0)
   })
   it('keeps the same file artwork in regular and medium seats', () => {
@@ -81,15 +82,15 @@ const SITE_URLS: string[] = [
   'https://www.apple.com/mac',
 ]
 
-/** The single path data of the mark a URL renders. */
+/** Bundled SVG geometry of the mark a URL renders. */
 function glyphPath(href: string): string {
   const { container } = render(<LinkIconMedium kind="url" href={href} />)
-  return container.querySelector('path')!.getAttribute('d')!
+  return container.querySelector('svg')!.innerHTML
 }
 
 describe('LinkIcon site marks', () => {
   it('draws each mapped site its own mark, not the globe', () => {
-    const globe = render(<LinkIconMedium kind="url" />).container.querySelector('path')!.getAttribute('d')
+    const globe = render(<LinkIconMedium kind="url" />).container.querySelector('svg')!.innerHTML
     const marks = SITE_URLS.map(glyphPath)
     expect(marks).not.toContain(globe)
     // Thirty-seven destinations, thirty-four mapped sites: the three extra

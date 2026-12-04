@@ -76,12 +76,12 @@ BINARY_FILE_MIME_PREFIXES = [
     if p.strip()
 ]
 
-MAX_TERMINAL_SESSIONS = int(
-    os.environ.get(
-        "OPEN_TERMINAL_MAX_SESSIONS",
-        config.get("max_terminal_sessions", "16"),
-    )
+# Leave empty for unlimited.
+MAX_TERMINAL_SESSIONS = os.environ.get(
+    "OPEN_TERMINAL_MAX_SESSIONS",
+    config.get("max_terminal_sessions", ""),
 )
+MAX_TERMINAL_SESSIONS = int(MAX_TERMINAL_SESSIONS) if MAX_TERMINAL_SESSIONS != "" else None
 
 # Wanglab: cap concurrently running /execute background processes per
 # OpenTerminal instance. 0 keeps the upstream behaviour (unlimited).
@@ -166,6 +166,14 @@ if ENABLE_NOTEBOOKS:
     from importlib.util import find_spec
     ENABLE_NOTEBOOKS = all(find_spec(module) is not None for module in ("nbclient", "ipykernel"))
 
+ENABLE_AGENTS = os.environ.get(
+    "OPEN_TERMINAL_ENABLE_AGENTS", str(config.get("enable_agents", True))
+).lower() not in ("false", "0", "no")
+_agents = os.environ.get("OPEN_TERMINAL_AGENTS", config.get("agents", []))
+if isinstance(_agents, str):
+    _agents = _agents.split(",")
+AGENTS = {name.strip() for name in _agents if name.strip()}
+
 ENABLE_BROWSER = os.environ.get(
     "OPEN_TERMINAL_ENABLE_BROWSER",
     str(config.get("enable_browser", True)),
@@ -199,7 +207,7 @@ DESKTOP_MODE = os.environ.get(
 if DESKTOP_MODE not in ("virtual", "host"):
     raise ValueError("OPEN_TERMINAL_DESKTOP_MODE must be 'virtual' or 'host'")
 DESKTOP_ENVIRONMENT = os.environ.get(
-    "OPEN_TERMINAL_DESKTOP_ENVIRONMENT", config.get("desktop_environment", "auto")
+    "OPEN_TERMINAL_DESKTOP_ENVIRONMENT", config.get("desktop_environment", "xfce")
 ).lower()
 if DESKTOP_ENVIRONMENT not in ("auto", "gnome", "xfce"):
     raise ValueError("OPEN_TERMINAL_DESKTOP_ENVIRONMENT must be 'auto', 'gnome', or 'xfce'")

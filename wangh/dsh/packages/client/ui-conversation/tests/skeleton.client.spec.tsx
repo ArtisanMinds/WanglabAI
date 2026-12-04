@@ -1,5 +1,6 @@
-import { allowAllAccess, contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 // @vitest-environment jsdom
+import { within, screen } from '@testing-library/react'
+import { allowAllAccess, contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 import type { GlobalStandardProps, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createContext, useContext, type ReactNode } from 'react'
@@ -12,7 +13,7 @@ import {
   bindSnapshotSelector, makeTranslate, RemoteError, sessionSnapshot as sessionFixture,
 } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session/client'
+import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
@@ -29,16 +30,17 @@ import conversationCss from '../src/client/skeleton/ConversationRoot.module.css'
 import { ConversationSession, ConversationSessionHeader } from '../src/client/skeleton/ConversationSession.tsx'
 import { conversationPhase } from '../src/client/contract/snapshot.ts'
 import { HeroShell } from '../src/client/skeleton/EmptyHero.tsx'
-import type { HeroShellProps } from '../src/client/skeleton/EmptyHero.tsx'
 import './control-row-dom.ts'
 import { InputBar } from '../src/client/skeleton/InputBar.tsx'
 import type { InputBarProps } from '../src/client/skeleton/InputBar.tsx'
 import type {
   ComposerBarOwnerProps, ConversationContentInputProps, ConversationContentProps,
+  WorkspaceSelectedHandler, WorkspaceSessionAdopter,
   ConversationHeaderLineageOwnerProps, ConversationSessionHeaderSlotProps, ConversationSessionSlotProps, ConversationSlotProps,
-  ConversationViewsProps,
+  ConversationViewActionsOwnerProps, ConversationViewsProps, HeroFrameOwnerProps,
 } from '../src/client/contract/slots.ts'
 import type { ViewTab } from '../src/client/contract/views.ts'
+import { createComposerFileIntake } from '../src/client/input/file-intake.ts'
 
 // Every session-scope fixture carries the resource hook the resources plugin merges into GlobalStandardProps.
 const useResource = (() => ({ status: 'none' as const, value: undefined, failure: undefined })) as GlobalStandardProps['useResource']
@@ -80,9 +82,14 @@ class ResizeObserverStub {
 }
 
 /** Fires every recorded observer whose target list includes the element. */
-function fireResize(el: Element): void {
+function fireResize(el: Element, inlineSize = 0): void {
+  const size = [{ inlineSize, blockSize: 0 }]
+  const change: ResizeObserverEntry = {
+    target: el, contentRect: new DOMRectReadOnly(0, 0, inlineSize, 0),
+    borderBoxSize: size, contentBoxSize: size, devicePixelContentBoxSize: size,
+  }
   for (const entry of resizeObservers) {
-    if (entry.targets.includes(el)) entry.callback([], undefined as never)
+    if (entry.targets.includes(el)) entry.callback([change], undefined as never)
   }
 }
 
@@ -126,7 +133,7 @@ function sessionSnapshotOf(overrides: Partial<SessionSnapshot> = {}): SessionSna
 function mount(
   snapshot: SessionSnapshot,
   workspaceRows: WorkspaceView[] = [{ ...workspace('one'), sessionIds: [SID] }],
-  retargetWorkspace = vi.fn(async (_workspaceId: WorkspaceId) => {}),
+  retargetWorkspace = vi.fn<WorkspaceSelectedHandler>(async () => {}),
   options: {
     /** Explicit undefined exercises the shell before a Session is selected. */
     sessionId?: SessionId | undefined
@@ -144,6 +151,9 @@ function mount(
     composerBlock?: { reason: string }
     /** Mutable view ledger used by registration-order regressions. */
     viewTabs?: ViewTab[]
+    unpinnedViews?: readonly string[]
+    entryActions?: boolean
+    headerOnly?: boolean
   } = {},
 ) {
   const sessionId = 'sessionId' in options ? options.sessionId : SID
@@ -188,6 +198,7 @@ function mount(
   const stop = vi.fn()
   const open = vi.fn()
   const slotCalls: string[] = []
+  const headerFactory = vi.fn<ConversationSessionHeaderSlotProps['renderFactorySlot']>(() => null)
   const lineageOwners: ConversationHeaderLineageOwnerProps[] = []
   const viewTabs = options.viewTabs ?? [
     { id: 'chat', label: 'Chat' },
@@ -197,12 +208,24 @@ function mount(
   /** Owner share handed to the two composer tool-row seats, per render. */
   const seatOwners: { key: string; owner: unknown }[] = []
   let pickerOwner: unknown
-  const renderSlot = ((key: string, owner: object, opts?: { only?: string; fallback?: ReactNode }) => {
+  const frameOwners: HeroFrameOwnerProps[] = []
+  let actionsOwner: ConversationViewActionsOwnerProps | undefined
+  const setPinned = vi.fn<(id: string, pinned: boolean) => void>()
+  const renderSlot = ((key: string, owner: object, opts?: { only?: string; fallback?: ReactNode; children?: ReactNode }) => {
     slotCalls.push(key)
     if (key === 'conversation.input.model' || key === 'conversation.input.plan') {
       seatOwners.push({ key, owner })
     }
     if (key === 'conversation.hero.workspace') { pickerOwner = owner; return <div data-testid="view-conversation.hero.workspace" /> }
+    if (key === 'conversation.hero.frame') {
+      // A hoc slot with no layers renders its content unchanged.
+      frameOwners.push(owner as HeroFrameOwnerProps)
+      return <div data-testid="hero-frame">{opts?.children}</div>
+    }
+    if (key === 'conversation.session.header.views.actions') {
+      actionsOwner = owner as ConversationViewActionsOwnerProps
+      return <button type="button" role="menuitem" onClick={actionsOwner.onDismiss}>Header view action</button>
+    }
     if (key === 'conversation.session.header.lineage') {
       lineageOwners.push(owner as ConversationHeaderLineageOwnerProps)
       return opts?.fallback ?? null
@@ -213,7 +236,7 @@ function mount(
     if (key === 'conversation.session.header') {
       return (
         <ConversationSessionHeader
-          useEntryPins={selector => selector([])} useEntryActions={selector => selector(false)} setPinned={() => {}}
+          useEntryPins={selector => selector(options.unpinnedViews ?? [])} useEntryActions={selector => selector(options.entryActions ?? options.unpinnedViews !== undefined)} setPinned={setPinned}
           hideChrome={(owner as Pick<ConversationSessionHeaderSlotProps, 'hideChrome'>).hideChrome}
           sessionId={SID}
           SessionProvider={({ children }) => children}
@@ -234,6 +257,7 @@ function mount(
           useStore={bindSnapshotSelector(store)}
           actions={store.actions}
           renderSlot={renderSlot as never}
+          renderFactorySlot={headerFactory}
           open={open}
           selectView={(view) => { store.actions.setView(view) }}
           t={t}
@@ -291,17 +315,20 @@ function mount(
           addFiles={() => null}
           useFileUploads={bindSnapshotSelector(createSnapshotStore({}))}
           retryFileUpload={undefined}
+          registerFileIntake={createComposerFileIntake()}
           removeAttachment={() => {}}
           resolveDraftAttachments={() => []}
           toggleCommandMenu={vi.fn()}
           useBusyEnter={bindSnapshotSelector(createSnapshotStore<'queue' | 'steer'>('queue'))}
-          useNewlinePreferences={bindSnapshotSelector(createSnapshotStore({ ctrlEnterToSend: false }))}
+          useNewlinePreferences={selector => selector({ ctrlEnterToSend: false })}
+          retry={undefined}
           useStopShortcut={bindSnapshotSelector(createSnapshotStore<readonly string[]>([]))}
           useNotices={bindSnapshotSelector(wiring.notices)}
           useLexicon={bindSnapshotSelector(wiring.lexicon)}
           useMenuLauncher={bindSnapshotSelector(createSnapshotStore<string | null>(null))}
           stop={stop}
           t={t}
+          renderSlotChain={(_key, _owner, options) => options?.fallback}
           renderSlot={((key: string, seatOwner: object) => {
             // The bar's own seats: recorded so a case can assert what share
             // each tool-row control received.
@@ -327,9 +354,11 @@ function mount(
       : (opts?.fallback ?? null)
   )) as ConversationContentProps['renderSlotChain']
   const SessionProvider: ConversationContentProps['SessionProvider'] = ({ children }) => children
+  const moveDraft = vi.fn<WorkspaceSessionAdopter>()
   const renderFactorySlot = ((_name: string, input: ConversationContentInputProps, factoryOptions?: {
     slots?: Record<string, (props: never) => ReactNode>
   }) => {
+    if (options.headerOnly) return null
     const common: ConversationViewsProps = {
       ...allowAllAccess, useContextMenu: contextMenuHook(),
       sessionId: SID,
@@ -352,7 +381,7 @@ function mount(
       renderSlot,
       renderSlotChain,
       renderFactorySlot,
-      selectWorkspace: retargetWorkspace,
+      moveDraft,
       t,
     }
     const useFactorySlot = ((name: string, fallback: (props: never) => ReactNode) => (
@@ -369,6 +398,7 @@ function mount(
     usePanelInfo: selector => selector({ activePanelId: null }),
     sessionId,
     SessionProvider,
+    openWorkspace: retargetWorkspace,
     useSession: sessionId === undefined ? () => undefined : useSession,
     useConversation: sessionId === undefined ? () => undefined : useConversation,
     useSessions: bindSnapshotSelector(sessions),
@@ -384,37 +414,23 @@ function mount(
   const props: ConversationSlotProps = { ...runtimeProps, renderSlot, renderFactorySlot, mainRendered }
   const view = render(<ConversationMainPanel {...props} />)
   return {
-    mainRendered,
-    view, store, wiring, sink, retargetWorkspace, session, conversation, slotCalls, lineageOwners, seatOwners, open,
+    view, store, wiring, sink, retargetWorkspace, moveDraft, session, conversation, slotCalls, headerFactory, lineageOwners, seatOwners, mainRendered,
+    open,
     pickerOwner: () => pickerOwner,
+    frameOwner: () => frameOwners.at(-1),
+    setPinned,
+    actionsOwner: () => {
+      if (actionsOwner === undefined) throw new Error('View actions not rendered')
+      return actionsOwner
+    },
     rerender: () => { view.rerender(<ConversationMainPanel {...props} />) },
   }
 }
 
 describe('Hero chrome', () => {
-  it('shows the localized headline beside a Library paper', () => {
-    vi.stubGlobal('__DSH_EMBEDDED__', true)
-    vi.stubGlobal('__DSH_CONVERSATION_HEADING__', 'Synthetic retrieval study')
-    vi.stubGlobal('__DSH_MODEL_DESCRIPTION__', 'Generic model marketing')
-    const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={() => null} />)
-    expect(view.queryByText('Synthetic retrieval study')).toBeNull()
-    expect(view.getByText('Create Future Here')).toBeTruthy()
-    expect(view.queryByText('Generic model marketing')).toBeNull()
-    expect(view.container.querySelector('img, svg')).toBeNull()
-  })
-
-  it('retains model marketing in an ordinary embedded conversation', () => {
-    vi.stubGlobal('__DSH_EMBEDDED__', true)
-    vi.stubGlobal('__WANGH_CHAT_TITLE__', 'Ordinary conversation')
-    vi.stubGlobal('__DSH_MODEL_DESCRIPTION__', 'Generic model marketing')
-    const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={() => null} />)
-    expect(view.getByText('Create Future Here')).toBeTruthy()
-    expect(view.getByText('Generic model marketing')).toBeTruthy()
-  })
-
-  it('renders the localized WangH heading and shared brand slot', () => {
-    const renderSlot = vi.fn<HeroShellProps['renderSlot']>(() => null)
-    const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot} />)
+  it('renders the WangH headline through the hero locale seat', () => {
+    const renderSlot = vi.fn<(key: string, owner: object, opts?: { fallback?: ReactNode }) => ReactNode>(() => null)
+    const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot as never} />)
     expect(view.getByText('Create Future Here')).toBeTruthy()
     expect(view.queryByText('Preview')).toBeNull()
     expect(renderSlot).toHaveBeenCalledOnce()
@@ -426,6 +442,13 @@ describe('Hero chrome', () => {
     expect(brandMarkOwner.size).toBe(34)
     expect(brandMarkOwner.className).toBeTypeOf('string')
     expect(renderSlot.mock.calls[0]?.[2]?.fallback).toBeTruthy()
+  })
+
+  it('shows an owner headline instead of the default headline and preview badge', () => {
+    const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={(() => null) as never} headline="Review demo #42" />)
+    expect(view.getByText('Review demo #42')).toBeTruthy()
+    expect(view.queryByText('Create Future Here')).toBeNull()
+    expect(view.queryByText('Preview')).toBeNull()
   })
 })
 
@@ -444,13 +467,13 @@ describe('ConversationRoot resident composer', () => {
     expect(b.view.getByRole('textbox')).toBe(composer)
   })
 
-  it('keeps only the existing view switch in an embedded started Session', () => {
+  it('keeps the view switch and subagent catalog in an embedded started Session', () => {
     vi.stubGlobal('__DSH_EMBEDDED__', true)
     const b = mount(sessionSnapshotOf())
     expect(b.view.getByRole('tablist')).toBeTruthy()
     expect(b.slotCalls).not.toContain('conversation.header.leading')
     expect(b.slotCalls).not.toContain('conversation.session.header.lineage')
-    expect(b.slotCalls).not.toContain('conversation.session.header.actions')
+    expect(b.slotCalls).toContain('conversation.session.header.actions')
     expect(b.slotCalls).not.toContain('conversation.session.header.utilities')
     expect(b.slotCalls).not.toContain('conversation.session.header.corner')
     expect(b.view.container.querySelector('header')?.hasAttribute('data-window-drag')).toBe(false)
@@ -464,7 +487,7 @@ describe('ConversationRoot resident composer', () => {
     blank.view.unmount()
     const chat = mount(sessionSnapshotOf(), undefined, undefined, { viewTabs: [{ id: 'chat', label: 'Chat' }] })
     expect(chat.view.queryByRole('tablist')).toBeNull()
-    expect(chat.view.container.querySelector('header')?.children).toHaveLength(0)
+    expect(chat.view.container.querySelector('header')?.children).toHaveLength(1)
   })
 
   it('keeps the embedded switch visible while Trajectory is the active sole View', () => {
@@ -631,14 +654,16 @@ describe('ConversationRoot resident composer', () => {
     expect(b.open).toHaveBeenCalledWith(sid('root'))
   })
 
-  it('keeps intermediate subagent breadcrumbs at the compact title size', () => {
+  it('keeps intermediate subagent breadcrumbs navigable and the current crumb read-only', () => {
     const b = mount(sessionSnapshotOf(), undefined, undefined, {
       summaryOrigin: 'subagent',
       nestedSubagent: true,
     })
-    expect(b.view.getByRole('button', { name: 'Root' }).className).not.toContain('crumbSubagent')
-    expect(b.view.getByRole('button', { name: 'Parent' }).className).toContain('crumbSubagent')
-    expect(b.view.getByText('Child').className).toContain('crumbSubagent')
+    expect(b.view.getByRole('button', { name: 'Root' })).toBeTruthy()
+    fireEvent.click(b.view.getByRole('button', { name: 'Parent' }))
+    expect(b.open).toHaveBeenCalledWith(sid('parent'))
+    expect(b.view.queryByRole('button', { name: 'Child' })).toBeNull()
+    expect(b.view.getByText('Child').tagName).toBe('SPAN')
     expect(b.lineageOwners.slice(-2).map(owner => owner.lineageSessionId)).toEqual([
       sid('parent'),
       SID,
@@ -665,6 +690,9 @@ describe('ConversationRoot resident composer', () => {
     expect(b.slotCalls).toContain('conversation.session.header.actions')
     expect(b.slotCalls).toContain('conversation.session.header.utilities')
     expect(b.slotCalls).toContain('conversation.session.header.corner')
+    expect(b.headerFactory).toHaveBeenCalledWith('contextMenu.button', expect.objectContaining({
+      target: { kind: 'sessionHeader', value: { sessionId: SID } }, label: zh['header.more'], size: 'sm',
+    }))
   })
 
   it('sticky composer seat wraps the whole overlay chain, not only the fallback stack', () => {
@@ -692,6 +720,7 @@ describe('ConversationRoot resident composer', () => {
     expect(b.view.getByTestId('view-conversation.session.header.corner')).toBeTruthy()
     expect(b.view.queryByRole('tablist')).toBeNull()
     expect(b.slotCalls).not.toContain('conversation.session.header.utilities')
+    expect(b.headerFactory).not.toHaveBeenCalled()
     expect(b.slotCalls).not.toContain('conversation.session.header.actions')
     expect(b.view.getByText('在这里创造未来')).toBeTruthy()
     expect(b.view.queryByText('预览版')).toBeNull()
@@ -709,7 +738,7 @@ describe('ConversationRoot resident composer', () => {
     const owner = b.pickerOwner() as { open: boolean; onPick(id: WorkspaceId): void }
     expect(owner.open).toBe(true)
     act(() => { owner.onPick(wid('second')) })
-    expect(b.retargetWorkspace).toHaveBeenCalledWith(wid('second'))
+    expect(b.retargetWorkspace).toHaveBeenCalledWith(wid('second'), b.moveDraft)
     expect(b.view.getByText('Selected Folder')).toBeTruthy()
   })
 
@@ -782,6 +811,8 @@ describe('ConversationRoot resident composer', () => {
 
   it('same textarea DOM node survives the hero → active flip into the sticky scrollport', () => {
     const b = mount(sessionSnapshotOf({ blank: true }))
+    const frame = b.view.getByTestId('hero-frame')
+    expect(b.frameOwner()).toEqual({ hero: true })
     const before = b.view.getByRole('textbox')
     act(() => { b.wiring.setDraft('kept across flip') })
     // First message landed: content exists, phase leaves blank. Composer
@@ -795,7 +826,17 @@ describe('ConversationRoot resident composer', () => {
     expect(b.store.store.getSnapshot().draft).toEqual({ text: 'kept across flip', references: [] })
     expect(b.view.container.querySelector('[data-conversation-scroll]')?.contains(after)).toBe(true)
     expect(b.view.queryByTestId('hero-headline')).toBeNull()
+    // The frame wraps the scroll body in every phase, so leaving the home does not remount it.
+    expect(b.view.getByTestId('hero-frame')).toBe(frame)
+    expect(frame.contains(after)).toBe(true)
+    expect(b.frameOwner()).toEqual({ hero: false })
     expect(b.view.getByTestId('view-chat')).toBeTruthy()
+  })
+
+  it('wraps the scroll body in the hero frame', () => {
+    const b = mount(sessionSnapshotOf({ blank: true }))
+    const scroll = b.view.container.querySelector('[data-conversation-scroll]')
+    expect(scroll?.parentElement).toBe(b.view.getByTestId('hero-frame'))
   })
 
   it('keeps the Chat fallback selected by id when a view is inserted before it', () => {
@@ -820,8 +861,182 @@ describe('ConversationRoot resident composer', () => {
     expect(b.view.getByRole('tablist').hasAttribute('data-conversation-tabs')).toBe(true)
   })
 
+  it('keeps Chat outside at the narrowest width even when it registers after other Views', () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(180)
+    const viewTabs = ['trajectory', 'timeline', 'chat', 'notes'].map(id => ({ id, label: id }))
+    const b = mount(sessionSnapshotOf(), undefined, undefined, { viewTabs, entryActions: true })
+    expect(within(b.view.getByRole('tablist')).getAllByRole('tab').map(tab => tab.textContent)).toEqual(['chat'])
+    fireEvent.click(b.view.getByRole('button', { name: zh['session.moreViews'] }))
+    expect(b.actionsOwner().entries.map(entry => entry.id)).toEqual(['trajectory', 'timeline', 'notes'])
+    act(() => { b.actionsOwner().onOpen('trajectory') })
+    expect(b.view.getByRole('tab', { name: 'chat' })).toBeTruthy()
+    expect(b.view.queryByRole('tab', { name: 'trajectory' })).toBeNull()
+    expect(b.actionsOwner().entries.find(entry => entry.id === 'trajectory')?.active).toBe(true)
+  })
+
+  it('calculates the initial tab budget when ResizeObserver is unavailable', () => {
+    vi.stubGlobal('ResizeObserver', undefined)
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(300)
+    const viewTabs = ['chat', 'trajectory', 'timeline'].map(id => ({ id, label: id }))
+    const b = mount(sessionSnapshotOf(), undefined, undefined, { viewTabs, entryActions: true, headerOnly: true })
+    expect(within(b.view.getByRole('tablist')).getAllByRole('tab').map(tab => tab.textContent)).toEqual(['chat', 'trajectory'])
+    fireEvent.click(b.view.getByRole('button', { name: zh['session.moreViews'] }))
+    expect(b.actionsOwner().entries.map(entry => entry.id)).toEqual(['timeline'])
+  })
+
+  it('keeps an unpinned View selected without exposing its tab', () => {
+    const viewTabs: ViewTab[] = [
+      { id: 'chat', label: 'Chat' },
+      { id: 'trajectory', label: 'Trajectory' },
+      { id: 'timeline', label: 'Timeline' },
+    ]
+    const b = mount(sessionSnapshotOf(), undefined, undefined, { viewTabs, unpinnedViews: ['chat', 'trajectory', 'removed-view'] })
+    act(() => { b.store.actions.setView('trajectory') })
+    const tabs = (): HTMLElement[] => within(b.view.getByRole('tablist')).getAllByRole('tab')
+    expect(tabs().map(tab => [tab.textContent, tab.getAttribute('aria-selected')])).toEqual([
+      ['Chat', 'false'], ['Timeline', 'false'],
+    ])
+    expect(b.view.getByTestId('view-trajectory')).toBeTruthy()
+    act(() => { b.store.actions.setView('chat') })
+    expect(tabs().map(tab => tab.textContent)).toEqual(['Chat', 'Timeline'])
+  })
+
+  it('keeps the tab row and More after the tabs while every other View is unpinned', () => {
+    const b = mount(sessionSnapshotOf(), undefined, undefined, { unpinnedViews: ['trajectory'], entryActions: true })
+    const tablist = b.view.getByRole('tablist')
+    expect(within(tablist).getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Chat'])
+    const more = b.view.getByRole('button', { name: zh['session.moreViews'] })
+    expect(tablist.nextElementSibling?.contains(more)).toBe(true)
+    expect(more.getAttribute('aria-haspopup')).toBe('menu')
+    expect(b.view.queryByRole('menu')).toBeNull()
+  })
+
+  it('offers a View tab tooltip only when the label is expected to overflow', () => {
+    const b = mount(sessionSnapshotOf(), undefined, undefined, {
+      viewTabs: [
+        { id: 'chat', label: 'Chat' },
+        { id: 'short', label: '轨迹' },
+        { id: 'long-cjk', label: '很长的视图名称' },
+        { id: 'long-latin', label: 'A very long view name' },
+      ],
+      headerOnly: true,
+    })
+    const tooltipFor = (label: string): string | null => {
+      const span = within(b.view.getByRole('tab', { name: label })).getByText(label)
+      fireEvent.pointerEnter(span)
+      const tooltip = screen.queryByRole('tooltip', { hidden: true })?.textContent ?? null
+      fireEvent.pointerLeave(span)
+      return tooltip
+    }
+    expect(tooltipFor('Chat')).toBeNull()
+    expect(tooltipFor('轨迹')).toBeNull()
+    expect(tooltipFor('很长的视图名称')).toBe('很长的视图名称')
+    expect(tooltipFor('A very long view name')).toBe('A very long view name')
+  })
+
+  it('reuses the width budget on View roster and selection changes without a window resize listener', () => {
+    let width = 480
+    const readWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => width)
+    const viewTabs: ViewTab[] = [
+      { id: 'chat', label: 'Chat' },
+      { id: 'trajectory', label: 'Trajectory' },
+      { id: 'timeline', label: 'Timeline' },
+      { id: 'inspector', label: 'Inspector' },
+    ]
+    const b = mount(sessionSnapshotOf(), undefined, undefined, { viewTabs, entryActions: true })
+    const external = () => within(b.view.getByRole('tablist')).getAllByRole('tab').map(tab => tab.textContent)
+    expect(external()).toEqual(['Chat', 'Trajectory', 'Timeline'])
+    fireEvent.click(b.view.getByRole('button', { name: zh['session.moreViews'] }))
+    expect(b.actionsOwner().entries.map(entry => entry.id)).toEqual(['inspector'])
+    act(() => { b.actionsOwner().onOpen('inspector') })
+    expect(external()).toEqual(['Chat', 'Trajectory', 'Timeline'])
+    expect(b.actionsOwner().entries.find(entry => entry.id === 'inspector')?.active).toBe(true)
+    expect(b.view.getByRole('button', { name: zh['session.moreViews'] })).toBeTruthy()
+    const row = b.view.getByRole('tablist').parentElement!
+    const rowReads = () => readWidth.mock.contexts.filter(element => element === row).length
+    const reads = rowReads()
+    width = 1000
+    fireEvent(window, new Event('resize'))
+    act(() => { b.store.actions.setView('timeline') })
+    expect(rowReads()).toBe(reads)
+    expect(external()).toEqual(['Chat', 'Trajectory', 'Timeline'])
+    viewTabs.splice(1, 1)
+    act(() => { b.store.actions.setView('chat') })
+    expect(external()).toEqual(['Chat', 'Timeline', 'Inspector'])
+    expect(rowReads()).toBe(reads)
+    expect(b.actionsOwner().entries).toEqual([])
+    expect(b.setPinned).not.toHaveBeenCalled()
+  })
+
+  it('folds and restores Views on container resize without changing selection, and disconnects on unmount', () => {
+    const liveWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000)
+    const viewTabs = ['chat', 'trajectory', 'timeline', 'inspector', 'notes'].map(id => ({ id, label: id }))
+    const b = mount(sessionSnapshotOf(), undefined, undefined, { viewTabs, entryActions: true })
+    const row = b.view.getByRole('tablist').parentElement!
+    const external = () => within(b.view.getByRole('tablist')).getAllByRole('tab').map(tab => tab.textContent)
+    expect(external()).toEqual(viewTabs.map(tab => tab.label))
+    act(() => { b.store.actions.setView('notes') })
+    liveWidth.mockClear()
+    // 287.6px rounds to 288px (two Views); do not re-read a changed DOM during delivery.
+    act(() => { fireResize(row, 287.6) })
+    expect(external()).toEqual(['chat', 'trajectory'])
+    fireEvent.click(b.view.getByRole('button', { name: zh['session.moreViews'] }))
+    expect(b.actionsOwner().entries.map(entry => entry.id)).toEqual(['timeline', 'inspector', 'notes'])
+    expect(b.actionsOwner().entries.find(entry => entry.id === 'notes')?.active).toBe(true)
+    act(() => { fireResize(row, 1000) })
+    expect(liveWidth.mock.contexts).not.toContain(row)
+    expect(external()).toEqual(viewTabs.map(tab => tab.label))
+    expect(b.view.getByRole('tab', { name: 'notes' }).getAttribute('aria-selected')).toBe('true')
+    expect(b.actionsOwner().entries).toEqual([])
+    expect(b.setPinned).not.toHaveBeenCalled()
+    const observers = resizeObservers.filter(observer => observer.targets.includes(row))
+    expect(observers).toHaveLength(1)
+    b.view.unmount()
+    expect(observers[0]!.targets).toEqual([])
+  })
+
+  it('keeps all five Views outside when the sampled width budget is sufficient', () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000)
+    const viewTabs = ['chat', 'trajectory', 'timeline', 'inspector', 'notes'].map(id => ({ id, label: id }))
+    const b = mount(sessionSnapshotOf(), undefined, undefined, { viewTabs, entryActions: true })
+    expect(within(b.view.getByRole('tablist')).getAllByRole('tab').map(tab => tab.textContent))
+      .toEqual(viewTabs.map(tab => tab.label))
+    fireEvent.click(b.view.getByRole('button', { name: zh['session.moreViews'] }))
+    expect(b.actionsOwner().entries).toEqual([])
+  })
+
+  it('omits More while the View actions list has no registrations', () => {
+    const b = mount(sessionSnapshotOf())
+    expect(b.view.getByRole('tablist')).toBeTruthy()
+    expect(b.view.queryByRole('button', { name: zh['session.moreViews'] })).toBeNull()
+  })
+
+  it('omits the tab row and More while Chat is the only registered View', () => {
+    const b = mount(sessionSnapshotOf(), undefined, undefined, { viewTabs: [{ id: 'chat', label: 'Chat' }], entryActions: true })
+    expect(b.view.queryByRole('tablist')).toBeNull()
+    expect(b.view.queryByRole('button', { name: zh['session.moreViews'] })).toBeNull()
+  })
+
+  it('hands the More menu the non-Chat Views with their pin state and this Session\'s selection', () => {
+    const b = mount(sessionSnapshotOf(), undefined, undefined, { unpinnedViews: ['trajectory'], entryActions: true })
+    const more = b.view.getByRole('button', { name: zh['session.moreViews'] })
+    fireEvent.click(more)
+    expect(more.getAttribute('aria-expanded')).toBe('true')
+    expect(within(b.view.getByRole('menu')).getByRole('menuitem', { name: 'Header view action' })).toBeTruthy()
+    expect(b.actionsOwner().entries).toEqual([{ id: 'trajectory', label: 'Trajectory', pinned: false, active: false }])
+    b.actionsOwner().onPinnedChange('trajectory', true)
+    expect(b.setPinned).toHaveBeenCalledExactlyOnceWith('trajectory', true)
+    act(() => { b.actionsOwner().onOpen('trajectory') })
+    expect(b.view.getByTestId('view-trajectory')).toBeTruthy()
+    expect(b.view.queryByRole('tab', { name: 'Trajectory' })).toBeNull()
+    expect(b.actionsOwner().entries).toEqual([{ id: 'trajectory', label: 'Trajectory', pinned: false, active: true }])
+    fireEvent.click(b.view.getByRole('menuitem', { name: 'Header view action' }))
+    expect(b.view.queryByRole('menu')).toBeNull()
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+  })
+
   it('rolls the pending workspace label back when switching fails', async () => {
-    const selectWorkspace = vi.fn(async () => { throw new Error('connect failed') })
+    const selectWorkspace = vi.fn<WorkspaceSelectedHandler>(async () => { throw new Error('connect failed') })
     const b = mount(
       sessionSnapshotOf({ blank: true }),
       [
@@ -833,7 +1048,7 @@ describe('ConversationRoot resident composer', () => {
     fireEvent.click(b.view.getByRole('button', { name: '选择工作区' }))
     const owner = b.pickerOwner() as { onPick(id: WorkspaceId): void }
     await act(async () => { owner.onPick(wid('second')); await Promise.resolve() })
-    expect(selectWorkspace).toHaveBeenCalledWith(wid('second'))
+    expect(selectWorkspace).toHaveBeenCalledWith(wid('second'), b.moveDraft)
     expect(b.view.queryByText('Selected Folder')).toBeNull()
     expect(b.view.getByText('one')).toBeTruthy()
   })
@@ -859,7 +1074,7 @@ describe('ConversationRoot resident composer', () => {
   it('publishes the column width as a px variable for the shared width axis', () => {
     const b = mount(sessionSnapshotOf())
     const content = b.view.container.querySelector('[data-conversation-content]') as HTMLElement
-    const root = content.parentElement as HTMLElement
+    const root = content
     // jsdom offsetWidth is 0 until faked: the observer publishes whatever the
     // layout reports, and the CSS clamp() floors the axis at 680px either way.
     Object.defineProperty(content, 'offsetWidth', { value: 1200, configurable: true })
@@ -873,7 +1088,7 @@ describe('ConversationRoot resident composer', () => {
   it('publishes width only when the measured column changes and disconnects on unmount', () => {
     const b = mount(sessionSnapshotOf())
     const content = b.view.container.querySelector('[data-conversation-content]') as HTMLElement
-    const root = content.parentElement as HTMLElement
+    const root = content
     let width = 1200
     Object.defineProperty(content, 'offsetWidth', { get: () => width, configurable: true })
     const publish = vi.spyOn(root.style, 'setProperty')
@@ -935,7 +1150,7 @@ describe('ConversationRoot resident composer', () => {
     localStorage.setItem('dsh.conversation.contentWidth', '970')
     const b = mount(sessionSnapshotOf())
     const content = b.view.container.querySelector('[data-conversation-content]') as HTMLElement
-    const root = content.parentElement as HTMLElement
+    const root = content
     expect(b.view.container.querySelector('[data-width-handle]')).toBeNull()
     Object.defineProperty(content, 'offsetWidth', { value: 900, configurable: true })
     act(() => { fireResize(content) })

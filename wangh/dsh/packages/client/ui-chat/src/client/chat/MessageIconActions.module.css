@@ -71,6 +71,13 @@
   height: calc(15px + var(--dsh-content-font-delta, 0px));
   flex: none;
 }
+
+.actions[data-clock='end'] .action svg {
+  flex: none;
+  width: calc(16px + var(--dsh-content-font-delta, 0px));
+  height: calc(16px + var(--dsh-content-font-delta, 0px));
+}
+
 @media (hover: hover) {
 .action:hover {
   background: var(--dsw-alias-interactive-bg-hover);

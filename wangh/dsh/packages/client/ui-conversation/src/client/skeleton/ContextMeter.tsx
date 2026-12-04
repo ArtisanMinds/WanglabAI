@@ -5,12 +5,12 @@ import { compactTokenCount } from '@deepseek-ai/dsh-client-ui-primitives'
  * Renders nothing until a provider reports both pressure and a route
  * capacity. */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
 // Type-only: the `contextPressure` / `contextBreakdown` projection key merges.
 import type {} from '@deepseek-ai/dsh-token-meter/client'
-import { IconCompactOutlineRegular, StateDot, Tooltip, useAnchoredPosition, useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconCompactOutlineRegular, StateDot, Tooltip, useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ComposerBarProps } from '../contract/slots.ts'
 import { contextOccupancy } from '../context-occupancy.ts'
 import css from './ContextMeter.module.css'
@@ -61,14 +61,7 @@ export function ContextMeter({ useProjection, t, onCompact, compactDisabled = fa
   const panelRef = useRef<HTMLDivElement | null>(null)
   const context = contextOccupancy(pressure)
   const available = context !== null
-  const position = useAnchoredPosition({
-    open: open && available,
-    anchorRef: rootRef,
-    panelRef,
-    side: 'top',
-    gap: 8,
-    margin: 12,
-  })
+  const anchorName = `--dsh-context-${useId().replaceAll(':', '')}`
   useDismissOnOutsidePointer(rootRef, open && available, setOpen, panelRef)
 
   // A model switch can temporarily remove capacity while this component stays
@@ -114,8 +107,8 @@ export function ContextMeter({ useProjection, t, onCompact, compactDisabled = fa
   const segments = parts.filter(part => part.width > 0)
 
   return (
-    <span ref={rootRef} className={css.root} data-tone={tone}>
-      <Tooltip label={compactBusy ? t('input.compacting') : t('context.aria', { percent: reading })} side="top" delayMs={200} disabled={open}>
+    <span ref={rootRef} style={{ anchorName }} className={css.root} data-tone={tone}>
+      <Tooltip label={compactBusy ? t('input.compacting') : t('context.aria', { percent: reading })} side="top" delayMs={200} disabled={open} portal>
         <button
           type="button"
           className={css.trigger}
@@ -144,7 +137,7 @@ export function ContextMeter({ useProjection, t, onCompact, compactDisabled = fa
           ref={panelRef}
           className={css.panel}
           data-tone={tone}
-          style={position ?? { visibility: 'hidden', left: 0, top: 0 }}
+          style={{ positionAnchor: anchorName }}
           role="dialog"
           aria-label={t('context.used')}
         >

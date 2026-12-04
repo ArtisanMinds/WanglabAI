@@ -1,11 +1,12 @@
 /** Shipped sidebar terminal over the real Loader, Remote mux, Chromium and local PTY. */
+/** Shipped sidebar terminal over the real Loader, Remote mux, Chromium and local PTY. */
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium, type Browser, type Page } from 'playwright'
 import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest'
 import { createMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
-import type {} from '@deepseek-ai/dsh-api-terminal-controller'
+
 import type { SubprocessTerminalHandle } from '@deepseek-ai/dsh-subprocess'
 import { createProcessInspector, type ProcessIdentity } from '@deepseek-ai/dsh-subprocess-local/src/process-inspector.ts'
 import { compareOrRefreshGolden, launchWebScaffold, watchConsole, webSnapshotMode, type WebScaffold } from './scaffold.ts'
@@ -247,7 +248,7 @@ describe.skipIf(process.platform === 'win32')('Web sidebar terminal', () => {
     expect(tripwire.pageErrors).toEqual([])
   })
 
-  it('starts in the current directory while earlier terminals and sandbox roots stay independent', async () => {
+  it('starts in the current directory while earlier terminals keep theirs and the sandbox root follows the directory', async () => {
     onTestFailed(() => saveFailureShot(page, 'sidebar-terminal-directory'))
     const agent = scaffold.ctx.agents.list()[0]!
     const directories = agent.ctx.get('workingDirectory')
@@ -262,6 +263,7 @@ describe.skipIf(process.platform === 'win32')('Web sidebar terminal', () => {
     if (sandbox === undefined) throw new Error('Session sandbox provider is missing')
     const confine = vi.spyOn(sandbox, 'confine')
     const selected = await directories.set(agent, child)
+    expect(sandboxPolicy.resolve({ session: agent.session })).toEqual({ ...policy, workspaceRoot: selected })
 
     await openTerminal(page)
     const firstProcess = processIdentity(0)

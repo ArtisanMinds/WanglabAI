@@ -1,21 +1,18 @@
-/** Durable per-session state for the user-controlled model-selection opt-in. */
+/** Durable model-route authorization bound by an authenticated embedding host. */
 
 import { z as zod } from 'zod'
 import type { Session } from '@deepseek-ai/dsh-session'
-import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
-import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
+import type { ProjectionHandle, ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import { assertAllowedModelRoutes, type AllowedModelRoute } from './model-selection.ts'
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
     /**
-     * Records this Session’s authorized child provider/model routes. Appended
-     * before the first model request; absence restricts explicit selection
-     * to the current parent route. Log-only: it carries
-     * no `surfaceOp` and never enters model history.
+     * Exact child provider/model routes bound by an authenticated run owner.
+     * Log-only: it carries no `surfaceOp` and never enters model history.
      */
     'subagent/model-selection-policy': {
-      /** Exact routes this Session may select explicitly for a child. */
+      /** Exact routes the Session could select explicitly for a child. */
       allowedModels: AllowedModelRoute[]
     }
   }

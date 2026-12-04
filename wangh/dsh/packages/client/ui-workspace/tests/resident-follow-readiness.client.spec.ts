@@ -11,6 +11,7 @@ import type { IWorkspaces } from '@deepseek-ai/dsh-api-workspace-controller/clie
 import type { ClientRemote } from '@deepseek-ai/dsh-api-remotes/client'
 import type { SessionFollowFrame, SessionFollowRequest, SessionListValue } from '@deepseek-ai/dsh-api-session-controller/types'
 import { UiWorkspaceService } from '../src/client/navigation.ts'
+import { provideSessionStatus } from './session-status.client.ts'
 
 const it = createClientTest({ roster: webApp.closure(['@deepseek-ai/dsh-api-session-controller']) })
 const ID = SessionId('held-history')
@@ -62,10 +63,11 @@ function draftSnapshot(): Extract<SessionFollowFrame, { type: 'snapshot' }> {
 
 function navigate(client: TestClient): UiWorkspaceService {
   client.ctx.provide('layout', { selectPanel: vi.fn() } as never)
+  provideSessionStatus(client.ctx)
   const workspaces = { list: createSnapshotStore({ items: [], archivedSessionIds: [], pinnedSessionIds: [],
     phase: 'ready', state: 'idle', error: null }) } as unknown as IWorkspaces
   return new UiWorkspaceService(client.ctx, {} as ClientRemote['directoryPicker'], workspaces, client.ctx.sessions,
-    { pinSessionOrder: vi.fn() }, vi.fn())
+    { pinSessionOrder: vi.fn() }, vi.fn(), createSnapshotStore<number | undefined>(10))
 }
 
 async function commitMain(client: TestClient, navigation: UiWorkspaceService, id = ID): Promise<void> {
@@ -388,8 +390,13 @@ it('reconnects the selected subagent and only opens a new root on host retarget'
   await vi.waitFor(() => { expect(postMessage).toHaveBeenLastCalledWith({ type: 'wangh:dsh:chat-rebound',
     requestId: 'recover-child', sessionId: ID, workspaceRoot: '/workspace/chat' }, window.location.origin) })
   expect(client.ctx.sessions.binding(child)).toBe(childBinding)
-  expect(mock.log.streams('session/follow')).toHaveLength(3)
+  const addresses = mock.log.streams('session/follow').map(({ args }) => (args[0] as SessionFollowRequest).address)
+  expect(addresses).toHaveLength(4)
+  expect(addresses.filter(address => address.kind === 'session' && address.sessionId === ID)).toHaveLength(2)
+  expect(addresses.filter(address => address.kind === 'subagent' && address.childSessionId === child)).toHaveLength(2)
+  expect(client.ctx.sessions.retainInfo(ID).getSnapshot().retainedBy.recentViews).toBe(1)
 
+  const followsBeforeRetarget = mock.log.streams('session/follow').length
   window.dispatchEvent(new MessageEvent('message', { source: window.parent, origin: window.location.origin,
     data: { type: 'wangh:dsh:chat-rebind', requestId: 'switch-root', basePath: '/next-chat', sessionId: nextRoot,
       workspaceRoot: '/workspace/next', modelId: 'same-model',
@@ -398,6 +405,10 @@ it('reconnects the selected subagent and only opens a new root on host retarget'
   await vi.waitFor(() => { expect(postMessage).toHaveBeenLastCalledWith({ type: 'wangh:dsh:chat-rebound',
     requestId: 'switch-root', sessionId: nextRoot, workspaceRoot: '/workspace/next' }, window.location.origin) })
   expect(client.ctx.sessions.retainInfo(child).getSnapshot().retainedBy.mainView).toBeUndefined()
+  expect(client.ctx.sessions.retainInfo(child).getSnapshot().retainedBy.recentViews).toBeUndefined()
+  expect(client.ctx.sessions.retainInfo(ID).getSnapshot().retainedBy.recentViews).toBeUndefined()
+  expect(mock.log.streams('session/follow').slice(followsBeforeRetarget).map(({ args }) =>
+    (args[0] as SessionFollowRequest).address)).toEqual([{ kind: 'session', sessionId: nextRoot }])
   expect(mock.remote.session.create).not.toHaveBeenCalled()
 })
 

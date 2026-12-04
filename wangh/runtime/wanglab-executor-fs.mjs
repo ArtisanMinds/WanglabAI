@@ -318,6 +318,15 @@ export class WanglabExecutorFileSystem extends FileSystem {
 	}
 
 	async resolve(path, opts) {
+		// Session creation canonicalizes its server-owned absolute cwd before
+		// an Agent exists. Describe that execution-world address without I/O;
+		// every observation and mutation still requires its signed run route.
+		if (this.ctx.get('agents')?.currentInitiator() === undefined
+			&& typeof path === 'string' && posix.isAbsolute(path)
+			&& !path.includes('\0') && !path.includes('\\') && !path.split('/').includes('..')) {
+			if (opts?.signal?.aborted) throw new FsError('resolve aborted', 'FS_ABORTED');
+			return { targetKey: path, displayPath: path };
+		}
 		return this.request('resolve', { path: executorHomePath(path), ...(opts?.cwd ? { cwd: opts.cwd } : {}) }, opts?.signal);
 	}
 

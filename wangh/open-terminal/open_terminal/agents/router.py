@@ -4,7 +4,6 @@ import asyncio
 import contextlib
 import json
 import time
-from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
@@ -41,6 +40,9 @@ def payload(session):
         "agent": session.provider,
         "cwd": session.cwd,
         "running": session.process.returncode is None,
+        # Echoed so callers can tell this server forks rather than resumes.
+        "resume_at": session.options.resume_at,
+        "fork": session.options.fork,
         "protocol_version": 1,
     }
 
@@ -51,19 +53,20 @@ def payload(session):
     include_in_schema=False,
 )
 async def create(
-    provider: Literal[
-        "codex", "claude-code", "cursor", "grok", "opencode", "cline", "gemini", "pi"
-    ],
+    provider: str,
     body: runtime.Start,
     request: Request,
 ):
+    # Built-ins plus any agents configured in OPEN_TERMINAL_ACP_AGENTS.
+    if provider not in runtime.PROVIDERS:
+        raise HTTPException(404, "Unknown agent provider")
     fs = get_filesystem(request)
     owner = request.headers.get("x-user-id") or "single"
     chat = request.headers.get("x-session-id", "")
     if not chat:
         raise HTTPException(400, "X-Session-Id is required")
     async with runtime.creation_lock:
-        for session in runtime.sessions.values():
+        for session in list(runtime.sessions.values()):
             if (session.owner, session.chat, session.options.request_id) == (
                 owner,
                 chat,
@@ -75,9 +78,12 @@ async def create(
                     )
                 return payload(session)
             if (session.owner, session.chat) == (owner, chat):
-                raise HTTPException(
-                    409, "Another agent turn is running in this conversation"
-                )
+                # A dropped connection comes back within seconds; a crashed caller never does.
+                if session.peer or time.monotonic() - session.touched < 10:
+                    raise HTTPException(
+                        409, "Another agent turn is running in this conversation"
+                    )
+                await runtime.remove(session)
         if sum(s.owner == owner for s in runtime.sessions.values()) >= 16:
             raise HTTPException(429, "Too many agent sessions")
         process, cwd = await runtime.spawn(provider, fs, body)

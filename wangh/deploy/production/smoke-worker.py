@@ -161,6 +161,22 @@ def main():
             }})
             assert selected["selected"]["provider"] == selection["provider"]
             assert selected["selected"]["model"] == selection["model"]
+            rpc("agentPresets/select", {"agentId": session_id, "agentPreset": "standard"})
+            tools = rpc("session/toolCatalog", {"request": {"sessionId": session_id}})["tools"]
+            teamwork = {"team_task_create", "team_task_list", "team_task_get", "team_task_update"}
+            assert all(tool.get("group") == "subagents" and not tool["required"] and not tool["enabled"]
+                       for tool in tools if tool["name"] in teamwork)
+            assert teamwork <= {tool["name"] for tool in tools}
+            chosen = rpc("session/selectTools", {"request": {
+                "sessionId": session_id, "subagentsEnabled": True,
+                "tools": [tool["name"] for tool in tools if tool.get("group") == "subagents"],
+            }})["tools"]
+            assert teamwork <= set(chosen), ("Missing Team capabilities", sorted(teamwork - set(chosen)))
+            for enabled in (True, False):
+                rpc("agentTeams/setEnabled", {"agentId": session_id, "enabled": enabled})
+                projection = rpc("session/projections", {"request": {"sessionId": session_id}})
+                assert projection["values"]["agentTeam"]["enabled"] is enabled
+            rpc("agentPresets/select", {"agentId": session_id, "agentPreset": "minimal"})
             library_result = {}
             if library_tools is not None:
                 library_result["registered_library_tools"] = verify_library_tools(rpc, session_id, library_tools)
@@ -175,7 +191,7 @@ def main():
             print(json.dumps({"worker_smoke": "passed", "boot_seconds": boot_seconds,
                               "provider_inference_requests": 0,
                               **library_result,
-                              "checks": ["entrypoint", "health", "auth", "html", "managed_catalog", "session_create", "select_model", "rename", "history", "search", "stream"]}))
+                              "checks": ["entrypoint", "health", "auth", "html", "managed_catalog", "session_create", "select_model", "teamwork", "rename", "history", "search", "stream"]}))
         except Exception:
             print(log_path.read_text()[-18000:])
             for diagnostic in (root / "state" / "logs").glob("startup*.log"):

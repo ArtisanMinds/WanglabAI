@@ -100,12 +100,12 @@ async function bench(language: 'en' | 'zh' = 'en') {
     boot: { rev: 'test', entries: [{ id: ID, url, rev: 'test' }], batches: [
       { phase: 'application', url, rev: 'test', entries: [ID] },
     ] },
-    staticModules: {
+    staticModules: Object.entries({
       react: await import('react'),
       'react/jsx-runtime': await import('react/jsx-runtime'),
       '@deepseek-ai/dsh-client-store': await import('@deepseek-ai/dsh-client-store'),
       '@deepseek-ai/dsh-client-ui-primitives': await import('@deepseek-ai/dsh-client-ui-primitives'),
-    },
+    }).map(([id, exports]) => ({ id, factory: () => exports })),
     loadBundle,
   })
   const plugin = await loader.import(ID) as Parameters<SlotTestRuntime['mount']>[0]
@@ -171,10 +171,10 @@ describe('deferred trajectory entry', () => {
     const entry = readFileSync(entryPath, 'utf8')
     const pkg = JSON.parse(readFileSync(resolve('packages/client/ui-trajectory/package.json'), 'utf8')) as { files: string[] }
     expect(pkg.files).toContain('lib/client.*.js')
-    expect(entry).toContain(`require.async("./${CHUNK}")`)
+    expect(['"', "'", '`'].some(quote => entry.includes(`require.async(${quote}./${CHUNK}${quote})`))).toBe(true)
     expect(entry).not.toContain('function TrajectoryView(')
     for (const file of readdirSync(artifactDir).filter(file => file.endsWith('.js'))) {
-      expect(readFileSync(join(artifactDir, file), 'utf8')).not.toMatch(/\brequire\("\.\/client[^"/]*\.js"\)/u)
+      expect(readFileSync(join(artifactDir, file), 'utf8')).not.toMatch(/\brequire\(["'`]\.\/client[^"'`/]*\.js["'`]\)/u)
     }
     expect(readFileSync(join(artifactDir, CHUNK), 'utf8')).toContain('function TrajectoryView(')
   })

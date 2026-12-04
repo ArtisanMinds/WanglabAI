@@ -3,6 +3,8 @@ import base64
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+from aiohttp import ClientSession, web
+from aiohttp.test_utils import TestServer
 import pytest
 from fastapi import HTTPException
 
@@ -109,6 +111,66 @@ async def test_active_prompts_require_the_same_balance_as_new_runs(monkeypatch, 
         forward.assert_not_awaited()
         assert b"Insufficient balance" in response.body
     prepare.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('funded', [False, True])
+async def test_empty_continuation_keeps_native_content_and_credit_admission(monkeypatch, funded):
+    from open_webui.utils.user_memory import service as memory_service
+
+    context = SimpleNamespace(chat_id='saved-chat', chat={}, session={'model_id': 'model-a'},
+        harness_session_id='session-a', workspace_root='/fixture/workspace')
+    monkeypatch.setattr(dsh_web, 'ENABLE_AGENT_RUNTIME', True)
+    monkeypatch.setattr(dsh_web, '_scoped_session_allowed', lambda *_a: True)
+    monkeypatch.setattr(dsh_web, '_active_dsh_run_for_context', lambda *_a: None)
+    monkeypatch.setattr(dsh_web, '_model_for_chat', lambda *_a: ('model-a', {}))
+    monkeypatch.setattr(dsh_web, '_prepare_execution_workspace', AsyncMock(return_value=context.workspace_root))
+    monkeypatch.setattr(dsh_web, '_default_agent_mode', lambda *_a: ('chat', {'base': 'default'}))
+    monkeypatch.setattr(dsh_web, '_materialize_dsh_draft', AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, '_wait_for_prompt_admission', AsyncMock(
+        return_value=dsh_web._rpc_ok('continue-a', {'accepted': True})))
+    guard = Mock(side_effect=None if funded else HTTPException(403, 'Insufficient balance'))
+    monkeypatch.setattr(dsh_web, 'ensure_sufficient_credit', guard)
+    prepare = Mock(return_value=(SimpleNamespace(id='run-a'), False))
+    monkeypatch.setattr(dsh_web, 'prepare_agent_run', prepare)
+    references = AsyncMock(side_effect=AssertionError('Continuation must keep its empty native content'))
+    recall = AsyncMock(side_effect=AssertionError('Continuation must not become a new memory prompt'))
+    monkeypatch.setattr(dsh_web, '_attach_referenced_conversations', references)
+    monkeypatch.setattr(memory_service, 'attach_recalled_memory', recall)
+    response = await dsh_web._handoff_scoped_prompt(SimpleNamespace(), SimpleNamespace(id='user-a'), context,
+        {'type': 'client-request', 'rpcId': 'continue-a', 'method': 'session.prompt', 'payload': {
+            'requestId': 'continue-a', 'sessionId': 'session-a', 'mode': 'queue', 'content': [],
+        }})
+    guard.assert_called_once()
+    if funded:
+        assert b'"accepted":true' in response.body
+        assert prepare.call_args.kwargs['form_data']['dsh_prompt'] == {
+            'requestId': 'continue-a', 'mode': 'queue', 'content': [],
+        }
+    else:
+        assert b'Insufficient balance' in response.body
+        prepare.assert_not_called()
+    references.assert_not_awaited()
+    recall.assert_not_awaited()
+
+
+@pytest.mark.parametrize('content', [None, '', [{'type': 'text', 'text': ' '}], [{}]])
+def test_continuation_only_accepts_an_explicit_empty_array(content):
+    assert dsh_web._prompt_content(content, allow_empty=True)[2] is not None
+
+
+@pytest.mark.asyncio
+async def test_edit_cannot_turn_an_empty_message_into_continuation(monkeypatch):
+    context = SimpleNamespace(harness_session_id='session-a')
+    monkeypatch.setattr(dsh_web, '_scoped_session_allowed', lambda *_a: True)
+    guard = Mock()
+    monkeypatch.setattr(dsh_web, 'ensure_sufficient_credit', guard)
+    response = await dsh_web._handoff_scoped_prompt(SimpleNamespace(), SimpleNamespace(id='user-a'), context,
+        {'type': 'client-request', 'rpcId': 'edit-a', 'method': 'session.prompt', 'payload': {
+            'requestId': 'edit-a', 'sessionId': 'session-a', 'mode': 'queue', 'content': [],
+        }}, edit_before_seq=0)
+    assert b'bad-request' in response.body
+    guard.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -273,6 +335,66 @@ def executor(monkeypatch):
     instance._session_tool_definitions = AsyncMock(return_value=[])
     instance._usage_totals = AsyncMock(return_value={})
     return instance, title
+
+
+@pytest.mark.asyncio
+async def test_empty_continuation_reaches_native_http_without_legacy_context(executor, monkeypatch):
+    instance, _title = executor
+    legacy_message = {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "Previous message must not be replayed"},
+            {"type": "image", "mediaType": "image/png", "data": "iVBORw0KGgo="},
+        ],
+        "files": [{"type": "workspace_file", "path": "uploads/previous.pdf"}],
+    }
+    form_data = {
+        "dsh_prompt": {
+            "requestId": "continue-a", "mode": "queue", "content": [],
+            "clientTimeZone": "Asia/Shanghai",
+        },
+        "messages": [legacy_message],
+        "files": legacy_message["files"],
+    }
+    metadata = {"dsh_native": True, "parent_message": legacy_message}
+    prompt = harness_runtime.extract_harness_prompt(form_data, metadata)
+    assert prompt.content() == []
+    assert prompt.text == "" and prompt.images == () and prompt.files == ()
+    snapshot = agent_runtime._minimal_agent_payload(
+        model_id=instance.run.model_id, form_data=form_data,
+        metadata=metadata, api_request=False,
+    )
+    received = []
+
+    async def answer(request):
+        envelope = await request.json()
+        received.append(envelope)
+        return web.json_response({
+            "rpcId": envelope["rpcId"],
+            "result": {"ok": True, "value": {"accepted": True}},
+        })
+
+    app = web.Application()
+    app.router.add_post("/agent/api/session/prompt", answer)
+    async with TestServer(app) as server, ClientSession() as session:
+        monkeypatch.setattr(harness_runtime, "_get_harness_http_session", AsyncMock(return_value=session))
+        async with harness_runtime.HarnessClient(str(server.make_url("/")), {}) as client:
+            continuation = harness_runtime.HarnessRunExecutor(
+                request=instance.request, run=instance.run, user=instance.user,
+                model=instance.model, form_data=snapshot["form_data"],
+                metadata=snapshot["metadata"], client=client, connection={},
+            )
+            assert await client.rpc(
+                "session.prompt", await continuation._native_prompt_payload(),
+                rpc_id=continuation.prompt_rpc_id,
+            ) == {"accepted": True}
+    assert received == [{
+        "type": "client-request", "rpcId": "continue-a", "method": "session/prompt",
+        "payload": {"args": {"request": {
+            "requestId": "continue-a", "sessionId": "chat-a", "mode": "queue",
+            "content": [], "clientTimeZone": "Asia/Shanghai",
+        }}},
+    }]
 
 
 @pytest.mark.asyncio

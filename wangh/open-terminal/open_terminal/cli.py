@@ -2,13 +2,12 @@ import os
 from importlib.metadata import version
 
 import click
-import uvicorn
 
 
 @click.group()
 @click.version_option(package_name="open-terminal")
 def main():
-    """Open Terminal provides a remote computer API."""
+    """Open Terminal provides a remote machine API."""
     pass
 
 
@@ -49,7 +48,7 @@ BANNER = r"""
 )
 @click.option(
     "--cors-allowed-origins",
-    default="*",
+    default=None,
     envvar="OPEN_TERMINAL_CORS_ALLOWED_ORIGINS",
     help="Allowed CORS origins, comma-separated (default: * for all)",
 )
@@ -65,7 +64,7 @@ BANNER = r"""
 )
 @click.option(
     "--desktop-environment", type=click.Choice(["auto", "gnome", "xfce"]), default=None,
-    help="Virtual desktop environment (default: prefer GNOME, then XFCE).",
+    help="Virtual desktop environment (default: XFCE; auto also selects XFCE). Choose gnome explicitly to use GNOME.",
 )
 def run(
     host: str | None,
@@ -73,7 +72,7 @@ def run(
     config_path: str | None,
     cwd: str | None,
     api_key: str,
-    cors_allowed_origins: str,
+    cors_allowed_origins: str | None,
     cftunnel: bool,
     yes: bool,
     isolated: bool,
@@ -100,6 +99,10 @@ def run(
 
     # Load config files before resolving other settings.
     cfg = config.init(config_path, isolated=isolated)
+    if cors_allowed_origins is None:
+        cors_allowed_origins = cfg.get("cors_allowed_origins", "*")
+        if not isinstance(cors_allowed_origins, str):
+            raise click.UsageError("cors_allowed_origins must be a comma-separated string.")
     if desktop_mode is not None:
         os.environ["OPEN_TERMINAL_DESKTOP_MODE"] = desktop_mode
     if desktop_environment is not None:
@@ -218,10 +221,53 @@ def run(
     if cftunnel:
         run_server(binary, host, port, loop=UVICORN_LOOP, **uvicorn_options)
         return
+    import uvicorn
+
     uvicorn.run(
         "open_terminal.main:app", host=host, port=port, loop=UVICORN_LOOP,
         **uvicorn_options,
     )
+
+
+@main.command()
+@click.argument("path")
+def bridge(path: str):
+    """Relay stdin/stdout to a local --ipc socket.
+
+    For clients that reach this machine over SSH when the server blocks Unix
+    socket forwarding: run `open-terminal bridge <socket>` over SSH and speak
+    HTTP over its stdin/stdout.
+    """
+    if os.name == "nt":
+        raise click.UsageError("bridge supports Unix sockets only.")
+    if not os.path.isabs(path):
+        raise click.UsageError("PATH must be an absolute Unix socket path.")
+
+    from open_terminal.bridge import relay
+
+    raise SystemExit(relay(path))
+
+
+@main.command("install-deps")
+@click.argument("features", nargs=-1, type=click.Choice(["desktop", "browser"]))
+@click.option("--package", "extra", multiple=True, help="Also install this apt package. Repeat for more.")
+@click.option("--dry-run", is_flag=True, help="Print what would be installed without installing it.")
+@click.option("--yes", is_flag=True, help="Install without asking.")
+def install_deps(features: tuple[str, ...], extra: tuple[str, ...], dry_run: bool, yes: bool):
+    """Install the system packages for Desktop and Chrome tabs.
+
+    Installs both unless FEATURES names one, or only --package is given.
+    Supports Debian and Ubuntu and needs root or sudo. Restart Open Terminal
+    afterwards.
+    """
+    from open_terminal import config
+
+    config.init()
+
+    from open_terminal.utils import packages
+
+    features = features or (() if extra else packages.FEATURES)
+    raise SystemExit(packages.install(features, extra, dry_run=dry_run, yes=yes))
 
 
 @main.command()

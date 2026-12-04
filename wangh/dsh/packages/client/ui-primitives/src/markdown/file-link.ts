@@ -13,8 +13,8 @@ export function isExplicitFilePath(value: string): boolean {
  * Decode a file destination with a fragment, line range, or line/column suffix.
  * Explicit relative, slash/backslash-rooted, and Windows drive paths take
  * precedence over URLs. Other parseable absolute URLs are not file links.
- * Fragments take precedence over colon suffixes; invalid locations open the
- * file without selecting a line. Columns are consumed but not selected.
+ * Fragments take precedence over colon suffixes; invalid locations stay inert.
+ * Columns are consumed but not selected. Network paths are not local destinations.
  * Percent-encode literal `?`, `#`, and numeric colon suffixes in filenames.
  * @param value - Parsed Markdown link destination.
  * @returns A local path and optional first line, or undefined for URLs,
@@ -32,15 +32,16 @@ export function parseFileLink(value: string): { path: string; line?: number } | 
     return undefined
   }
   if (path.length === 0 || /[\u0000-\u001f\u007f]/.test(path)) return undefined
+  if (/^[\\/]{2}/.test(path)) return undefined
   const suffix = hash < 0 ? /:(\d+)(?::\d+|-(\d+))?$/.exec(destination) : null
   const fileWithLine = suffix !== null && /^[^:/\\]+\.[^:/\\]+$/.test(path.slice(0, -suffix[0].length))
   if (!isExplicitFilePath(path) && !fileWithLine && URL.canParse(path)) return undefined
   if (suffix !== null) path = path.slice(0, -suffix[0].length)
   if (path.length === 0) return undefined
   const match = suffix ?? (hash < 0 ? null : /^L(\d+)(?:-L(\d+))?$/.exec(value.slice(hash + 1)))
-  if (match === null) return { path }
+  if (match === null) return hash < 0 ? { path } : undefined
   const line = Number(match[1])
   const end = match[2] === undefined ? line : Number(match[2])
-  if (!Number.isSafeInteger(line) || !Number.isSafeInteger(end) || line < 1 || end < line) return { path }
+  if (!Number.isSafeInteger(line) || !Number.isSafeInteger(end) || line < 1 || end < line) return undefined
   return { path, line }
 }

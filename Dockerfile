@@ -3,7 +3,7 @@
 ARG OPEN_TERMINAL_BASE_IMAGE=ghcr.io/open-webui/open-terminal@sha256:ee855702c25308da58d036880e6a33f2be630123c44c58dbd874c20425b012f2
 ARG BUILD_HASH
 
-FROM node:24.12.0-bookworm-slim AS node-runtime
+FROM node:24.22.3-bookworm-slim AS node-runtime
 
 FROM node-runtime AS tesseract-build
 ARG TESSERACT_DEBIAN_MIRROR=http://deb.debian.org
@@ -182,6 +182,10 @@ RUN npm install --global --ignore-scripts --no-audit --no-fund agent-browser@0.3
     && /opt/agent-browser --version
 
 FROM open-terminal-source AS executor
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-runtime /usr/local/LICENSE /usr/local/share/licenses/node/LICENSE
+COPY --from=dsh-build /opt/dsh-runtime/node_modules/@deepseek-ai/dsh-ptc-runtime-node/package.json /opt/dsh-runtime/node_modules/@deepseek-ai/dsh-ptc-runtime-node/package.json
+COPY --from=dsh-build /opt/dsh-runtime/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js /opt/dsh-runtime/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js
 
 USER root
 WORKDIR /opt/wangh
@@ -321,6 +325,9 @@ COPY --from=web-build /src/package.json /app/package.json
 COPY --from=agent-worker-build /src/agent-runtime /app/agent-runtime
 COPY backend /app/backend
 COPY --from=web-build /src/backend/open_webui/static/loader.js /app/backend/open_webui/static/loader.js
+# Retain resident browsers' assets through the same authenticated BFF as runtime overlays.
+COPY --chown=root:root --from=dsh-static-archive / /opt/wangh/dsh-static-archive/
+RUN python3 -c 'from open_webui.utils.dsh_static_archive import verify_archive; print("Verified DSH legacy static URLs:", verify_archive("/opt/wangh/dsh-static-archive"))'
 COPY wangh/terminals/pyproject.toml wangh/terminals/README.md /opt/terminals/
 COPY wangh/terminals/terminals /opt/terminals/terminals
 COPY wangh/runtime/terminals_backend.py /opt/terminals/terminals/backends/docker.py

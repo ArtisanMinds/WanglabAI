@@ -25,6 +25,29 @@ async function assemble(ctx: Context, agent: Agent) {
   finally { toolSet.dispose() }
 }
 
+it('selects shared tasks with subagents instead of requiring them in Work', async () => {
+  const ctx = await harness()
+  onTestFinished(() => ctx.fiber.dispose())
+  const team = ['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update']
+  await declare(ctx, { id: 'standard', plugins: ['read', 'subagent', ...team]
+    .map(tool => ({ name: plugin('contribute'), config: { tool } })) })
+  const capabilities = new SessionCapabilities(ctx)
+  await capabilities.initialize()
+  const agent = await agentOn(ctx, 'team-capabilities', 'standard')
+  agent.session.append('agent-preset/selected', { agentPreset: 'standard' })
+  expect(capabilities.listTools(agent).filter(tool => team.includes(tool.name)))
+    .toEqual(team.toSorted().map(name => expect.objectContaining({ name, group: 'subagents', enabled: false, required: false })))
+  expect(ctx.tools.schemas(agent).map(tool => tool.name)).toEqual(['read'])
+  const selected = await capabilities.selectTools(agent, {
+    sessionId: agent.id, tools: ['subagent', ...team], subagentsEnabled: true,
+  })
+  expect(selected).toEqual(expect.arrayContaining(team))
+  expect(ctx.tools.schemas(agent).map(tool => tool.name)).toEqual(expect.arrayContaining(team))
+  await capabilities.selectTools(agent, { sessionId: agent.id, tools: selected, subagentsEnabled: false })
+  capabilities.restore(agent, 'standard')
+  expect(ctx.tools.schemas(agent).map(tool => tool.name)).toEqual(['read'])
+})
+
 it('rebinds idle Chat/Work tools without treating injected context as queued user input', async () => {
   const ctx = await harness()
   onTestFinished(() => ctx.fiber.dispose())

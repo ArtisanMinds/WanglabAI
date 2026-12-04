@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// @vitest-environment jsdom
 import { createEmbeddedPreferences } from '../../ui-settings/src/client/embedded-preferences.ts'
 /**
  * View registration acceptance on the real framework stack: the plugin fiber
@@ -33,7 +34,7 @@ import type {
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session/client'
+import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import {
   ConversationSession, ConversationSessionHeader,
   type ConversationSessionHeaderProps, type ConversationSessionProps,
@@ -126,7 +127,7 @@ function sessionSnapshot(nodes: LegacyConversationSlice['nodes']): SessionSnapsh
     openState: 'open',
     openError: null,
     hasMore: false,
-    loadingOlder: false,
+    loadingOlder: false, historyLoadStatus: 'idle', historyWasPartial: false,
     promptError: null,
     blank: nodes.length === 0,
     lastAgentError: null,
@@ -429,6 +430,7 @@ function mount(fixture: Awaited<ReturnType<typeof bench>>) {
         useStore={bindSnapshotSelector(conversation)}
         actions={conversation.actions}
         renderSlot={() => null}
+        renderFactorySlot={() => null}
         open={vi.fn()}
         selectView={conversation.actions.setView}
         t={tConversation}
@@ -1561,10 +1563,9 @@ describe('TrajectoryView state', () => {
       content: [], isError: false, subCalls: [],
     }, ...Array.from({ length: 39 }, (_, index) => ({
       kind: 'compaction' as const,
+      summaryEventSeq: null,
       seq: index + 4,
       time: index + 4,
-      summary: null,
-      summaryEventSeq: null,
       shadowedItemCount: null,
       shadowedTokenCount: null,
     })), ...visibleNodes]

@@ -38,7 +38,26 @@ def test_session_list_preserves_requested_scope_through_both_adapters():
         internal_request({'method': 'session/list', 'payload': {'args': {'_request': {}}}})
 
 
-@pytest.mark.parametrize('method', ['session.history', 'session.page'])
+@pytest.mark.parametrize('enabled', [True, False])
+def test_team_selection_roundtrips_named_arguments_and_owned_session(enabled):
+    context = dsh_web.DshChatContext(
+        chat_id='chat', chat={}, session={'harness_session_id': 'mine', 'user_id': 'owner'},
+    )
+    request = remote_request('agentTeams.setEnabled', {'sessionId': 'mine', 'enabled': enabled}, 'team-id')
+    assert request['payload'] == {'args': {'agentId': 'mine', 'enabled': enabled}}
+    decoded = internal_request(request)
+    assert decoded['payload'] == {'sessionId': 'mine', 'enabled': enabled}
+    assert dsh_web._validate_scoped_rpc_envelope(context, decoded, SimpleNamespace(id='owner')) is None
+    decoded['payload']['sessionId'] = 'other'
+    response = dsh_web._validate_scoped_rpc_envelope(context, decoded, SimpleNamespace(id='owner'))
+    assert json.loads(response.body)['result']['error']['code'] == 'session-not-found'
+    writable = scoped_access_baseline(['mine'])['grants']
+    readonly = scoped_access_baseline(['mine'], read_only=True)['grants']
+    assert 'agentTeams/setEnabled' in writable[1]['actions']
+    assert all('agentTeams/setEnabled' not in grant['actions'] for grant in readonly)
+
+
+@pytest.mark.parametrize('method', ['session.history', 'session.page', 'session.events'])
 @pytest.mark.parametrize('kind', ['session', 'subagent'])
 def test_history_reads_validate_native_addresses_without_a_second_session_id(method, kind):
     context = dsh_web.DshChatContext(
@@ -78,7 +97,7 @@ def test_chat_access_snapshot_drives_existing_session_controls():
     grants = {grant['resource']['kind']: grant for grant in baseline['grants']}
     assert grants['session']['resource'] == {'kind': 'session', 'id': 'mine'}
     assert {
-        'session/prompt', 'session/cancel', 'session/fork', 'fileUploads/upload',
+        'session/prompt', 'session/cancel', 'session/fork', 'fileUploads/upload', 'userQuestions/attachWait',
         'session/selectModel', 'agentPresets/select', 'skills/list',
         'session/toolCatalog', 'session/selectTools', 'session/selectSkills',
         'workspaceFiles/list', 'workspaceFiles/changes', 'workspaceFiles/read',
@@ -109,8 +128,8 @@ def test_embedded_html_and_live_access_share_the_chat_snapshot():
 def test_readonly_page_access_retains_history_and_file_reading():
     baseline = scoped_access_baseline(['mine'], read_only=True)
     session = next(grant for grant in baseline['grants'] if grant['resource']['kind'] == 'session')
-    assert {'session/history', 'session/follow', 'workspaceFiles/read', 'workspaceFiles/stat'} <= set(session['actions'])
-    assert not {'session/prompt', 'session/cancel', 'session/fork', 'fileUploads/upload', 'session/selectModel'} & set(session['actions'])
+    assert {'session/history', 'session/events', 'session/follow', 'workspaceFiles/read', 'workspaceFiles/stat'} <= set(session['actions'])
+    assert not {'session/prompt', 'session/cancel', 'session/fork', 'fileUploads/upload', 'session/selectModel', 'userQuestions/attachWait'} & set(session['actions'])
     rendered = dsh_web.rewrite_dsh_html('<head></head>', '/viewer/mine',
         session_id='mine', embedded=True, read_only=True)
     initial, _ = json.JSONDecoder().raw_decode(rendered.split('window.__DSH_REMOTE_ACCESS__ = ', 1)[1])
@@ -307,7 +326,8 @@ def test_subagent_list_and_status_never_grant_session_mutations(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_subagent_projection_and_history_proxy(monkeypatch):
+@pytest.mark.parametrize('history_method', ['session.page', 'session.events'])
+async def test_subagent_projection_and_history_proxy(monkeypatch, history_method):
     from aiohttp import web
     from aiohttp.test_utils import TestServer
     from fastapi import Request
@@ -359,14 +379,32 @@ async def test_subagent_projection_and_history_proxy(monkeypatch):
         assert not (await call('session.projections', {'sessionId': 'child'}))['ok']
         assert (await call('session.projections', {'sessionId': 'parent'}))['ok']
         assert (await call('session.projections', {'sessionId': 'child'}))['ok']
-        assert not (await call('session.page', {'address': {**nested, 'parentSessionId': 'parent'}}))['ok']
-        page = (await call('session.page', {'address': nested}))['value']
+        assert not (await call(history_method, {'address': {**nested, 'parentSessionId': 'parent'}}))['ok']
+        page = (await call(history_method, {'address': nested}))['value']
         assert page == {'cursor': 1, 'hasMore': False, 'records': [
             {'type': 'event', 'event': {'type': 'wangh/private-event', 'seq': 0,
                 'time': 1, 'data': {}, 'ignorable': True}}, tool,
         ]}
     assert forwarded == [('session/projections', {'sessionId': 'parent'}),
-        ('session/projections', {'sessionId': 'child'}), ('session/page', {'address': nested})]
+        ('session/projections', {'sessionId': 'child'}), (history_method.replace('.', '/'), {'address': nested})]
+
+
+@pytest.mark.parametrize('args,admitted', [
+    ({'agentId': 'mine', 'callId': 'call-a'}, True),
+    ({'agentId': 'other', 'callId': 'call-a'}, False),
+    ({'agentId': 'read-only-child', 'callId': 'call-a'}, False),
+    ({'agentId': 'mine', 'callId': ''}, False),
+    ({'agentId': 'mine', 'callId': 3}, False),
+    ({'agentId': 'mine', 'callId': 'call-a', 'sessionId': 'other'}, False),
+])
+def test_timed_question_claim_requires_the_owned_writable_session(args, admitted):
+    guard = ScopedStreams(lambda value: value == 'mine', '/workspace/mine',
+        readable=lambda value: value in {'mine', 'read-only-child'})
+    assert guard.admit(open_frame('question', 'userQuestions/attachWait', args)) is admitted
+    frame = {'type': 'item', 'streamId': 'question', 'value': {'remainingMs': 1000}}
+    assert guard.filter(frame) == (frame if admitted else None)
+    assert guard.admit({'type': 'cancel', 'streamId': 'question'}) is admitted
+    assert guard.streams == {}
 
 
 def test_host_wide_baselines_and_events_are_filtered():

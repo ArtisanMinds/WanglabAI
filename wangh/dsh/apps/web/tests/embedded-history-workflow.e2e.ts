@@ -2,8 +2,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import yaml from 'js-yaml'
-import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
+import { parseEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { chromium } from 'playwright'
 import { expect, it } from 'vitest'
@@ -12,8 +11,7 @@ import { launchWebScaffold, seedSession } from './scaffold.ts'
 import { newEnglishPage } from './support.ts'
 
 it('opens cold history, branches, reopens, and switches Chat/Work through a same-origin iframe', async () => {
-  const production = yaml.load(await readFile(process.env.DSH_RUNTIME_PATCH_PATH ?? new URL('../../../../runtime/wanglab.patch.yml', import.meta.url), 'utf8'),
-    { schema: entryListSchema }) as Array<{ id: string; config?: { allowIdleSelection?: boolean } }>
+  const production = parseEntryYaml(await readFile(process.env.DSH_RUNTIME_PATCH_PATH ?? new URL('../../../../runtime/wanglab.patch.yml', import.meta.url), 'utf8')) as Array<{ id: string; config?: { allowIdleSelection?: boolean } }>
   const presetPatch = production.find(row => row.id === 'agent-preset-registry')
   expect(presetPatch?.config?.allowIdleSelection).toBe(true)
   const scaffold = await launchWebScaffold()

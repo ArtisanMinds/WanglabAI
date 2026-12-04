@@ -10,11 +10,14 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
+import type { SessionEventLikeEntry, SessionEventSource, SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import {
   createSnapshotStore, type ObservableSnapshot, type SnapshotStore,
 } from '@deepseek-ai/dsh-client-store'
 import type { LexicalEditor } from 'lexical'
-import { $addUpdateTag, $getSelection, $isRangeSelection } from 'lexical'
+import { $getSelection, $isRangeSelection } from 'lexical'
+import type { QuoteSummary } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
   CommandClaim, ConsumeTokenRequest, DraftAttachmentId, DraftInitializationOptions, DraftInitializationResult,
   InputActions, InputEffect, InputNotice, InputState, InputTriggerController, PickOutcome,
@@ -24,6 +27,7 @@ import type {
   ArbitrateKey, ArbitrateOutcome, ComposerKeyboard, DraftInput, DraftSnapshot, ReferenceInsert, TokenSpan,
 } from '../contract/draft-editor.ts'
 import type { InputSubmitMode, MessageSubmission, MessageSubmissionState } from '../contract/composer-submission.ts'
+import type { ComposerBlock } from '../contract/composer-blocks.ts'
 import { serializeDraftPrompt } from './prompt.ts'
 import { SubmitMachine } from './machine.ts'
 import { resolveDraftInput, snapshotDraft } from '../draft.ts'
@@ -58,6 +62,8 @@ export interface SessionInputDeps {
   popup?: (() => PopupDismissFace | undefined) | undefined
   /** Agent Inbox projection; its next-turn list is overlaid onto InputState.queue. */
   inbox?: ObservableSnapshot<InboxState | undefined> | undefined
+  /** Loaded Session event window whose human prompts the arrow keys recall; absent = no recall. */
+  events?: SessionEventSource | undefined
   /**
    * Steer every still-pending queued message into the running turn, in FIFO
    * order (the empty-draft accelerated-Enter gesture); absent = unsupported.
@@ -76,8 +82,10 @@ export interface SessionInputDeps {
     signal: AbortSignal,
     accept: () => void,
   ): Promise<SubmitOutcome>
-  /** Live Session and composer-block policy for transcript insertion. */
-  quoteInsertionAllowed?: () => boolean
+  /** Read the Session facts whose removal and subagent mode gate quote and reference insertion; absent permits both. */
+  session?: (() => Pick<SessionSnapshot, 'removed' | 'subagent'>) | undefined
+  /** Read the Session's current composer block; absent means never blocked. */
+  composerBlock?: (() => ComposerBlock | undefined) | undefined
   /** Current localized quote removal copy. */
   quoteRemoveLabel?: () => string
   /** Command-plane attachment plumbing (the hub owns the conversation face and the copy). */
@@ -106,12 +114,17 @@ function frozen(phase: InputState['phase']): boolean {
 }
 
 /** Whether two projections differ in content (selection and caret excluded). */
+function sameSummary(left: QuoteSummary | undefined, right: QuoteSummary | undefined): boolean {
+  return left === right || (left !== undefined && right !== undefined && left.label === right.label
+    && left.title === right.title && left.detail === right.detail && left.body === right.body)
+}
+
 function projectionContentChanged(prev: EditorProjection, next: EditorProjection): boolean {
   if (prev.clipboardText !== next.clipboardText || prev.detectText !== next.detectText) return true
   if (prev.command !== next.command) return true
   if (prev.quotes.length !== next.quotes.length || prev.quotes.some((quote, i) => {
     const old = next.quotes[i]
-    return old?.text !== quote.text || old.offset !== quote.offset
+    return old?.text !== quote.text || old.offset !== quote.offset || !sameSummary(old.summary, quote.summary)
   })) return true
   if (prev.occurrences.length !== next.occurrences.length) return true
   return next.occurrences.some((occ, i) => {
@@ -126,6 +139,34 @@ function errorText(error: unknown): string {
 }
 
 const EMPTY_QUEUE: InboxState['next-turn'] = []
+
+/** One recallable prompt; a run of consecutive identical prompts folds into one, spanning `oldest`..`newest`. */
+interface LoadedPrompt {
+  readonly text: string
+  readonly newest: SessionSeq
+  oldest: SessionSeq
+}
+
+/**
+ * The recallable human prompts of a loaded event window, newest first:
+ * their joined text blocks, skipping prompts without text and folding
+ * consecutive repeats.
+ * @param entries - the loaded window, oldest first.
+ * @returns prompts newest first.
+ */
+function loadedPrompts(entries: readonly SessionEventLikeEntry[]): readonly LoadedPrompt[] {
+  const prompts: LoadedPrompt[] = []
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]
+    if (entry?.type !== 'event' || entry.event.type !== 'user/message' || entry.event.data.source.kind !== 'user') continue
+    const text = entry.event.data.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('')
+    if (text.trim() === '') continue
+    const last = prompts.at(-1)
+    if (last?.text === text) last.oldest = entry.event.seq
+    else prompts.push({ text, newest: entry.event.seq, oldest: entry.event.seq })
+  }
+  return prompts
+}
 
 /** Unavailable catalogs contain no named text references. */
 const EMPTY_LEXICON: ReadonlyMap<'/' | '@', readonly string[]> = new Map()
@@ -146,7 +187,7 @@ export class SessionInputShell implements SessionInput {
   }
   /** The public provide-channel action face (one stable identity per session). */
   readonly actions: InputActions = {
-    insertQuote: text => this.insertQuote(text),
+    insertQuote: (text, summary) => this.insertQuote(text, summary),
     captureInsertion: () => ({ ...this.caretSpan(), draftRev: this.rev }),
     insertText: (text, span) => {
       if (frozen(this.snapshot.phase) || this.disposed) return false
@@ -184,6 +225,13 @@ export class SessionInputShell implements SessionInput {
   private readonly unsubscribeInbox: (() => void) | undefined
   private historySession: PromptHistorySession<{ draft: DraftSnapshot; caret: number }> | null = null
   private historyEntries: readonly string[] = []
+  /**
+   * The log seq of the recalled prompt the draft shows and the draft revision
+   * that showed it. Neighbours are looked up by seq in the current window on
+   * every arrow, so prompts appended or loaded while browsing do not shift
+   * the position. Any later content change, including an undo, leaves the
+   * revisions unequal and ends browsing.
+   */
 
   constructor(private readonly deps: SessionInputDeps) {
     this.draftEditor = new DraftEditorRuntime({
@@ -229,20 +277,24 @@ export class SessionInputShell implements SessionInput {
    * end. Merged into history so a seed is not an undoable step of its own.
    * @param text - plain text or the complete semantic document.
    */
-  setDraft(text: DraftInput): void {
+  setDraft(text: DraftInput, undoable = false): void {
     const draft = resolveDraftInput(text)
     this.cancelCommandRestore()
-    if (draft.references.length === 0 && (draft.quotes?.length ?? 0) === 0) this.draftEditor.setDraft(draft.text)
-    else this.draftEditor.restoreDraft(draft.text, draft.references, draft.quotes, { remove: this.deps.quoteRemoveLabel?.() ?? '' })
+    if (draft.references.length === 0 && (draft.quotes?.length ?? 0) === 0) this.draftEditor.setDraft(draft.text, undoable)
+    else this.draftEditor.restoreDraft(draft.text, draft.references, draft.quotes, { remove: this.deps.quoteRemoveLabel?.() ?? '' }, undoable)
     if (draft.command === undefined) return
     this.pendingCommand = { token: draft.command.token, rev: this.rev }
     this.restoreCommand()
   }
 
-  /** @param text - selected transcript text. @returns whether the editable draft accepted the quote. */
-  insertQuote(text: string): boolean {
-    if (this.disposed || this.snapshot.phase !== 'plain' || this.deps.quoteInsertionAllowed?.() === false || text.trim() === '') return false
-    const inserted = this.draftEditor.insertQuote(text.replace(/\r\n?/gu, '\n'), { remove: this.deps.quoteRemoveLabel?.() ?? '' })
+  /**
+   * @param text - selected transcript text.
+   * @param summary - readable composer display of the quote.
+   * @returns whether the editable draft accepted the quote.
+   */
+  insertQuote(text: string, summary?: QuoteSummary): boolean {
+    if (this.disposed || this.snapshot.phase !== 'plain' || !this.sessionAcceptsInsertion() || text.trim() === '') return false
+    const inserted = this.draftEditor.insertQuote(text.replace(/\r\n?/gu, '\n'), { remove: this.deps.quoteRemoveLabel?.() ?? '' }, summary)
     if (inserted) this.focus()
     return inserted
   }
@@ -330,6 +382,14 @@ export class SessionInputShell implements SessionInput {
     return this.disposed || frozen(this.core.state.phase)
   }
 
+  /** Whether the Session lets features outside the composer insert quotes or references. */
+  private sessionAcceptsInsertion(): boolean {
+    const session = this.deps.session?.()
+    if (session !== undefined && (session.removed
+      || (session.subagent !== null && session.subagent.address.mode !== 'continuable'))) return false
+    return this.deps.composerBlock?.() === undefined
+  }
+
   /** Append ordered attachment ids unless an admission transaction is locked. */
   addAttachments(ids: readonly DraftAttachmentId[]): boolean {
     if (frozen(this.snapshot.phase)) return false
@@ -341,16 +401,31 @@ export class SessionInputShell implements SessionInput {
 
   /**
    * Add validated file references and attachment ids while admission is editable.
+   * Drop and paste use this wiring-layer method; other packages use {@link addReferences}.
    * @param references - reference chips in source order.
    * @param ids - newly allocated attachment ids.
-   * @returns false when admission is locked or the editor refuses the insertion.
+   * @returns false after disposal, when admission is locked, or when the editor refuses insertion.
    */
   addFiles(references: readonly ReferenceInsert[], ids: readonly DraftAttachmentId[]): boolean {
-    if (frozen(this.snapshot.phase)) return false
+    if (this.disposed || frozen(this.snapshot.phase)) return false
     if (!this.draftEditor.insertFileReferences(references)) return false
     this.attachmentIds = [...this.attachmentIds, ...ids]
     this.publish()
     return true
+  }
+
+  /**
+   * @param references - validated reference chips in source order.
+   * @returns whether the draft accepted the references.
+   */
+  addReferences(references: readonly ReferenceInsert[]): boolean {
+    if (!this.canInsertReferences()) return false
+    return this.addFiles(references, [])
+  }
+
+  /** @inheritdoc */
+  canInsertReferences(): boolean {
+    return !this.disposed && !frozen(this.snapshot.phase) && this.sessionAcceptsInsertion()
   }
 
   /**
@@ -396,8 +471,9 @@ export class SessionInputShell implements SessionInput {
    * out from the machine; this method only feeds the event. Lock entry
    * (adjudicating/submitting/sending) force-closes the transient layers: the
    * popup dismisses and the menu tracks frozen.
+   * @param allowEmpty - explicitly admit empty continuation input through the default sink.
    */
-  submit(mode: InputSubmitMode = 'queue', source?: 'click' | 'enter'): void {
+  submit(mode: InputSubmitMode = 'queue', source?: 'click' | 'enter', allowEmpty = false): void {
     if (this.disposed) return
     const timestamp = Date.now()
     let state: MessageSubmissionState | undefined
@@ -418,6 +494,7 @@ export class SessionInputShell implements SessionInput {
     }
     this.dispatchRun({
       type: 'enter',
+      ...allowEmpty ? { allowEmpty: true } : {},
       mode,
       draft: this.projection.clipboardText,
       occurrences: [...this.projection.occurrences],
@@ -466,13 +543,16 @@ export class SessionInputShell implements SessionInput {
     }
     const step = stepPromptHistory({ direction, session: this.historySession,
       caretOnFirstLine: firstLine, caretOnLastLine: lastLine,
-      loadEntries: () => loadPromptHistory(this.historyEntries), makeStash: () => ({ draft: this.draftSnapshot, caret }) })
+      loadEntries: () => loadPromptHistory([...loadedPrompts(this.deps.events?.getSnapshot().entries ?? []).map(prompt => prompt.text).reverse(), ...this.historyEntries]), makeStash: () => ({ draft: this.draftSnapshot, caret }) })
     if (step.type === 'pass') return false
     if (step.type === 'consume') return true
-    this.historySession = step.type === 'apply' ? step.session : null
-    $addUpdateTag(HISTORY_RECALL_TAG)
-    this.setDraft(step.type === 'apply' ? step.text : step.stash.draft)
-    if (step.type === 'restore') $selectDetectSpan({ start: step.stash.caret, end: step.stash.caret })
+    this.draftEditor.afterUpdate(() => {
+      this.setDraft(step.type === 'apply' ? step.text : step.stash.draft, true)
+      this.historySession = step.type === 'apply' ? step.session : null
+      if (step.type === 'restore') this.editor.update(() => {
+        $selectDetectSpan({ start: step.stash.caret, end: step.stash.caret })
+      }, { discrete: true, tag: HISTORY_RECALL_TAG })
+    })
     return true
   }
 
@@ -770,6 +850,10 @@ export class SessionInputShell implements SessionInput {
     })
     const send = (text: string): void => {
       if (this.dead(attempt)) return
+      if (text === '' && draft !== '' && attachmentIds.length === 0) {
+        this.settleSink(attempt, Promise.resolve({ kind: 'success' }))
+        return
+      }
       this.settleSink(attempt, this.deps.defaultSink(text, attachmentIds, mode, attempt.signal, () => { this.acceptSink(attempt) }))
     }
     if (!(prompt instanceof Promise)) { send(prompt); return }

@@ -1,4 +1,4 @@
-# The second request selects a smaller model before its header is committed.
+# The third request selects a smaller model before its header is committed.
 
 - id: agent-instructions
   disabled: true
@@ -17,6 +17,7 @@
   name: '@deepseek-ai/dsh-compaction-basic'
   config:
     thresholdRatio: 0.8
+    pressureConfirmations: 1
     headroomTokens: 1800
     retainTokens: 20
     maxTokens: 32
@@ -33,7 +34,7 @@
                 contextWindow: 100000
                 defaultMaxTokens: 1000
               - id: deepseek-v4-pro
-                contextWindow: 8622
+                contextWindow: 10000
                 defaultMaxTokens: 1000
     - id: compaction-working-directory
       name: '../../../packages/test-support/session-snapshot/tests/fixtures/compaction-working-directory.ts'

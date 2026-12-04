@@ -290,10 +290,8 @@ describe('child notifications with host run bindings', () => {
     const activation = await ctx.subagents.startActivation({
       provider: 'spawn',
       label: 'delegated task',
-      request: {
-        parent, prompt: [{ type: 'text', text: 'delegated task' }],
-        agentOptions: { provider: 'mock', model: 'child' },
-      },
+      parent, prompt: [{ type: 'text', text: 'delegated task' }],
+      agentOptions: { provider: 'mock', model: 'child' },
       delivery: 'parent',
       signal,
     })
@@ -340,7 +338,7 @@ describe('child notifications with host run bindings', () => {
         ? message.content.flatMap(block => block.type === 'text' ? [block.text] : [])
         : [])
     expect(input).toEqual(expect.arrayContaining([
-      'child progress', `Background subagent ${activation.childId} failed before it finished.`, 'next question',
+      'child progress', `Background subagent ${activation.name} failed before it finished.`, 'next question',
     ]))
     expect(parent.inbox.nextStep).toEqual([])
   })

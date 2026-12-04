@@ -4,7 +4,7 @@ ARG WORKER_RUNTIME_IMAGE=wanglabai-dsh-worker:0.8.0-20261007-225000
 ARG EXECUTOR_RUNTIME_IMAGE=wanglabai-executor:0.8.0-20261007-203800
 ARG WEBUI_RUNTIME_IMAGE=wanglabai:0.8.0-20261007-233652
 
-FROM node:24.12.0-bookworm-slim AS node-runtime-source
+FROM node:24.22.3-bookworm-slim AS node-runtime-source
 
 FROM node-runtime-source AS tesseract-build
 ARG TESSERACT_DEBIAN_MIRROR=http://deb.debian.org
@@ -74,7 +74,7 @@ COPY --chmod=0755 wangh/runtime/dsh-worker-entrypoint.sh /app/dsh-worker-entrypo
 USER user
 WORKDIR /home/user/workspace
 RUN node --version \
-    && node -e 'if (process.versions.node !== "24.12.0") throw new Error("Worker requires Node 24.12.0")' \
+    && node -e 'if (process.versions.node !== "24.22.3") throw new Error("Worker requires Node 24.22.3")' \
     && dsh --version
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
@@ -89,6 +89,10 @@ LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
 
 FROM ${EXECUTOR_RUNTIME_IMAGE} AS executor-runtime-source
 USER root
+COPY --from=node-runtime-source /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-runtime-source /usr/local/LICENSE /usr/local/share/licenses/node/LICENSE
+COPY --from=dsh-artifacts /node_modules/@deepseek-ai/dsh-ptc-runtime-node/package.json /opt/dsh-runtime/node_modules/@deepseek-ai/dsh-ptc-runtime-node/package.json
+COPY --from=dsh-artifacts /node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js /opt/dsh-runtime/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js
 COPY --from=tesseract-build /opt/wangh/tesseract/ /opt/wangh/tesseract/
 RUN ln -sf /opt/wangh/tesseract/bin/tesseract /usr/local/bin/tesseract \
     && tesseract --version
@@ -172,7 +176,11 @@ USER root
 WORKDIR /app/backend
 RUN ln -sf /opt/wangh/tesseract/bin/tesseract /usr/local/bin/tesseract \
     && tesseract --version
-RUN rm -r /app/backend /app/build /app/agent-runtime
+# Keep the immutable chunks still referenced by resident WebUI pages, as in the
+# existing hotfix overlay; replace the shell and manifests with this release.
+RUN rm -r /app/backend /app/agent-runtime \
+    && find /app/build -mindepth 1 -maxdepth 1 ! -name _app -exec rm -rf {} + \
+    && find /app/build/_app -mindepth 1 -maxdepth 1 ! -name immutable -exec rm -rf {} +
 COPY --chown=user:user --from=web-artifacts / /app/build/
 COPY --chmod=0644 wangh/dsh/packages/client/ui-primitives/MESSAGE_COPY_LICENSE.md /usr/local/share/licenses/dsh-message-copy-enhance/LICENSE
 RUN chmod 0755 /usr/local/share/licenses /usr/local/share/licenses/dsh-message-copy-enhance

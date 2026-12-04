@@ -1,3 +1,4 @@
+import { brandString } from '@deepseek-ai/dsh-brand'
 import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -32,6 +33,19 @@ describe('child Agent options', () => {
     })
   })
 
+  it('clears parent effort through an explicit undefined override', async () => {
+    const parent = await parentAgent()
+    const child = resolveChildAgentOptions(parent, {
+      provider: 'parent-provider', model: 'parent-model', reasoningEffort: undefined,
+    }, 1)
+    expect(child.reasoningEffort).toBeUndefined()
+    expect(parent.options.reasoningEffort).toBe('high')
+  })
+
+  it('inherits compatible effort when only one route field is overridden', async () => {
+    expect(resolveChildAgentOptions(await parentAgent(), { model: 'parent-model' }, 1).reasoningEffort).toBe('high')
+  })
+
   it('clears an inherited effort when the child route changes', async () => {
     expect(resolveChildAgentOptions(await parentAgent(), { model: 'child-model' }, 1)).toEqual({
       provider: 'parent-provider',
@@ -61,7 +75,7 @@ describe('child Agent options', () => {
     expect(resolveChildAgentOptions(await parentAgent(), {
       provider: 'child-provider',
       model: 'child-model',
-      reasoningEffort: ReasoningEffortId('max'),
+      reasoningEffort: brandString<ReasoningEffortId>('max'),
     }, 1)).toEqual({
       provider: 'child-provider',
       model: 'child-model',
@@ -78,7 +92,7 @@ describe('child Agent options', () => {
         config: {
           provider: 'current-provider',
           model: 'current-model',
-          reasoningEffort: ReasoningEffortId('low'),
+          reasoningEffort: brandString<ReasoningEffortId>('low'),
         },
       },
       reason: 'initial',
@@ -118,7 +132,7 @@ describe('delegation depth limits', () => {
     const parent = await parentAgent()
     parent.options.subagentDepth = Number.MAX_SAFE_INTEGER
     expect(() => resolveChildDepth(parent, undefined)).toThrow(expect.objectContaining({
-      name: 'SubagentError', code: 'DEPTH_EXCEEDED', message: 'subagent child depth exceeds the safe-integer range',
+      name: 'SubagentError', code: 'INVALID_DEPTH', message: 'subagent child depth exceeds the safe-integer range',
     }))
   })
 })

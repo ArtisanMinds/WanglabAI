@@ -264,6 +264,7 @@ _SESSION_SCOPED_RPC_METHODS = frozenset(
         "tool.list",
         "tool.select",
         "agentPreset.select",
+        "agentTeams.setEnabled",
         "goal.create",
         "goal.edit",
         "goal.pause",
@@ -295,6 +296,7 @@ _SESSION_ID_REQUIRED_RPC_METHODS = frozenset(
         "tool.list",
         "tool.select",
         "agentPreset.select",
+        "agentTeams.setEnabled",
         "goal.create",
         "goal.edit",
         "goal.pause",
@@ -4130,7 +4132,7 @@ _DSH_MAX_PROMPT_IMAGE_BYTES = _DSH_MAX_IMAGE_BYTES * _DSH_MAX_IMAGES_PER_PROMPT
 
 
 def _prompt_content(
-    content: object, *, allow_convertible_images: bool = False
+    content: object, *, allow_convertible_images: bool = False, allow_empty: bool = False
 ) -> tuple[str, list[dict], Optional[str]]:
     """Validate native DSH text/image blocks without changing their wire shape.
 
@@ -4139,6 +4141,8 @@ def _prompt_content(
     copies for intrinsic PNG compatibility conversion after these intake checks.
     """
 
+    if isinstance(content, list) and not content and allow_empty:
+        return "", [], None
     if not isinstance(content, list) or not content:
         return "", [], "PROMPT_EMPTY"
     chunks: list[str] = []
@@ -4351,7 +4355,7 @@ def _validate_scoped_rpc_envelope(
         )
     method = envelope.get("method")
     payload = envelope.get("payload")
-    if method in {"session.history", "session.page", "session.follow"}:
+    if method in {"session.history", "session.page", "session.events", "session.follow"}:
         address = payload.get("address") if isinstance(payload, dict) else None
         if not session_address_allowed(address, lambda item: _scoped_session_allowed(context, item),
             lambda parent, child, mode: _scoped_subagent_address_allowed(context, parent, child, mode)):
@@ -4359,11 +4363,11 @@ def _validate_scoped_rpc_envelope(
         return None
     if method.startswith(("workspaceFiles.", "terminal.", "job.", "officeToPdf.render")) or method == "userQuestions.answer":
         allowed = (_scoped_read_session_allowed if method in {
-            "workspaceFiles.list", "workspaceFiles.read", "workspaceFiles.readBytes", "workspaceFiles.stat", "officeToPdf.render",
+            "workspaceFiles.list", "workspaceFiles.read", "workspaceFiles.readBytes", "workspaceFiles.stat", "workspaceFiles.search", "officeToPdf.render",
         } else _scoped_session_allowed)
         if not isinstance(payload, dict) or not allowed(context, payload.get("sessionId")):
             return _scope_rpc_error(envelope, code="session-not-found", message="the requested DSH resource is not bound to this chat")
-        if method.startswith(("workspaceFiles.", "officeToPdf.render")) and not defer_file_scope:
+        if method.startswith(("workspaceFiles.", "officeToPdf.render")) and method != "workspaceFiles.search" and not defer_file_scope:
             options = payload.get("options")
             base = options.get("baseFile") if isinstance(options, dict) else None
             if not workspace_path_allowed(context.workspace_root, payload.get("path"), base):
@@ -5062,7 +5066,8 @@ async def _handoff_scoped_prompt(
             )
         edit_selection = normalized["payload"]
     text, prompt_content, attachment_reason = _prompt_content(
-        payload.get("content"), allow_convertible_images=True
+        payload.get("content"), allow_convertible_images=True,
+        allow_empty=edit_before_seq is None,
     )
     if attachment_reason:
         code = (
@@ -5147,14 +5152,15 @@ async def _handoff_scoped_prompt(
             details={"reason": "FILE_NOT_STAGED"})
     from open_webui.utils.conversation_references import ConversationReferenceError
 
-    try:
-        prompt_content = await _attach_referenced_conversations(user, context, prompt_content)
-    except ConversationReferenceError as error:
-        return _rpc_error(rpc_id, code="bad-request", message=str(error), details={"issues": []})
-    from open_webui.utils.user_memory.service import attach_recalled_memory  # user-memory hook
+    if prompt_content:
+        try:
+            prompt_content = await _attach_referenced_conversations(user, context, prompt_content)
+        except ConversationReferenceError as error:
+            return _rpc_error(rpc_id, code="bad-request", message=str(error), details={"issues": []})
+        from open_webui.utils.user_memory.service import attach_recalled_memory  # user-memory hook
 
-    prompt_content = await attach_recalled_memory(  # user-memory hook
-        request, user, context.chat_id, prompt_content, request_id=request_id, mode=mode)
+        prompt_content = await attach_recalled_memory(  # user-memory hook
+            request, user, context.chat_id, prompt_content, request_id=request_id, mode=mode)
     envelope = {**envelope, "payload": {**payload, "content": prompt_content}}
 
     # Once a DSH turn is live, queue and steer must go straight to DSH's
@@ -7017,6 +7023,15 @@ async def _proxy_workspace_resource(request, user, context, envelope, *, polling
     method = envelope["method"].rsplit(".", 1)[-1]
     raw_path = payload.get("path")
     scope = await _current_folder_file_scope(user, context)
+    if method == "search":
+        search = payload.get("request")
+        if (not isinstance(search, dict)
+            or set(search) != {"query", "excludedPaths", "includeHidden", "respectGitignore"}
+            or not isinstance(search["query"], str) or not search["query"].strip()
+            or not isinstance(search["excludedPaths"], list)
+            or any(not isinstance(value, str) for value in search["excludedPaths"])
+            or type(search["includeHidden"]) is not bool or type(search["respectGitignore"]) is not bool):
+            return _rpc_error(rpc_id, code="gateway/bad-request", message="Invalid workspace search")
     options = payload.get("options", {})
     if not isinstance(options, dict) or set(options) - {"range", "baseFile"}:
         return _rpc_error(rpc_id, code="gateway/bad-request", message="Invalid byte read options")
@@ -7026,15 +7041,48 @@ async def _proxy_workspace_resource(request, user, context, envelope, *, polling
         if base_resource is None or not isinstance(raw_path, str) or os.path.isabs(raw_path):
             return _rpc_error(rpc_id, code="workspace-file/outside-workspace", message="Invalid base file", details={"path": raw_path})
         raw_path = os.path.join(os.path.dirname(base_resource.path), raw_path)
-    requested_path = raw_path or (context.workspace_root if method == "list" else None)
+    requested_path = raw_path or (context.workspace_root if method in {"list", "search"} else None)
     resource = (_folder_resource_path(context, user, scope, requested_path, list_root=method == "list")
         if polling else await _resolved_folder_resource_path(request, context, user, scope,
-            requested_path, list_root=method == "list"))
+            requested_path, list_root=method in {"list", "search"}))
     if resource is None:
         return _rpc_error(rpc_id, code="workspace-file/outside-workspace", message="File path is outside this workspace", details={"path": raw_path})
     path = resource.path
     upstream = None
     try:
+        if method == "search":
+            from open_webui.routers.chats import _await_search_request
+
+            target = await _resolve_terminal_target(request, user, context_id=context.terminal_context_id)
+            terminal_id = _terminal_session_id(str(user.id), context.chat_id, context.workspace_root)
+            _, code, body = await _await_search_request(request,
+                _executor_workspace_read_with_route_retry(request, user, context, target,
+                    lambda current: _terminal_http(current, "GET", "files/search", terminal_id,
+                        query={"path": path, "query": search["query"].strip(), "workspace": "true",
+                            "excluded_paths": json.dumps([*search["excludedPaths"], *sorted(PRIVATE_WORKSPACE_DIRECTORIES)]),
+                            "show_hidden": str(search["includeHidden"]).lower(),
+                            "respect_gitignore": str(search["respectGitignore"]).lower()},
+                        max_response_bytes=1024 * 1024, timeout_seconds=35)))
+            if code >= 400:
+                return _rpc_error(rpc_id, code="workspace-file/not-found" if code == 404 else "workspace-file/search-failed",
+                    message=_terminal_failure(body, "Workspace search failed"), details={"path": path} if code == 404 else {})
+            result = _terminal_json_object(body)
+            if (result is None or not isinstance(result.get("matches"), list)
+                or type(result.get("truncated")) is not bool or type(result.get("incomplete")) is not bool):
+                raise HTTPException(502, "Invalid workspace search results")
+            matches = []
+            for item in result["matches"]:
+                if not isinstance(item, dict) or item.get("type") not in {"file", "directory", "other"}:
+                    raise HTTPException(502, "Invalid workspace search match")
+                if not workspace_path_allowed(path, item.get("path")):
+                    continue
+                found = _folder_resource_path(context, user, scope, os.path.join(path, item["path"]))
+                if (found is None or found.scope.root != resource.scope.root
+                    or found.relative == "."
+                    or any(part in PRIVATE_WORKSPACE_DIRECTORIES for part in found.relative.split("/"))):
+                    continue
+                matches.append({"path": found.view_path, "type": item["type"]})
+            return _rpc_ok(rpc_id, {**result, "matches": matches})
         if method == "list":
             if not polling and scope is not None and resource.scope.root == scope.root:
                 relative = resource.view_path[len(_FOLDER_FILES_NAMESPACE):].lstrip("/") or "."
@@ -7121,6 +7169,8 @@ async def _proxy_workspace_resource(request, user, context, envelope, *, polling
         return _rpc_error(rpc_id, code="workspace-file/not-text" if isinstance(error, UnicodeDecodeError) or "binary" in str(error) else "gateway/bad-request",
             message=str(error), details={"path": path})
     except HTTPException as error:
+        if error.status_code == 499:
+            return Response(status_code=499)
         return _rpc_error(rpc_id, code="workspace-file/too-large" if error.status_code == 413 else "gateway/internal",
             message=str(error.detail), details={"path": path, "limit": MAX_PAGE_BYTES})
     finally:
@@ -8818,7 +8868,7 @@ async def _proxy_http_request(
             if method == "api/session.projections" and isinstance(value, dict):
                 _remember_dsh_subagent_catalog(context, envelope["payload"]["sessionId"],
                     value.get("values", {}).get("subagentCatalog"))
-            if method in {"api/session.history", "api/session.page"} and isinstance(value, dict):
+            if method in {"api/session.history", "api/session.page", "api/session.events"} and isinstance(value, dict):
                 address = envelope["payload"]["address"]
                 is_subagent = address["kind"] == "subagent"
                 if method == "api/session.history":

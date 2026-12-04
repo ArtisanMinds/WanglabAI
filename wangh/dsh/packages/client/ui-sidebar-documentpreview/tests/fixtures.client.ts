@@ -9,6 +9,7 @@
  */
 import { onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 import { ResourceRegistry } from '../../resources/src/client/resources.ts'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { Mock } from 'vitest'
@@ -163,6 +164,7 @@ export function harness(script: Record<number, RemoteResult<WorkspaceFileText>> 
       },
     }),
     sessionId: SESSION,
+    useContextMenu: contextMenuHook(),
     useResource,
     useSessions: <S>(select: (state: { byId: Record<string, { cwd: string }> }) => S) => select({ byId: { [SESSION]: { cwd: '/host/project' } } }),
     useStore: hookOf(instance),
@@ -174,6 +176,7 @@ export function harness(script: Record<number, RemoteResult<WorkspaceFileText>> 
     addResource: face.addResource, setResources: face.setResources,
     useDocumentPreviews: () => definitions,
     renderSlot,
+    renderFactorySlot: (name: string) => createElement('div', { 'data-navigator-factory': name }),
     t,
   }) as unknown as TextPreviewProps
   return {

@@ -24,9 +24,10 @@ import type * as Md from 'mdast'
 import type {} from 'mdast-util-math'
 import { normalizeUri } from 'micromark-util-sanitize-uri'
 import type { CodeToolbarLabels } from '../CodeToolbar.tsx'
-import { CodeBlock } from './CodeBlock.tsx'
+import type { CodeBlockProps } from './CodeBlock.tsx'
 import { TableBlock } from './TableBlock.tsx'
 import { replaceMarkdownCode } from './code-edit.ts'
+import { FenceCodeBlock, FenceMathBlock } from './FenceBlocks.tsx'
 import { isExplicitFilePath, parseFileLink } from './file-link.ts'
 import { renderTexToReact } from './katex.tsx'
 import { LinkIconMedium, classifyLinkPath } from '../LinkIcon.tsx'
@@ -72,6 +73,8 @@ function sanitizeUrl(url: string): string {
       case 'vbscript:':
       case 'data:':
       case 'blob:':
+      case 'file:':
+      case 'vscode:':
         return ''
       default:
         return url
@@ -449,36 +452,55 @@ function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): Re
   // The replaced pipeline recovered the grammar id from the hast class with
   // /language-([\w-]+)/, which truncates at the first non-word character.
   const lang = language === undefined ? undefined : /^[\w-]+/.exec(language)?.[0]
-  if (lang === 'math' && (!context.streaming || node.data?.mathFenceClosed === true)) {
-    // Completed math fences share the formula renderer during streaming.
-    return <Fragment key={key}>{renderTexToReact(`${node.value}\n`, true, `$$\n${node.value}\n$$`)}</Fragment>
+  const editing: CodeBlockProps['editing'] = context.edit === undefined || context.labels.code.editor === undefined ? undefined : {
+    labels: context.labels.code.editor,
+    save: code => context.edit!.save(context.edit!.source, replaceMarkdownCode(context.edit!.source, node, code)),
+  }
+  const renderPreview = context.labels.code.preview === undefined ? undefined : {
+    ...context.labels.code.preview, labels: context.labels,
+  }
+  // Streaming keys are source offsets, stable while the fence grows, so the
+  // block instance (and its incremental highlight session) survives every
+  // chunk. A fence whose info string is still mid-chunk has no content yet and
+  // took the empty-fence arm above, so `lang` here is final.
+  if (lang === undefined) {
+    return <FenceCodeBlock key={key} code={node.value} streaming={context.streaming} labels={context.labels.code}
+      editing={editing} renderPreview={renderPreview} />
   }
   return (
-    <CodeBlock
-      key={key}
-      // The replaced hast pipeline appended one synthetic newline that
-      // CodeBlock's display trim removes; feeding the bare value would make
-      // that trim eat a REAL trailing blank line inside the fence instead.
-      code={`${node.value}\n`}
-      lang={lang}
-      // Streaming keys are source offsets, stable while the fence grows, so
-      // the CodeBlock instance (and its incremental highlight session)
-      // survives every chunk. A fence whose info string is still mid-chunk
-      // has no content yet and took the empty-fence arm above, so `lang`
-      // here is final: it can never re-resolve to a different grammar.
-      streaming={context.streaming}
-      copyLabel={context.labels.code.copyLabel}
-      copiedLabel={context.labels.code.copiedLabel}
-      toolbarLabels={context.labels.code.toolbarLabels}
-      editing={context.edit === undefined || context.labels.code.editor === undefined ? undefined : {
-        labels: context.labels.code.editor,
-        save: code => context.edit!.save(context.edit!.source, replaceMarkdownCode(context.edit!.source, node, code)),
-      }}
-      renderPreview={context.labels.code.preview === undefined ? undefined : {
-        ...context.labels.code.preview, labels: context.labels,
-      }}
+    <MarkdownFenceSeat
+      key={key} lang={lang} meta={node.meta ?? undefined} code={node.value} streaming={context.streaming} labels={context.labels.code}
+      mathFenceClosed={node.data?.mathFenceClosed === true}
+      editing={editing} renderPreview={renderPreview}
     />
   )
+}
+
+/**
+ * One fence whose language is final: the delegate's renderer when the owner
+ * supplies one, otherwise the built-in math and code blocks. Reading the
+ * delegate in this Component rather than in the render pass lets cached
+ * streaming elements follow a provider change.
+ */
+function MarkdownFenceSeat({ lang, meta, code, streaming, labels, mathFenceClosed, editing, renderPreview }: {
+  readonly lang: string
+  readonly meta: string | undefined
+  readonly code: string
+  readonly streaming: boolean
+  readonly labels: MarkdownCodeLabels
+  readonly mathFenceClosed: boolean
+  readonly editing: CodeBlockProps['editing']
+  readonly renderPreview: CodeBlockProps['renderPreview']
+}): ReactNode {
+  const { renderCode } = useMarkdownDelegate()
+  if (renderCode !== undefined) {
+    // The seat box spaces the fence among its siblings, so the delegate's blocks carry no margins of their own.
+    return <div className={css.fenceSeat}>{renderCode({ lang: lang.toLowerCase(), code, streaming, meta })}</div>
+  }
+  // A parser-confirmed closing fence permits math preview while the reply continues.
+  if (lang === 'math' && (!streaming || mathFenceClosed)) return <FenceMathBlock code={code} />
+  return <FenceCodeBlock lang={lang} code={code} streaming={streaming} labels={labels}
+    editing={editing} renderPreview={renderPreview} />
 }
 
 /** A list is loose when it or any of its items is spread; every item then keeps its paragraphs. */

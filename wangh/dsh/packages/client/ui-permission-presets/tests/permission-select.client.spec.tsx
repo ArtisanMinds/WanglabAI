@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
@@ -12,7 +12,22 @@ import {
 import type { PermissionCatalogState } from '../src/client/catalog.ts'
 import { accessZh } from '../src/client/locales.ts'
 
-afterEach(cleanup)
+beforeEach(() => {
+  vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })))
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe(target: Element): void {
+      const size = [{ inlineSize: 0, blockSize: 0 }]
+      this.callback([{
+        target, borderBoxSize: size, contentBoxSize: size, devicePixelContentBoxSize: size,
+        contentRect: new DOMRect(0, 0, 0, 0),
+      }], this)
+    }
+    unobserve(): void {}
+    disconnect(): void {}
+  })
+})
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 const CATALOG: PermissionCatalog = {
   defaultPreset: 'read-only', defaultOptions: [{ value: 'read-only', name: 'read-only' }, { value: 'workspace-write', name: 'workspace-write' }, { value: 'danger-full-access', name: 'danger-full-access' }],
@@ -81,7 +96,7 @@ describe('PermissionSelect', () => {
 
     fireEvent.click(trigger())
     expect(screen.getAllByRole('menuitem').map(item => item.textContent))
-      .toEqual(['只读', '工作区', '完全访问', 'Auto reviewEXP'])
+      .toEqual(['只读', '工作区', '完全访问', '自动审查EXP'])
     fireEvent.click(screen.getByRole('menuitem', { name: '工作区' }))
 
     expect(select).toHaveBeenCalledExactlyOnceWith('workspace-write')
@@ -104,7 +119,7 @@ describe('PermissionSelect', () => {
     expect(fullAccess.getAttribute('aria-description')).toBe(accessZh['preset.fullAccessHint'])
     expect(screen.getByRole('menu').getAttribute('data-menu-material')).toBe('translucent')
 
-    fireEvent.mouseEnter(workspace)
+    fireEvent.pointerEnter(workspace, { pointerType: 'mouse' })
     expect((await screen.findByRole('tooltip')).textContent).toContain(accessZh['preset.workspaceWriteHint'])
   })
 
@@ -159,20 +174,20 @@ describe('PermissionSelect', () => {
   it('marks Auto experimental and uses the current-session risk copy', async () => {
     const { select, selection } = setup()
     fireEvent.click(trigger())
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Auto review EXP' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '自动审查 EXP' }))
 
-    const dialog = screen.getByRole('dialog', { name: '确认启用 Auto review（实验）？' })
+    const dialog = screen.getByRole('dialog', { name: '确认启用自动审查（实验）？' })
     expect(dialog.textContent).toContain('不使用沙箱')
     expect(dialog.textContent).toContain('误放行或误拒绝')
     fireEvent.click(screen.getByRole('checkbox', { name: '我已了解这些风险，并愿意继续' }))
-    fireEvent.click(screen.getByRole('button', { name: '启用 Auto review' }))
+    fireEvent.click(screen.getByRole('button', { name: '启用自动审查' }))
     expect(select).toHaveBeenCalledExactlyOnceWith('auto')
     act(() => { selection.set({ value: { currentValue: 'auto' } }) })
     await act(async () => {})
 
-    expect(trigger().getAttribute('aria-label')).toBe('访问模式，当前：Auto review EXP')
+    expect(trigger().getAttribute('aria-label')).toBe('访问模式，当前：自动审查 EXP')
     expect(trigger().querySelector('sup')?.textContent).toBe('EXP')
-    fireEvent.mouseEnter(trigger())
+    fireEvent.pointerEnter(trigger(), { pointerType: 'mouse' })
     expect((await screen.findByRole('tooltip')).textContent).toContain(accessZh['auto.description'])
   })
 
@@ -203,7 +218,7 @@ describe('PermissionSelect', () => {
     const withoutAuto = { ...CATALOG, options: CATALOG.options.filter(option => option.value !== 'auto') }
     const chooseAuto = () => {
       fireEvent.click(trigger())
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Auto review EXP' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: '自动审查 EXP' }))
     }
     try {
       chooseAuto()
@@ -218,9 +233,9 @@ describe('PermissionSelect', () => {
       chooseAuto()
       expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(false)
       fireEvent.click(screen.getByRole('checkbox'))
-      fireEvent.click(screen.getByRole('button', { name: '启用 Auto review' }))
+      fireEvent.click(screen.getByRole('button', { name: '启用自动审查' }))
       expect(select).toHaveBeenCalledExactlyOnceWith('auto')
-      expect(trigger().textContent).toBe('Auto reviewEXP')
+      expect(trigger().textContent).toBe('自动审查EXP')
 
       act(() => {
         selection.set({ value: { currentValue: 'danger-full-access' } })

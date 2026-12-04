@@ -15,6 +15,8 @@ from threading import Lock
 
 
 _OCR_LOCK = Lock()
+_SPARSE_NATIVE_TEXT_LIMIT = 80
+_DOMINANT_IMAGE_PAGE_FRACTION = 0.6
 
 
 def without_nul(value):
@@ -28,10 +30,29 @@ def without_nul(value):
     return value
 
 
+def has_sparse_native_text_over_image(page):
+    """Return whether a dominant scan image is accompanied only by sparse text."""
+    text = page.get_text().strip()
+    if not text or len(text) > _SPARSE_NATIVE_TEXT_LIMIT:
+        return False
+    page_rect = page.rect
+    page_area = page_rect.width * page_rect.height
+    if page_area <= 0:
+        return False
+    return any(
+        max(0, min(page_rect.width, image["bbox"][2]) - max(0, image["bbox"][0]))
+        * max(0, min(page_rect.height, image["bbox"][3]) - max(0, image["bbox"][1]))
+        / page_area >= _DOMINANT_IMAGE_PAGE_FRACTION
+        for image in page.get_image_info()
+    )
+
+
 def ocr_textpage(page, *, language=None):
-    """Recognize an image-only page with local language data, or leave it unlocated."""
-    if page.get_text().strip() or not page.get_image_info():
+    """Recognize image-only or sparse-overlay pages with local language data."""
+    if not page.get_image_info() or (page.get_text().strip() and not has_sparse_native_text_over_image(page)):
         return None
+    import pymupdf
+
     language = language or os.environ.get("LIBRARY_OCR_LANGUAGE", "eng")
     if not re.fullmatch(r"[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*", language):
         return None
@@ -45,8 +66,14 @@ def ocr_textpage(page, *, language=None):
     try:
         # MuPDF's Leptonica backend allows one OCR call per process.
         with _OCR_LOCK:
-            return page.get_textpage_ocr(language=language, dpi=300, full=True, tessdata=str(directory))
-    except (RuntimeError, ValueError):
+            return page.get_textpage_ocr(language=language, dpi=300,
+                                         full=not has_sparse_native_text_over_image(page),
+                                         tessdata=str(directory))
+    except (RuntimeError, ValueError, pymupdf.mupdf.FzErrorBase):
+        # OCR is an optional recognition pass.  Tesseract failures can be
+        # raised by MuPDF as FzErrorLibrary (rather than RuntimeError or
+        # ValueError); leave the page eligible for the existing vision/OCR
+        # job instead of turning an upload into a 500 response.
         return None
 
 

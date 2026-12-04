@@ -1,5 +1,4 @@
 from typing import Optional
-import io
 import base64
 import binascii
 import json
@@ -29,7 +28,7 @@ from fastapi import (
     status,
     Response,
 )
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse
 
 
 from open_webui.utils.auth import get_admin_user, get_verified_user
@@ -376,8 +375,8 @@ def _profile_image_response(image_url: Optional[str], etag: Optional[str] = None
         except (ValueError, binascii.Error):
             image_data, media_type = b"", ""
         if media_type in PROFILE_IMAGE_ALLOWED_MIME_TYPES:
-            return StreamingResponse(
-                io.BytesIO(image_data),
+            return Response(
+                content=image_data,
                 media_type=media_type,
                 headers={
                     **headers,

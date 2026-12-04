@@ -1,7 +1,7 @@
 [project]
 name = "terminals"
-version = "0.4.2"
-description = "Multi-tenant terminal orchestrator for Open Terminal."
+version = "0.5.2"
+description = "Multi-tenant machine orchestration."
 readme = "README.md"
 authors = [
     { name = "Timothy Jaeryang Baek", email = "tim@openwebui.com" }

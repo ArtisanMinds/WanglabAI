@@ -3,22 +3,24 @@
 import { IconCompactOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ChatViewSlotProps, CommandRowOwnerProps } from '../contract/slots.ts'
-import { CompactionItem } from './CompactionItem.tsx'
+import { CompactionItem, type CompactionRowInjected } from './CompactionItem.tsx'
 import { GenericCommandCard } from './GenericCommandCard.tsx'
 import { RunningStatus } from './RunningStatus.tsx'
 import { localizeCompactOutcome } from '../locale.ts'
 
 interface CompactionCommandCardProps extends CommandRowOwnerProps {
+  openCompaction: CompactionRowInjected['openCompaction'] | undefined
   t: ChatViewSlotProps['t']
   serverClock?: SessionSnapshot['serverClock']
 }
 
 /** Render one manual compaction lifecycle without duplicating its checkpoint marker. */
-export function CompactionCommandCard({ node, compaction, serverClock, t }: CompactionCommandCardProps) {
+export function CompactionCommandCard({ node, compaction, serverClock, openCompaction, t }: CompactionCommandCardProps) {
   if (compaction !== undefined) {
     return (
       <CompactionItem
         node={compaction}
+        openCompaction={openCompaction}
         title={t('message.compaction.commandTitle')}
         fallbackSummary={node.outcome?.text === undefined ? null : localizeCompactOutcome(node.outcome.text, t)}
         error={node.outcome?.kind === 'error'}

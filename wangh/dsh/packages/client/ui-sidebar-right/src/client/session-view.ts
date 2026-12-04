@@ -36,7 +36,7 @@ export class SidebarSessionView {
     private readonly onTabRelease: (view: SidebarSessionView) => void,
     private readonly onContentReady?: (view: SidebarSessionView) => void,
   ) {
-    this.reference = sessions.retain(sessionId, { source: 'sidebarView' })
+    this.reference = sessions.retain(sessionId, { source: 'sidebarView', facets: { conversation: true } })
     void this.reference.ready.then((binding) => {
       if (this.retired) return
       const inspect = (): void => {

@@ -43,6 +43,8 @@ export interface LinuxScopeInternals {
   sleep?: (delayMs: number, signal?: AbortSignal) => Promise<void>
   /** Kernel unix socket table read by the user-manager confirmation; defaults to /proc/net/unix. */
   unixSocketTable?: string
+  /** Kernel cgroup v2 mount roots; defaults to the unified and hybrid Linux locations. */
+  cgroupRoots?: readonly string[]
 }
 
 interface SystemctlResult {
@@ -299,6 +301,7 @@ class SystemdScopeOwner implements BoundProcessOwner {
     private readonly runSync: typeof spawnSync,
     private readonly query: (command: string, args: readonly string[]) => Promise<SystemctlResult>,
     private readonly sleep: (delayMs: number, signal?: AbortSignal) => Promise<void>,
+    private readonly cgroupRoots: readonly string[],
   ) {}
 
   inspectTaskCount(): number | undefined {
@@ -350,9 +353,13 @@ class SystemdScopeOwner implements BoundProcessOwner {
 
   terminateForHostExit(): void {
     if (this.stopped) return
-    try {
-      if (this.direct.running()) this.direct.signal('SIGKILL')
-    } catch { /* Continue with the native owner. */ }
+    if (this.direct.running()) {
+      try {
+        this.direct.signal('SIGKILL')
+      } catch (_directSignalFailed) {
+        // Host exit cannot report one range; the scope kill below remains the next attempt.
+      }
+    }
     try {
       this.runSync(this.systemctl, [
         '--user',
@@ -361,7 +368,7 @@ class SystemdScopeOwner implements BoundProcessOwner {
         '--signal=SIGKILL',
         this.unit,
       ], { env: managerEnvironment(), stdio: 'ignore', timeout: SYSTEMCTL_TIMEOUT_MS })
-    } catch {
+    } catch (_scopeKillFailed) {
       // Host exit cannot report one range; the runtime continues with the rest.
     }
   }
@@ -390,9 +397,25 @@ class SystemdScopeOwner implements BoundProcessOwner {
    * payload; a consumed request proves the payload already entered the scope,
    * even while its direct-process exit notification is pending.
    */
-  private emptyRange(tasksCurrent: number | undefined): boolean {
-    return this.terminationRequested && tasksCurrent === 0
-      && (!this.direct.running() || !existsSync(this.startup.files.requestPath))
+  private emptyRange(tasksCurrent: number | undefined, controlGroup: string | undefined): boolean {
+    if (!this.terminationRequested
+      || (this.direct.running() && existsSync(this.startup.files.requestPath))) return false
+    if (tasksCurrent !== undefined) return tasksCurrent === 0
+    // Hybrid managers can leave TasksCurrent unset when the pids controller is
+    // unavailable. The kernel's hierarchical populated flag proves emptiness
+    // without replacing native containment with a direct-process/tree check.
+    if (controlGroup === undefined || !controlGroup.startsWith('/')
+      || controlGroup.split('/').includes('..')) return false
+    for (const root of this.cgroupRoots) {
+      let events: string
+      try {
+        events = readFileSync(join(root, controlGroup, 'cgroup.events'), 'utf8')
+      } catch (_unreadableCgroup) {
+        continue
+      }
+      return /^populated 0$/mu.test(events)
+    }
+    return false
   }
 
   /** Release a leftover empty scope so the transient unit is collected and cannot accumulate. */
@@ -403,12 +426,12 @@ class SystemdScopeOwner implements BoundProcessOwner {
         stdio: 'ignore',
         timeout: SYSTEMCTL_TIMEOUT_MS,
       })
-    } catch {
+    } catch (_scopeStopFailed) {
       // The range is already empty; a failed cleanup leaves only the transient unit.
     }
   }
 
-  private parseUnitState(stdout: string): { loadState: string; activeState: string; tasksCurrent: number | undefined } {
+  private parseUnitState(stdout: string): { loadState: string; activeState: string; tasksCurrent: number | undefined; controlGroup: string | undefined } {
     const values = new Map<string, string>()
     for (const line of stdout.split(/\r?\n/u)) {
       if (line === '') continue
@@ -427,7 +450,8 @@ class SystemdScopeOwner implements BoundProcessOwner {
     // The manager prints this sentinel for a property the unit does not carry.
     const reportedTasks = values.get('TasksCurrent')
     const tasksCurrent = reportedTasks === '[not set]' ? undefined : reportedTasks
-    if (values.size !== (reportedTasks === undefined ? 2 : 3)
+    const controlGroup = values.get('ControlGroup')
+    if (values.size !== 2 + Number(reportedTasks !== undefined) + Number(controlGroup !== undefined)
       || loadState === undefined || activeState === undefined) {
       throw new Error(`systemctl returned incomplete state for ${this.unit}: ${JSON.stringify(stdout.trim())}`)
     }
@@ -438,6 +462,7 @@ class SystemdScopeOwner implements BoundProcessOwner {
       loadState,
       activeState,
       tasksCurrent: tasksCurrent === undefined ? undefined : Number(tasksCurrent),
+      controlGroup: controlGroup === '' ? undefined : controlGroup,
     }
   }
 
@@ -452,12 +477,13 @@ class SystemdScopeOwner implements BoundProcessOwner {
       '--property=LoadState',
       '--property=ActiveState',
       '--property=TasksCurrent',
+      '--property=ControlGroup',
     ])
     // A signal invalidates state queried before its delivery and direct fallback.
     if (generation !== this.wakeGeneration) return true
     const output = `${result.stdout}\n${result.stderr}`
     if (result.status === 0) {
-      const { loadState, activeState, tasksCurrent } = this.parseUnitState(result.stdout)
+      const { loadState, activeState, tasksCurrent, controlGroup } = this.parseUnitState(result.stdout)
       if (loadState === 'not-found' && activeState === 'inactive') return this.absentUnit()
       if (loadState !== 'loaded') {
         throw new Error(
@@ -469,7 +495,7 @@ class SystemdScopeOwner implements BoundProcessOwner {
       if (!['active', 'activating', 'reloading', 'deactivating'].includes(activeState)) {
         throw new Error(`systemctl returned unknown ActiveState for ${this.unit}: ${JSON.stringify(activeState)}`)
       }
-      if (this.emptyRange(tasksCurrent)) {
+      if (this.emptyRange(tasksCurrent, controlGroup)) {
         this.releaseEmptyRange()
         return false
       }
@@ -593,7 +619,7 @@ function directOutcome(
 export function signalLinuxDirectProcess(pid: number, send: () => boolean): boolean {
   try {
     if (send()) return true
-  } catch { /* A failed signal still permits an independent absence observation. */ }
+  } catch (_signalFailed) { /* A failed signal still permits an independent absence observation. */ }
   try {
     process.kill(pid, 0)
     return false
@@ -606,7 +632,7 @@ function signalChildGroup(child: ReturnType<typeof spawn>, signal: 'SIGTERM' | '
   let groupSignalled = false
   try {
     groupSignalled = process.kill(-(child.pid as number), signal)
-  } catch { /* A missing or inaccessible group still permits a direct-process attempt. */ }
+  } catch (_groupSignalFailed) { /* A missing or inaccessible group still permits a direct-process attempt. */ }
   if (groupSignalled && signal === 'SIGTERM') return true
   // Group success can reflect another member; joining direct exit requires its own SIGKILL submission.
   // ChildProcess.kill can emit an error that settles directOutcome before the real exit.
@@ -655,6 +681,7 @@ export function prepareLinuxTerminalScope(
       internals.spawnSync ?? spawnSync,
       internals.systemctlQuery ?? querySystemctl,
       internals.sleep ?? sleepWithAbort,
+      internals.cgroupRoots ?? ['/sys/fs/cgroup', '/sys/fs/cgroup/unified'],
     ),
     resolveOutcome: outcome => startup.resolveOutcome(outcome),
     cleanup: () => { cleanupLinuxLaunchFiles(files) },
@@ -676,8 +703,10 @@ export function launchLinuxScope(
   internals: LinuxScopeInternals = {},
 ): ManagedProcessLaunch {
   const invocation = internals.runnerInvocation ?? spawnRunnerInvocation()
+  const stdio = runnerStdio(spec, false)
   const files = createLinuxLaunchFiles({
     cwd: spec.cwd, env: targetEnv,
+    pipeFds: stdio.slice(0, 3).flatMap((disposition, fd) => disposition === 'pipe' ? [fd] : []),
     ...spec.stdio.control === undefined ? {} : { control: spec.stdio.control },
   })
   const startup = new LinuxScopeStartup(files, 'subprocess')
@@ -692,7 +721,7 @@ export function launchLinuxScope(
     ), {
       cwd: process.cwd(),
       env: runnerEnvironment(files.requestPath, invocation),
-      stdio: runnerStdio(spec, false),
+      stdio,
       detached: true,
     })
   } catch (error) {
@@ -712,6 +741,7 @@ export function launchLinuxScope(
     internals.spawnSync ?? spawnSync,
     internals.systemctlQuery ?? querySystemctl,
     internals.sleep ?? sleepWithAbort,
+    internals.cgroupRoots ?? ['/sys/fs/cgroup', '/sys/fs/cgroup/unified'],
   )
   return {
     stdin: child.stdin,

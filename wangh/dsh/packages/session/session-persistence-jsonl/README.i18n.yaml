@@ -18,11 +18,11 @@
   en: d6112142a705ec43
   zh: f0914d9e37216f97
 /deepseek-ai-dsh-session-persistence-jsonl/use-this-package/when-to-choose-it:
-  en: 37c10302bbbde268
-  zh: 3d5c027bac868efd
+  en: 8fca7647035f8795
+  zh: 0bfb12da95611091
 /deepseek-ai-dsh-session-persistence-jsonl/use-this-package/minimal-configuration:
-  en: 4953c6cce3d82113
-  zh: 850e44b79c35b1c0
+  en: ddb0e46b62272d1e
+  zh: 4374884d9c9a4521
 /deepseek-ai-dsh-session-persistence-jsonl/use-this-package/on-disk-layout:
   en: e20cf32540d7c785
   zh: 67e182529e9211ca
@@ -30,8 +30,8 @@
   en: 96498792672f6d50
   zh: d767a9c69dced889
 /deepseek-ai-dsh-session-persistence-jsonl/use-this-package/reading-the-logs:
-  en: ebdfebef3067184d
-  zh: 927864bb8576dabb
+  en: 8488d5b27ac676be
+  zh: 56a76f8be8b9caca
 /deepseek-ai-dsh-session-persistence-jsonl/understand-the-implementation:
   en: a35407bb25671e7e
   zh: 6a00f9510c85adcb

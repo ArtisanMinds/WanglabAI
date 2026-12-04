@@ -1,7 +1,7 @@
 [project]
 name = "open-terminal"
-version = "0.17.13"
-description = "A remote computer API."
+version = "0.18.9"
+description = "A remote machine API."
 license = "MIT"
 readme = "README.md"
 authors = [
@@ -30,6 +30,8 @@ dependencies = [
     "pyautogui>=0.9.54",
     "pyperclip>=1.9.0",
     "dbus-next>=0.2.3; sys_platform == 'linux'",
+    "pyobjc-framework-ScreenCaptureKit>=11.0; sys_platform == 'darwin'",
+    "soundcard>=0.4.5; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

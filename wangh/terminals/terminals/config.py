@@ -15,6 +15,28 @@ _DEFAULT_DATA_DIR = str(_PACKAGE_DIR.parent / "data")
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="TERMINALS_", env_file=".env")
 
+    @classmethod
+    def settings_customise_sources(
+        cls, settings_cls, init_settings, env_settings, dotenv_settings, file_secret_settings
+    ):
+        # Resolve aliases within each source so process variables still override .env.
+        for source in (env_settings, dotenv_settings):
+            values = dict(source.env_vars)
+            for name in cls.model_fields:
+                suffixes = [name]
+                if name in ("docker_network", "docker_data_dir"):
+                    suffixes.append(name.removeprefix("docker_"))
+                aliases = [prefix + suffix for prefix in ("TERMINALS_", "MACHINES_") for suffix in suffixes]
+                if not source.case_sensitive:
+                    aliases = [alias.lower() for alias in aliases]
+                primary, *fallbacks = aliases
+                for alias in fallbacks:
+                    if alias in values:
+                        value = values.pop(alias)
+                        values.setdefault(primary, value)
+            source.env_vars = values
+        return init_settings, env_settings, dotenv_settings, file_secret_settings
+
     api_key: str = ""
     open_webui_url: str = ""  # if set, validate JWTs against this Open WebUI instance
 
@@ -77,7 +99,7 @@ class Settings(BaseSettings):
     proxy_read_timeout_seconds: float = 360
     proxy_write_timeout_seconds: float = 300
     proxy_pool_timeout_seconds: float = 300
-    provision_timeout_seconds: float = 120
+    provision_timeout_seconds: float = Field(default=120, gt=0)
 
     @field_validator("replay_body_limit", mode="before")
     @classmethod

@@ -673,6 +673,25 @@ def test_download_reads_all_pages_then_projects_edits_and_omits_protocol(inspect
     assert 'surfaceOp' not in response.text
 
 
+def test_download_accepts_history_over_20_mib_without_truncating(inspection):
+    client, identity, rpc, _, _ = inspection
+    identity.id = 'owner'
+    size = 20 * 1024 * 1024 + 1
+    body = 'x' * size
+    rpc.return_value = {
+        'events': [entry(0, 'user/message', {
+            'id': 'large-user', 'source': {'kind': 'user'},
+            'content': [{'type': 'text', 'text': body}],
+        })],
+        'hasMore': False,
+    }
+
+    response = client.get('/chat/export')
+
+    assert response.status_code == 200
+    assert len(response.json()['messages'][0]['content']) == size
+
+
 def test_download_rejects_stalled_pagination_instead_of_truncating(inspection):
     client, identity, rpc, _, _ = inspection
     identity.id = 'owner'

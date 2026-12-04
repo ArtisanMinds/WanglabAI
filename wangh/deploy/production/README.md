@@ -102,7 +102,8 @@ python3 wangh/deploy/production/archive-dsh-static.py \
 ```
 
 Pass `--build-context dsh-static-archive=/path/to/dsh-static-archive` when
-building the WebUI runtime overlay. Its image build verifies every blob's
+building either the full WebUI target or the runtime overlay. Both retain the same
+authenticated archive. The image build verifies every blob's
 SHA-256. The archive contains exact startup combos, individual browser
 factories, lazy chunks, maps, and hashed DSH web assets; it excludes Node
 factories and runtime dependencies. Existing archive inputs are hash-verified
@@ -124,6 +125,16 @@ archive requires restarting WebUI.
 Executor images: new Executors use the new image; running ones switch on idle
 replacement. Adding executor environment variables makes running Executors
 non-adoptable, so avoid it unless a full Executor rotation is intended.
+
+The 0.2.3 runtime uses a separate subprocess control stream for Work workflows.
+Build Executor with the same DSH artifacts as Worker: the runtime Dockerfile's
+`executor` target also needs `--build-context dsh-artifacts=/path/to/deployed-runtime`.
+It installs Node 24.22.3 and the upstream standalone PTC `process.js` under the
+same `/opt/dsh-runtime/node_modules/@deepseek-ai/dsh-ptc-runtime-node` path;
+`wanglab.patch.yml` selects that bootstrap through DSH's existing launch setting.
+An Executor from before this protocol update must be refreshed in the authorized
+idle window before these new terminal or workflow operations are used. Use the
+existing Terminals refresh operation without resetting its workspace storage.
 
 ## Deploy
 

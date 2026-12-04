@@ -1,25 +1,13 @@
-import type {
-  AssistantChatData, AssistantMessageNode, ChatConversationViewNode, ChatNode, ChatSnapshot, ConversationNode,
-  ChatLocationNodeIndex, ChatNodeProcessSource, ChatNodeSource, ChatNodeStore,
-  ChatTurnProcessPresentation, CompactionSummaryNode, FinalAssistantChatData, LegacyConversationSlice,
-  PartialAssistant, RunningToolCall, ToolCallBlock, TurnNavigationItem,
-} from '@deepseek-ai/dsh-client-ui-chat/client'
-import type {
-  ConversationLocationDataSource, ConversationLocationDataStore, ConversationTurnDataMap, TurnLocation,
-} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { AssistantChatData, AssistantMessageNode, ChatConversationViewNode, ChatNode, ChatSnapshot, ConversationNode, ChatLocationNodeIndex, ChatNodeProcessSource, ChatNodeSource, ChatNodeStore, ChatTurnProcessPresentation, CompactionSummaryNode, FinalAssistantChatData, LegacyConversationSlice, PartialAssistant, RunningToolCall, ToolCallBlock, TurnNavigationItem } from '@deepseek-ai/dsh-client-ui-chat/client'
+import type { ConversationLocationDataSource, ConversationLocationDataStore, ConversationTurnDataMap, TurnLocation } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { TurnEndReason } from '@deepseek-ai/dsh-session/types'
 import type { TurnTokenUsage } from '../src/client/contract/chat-nodes.ts'
-import {
-  sameTurnNavigationItem, turnNavigationItem,
-} from '../src/client/conversation-nodes/turn-navigation.ts'
+import { sameTurnNavigationItem, turnNavigationItem } from '../src/client/conversation-nodes/turn-navigation.ts'
 import { orderedVisibleChatNodes } from '../src/client/conversation-nodes/chat-snapshot-builder.ts'
 import { ChatTurnProcessProjector } from '../src/client/conversation-nodes/turn-process-presentation.ts'
 import { hasAssistantReplyContent } from '../src/client/contract/assistant-content.ts'
-import {
-  isSubagentDelegationTool, sameTurnProcessSpec,
-  type TurnProcessSpec,
-} from '../src/client/contract/turn-process.ts'
+import { isSubagentDelegationTool, sameTurnProcessSpec, type TurnProcessSpec } from '../src/client/contract/turn-process.ts'
 import { isAtOrOutside, type ChatGroupTree } from '../src/client/contract/group-tree.ts'
 
 const EMPTY: readonly never[] = []
@@ -352,20 +340,22 @@ export function chatSnapshotFixture(input: {
   const nodes = legacy.nodes.flatMap((node, index): ChatConversationViewNode[] => {
     if (node.kind === 'command' && node.name === 'compact') {
       const sourceSeq = node.outcome?.kind === 'success' ? node.outcome.sourceEventSeq : undefined
-      const candidates = sourceSeq === undefined
-        ? []
-        : legacy.nodes.filter((candidate): candidate is CompactionSummaryNode =>
+      // The checkpoint lands after the summary event that the settlement cites.
+      const compaction = sourceSeq === undefined
+        ? undefined
+        : legacy.nodes.find((candidate): candidate is CompactionSummaryNode =>
           candidate.kind === 'compaction' && candidate.summaryEventSeq === sourceSeq)
-      const compaction = candidates.length === 1 ? candidates[0] : undefined
-      if (compaction !== undefined) linkedCompactions.add(compaction)
-      const base = settledNode(node, turns)
-      return [{
-        ...base,
-        key: `fixture:manual-compaction:${node.commandId}`,
-        kind: 'manual-compaction',
-        anchorSeq: compaction?.seq ?? node.seq,
-        data: { command: node, compaction: compaction ?? null },
-      }]
+      if (node.outcome === null || compaction !== undefined) {
+        if (compaction !== undefined) linkedCompactions.add(compaction)
+        const base = settledNode(node, turns)
+        return [{
+          ...base,
+          key: `fixture:manual-compaction:${node.commandId}`,
+          kind: 'manual-compaction',
+          anchorSeq: compaction?.seq ?? node.seq,
+          data: { command: node, compaction: compaction ?? null },
+        }]
+      }
     }
     if (node.kind === 'compaction' && linkedCompactions.has(node)) return []
     const inferredTurn = node.kind === 'tool-result'

@@ -26,7 +26,7 @@ beforeAll(async () => {
   try {
     await symlink(join(root, 'notes.txt'), join(root, 'file-link'))
     fileLink = true
-  } catch {
+  } catch (_fileSymlinkDenied) {
     // Windows denies unprivileged file symlinks; the file-link row only
     // feeds the POSIX lanes' coverage of the symlink-to-file arm, and every
     // file-row assertions below adapt to its availability.

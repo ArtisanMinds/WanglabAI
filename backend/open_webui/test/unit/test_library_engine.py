@@ -229,6 +229,7 @@ def test_gateway_keeps_requester_and_isolates_state_per_call(monkeypatch):
                 "usage": {"total_tokens": 5}}
     monkeypatch.setitem(sys.modules, "open_webui.routers.openai", SimpleNamespace(generate_chat_completion=generate))
     monkeypatch.setitem(sys.modules, "open_webui.utils.agent_runtime", SimpleNamespace(is_image_model=lambda model: False))
+    monkeypatch.setattr(model_gateway, "text_reasoning_levels", lambda *_args: ())
     app = SimpleNamespace(state=SimpleNamespace(MODELS={"catalog-model": {"id": "catalog-model"}}))
     request = Request({"type": "http", "app": app, "state": {"chat_id": "other-chat"}})
     user = SimpleNamespace(id="payer")

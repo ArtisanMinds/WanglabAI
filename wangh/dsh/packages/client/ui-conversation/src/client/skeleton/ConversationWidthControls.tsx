@@ -5,7 +5,7 @@ import type { ConversationWidthControlsProps } from '../contract/slots.ts'
 export function ConversationWidthControls({ container }: ConversationWidthControlsProps) {
   useLayoutEffect(() => {
     if (container === null) return
-    const target = container.parentElement ?? container
+    const target = container
     let publishedWidth: number | undefined
     const publishWidth = (): void => {
       const width = container.offsetWidth

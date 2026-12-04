@@ -136,33 +136,54 @@ async def test_terminal_writes_all_bytes_in_request_order(terminal, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_second_terminal_connection_keeps_first_shell(terminal, monkeypatch):
-    session = {
-        "backend": "pty",
-        "process": SimpleNamespace(poll=lambda: None),
-        "connected": True,
-        "user_id": "user-a",
-        "chat_id": "chat-a",
-    }
-    terminal._terminal_sessions["fixed-terminal-id"] = session
-    cleanup = Mock()
-    monkeypatch.setattr(terminal, "_cleanup_session", cleanup)
-    websocket = SimpleNamespace(
-        headers={"x-user-id": "user-a", "x-session-id": "chat-a"},
-        accept=AsyncMock(),
-        receive_json=AsyncMock(return_value={
-            "type": "auth", "token": "terminal-test-key",
-        }),
-        close=AsyncMock(),
-    )
+async def test_second_terminal_connection_keeps_first_shell(terminal, monkeypatch, tmp_path):
+    from open_terminal.utils.fs import UserFS
 
-    await terminal.ws_terminal(websocket, "fixed-terminal-id")
+    monkeypatch.setattr(terminal, "get_filesystem", lambda _request: UserFS(home=str(tmp_path)))
+    monkeypatch.setattr(terminal, "WORKSPACE_TERMINAL", False)
+    owner = {"x-user-id": "user-a", "x-session-id": "chat-a"}
+    await terminal.create_terminal(SimpleNamespace(headers=owner))
+    session = terminal._terminal_sessions["chat-a"]
+    pid = session["pid"]
+    queues = [asyncio.Queue(), asyncio.Queue()]
+    sent = [bytearray(), bytearray()]
+    tasks = []
+    monkeypatch.setattr(terminal, "_authenticate_websocket", AsyncMock(return_value={"resume": True}))
 
-    websocket.close.assert_awaited_once_with(
-        code=4009, reason="Session already connected"
-    )
-    cleanup.assert_not_called()
-    assert terminal._terminal_sessions["fixed-terminal-id"] is session
+    def socket(index):
+        async def send(data):
+            sent[index].extend(data)
+        return SimpleNamespace(headers=owner, send_bytes=send, send_json=AsyncMock(),
+            receive=queues[index].get, close=AsyncMock())
+
+    async def wait_for(predicate):
+        async with asyncio.timeout(3):
+            while not predicate():
+                await asyncio.sleep(0.01)
+
+    try:
+        tasks = [asyncio.create_task(terminal.ws_terminal(socket(i), "chat-a")) for i in range(2)]
+        await wait_for(lambda: len(session["viewers"]) == 2)
+        queues[0].put_nowait({"type": "websocket.receive", "bytes": b"printf 'viewer-shared\\n'\r"})
+        await wait_for(lambda: all(b"viewer-shared" in output for output in sent))
+        queues[1].put_nowait({"type": "websocket.disconnect"})
+        await asyncio.wait_for(tasks[1], 1)
+        assert len(session["viewers"]) == 1
+        assert terminal._terminal_sessions["chat-a"]["pid"] == pid
+        assert session["process"].poll() is None
+        queues[0].put_nowait({"type": "websocket.disconnect"})
+        await asyncio.wait_for(tasks[0], 1)
+        assert session["viewers"] == []
+        assert session["process"].poll() is None
+        sent[1].clear()
+        tasks.append(asyncio.create_task(terminal.ws_terminal(socket(1), "chat-a")))
+        await wait_for(lambda: b"viewer-shared" in sent[1])
+        assert session["pid"] == pid
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await terminal._cleanup_session("chat-a")
 
 
 @pytest.mark.asyncio
@@ -238,7 +259,7 @@ async def test_killed_process_retains_its_final_output(terminal, tmp_path):
     runner = SimpleNamespace(
         pid=321,
         read_output=read_output,
-        kill=Mock(side_effect=kill),
+        kill=AsyncMock(side_effect=kill),
         wait=AsyncMock(return_value=-15),
         close=Mock(),
     )
@@ -279,10 +300,12 @@ async def test_other_owner_cannot_list_read_or_stop_process(terminal, user_id, c
     terminal._processes[process.id] = process
     request = SimpleNamespace(headers={"x-user-id": user_id, "x-session-id": chat_id})
     assert await terminal.list_processes(request) == []
+    assert await terminal.list_sessions(request) == []
     for operation in (
         lambda: terminal.get_status(process.id, request, wait=None, offset=0, tail=None),
         lambda: terminal.kill_process(process.id, request, force=True),
         lambda: terminal.send_input(process.id, terminal.InputRequest(input="exit\n"), request),
+        lambda: terminal.stop_session("command", process.id, request),
     ):
         with pytest.raises(terminal.HTTPException) as error:
             await operation()
@@ -331,7 +354,7 @@ async def test_duplicate_terminal_create_preserves_live_process(terminal, monkey
 @pytest.mark.asyncio
 async def test_user_shell_io_stays_with_the_connected_chat(terminal, monkeypatch):
     own = {
-        "user_id": "user-a", "chat_id": "chat-a", "connected": True,
+        "user_id": "user-a", "chat_id": "chat-a", "viewers": [{}],
         "backend": "pty", "process": SimpleNamespace(poll=lambda: None),
         "sandbox_mode": "read-only", "output": bytearray(b"ready\r\n"),
     }
@@ -348,7 +371,7 @@ async def test_user_shell_io_stays_with_the_connected_chat(terminal, monkeypatch
         with pytest.raises(terminal.HTTPException) as failure:
             await terminal.read_user_terminal(SimpleNamespace(headers=headers))
         assert failure.value.status_code == 404
-    own["connected"] = False
+    own["viewers"] = []
     with pytest.raises(terminal.HTTPException) as failure:
         await terminal.send_user_terminal_input(request, terminal.InputRequest(input="pwd\n"))
     assert failure.value.status_code == 404
@@ -404,7 +427,7 @@ async def test_cancelled_pty_read_removes_descriptor_watcher(terminal, monkeypat
 @pytest.mark.asyncio
 async def test_lifespan_reaps_processes_terminals_and_proxy(terminal, monkeypatch):
     stopped = asyncio.Event()
-    runner = SimpleNamespace(kill=Mock(side_effect=lambda **_: stopped.set()))
+    runner = SimpleNamespace(kill=AsyncMock(side_effect=lambda **_: stopped.set()))
     process = terminal.BackgroundProcess(id="active", command="wait", runner=runner)
     process.log_task = asyncio.create_task(stopped.wait())
     terminal._processes[process.id] = process
@@ -637,7 +660,7 @@ async def test_execute_caps_running_background_processes(terminal, monkeypatch, 
 async def test_slow_viewer_bounds_pending_output_without_blocking_input(terminal, monkeypatch, flow_control):
     session = {
         "user_id": "user-a", "chat_id": "chat-a", "backend": "pty", "master_fd": -1,
-        "process": SimpleNamespace(poll=lambda: None), "connected": False,
+        "process": SimpleNamespace(poll=lambda: None), "viewers": [], "owner": None, "seen": 0,
         "output": bytearray(b"x" * (1024 * 1024)), "output_offset": 1024 * 1024,
         "output_changed": asyncio.Event(), "output_consumed": asyncio.Event(), "reader_done": False,
     }
@@ -649,6 +672,7 @@ async def test_slow_viewer_bounds_pending_output_without_blocking_input(terminal
     entered = asyncio.Event()
     output = bytearray()
     advanced = asyncio.Event()
+    initial_output = asyncio.Event()
 
     async def write(_session, data):
         assert data == b"ls\r"
@@ -656,7 +680,9 @@ async def test_slow_viewer_bounds_pending_output_without_blocking_input(terminal
 
     async def send(data):
         output.extend(data)
-        if len(output) > 256 * 1024:
+        if len(output) == (256 * 1024 if flow_control else 1024 * 1024):
+            initial_output.set()
+        if len(output) == 512 * 1024:
             advanced.set()
 
     monkeypatch.setattr(terminal, "_write_terminal", write)
@@ -666,6 +692,7 @@ async def test_slow_viewer_bounds_pending_output_without_blocking_input(terminal
     serving = asyncio.create_task(terminal.ws_terminal(socket, "chat-a"))
     try:
         await asyncio.wait_for(entered.wait(), 1)
+        await asyncio.wait_for(initial_output.wait(), 1)
         assert len(output) == (256 * 1024 if flow_control else 1024 * 1024)
         if flow_control:
             incoming.put_nowait({"type": "websocket.receive", "text": json.dumps({"type": "ack", "cursor": 256 * 1024})})
@@ -676,3 +703,116 @@ async def test_slow_viewer_bounds_pending_output_without_blocking_input(terminal
     finally:
         serving.cancel()
         await asyncio.gather(serving, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_workspace_search_reuses_native_ignore_literal_excludes_and_depth_order(terminal, tmp_path):
+    from open_terminal.utils.fs import UserFS
+    from open_terminal.utils.search import search_workspace
+
+    paths = [
+        'src/deep/Button.tsx', 'BUTTON.md', 'notes.txt', 'src/button-group/a',
+        '.config/Button.ts', '.git/Button.ts', 'node_modules/Button.ts',
+        'app/node_modules/Button.ts', 'a/b/target.txt', 'c/a/b/target.txt',
+        'a/target.txt', 'a[1]/Button.ts', 'a1/Button.ts',
+    ]
+    for path in paths:
+        file = tmp_path / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.touch()
+    (tmp_path / 'empty-button').mkdir()
+    (tmp_path / 'link-button').symlink_to(tmp_path / 'src', target_is_directory=True)
+    fs = UserFS(home=str(tmp_path))
+    result = await search_workspace(fs, str(tmp_path), 'button', ['node_modules', 'a[1]'], False, False)
+    assert result == {
+        'matches': [
+            {'path': 'BUTTON.md', 'type': 'file'},
+            {'path': 'a1/Button.ts', 'type': 'file'},
+            {'path': 'src/button-group', 'type': 'directory'},
+            {'path': 'src/deep/Button.tsx', 'type': 'file'},
+        ],
+        'truncated': False, 'incomplete': False,
+    }
+    relative = await search_workspace(fs, str(tmp_path), 'A/B', ['a/b'], True, False)
+    assert relative['matches'] == [
+        {'path': 'c/a/b', 'type': 'directory'},
+        {'path': 'c/a/b/target.txt', 'type': 'file'},
+    ]
+    hidden = await search_workspace(fs, str(tmp_path), 'button', [], True, False)
+    assert {'path': '.config/Button.ts', 'type': 'file'} in hidden['matches']
+    assert not any(item['path'].startswith('.git/') for item in hidden['matches'])
+    (tmp_path / '.gitignore').write_text('*.log\n!keep.log\n')
+    (tmp_path / 'debug.log').touch()
+    (tmp_path / 'keep.log').touch()
+    ignored = await search_workspace(fs, str(tmp_path), '.log', [], False, True)
+    assert ignored['matches'] == [{'path': 'keep.log', 'type': 'file'}]
+    all_files = await search_workspace(fs, str(tmp_path), '.log', [], False, False)
+    assert [entry['path'] for entry in all_files['matches']] == ['debug.log', 'keep.log']
+
+
+@pytest.mark.asyncio
+async def test_workspace_search_caps_report_truncation_and_incompleteness_separately(terminal, tmp_path):
+    from open_terminal.utils.fs import UserFS
+    from open_terminal.utils.search import search_workspace
+    fs = UserFS(home=str(tmp_path))
+    for name in ('a.txt', 'b.txt', 'c.txt'):
+        (tmp_path / name).touch()
+    complete = await search_workspace(fs, str(tmp_path), '.txt', [], False, False, limit=1)
+    assert complete == {'matches': [{'path': 'a.txt', 'type': 'file'}], 'truncated': True, 'incomplete': False}
+    bounded = await search_workspace(fs, str(tmp_path), '.txt', [], False, False, limit=2, max_entries=1)
+    assert bounded == {'matches': [{'path': 'a.txt', 'type': 'file'}], 'truncated': False, 'incomplete': True}
+
+
+@pytest.mark.asyncio
+async def test_workspace_search_endpoint_keeps_ordinary_search_contract(terminal, monkeypatch, tmp_path):
+    from starlette.requests import Request
+    from open_terminal.utils.fs import UserFS
+    from fastapi import HTTPException
+    fs = UserFS(home=str(tmp_path))
+    (tmp_path / 'file.txt').touch()
+    blocked = asyncio.Event()
+    async def receive():
+        await blocked.wait()
+        return {'type': 'http.disconnect'}
+    request = Request({'type': 'http', 'headers': [], 'query_string': b''}, receive)
+    ordinary = await terminal.search_files(request, query='file', path='.', limit=20, type='any', show_hidden=False, fs=fs)
+    assert ordinary['results'][0]['path'] == str(tmp_path / 'file.txt')
+    workspace = await terminal.search_files(request, query='file', path='.', limit=20, type='any', show_hidden=False, fs=fs, workspace=True)
+    assert workspace == {'matches': [{'path': 'file.txt', 'type': 'file'}], 'truncated': False, 'incomplete': False}
+    for excluded in ('{}', '[1]', 'invalid'):
+        with pytest.raises(HTTPException) as error:
+            await terminal.search_files(request, query='file', path='.', limit=20, type='any', show_hidden=False, fs=fs, workspace=True, excluded_paths=excluded)
+        assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('cancelled', [False, True])
+async def test_workspace_search_deadline_and_cancellation_reap_process(terminal, monkeypatch, tmp_path, cancelled):
+    import sys
+    from open_terminal.utils.fs import UserFS
+    from open_terminal.utils.search import search_workspace
+    create = asyncio.create_subprocess_exec
+    launched = asyncio.Event()
+    processes = []
+
+    async def sleeping_search(*args, **kwargs):
+        process = await create(sys.executable, '-c', 'import time; time.sleep(60)', **kwargs)
+        processes.append(process)
+        launched.set()
+        return process
+
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', sleeping_search)
+    search = asyncio.create_task(search_workspace(
+        UserFS(home=str(tmp_path)), str(tmp_path), 'file', [], False, False,
+        timeout=30 if cancelled else 0.02,
+    ))
+    await launched.wait()
+    if cancelled:
+        search.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await search
+    else:
+        with pytest.raises(terminal.HTTPException) as error:
+            await search
+        assert error.value.status_code == 408
+    assert processes[0].returncode is not None

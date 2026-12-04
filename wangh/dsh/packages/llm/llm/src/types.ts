@@ -188,14 +188,6 @@ export interface FinishReasonMap {
 /** Any known finish reason, derived from {@link FinishReasonMap}; switch on `kind` and fall through unknowns (merge-extensible). */
 export type FinishReason = FinishReasonMap[keyof FinishReasonMap]
 
-/**
- * Token accounting for one model call (cache fields are optional).
- *
- * Counts are DISJOINT: `inputTokens` is uncached input only; cached input is
- * reported separately as `cacheReadTokens`/`cacheWriteTokens` (billed input =
- * sum of the three). Adapters whose providers fold cache hits into a total
- * prompt count (DeepSeek's `prompt_tokens`) subtract them out.
- */
 /** One lossless JSON value retained from a provider usage payload. */
 export type ProviderUsageValue =
   | null
@@ -213,6 +205,14 @@ export interface ProviderUsage {
 /** Provider-reported monetary value retained without conversion or calculation. */
 export type ProviderCost = number | string
 
+/**
+ * Token accounting for one model call (cache fields are optional).
+ *
+ * Counts are DISJOINT: `inputTokens` is uncached input only; cached input is
+ * reported separately as `cacheReadTokens`/`cacheWriteTokens` (billed input =
+ * sum of the three). Adapters whose providers fold cache hits into a total
+ * prompt count (DeepSeek's `prompt_tokens`) subtract them out.
+ */
 export interface TokenUsage {
   inputTokens: number
   outputTokens: number
@@ -479,10 +479,10 @@ export interface LlmModelReasoningInfo {
 }
 
 /**
- * How a model applies a system prompt that changes mid-conversation.
- * `'in-history'`: the model reads the latest `system` message at any position
- * of `messages` as the complete effective system prompt, so a changed prompt
- * can follow the cached history instead of rewriting message 0.
+ * Whether a model accepts native system updates within conversation history.
+ * `'in-history'` preserves later system messages as additions or explicit
+ * supersession notices. Without it, the adapter uses its supported prompt or
+ * reminder format. This capability does not select system-section admission.
  */
 export type SystemPromptUpdate = 'in-history'
 
@@ -620,14 +620,14 @@ export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {
   reasoningEffort?: ReasoningEffortId
   /** Native image choices recorded with the request header. */
   imageGeneration?: { resolution: '1K' | '2K' | '4K'; aspectRatio: string }
+  /** Dedicated Responses checkpoint operation selected by the compaction plugin. */
+  nativeCompaction?: true
   /**
    * Ordered conversation messages, exactly as the provider sees them. A
    * loop-built request passes the derived history (dsh-agent-loop), whose
    * leading system-role message carries the system prompt; a hand-built
    * one-shot may include identity-free user inputs.
    */
-  /** Dedicated Responses checkpoint operation selected by the compaction plugin. */
-  nativeCompaction?: true
   messages: RequestMessage[]
   /**
    * System prompt text for one-shot callers; adapters map it to the provider's
@@ -659,3 +659,5 @@ export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {
    */
   purpose?: Purpose
 }
+
+export type { MessageId, ToolCallId, ProviderRequestId, LlmAttemptId, ReasoningEffortId } from './brand.ts'

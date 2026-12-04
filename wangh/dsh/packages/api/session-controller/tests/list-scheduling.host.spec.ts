@@ -2,9 +2,10 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
-import SessionStore, { SessionId, type Session } from '@deepseek-ai/dsh-session'
+import SessionStore, { type SessionId, type Session } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { SessionRecord } from '@deepseek-ai/dsh-session-query'
+import { sessionListMetadataDefinition } from '@deepseek-ai/dsh-session-query/src/list-metadata.ts'
 import { resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
@@ -12,6 +13,7 @@ import SessionController from '../src/index.ts'
 import { createSessionTestController, TEST_IMAGE_LIMITS } from './test-remote.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiSessionList } from '../src/list.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 type Phase = 'live' | 'cold'
 interface Row {
@@ -70,13 +72,13 @@ async function harness(rows: readonly Row[], summaryMs = 8, workSliceMs = 8) {
     ctx.sessions.announce(session)
     const agent = { id: session.id, session, ctx, status: 'idle' as Agent['status'] }
     // Only registry lookup and status are consumed; no Agent execution occurs in this fixture.
-    const detachAgent = ctx.agents.enter(agent as Agent, undefined)
+    const detachAgent = ctx.agents.enter(agent as Agent)
     ctx.effect(() => detachAgent, 'list-scheduling.agent')
     agents.set(id, agent)
     detach.set(id, () => { detachAgent(); detachSession() })
   }
   const records: SessionRecord[] = rows.map((row) => {
-    const session = ctx.sessions.prepare(SessionId(row.id), {
+    const session = ctx.sessions.prepare(brandString<SessionId>(row.id), {
       meta: { createdAt: 100, ...(row.cwd === false ? {} : { cwd: resolve('list-scheduling-fixture') }) },
     })
     prepared.set(row.id, session)
@@ -84,7 +86,8 @@ async function harness(rows: readonly Row[], summaryMs = 8, workSliceMs = 8) {
     return { header: session.header, live: row.phase === 'live', persisted: true }
   })
   const listSessions = vi.fn(async (_signal?: AbortSignal) => records)
-  ctx.provide('sessionQuery', { listSessions } as never)
+  const listMetadata = await ctx.sessionProjections.register(sessionListMetadataDefinition)
+  ctx.provide('sessionQuery', { listSessions, getListMetadata: (session: Session) => listMetadata.stateOf(session) } as never)
   const cachedRow = (header: SessionRecord['header']) => {
     recordSummary('cold', header.id)
     return { asOfSeq: -1, values: { sessionListMetadata: { blank: false, lastPromptAt: null } } }
@@ -158,7 +161,7 @@ describe('Session-list work slices', () => {
     const get = h.ctx.sessions.get.bind(h.ctx.sessions)
     const lookup = vi.spyOn(h.ctx.sessions, 'get').mockImplementation((id) => {
       h.clock.now += 4
-      if (id === SessionId('first')) betweenRows(() => { controller.abort(reason) })
+      if (id === brandString<SessionId>('first')) betweenRows(() => { controller.abort(reason) })
       return get(id)
     })
     await expect(h.list.list(controller.signal)).rejects.toBe(reason)
@@ -241,7 +244,7 @@ describe('Session-list work slices', () => {
       : [`${phase}:first`, `${phase}:middle`, `${phase}:last`])
     expect(h.listSessions).toHaveBeenCalledExactlyOnceWith(controller.signal)
     if (phase === 'live' && abortAt === 'first') {
-      expect(lookup).toHaveBeenCalledExactlyOnceWith(SessionId('first'))
+      expect(lookup).toHaveBeenCalledExactlyOnceWith(brandString<SessionId>('first'))
     }
   })
 
@@ -343,7 +346,7 @@ describe('Session-list work slices', () => {
       { sessionId: 'queued', agentAvailable: false, running: false },
       { sessionId: 'removed', agentAvailable: false, running: false },
     ])
-    expect(h.ctx.agents.get(SessionId('queued'))).toBeDefined()
-    expect(h.ctx.sessions.get(SessionId('removed'))).toBeUndefined()
+    expect(h.ctx.agents.get(brandString<SessionId>('queued'))).toBeDefined()
+    expect(h.ctx.sessions.get(brandString<SessionId>('removed'))).toBeUndefined()
   })
 })

@@ -1,10 +1,11 @@
 /** A standalone global tool from a custom Host patch reaches the PTC SDK and a persisted Session. */
+/** A standalone global tool from a custom Host patch reaches the PTC SDK and a persisted Session. */
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium, type Browser, type Page } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
-import type {} from '@deepseek-ai/dsh-tools'
+
 import {
   assertFinalWorkspaceSnapshot, assertFixtureInventory, captureExpandedTurnProcessAria, compareOrRefreshGolden,
   fixtureUserPrompts, launchWebScaffold, recordFixture, selectedSessionFixture, watchConsole, webSnapshotMode, type WebScaffold,
@@ -24,6 +25,8 @@ describe('web snapshot: standalone string editor through PTC', () => {
   beforeAll(async () => {
     scaffold = await launchWebScaffold({
       developerTools: true,
+      // The recorded program is an async function body.
+      ptcExecutionMode: 'per-call',
       extraOverlayPath: [
         fileURLToPath(new URL('./pin-browse-picker.overlay.yml', import.meta.url)),
         fileURLToPath(new URL('./standalone-string-editor.overlay.yml', import.meta.url)),

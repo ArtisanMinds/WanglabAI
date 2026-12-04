@@ -30,13 +30,8 @@ export interface BundleDetailSectionProps {
   readonly image: (name: string, document: string, destination: string, fromNpm: boolean) => string | undefined
 }
 
-/** Bind bundle detail rendering to its controller-owned cache key.
- * @param helpers - Shared detail cache operation.
- * @returns The deferred detail section.
- */
-export function createBundleDetailSection(helpers: Pick<PluginManagerPageHelpers, 'bundleDetailKey'>) {
-  const { bundleDetailKey } = helpers
-
+/** Bind document presentation to the entry's existing detail-cache key. */
+export function createBundleDetailSection({ bundleDetailKey }: Pick<PluginManagerPageHelpers, 'bundleDetailKey'>) {
   /**
    * Read and render a bundle's detail document in the active language; relative images load from the Host beside it.
    * @param props - the bundle, the language, the reads, and the page's callbacks.
@@ -62,6 +57,5 @@ export function createBundleDetailSection(helpers: Pick<PluginManagerPageHelpers
       : state === undefined || state.status === 'loading' ? state : { status: 'ready', markdown: detail?.status === 'found' ? detail.markdown : undefined })
     return <DetailDocument state={shown} labels={labels} images={images} onRetry={() => { retry(name, version, language, fromNpm) }} />
   }
-
   return BundleDetailSection
 }

@@ -25,7 +25,7 @@ export function ConversationContent(props: ConversationContentProps) {
   const {
     sessionId, phase, hero, useSession, useSessions, useSessionStatus,
     useWorkspaces, useInput, useComposerBlock, renderSlot, renderSlotChain,
-    selectWorkspace, t, useFactorySlot,
+    moveDraft, t, useFactorySlot,
   } = props
   const session = useSession(snapshot => snapshot)
   const Views = useFactorySlot('views', ConversationSessionView)
@@ -49,31 +49,45 @@ export function ConversationContent(props: ConversationContentProps) {
   // scroll body: the seat's height as --dsh-composer-height, so controls clear
   // the composer as it grows, and the scrollport's own height as
   // --dsh-conversation-viewport-height, so a control can sit in the band the
-  // seat leaves visible. Callback ref, not an effect; stable identity prevents
-  // observer churn while the first blank session fills the resident body
-  // outlet.
+  // seat leaves visible. The scrollport's width goes on the body as
+  // --dsh-conversation-viewport-width, where the end reserve's lengths derive
+  // from it for the scrollport and the width handles alike; the width counts
+  // the scrollport's padding, so the inset it sizes does not change it.
+  // Callback ref, not an effect; stable identity prevents observer churn
+  // while the first blank session fills the resident body outlet.
   const seatObserver = useRef<ResizeObserver | null>(null)
   const seatResizeRef = useCallback((seat: HTMLDivElement | null): void => {
     seatObserver.current?.disconnect()
     seatObserver.current = null
     const scroller = seat?.parentElement ?? null
     if (seat === null || scroller === null) return
-    let publishedSeatHeight: number | undefined
-    let publishedViewportHeight: number | undefined
+    const content = scroller.closest<HTMLElement>('[data-conversation-content]')
+    /* v8 ignore next -- the scroll body renders only inside the Conversation body. */
+    if (content === null) return
+    let height: number | undefined
+    let viewport: number | undefined
+    let width: number | undefined
     seatObserver.current = new ResizeObserver(() => {
-      const seatHeight = seat.offsetHeight
-      const viewportHeight = scroller.clientHeight
-      if (seatHeight !== publishedSeatHeight) {
-        scroller.style.setProperty('--dsh-composer-height', `${seatHeight}px`)
-        publishedSeatHeight = seatHeight
+      const nextHeight = seat.offsetHeight
+      const nextViewport = scroller.clientHeight
+      const nextWidth = scroller.clientWidth
+      if (height !== nextHeight) {
+        height = nextHeight
+        scroller.style.setProperty('--dsh-composer-height', `${height}px`)
       }
-      if (viewportHeight !== publishedViewportHeight) {
-        scroller.style.setProperty('--dsh-conversation-viewport-height', `${viewportHeight}px`)
-        publishedViewportHeight = viewportHeight
+      if (viewport !== nextViewport) {
+        viewport = nextViewport
+        scroller.style.setProperty('--dsh-conversation-viewport-height', `${viewport}px`)
       }
+      // The body is an ancestor of the whole transcript: write its property only when the width changes,
+      // not on every report of the composer's height.
+      if (nextWidth === width) return
+      width = nextWidth
+      content.style.setProperty('--dsh-conversation-viewport-width', `${width}px`)
     })
     seatObserver.current.observe(seat)
-    seatObserver.current.observe(scroller)
+    // The scrollport's border box: its end inset changes only the content box, and no published length depends on that.
+    seatObserver.current.observe(scroller, { box: 'border-box' })
   }, [])
 
   const sessionWorkspace = sessionId === undefined
@@ -133,7 +147,7 @@ export function ConversationContent(props: ConversationContentProps) {
         onPick: (workspaceId) => {
           setPickerOpen(false)
           setPendingWorkspaceId(workspaceId)
-          void selectWorkspace(workspaceId).catch(() => {
+          void props.onWorkspaceSelected(workspaceId, moveDraft).catch(() => {
             setPendingWorkspaceId(current => current === workspaceId ? undefined : current)
           })
         },
@@ -158,6 +172,7 @@ export function ConversationContent(props: ConversationContentProps) {
   const blocked = !inert && composerBlock !== undefined
   const inputBar = renderSlot('conversation.composer.bar', {
     variant: hero ? 'hero' : 'composer',
+    occurrence: props.variant,
     ...(inert
       ? {
         disabled: true,
@@ -175,7 +190,7 @@ export function ConversationContent(props: ConversationContentProps) {
 
   const composerBar = (
     <div className={clsx(css.composerStack, hero && !paperConversation && css.composerHero)}>
-      {hero && !paperConversation && <HeroShell t={t} renderSlot={renderSlot} />}
+      {hero && !paperConversation && <HeroShell t={t} renderSlot={renderSlot} headline={props.headline} />}
       {hero && !embedded && heroWorkspaceRow}
       {hero && embedded && !paperConversation && <div className={css.heroWorkspaceRow}><div className={css.heroWorkspaceControls}>
         {renderSlot('conversation.hero.workspace', {
@@ -218,11 +233,16 @@ export function ConversationContent(props: ConversationContentProps) {
       data-content-phase={phase}
       data-paper-conversation={paperConversation ? '' : undefined}
     >
-      <div className={css.scrollBody} data-conversation-scroll="">
-        {hero && paperConversation && <HeroShell t={t} renderSlot={renderSlot} />}
-        {sessionId === undefined ? null : <Views />}
-        {!dshReadOnly() && composerSeat}
-      </div>
+      {/* The frame wraps the scroll body in every phase, so leaving the home keeps the composer mounted. */}
+      {renderSlot('conversation.hero.frame', { hero: hero && props.variant !== 'embedded' }, {
+        children: (
+          <div className={css.scrollBody} data-conversation-scroll="">
+            {hero && paperConversation && <HeroShell t={t} renderSlot={renderSlot} headline={props.headline} />}
+            {sessionId === undefined ? null : <Views />}
+            {!dshReadOnly() && composerSeat}
+          </div>
+        ),
+      })}
       <WidthControls container={body} phase={phase} />
     </div>
   )

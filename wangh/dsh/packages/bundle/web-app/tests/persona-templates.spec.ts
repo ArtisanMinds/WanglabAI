@@ -1,6 +1,7 @@
 /** Render shipped and Wanglab overlay personas against the native variable set. */
 import { readdirSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { dirname } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { expect, it } from 'vitest'
@@ -34,7 +35,8 @@ function templates(value: unknown, path = 'root'): Template[] {
 }
 
 const presetDirectory = new URL('../presets/', import.meta.url)
-const runtimeDirectory = new URL('../../../../../runtime/', import.meta.url)
+const runtimePatch = process.env.DSH_RUNTIME_PATCH_PATH ?? fileURLToPath(new URL('../../../../../runtime/wanglab.patch.yml', import.meta.url))
+const runtimeDirectory = pathToFileURL(`${dirname(runtimePatch)}/`)
 const overlays = [
   new URL('../cordis.patch.yml', import.meta.url),
   ...readdirSync(presetDirectory).filter(name => name.endsWith('.patch.yml')).map(name => new URL(name, presetDirectory)),
@@ -46,8 +48,9 @@ it.each(overlays)('renders $label personas without removed or unregistered varia
   expect(contributions.length).toBeGreaterThan(0)
   for (const section of contributions) {
     expect(() => renderPrompt({
-      sections: [section],
+      sections: [{ ...section, order: 0 }],
       contexts: [],
+      systemUpdates: () => [],
       variables: { provider: 'fixture-provider', model: 'fixture-model' },
       tools: [],
     }), section.name).not.toThrow()

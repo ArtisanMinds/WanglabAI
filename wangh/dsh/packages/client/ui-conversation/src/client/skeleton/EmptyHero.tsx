@@ -119,6 +119,8 @@ export interface HeroShellProps {
   t: HeroTranslate
   /** Authorized renderer for the hero brand-mark slot. */
   renderSlot: ConversationContentProps['renderSlot']
+  /** Text shown instead of the default headline and preview badge. */
+  headline?: string | undefined
   /** Overlay content after the stack (modals). */
   children?: ReactNode
 }
@@ -129,7 +131,7 @@ export interface HeroShellProps {
  * @param props - see {@link HeroShellProps}.
  * @returns the centered hero element tree.
  */
-export function HeroShell({ t, renderSlot, children }: HeroShellProps) {
+export function HeroShell({ t, renderSlot, headline, children }: HeroShellProps) {
   const [modelDescription, setModelDescription] = useState(embeddedModelDescription)
   const library = dshEmbeddedLibraryConversation()
   useEffect(() => {
@@ -151,7 +153,7 @@ export function HeroShell({ t, renderSlot, children }: HeroShellProps) {
                 fallback: <WangHMark size={34} className={css.heroMark} alt={t('hero.modelIconAlt')} />,
               })}
           </span>}
-          <span className={css.headlineText}>{t('hero.headline')}</span>
+          <span className={css.headlineText}>{headline ?? t('hero.headline')}</span>
         </div>
         {!library && <div className={css.body}>
           {modelDescription !== undefined && <div className={css.modelDescription} aria-live="polite">

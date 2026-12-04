@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// @vitest-environment jsdom
 import type { Context } from '@deepseek-ai/cordis'
 import * as modulesClient from '@deepseek-ai/dsh-client-modules/client'
 import type {
@@ -8,7 +9,13 @@ import type {
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppWebEntry } from '../src/boot.ts'
 
+// Startup tests supply their module graph explicitly; compiled seed validation belongs to built-artifact tests.
+vi.mock('../src/seed.ts', () => ({
+  getStaticModules: (): ClientModuleCreateOptions['staticModules'] => [],
+}))
+
 const MODULES_ID = '@deepseek-ai/dsh-client-modules'
+const REQUIRED_ID = '@deepseek-ai/dsh-client-ui-chat'
 const PROVIDER_CLIENT_ID = 'provider/client'
 const RUNTIME_CLIENT_ID = 'runtime/client'
 const win = globalThis as DshWindow
@@ -70,19 +77,19 @@ describe('bootstrap failure rendering', () => {
     await entry.dispose()
   })
 
-  it.each([false, true])('routes failed plugin activation with carrier presentation=%s', async (carrier) => {
+  it.each([false, true])('routes failed required plugin activation with carrier presentation=%s', async (carrier) => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const container = document.createElement('div')
     document.body.append(container)
     const target = installFacade()
     win.__DSH_BOOT__ = {
       rev: 'graph',
-      entries: [{ id: 'broken', url: '/broken.js', rev: '1' }],
-      batches: [{ phase: 'application', url: '/application.js', rev: '1', entries: ['broken'] }],
+      entries: [{ id: REQUIRED_ID, url: '/broken.js', rev: '1' }],
+      batches: [{ phase: 'application', url: '/application.js', rev: '1', entries: [REQUIRED_ID] }],
     }
     const entry = new AppWebEntry(container, {
       loadBundle: async () => {
-        target.load({ id: 'broken', factory: () => ({ apply() { throw new Error('plugin activation failed') } }) })
+        target.load({ id: REQUIRED_ID, factory: () => ({ apply() { throw new Error('plugin activation failed') } }) })
       },
     })
     const report = vi.fn<(reason: unknown) => void>()
@@ -90,14 +97,54 @@ describe('bootstrap failure rendering', () => {
       await entry.run(carrier ? report : undefined)
       if (carrier) {
         expect(report).toHaveBeenCalledOnce()
-        expect(String(report.mock.calls[0]![0])).toContain('broken')
+        expect(String(report.mock.calls[0]![0])).toContain(`${REQUIRED_ID} (required): failed: Error: plugin activation failed`)
         expect(container.querySelector('[data-dsh-boot-spinner]')).not.toBeNull()
         expect(container.textContent).not.toContain('Failed to load plugins')
       } else {
         expect(report).not.toHaveBeenCalled()
         expect(container.textContent).toContain('Failed to load plugins')
-        expect(container.textContent).toContain('broken')
+        expect(container.textContent).toContain(`${REQUIRED_ID} (required): failed: Error: plugin activation failed`)
       }
+    } finally {
+      await entry.dispose()
+    }
+  })
+
+  it.each([false, true])('mounts past a failed optional plugin without a failure report with carrier presentation=%s', async (carrier) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const container = document.createElement('div')
+    document.body.append(container)
+    const target = installFacade()
+    const entries: WebBootEntry[] = [
+      { id: 'broken', url: '/broken.js', rev: '1' },
+      { id: 'renderer', url: '/renderer.js', rev: '1' },
+    ]
+    win.__DSH_BOOT__ = {
+      rev: 'graph',
+      entries,
+      batches: [{ phase: 'application', url: '/application.js', rev: '1', entries: entries.map(row => row.id) }],
+    }
+    const mounted = vi.fn<(element: HTMLElement, ready: () => void) => () => void>((_element, ready) => {
+      ready()
+      return () => {}
+    })
+    const entry = new AppWebEntry(container, {
+      loadBundle: async () => {
+        target.load({ id: 'broken', factory: () => ({ apply() { throw new Error('plugin activation failed') } }) })
+        target.load({
+          id: 'renderer',
+          factory: () => ({ apply: (ctx: Context) => { ctx.reflect.provide('uiRenderer', { mount: mounted }) } }),
+        })
+      },
+    })
+    const report = vi.fn<(reason: unknown) => void>()
+    try {
+      await entry.run(carrier ? report : undefined)
+      expect(mounted).toHaveBeenCalledExactlyOnceWith(container, expect.any(Function))
+      expect(report).not.toHaveBeenCalled()
+      expect(warn).toHaveBeenCalledExactlyOnceWith('web boot: warning: 1 entry did not activate\nbroken: failed: Error: plugin activation failed')
+      expect(container.textContent).not.toContain('Failed to load plugins')
     } finally {
       await entry.dispose()
     }
@@ -301,23 +348,25 @@ it('draws the shared boot page before Host injections and resumes without replac
 })
 
 
-it('retries a failed resident plugin graph and replays the same host binding before mounting', async () => {
+it.each([false, true])('retries a failed resident plugin graph with retry failure=%s before mounting', async (retryFails) => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   const frame = document.createElement('iframe')
   document.body.append(frame)
   const child = frame.contentWindow!
+  const postMessage = vi.spyOn(child.parent, 'postMessage').mockImplementation(() => {})
   const container = frame.contentDocument!.body
   const target = installFacade()
   let attempts = 0
   const events: string[] = []
-  const entries = ['recoverable', 'renderer'].map(id => ({ id, url: `/${id}.js`, rev: '1' }))
+  const entries = [REQUIRED_ID, 'renderer'].map(id => ({ id, url: `/${id}.js`, rev: '1' }))
   win.__DSH_BOOT__ = { rev: 'graph', entries,
     batches: [{ phase: 'application', url: '/application.js', rev: '1', entries: entries.map(row => row.id) }] }
   const listener = (event: MessageEvent) => { if (event.data.type === 'wangh:dsh:chat-rebind') events.push(event.data.requestId) }
   const entry = new AppWebEntry(container, { loadBundle: async () => {
-    target.load({ id: 'recoverable', factory: () => ({ apply(ctx: Context) {
+    target.load({ id: REQUIRED_ID, factory: () => ({ apply(ctx: Context) {
       attempts++
       if (attempts === 1) throw new Error('initial activation failed')
+      if (retryFails) throw new Error('retry activation failed')
       child.addEventListener('message', listener)
       ctx.effect(() => () => child.removeEventListener('message', listener))
     } }) })
@@ -333,7 +382,18 @@ it('retries a failed resident plugin graph and replays the same host binding bef
     expect(failure).toHaveBeenCalledOnce()
     child.dispatchEvent(new MessageEvent('message', { origin: child.location.origin, source: child.parent,
       data: { type: 'wangh:dsh:chat-rebind', requestId: 'same-request', sessionId: 'same-session' } }))
-    await vi.waitFor(() => { expect({ events, attempts, failures: failure.mock.calls.map(row => String(row[0])) }).toEqual({ events: ['same-request', 'mounted'], attempts: 2, failures: expect.any(Array) }) })
+    if (retryFails) {
+      await vi.waitFor(() => { expect(failure).toHaveBeenCalledTimes(2) })
+      expect(String(failure.mock.calls[1]?.[0])).toContain(`${REQUIRED_ID} (required): failed: Error: retry activation failed`)
+      expect(events).toEqual([])
+      expect(postMessage).toHaveBeenCalledExactlyOnceWith({
+        type: 'wangh:dsh:chat-rebound', requestId: 'same-request', sessionId: 'same-session',
+        workspaceRoot: undefined, error: expect.stringContaining('retry activation failed'),
+      }, child.location.origin)
+    } else {
+      await vi.waitFor(() => { expect(events).toEqual(['same-request', 'mounted']) })
+      expect(failure).toHaveBeenCalledOnce()
+    }
     expect(attempts).toBe(2)
   } finally { await entry.dispose(); frame.remove() }
 })

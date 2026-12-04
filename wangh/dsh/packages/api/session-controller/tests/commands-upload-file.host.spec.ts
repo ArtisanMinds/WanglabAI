@@ -3,8 +3,10 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { Context, FiberState } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import { createInboxStub } from '@deepseek-ai/dsh-agent-loop-testkit'
-import type { Agent } from '@deepseek-ai/dsh-agent'
-import AttachmentStore, { AttachmentId } from '@deepseek-ai/dsh-attachment'
+import type { Agent, InboxTarget } from '@deepseek-ai/dsh-agent'
+import AttachmentStore from '@deepseek-ai/dsh-attachment'
+import type { AttachmentId } from '@deepseek-ai/dsh-attachment/types'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import type {
   FileAttachmentRef, ImageAttachmentLimits, ImageAttachmentRef, SaveFileAttachment, SaveFileStreamAttachment,
   SaveImageAttachment,
@@ -21,7 +23,7 @@ import { ApiSessionAgentController } from '../src/agent.ts'
 import { SessionCommandController } from '../src/commands.ts'
 import type { SessionRequestId } from '../src/types.ts'
 
-const SESSION = SessionId('upload-session')
+const SESSION = brandString<SessionId>('upload-session')
 const IMAGE_LIMITS: ImageAttachmentLimits = {
   maxImageBytes: 4,
   maxImagesPerMessage: 2,
@@ -31,7 +33,7 @@ const IMAGE_LIMITS: ImageAttachmentLimits = {
   mediaTypes: ['image/png'],
 }
 const STAGED_IMAGE: ImageAttachmentRef = {
-  attachmentId: AttachmentId(`sha256:${'12'.repeat(32)}`),
+  attachmentId: brandString<AttachmentId>(`sha256:${'12'.repeat(32)}`),
   mediaType: 'image/png',
   bytes: 3,
   width: 1,
@@ -71,7 +73,12 @@ async function uploadHarness(
     meta: { cwd: '/workspace', ...(origin === undefined ? {} : { origin }), ...(seed === undefined ? {} : { isSeeded: true }) },
   })
   const inbox = createInboxStub()
-  const followup = vi.fn()
+  const accept = (target: InboxTarget, message: UserMessage): void => {
+    const pending = target === 'next-turn' ? inbox.nextTurn : inbox.nextStep
+    session.append('agent/inbox/spliced', { target, start: pending.length, inserted: [message] })
+    inbox.append(target, message)
+  }
+  const followup = vi.fn((message: UserMessage) => { accept('next-turn', message) })
   const options = { provider: 'fixture', model: 'fixture-model' }
   const projection = await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
   const agent = {
@@ -86,14 +93,14 @@ async function uploadHarness(
     inbox,
     status: 'idle',
     ctx,
-    steer: vi.fn(),
+    steer: vi.fn((message: UserMessage) => { accept('next-step', message) }),
     followup,
     cancel: vi.fn(),
   } satisfies Agent
   agent.ctx = createScope(ctx, agent).ctx
   const disposeAgent = await ctx.agents.register(agent)
   const saveFile = vi.fn((input: SaveFileAttachment): Promise<FileAttachmentRef> => Promise.resolve({
-    attachmentId: AttachmentId(`sha256:${'cd'.repeat(32)}`),
+    attachmentId: brandString<AttachmentId>(`sha256:${'cd'.repeat(32)}`),
     name: input.name ?? 'file',
     bytes: input.data.byteLength,
   }))
@@ -101,7 +108,7 @@ async function uploadHarness(
     let bytes = 0
     for await (const chunk of input.data) bytes += chunk.byteLength
     return {
-      attachmentId: AttachmentId(`sha256:${'ef'.repeat(32)}`),
+      attachmentId: brandString<AttachmentId>(`sha256:${'ef'.repeat(32)}`),
       name: input.name ?? 'file',
       bytes,
     }
@@ -193,7 +200,7 @@ describe('Session file uploads', () => {
       attachments: [{ type: 'file', attachment: receipt.file }],
     })
     const image: ImageAttachmentRef = {
-      attachmentId: AttachmentId(`sha256:${'ab'.repeat(32)}`),
+      attachmentId: brandString<AttachmentId>(`sha256:${'ab'.repeat(32)}`),
       mediaType: 'image/png',
       bytes: 3,
       width: 1,
@@ -380,7 +387,7 @@ describe('Session file uploads', () => {
     expect(agent.model.current()).toBeUndefined()
     const resolveModel = vi.spyOn(ctx.llm, 'resolveModelInfo')
     const image: ImageAttachmentRef = {
-      attachmentId: AttachmentId(`sha256:${'ab'.repeat(32)}`),
+      attachmentId: brandString<AttachmentId>(`sha256:${'ab'.repeat(32)}`),
       mediaType: 'image/png', bytes: 3, width: 1, height: 1,
     }
     saveImages.mockResolvedValueOnce([image])
@@ -403,7 +410,7 @@ describe('Session file uploads', () => {
     await vi.waitFor(() => { expect(saveFile).toHaveBeenCalledOnce() })
     await disposeAgent()
     saved.resolve({
-      attachmentId: AttachmentId(`sha256:${'ab'.repeat(32)}`), name: 'late.bin', bytes: 3,
+      attachmentId: brandString<AttachmentId>(`sha256:${'ab'.repeat(32)}`), name: 'late.bin', bytes: 3,
     })
     await expect(uploading).rejects.toMatchObject({ code: 'session/not-found' })
   })
@@ -551,10 +558,9 @@ describe('Session file uploads', () => {
   })
 
   it('deduplicates a retried rpcId already present in the Agent inbox', async () => {
-    const { controller, agent, followup } = await uploadHarness()
+    const { controller, followup } = await uploadHarness()
     const request = promptRequest([{ type: 'text', text: 'once' }])
     await controller.prompt(request, USER_SOURCE)
-    agent.inbox.append('next-turn', followup.mock.calls[0]?.[0] as UserMessage)
     await expect(controller.prompt(request, USER_SOURCE)).resolves.toEqual({ accepted: true })
     expect(followup).toHaveBeenCalledOnce()
   })
@@ -637,7 +643,7 @@ describe('Session file uploads', () => {
     await vi.waitFor(() => { expect(saveImages).toHaveBeenCalledOnce() })
     await disposeAgent()
     admitted.resolve([{
-      attachmentId: AttachmentId('admitted-image'), mediaType: 'image/png', bytes: 3, width: 1, height: 1,
+      attachmentId: brandString<AttachmentId>('admitted-image'), mediaType: 'image/png', bytes: 3, width: 1, height: 1,
     }])
     await expect(prompting).rejects.toMatchObject({ code: 'session/not-found' })
   })
@@ -658,7 +664,7 @@ describe('Session file uploads', () => {
     await vi.waitFor(() => { expect(saveImages).toHaveBeenCalledOnce() })
     uploads.retirePrompt(agent, 'req-1')
     admitted.resolve([{
-      attachmentId: AttachmentId('admitted-image'), mediaType: 'image/png', bytes: 3, width: 1, height: 1,
+      attachmentId: brandString<AttachmentId>('admitted-image'), mediaType: 'image/png', bytes: 3, width: 1, height: 1,
     }])
     await expect(prompting).rejects.toMatchObject({
       code: 'session/attachment-invalid', details: { reason: 'FILE_NOT_STAGED' },

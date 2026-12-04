@@ -21,7 +21,7 @@ import type { ChatSnapshot } from '../contract/snapshot.ts'
 import { formatTokensPerSecond } from './message-chrome.ts'
 import { assistantStepReading } from '../contract/turn-metrics.ts'
 import { formatCacheHitPercent, formatTokens } from './token-format.ts'
-import { MEASURE_STYLE, useStatDialog } from './stat-dialog.ts'
+import { useStatDialog } from './stat-dialog.ts'
 import css from './StatsPills.module.css'
 import dialogCss from './stat-dialog.module.css'
 
@@ -215,11 +215,11 @@ function DialogPill({ stat, icon, label, text, title, titleValue, tooltip, child
   tooltip?: string
   children: ReactNode
 }) {
-  const { open, setOpen, rootRef, panelRef, pos } = useStatDialog()
+  const { open, setOpen, rootRef, panelRef, anchorName } = useStatDialog()
   return (
-    <span ref={rootRef} className={css.anchor} data-composer-stat={stat}>
-      <Tooltip label={tooltip ?? text} disabled={open}
-        {...tooltip === undefined ? FULL_READING_TOOLTIP : { portal: true, side: 'top' as const }}>
+    <span ref={rootRef} style={{ anchorName }} className={css.anchor} data-composer-stat={stat}>
+      {/* The open dialog already shows every figure; a tooltip would cover it. */}
+      <Tooltip label={tooltip ?? text} {...FULL_READING_TOOLTIP} onlyWhenClipped={tooltip === undefined} disabled={open}>
         <button
           type="button"
           className={css.pill}
@@ -238,7 +238,7 @@ function DialogPill({ stat, icon, label, text, title, titleValue, tooltip, child
           className={dialogCss.panel}
           role="dialog"
           aria-label={title}
-          style={pos ?? MEASURE_STYLE}
+          style={{ positionAnchor: anchorName }}
         >
           <div className={dialogCss.title}>
             <span className={dialogCss.titleLabel}>

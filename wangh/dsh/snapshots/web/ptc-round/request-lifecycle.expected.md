@@ -16,7 +16,7 @@
   - 'button "Request #1"'
 - term: Status
 - definition: Pending
-- term: Tokens
+- term: toks
 - definition: —
 
 # Streaming request
@@ -56,9 +56,9 @@
   - 'button "Request #1"'
 - term: Status
 - definition: Completed
-- term: Tokens
-- definition: 235 tok
+- term: toks
+- definition: 235 toks
 - term: Reasoning
-- definition: 75 tok
+- definition: 75 toks
 - term: Content
-- definition: 160 tok
+- definition: 160 toks

@@ -1,6 +1,6 @@
 /** Typed skill failures shared by the registry, providers, and the `skill` tool. */
 
-import { HarnessError } from '@deepseek-ai/dsh-llm'
+import { HarnessError } from '@deepseek-ai/dsh-error'
 
 /**
  * Every {@link SkillError} code:

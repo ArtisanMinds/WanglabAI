@@ -865,7 +865,7 @@ def extract_harness_prompt(form_data: dict, metadata: dict) -> HarnessPrompt:
             content = native.get("content")
             mode = native.get("mode", "queue")
             client_time_zone = native.get("clientTimeZone")
-            if not isinstance(content, list) or not content:
+            if not isinstance(content, list):
                 raise HarnessRuntimeError("The native DSH prompt has no content")
             if mode not in {"queue", "steer"}:
                 raise HarnessRuntimeError("The native DSH prompt mode is invalid")

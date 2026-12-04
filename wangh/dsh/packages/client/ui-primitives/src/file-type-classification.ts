@@ -121,7 +121,7 @@ export function classifyFileType(
   const name = basename(path).toLowerCase()
   const extension = fileExtension(name).toLowerCase()
   return classifyCodeFileType(name, extension, context)
-    ?? NAME_TYPES[name]
-    ?? EXTENSION_TYPES[extension]
+    ?? (Object.hasOwn(NAME_TYPES, name) ? NAME_TYPES[name] : undefined)
+    ?? (Object.hasOwn(EXTENSION_TYPES, extension) ? EXTENSION_TYPES[extension] : undefined)
     ?? 'other'
 }

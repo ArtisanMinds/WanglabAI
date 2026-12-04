@@ -1,9 +1,10 @@
 /** Sequential commits retain known effects and distinguish unchanged from uncertain failures. */
-import { writeFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { FsError } from '@deepseek-ai/dsh-fs'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
-import { expect, it, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { add, move, patch, remove, setup, update } from './harness.ts'
 
 class LostReplyFileSystem extends LocalFileSystem {
@@ -207,7 +208,9 @@ it('stops at the first provider sandbox denial under read-only policy', async ()
 it('retains earlier writes when the provider denies a move destination outside writable roots', async () => {
   const t = await setup({ mode: 'workspace-write' })
   await t.file('a', 'old\n')
-  const outside = resolve(process.cwd(), 'patch-commit-outside-root')
+  const outsideRoot = await mkdtemp(join(homedir(), '.dsh-patch-denied-'))
+  onTestFinished(() => rm(outsideRoot, { recursive: true, force: true }))
+  const outside = join(outsideRoot, 'patch-commit-outside-root')
   const b = t.record('add', 'b')
   expect(await t.run(patch(add('b'), move('a', outside)))).toEqual({ phase: 'commit', outcomes: [
     { status: 'completed', operation: b, changes: [{ path: b.path, before: null, after: 'new\n' }] },

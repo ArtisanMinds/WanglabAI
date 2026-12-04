@@ -1,5 +1,6 @@
 /** Session capability switches and Work actions in the composer. */
 import { useEffect, useRef, useState } from 'react'
+import type {} from '@deepseek-ai/dsh-agent-team/client'
 import type { SessionSelectToolsRequest, SessionToolChoice } from '@deepseek-ai/dsh-api-remotes/client'
 import { dshEmbeddedWebFetchDefault } from '@deepseek-ai/dsh-client-connection/embed'
 import {
@@ -17,6 +18,7 @@ export interface ExtensionControlInjected {
   listTools: (signal: AbortSignal) => Promise<readonly SessionToolChoice[]>
   selectTools: (tools: readonly string[], subagentsEnabled?: boolean,
     webToolOverrides?: SessionSelectToolsRequest['webToolOverrides']) => Promise<readonly string[]>
+  selectTeamMode?: (enabled: boolean) => Promise<void>
 }
 
 type ExtensionControlProps = PropsRuntime<'conversation.input.left'> &
@@ -28,7 +30,7 @@ type ExtensionControlProps = PropsRuntime<'conversation.input.left'> &
  * @returns the extension menu.
  */
 export function ExtensionControl({
-  sessionId, useSession, useSessions, useProjection, useInput, listTools, selectTools, insertGoal, openMarket, t,
+  sessionId, useSession, useSessions, useProjection, useInput, listTools, selectTools, selectTeamMode, insertGoal, openMarket, t,
 }: ExtensionControlProps) {
   const target = sessionId
   const sessionBusy = useSession(state => state?.running === true || (state?.pendingSubmissions.length ?? 0) > 0)
@@ -41,6 +43,8 @@ export function ExtensionControl({
   })
   const chat = preset === 'minimal'
   const explicitFetch = useProjection('enabledTools', selected => selected?.webToolOverrides?.fetch)
+  const team = useProjection('agentTeam')
+  const child = useSession(state => state.subagent !== null)
   const [open, setOpen] = useState(false)
   const [catalog, setTools] = useState<readonly SessionToolChoice[] | null>(null)
   const [modelFetchDefault, setModelFetchDefault] = useState(() => dshEmbeddedWebFetchDefault(target))
@@ -125,6 +129,8 @@ export function ExtensionControl({
     if (group === 'search') setLocalFetchOverride(!wasEnabled)
     setBusy(true)
     try {
+      if (group === 'subagents' && !child && team !== undefined) await selectTeamMode?.(!wasEnabled)
+      if (controller?.signal.aborted) return
       const enabledTools = nextTools.filter(tool => tool.enabled)
       const names = enabledTools.map(tool => tool.name)
       const selected = await (group === 'search' ? selectTools(names, undefined, { fetch: !wasEnabled })

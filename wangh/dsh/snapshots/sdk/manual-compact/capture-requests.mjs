@@ -13,6 +13,7 @@ export function apply(ctx, config) {
       purpose: options.purpose,
       maxTokens: options.maxTokens,
       reasoningEffort: options.reasoningEffort,
+      system: options.system,
       messages: options.messages,
       tools: options.tools,
     }) + '\n')

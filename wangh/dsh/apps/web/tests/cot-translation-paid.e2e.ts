@@ -1,12 +1,13 @@
 /** Recorded main conversation with independent audited native Flash translation from the real Web GUI. */
+/** Recorded main conversation with independent audited native Flash translation from the real Web GUI. */
 import { once } from 'node:events'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type {} from '@deepseek-ai/dsh-deepseek-account'
-import type {} from '@deepseek-ai/dsh-experimental-translator/types'
+
+
 import { pluginRecordOf } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session/types'
 import { chromium, type Browser } from 'playwright'
@@ -142,8 +143,12 @@ it.skipIf(MODE === 'record')('reuses saved native Account Flash translations acr
   const account = scaffold.ctx.get('deepseekAccount')
   if (account === undefined) throw new Error('Shipped native Account service is absent')
   // Only credential acquisition is nondeterministic; the Loader-owned native route and wire remain real.
-  const auth = vi.spyOn(account, 'resolveToken').mockImplementation(async (url: string) =>
-    new URL(url).origin === origin ? 'paid-browser-fixture-token' : undefined)
+  const credential = {
+    headers: { 'x-dsh-auth-token': 'paid-browser-fixture-token' },
+    revoked: new AbortController().signal, reject: () => Promise.resolve(),
+  }
+  const auth = vi.spyOn(account, 'resolveRequestCredential').mockImplementation(async (url: string) =>
+    new URL(url).origin === origin ? credential : undefined)
   resources.restoreAuth = () => { auth.mockRestore() }
   scaffold.ctx.emit('llm/adapters-updated')
   const owner = [...scaffold.ctx.loader.entries()].find(entry => entry.options.id === 'llm-deepseek-account')

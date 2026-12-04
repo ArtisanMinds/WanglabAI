@@ -12,8 +12,9 @@ import { IMAGE_GENERATION_SKILL } from './image-tool.ts'
 import type { SessionToolChoice, SessionSelectToolsRequest, SessionBindModelRequest } from './types.ts'
 
 const CORE = new Set(['bash', 'pwsh', 'read', 'read_image', 'write', 'edit', 'str_replace_editor', 'glob', 'grep'])
-const WORK = new Set(['skill', 'web_search', 'web_fetch', 'lsp', 'todo_write', 'get_goal', 'update_goal', 'job_output', 'job_list', 'job_kill', 'interrupt_agent', 'list_agents', 'ask_user_question', 'exit_plan_mode'])
-const DELEGATION = new Set(['subagent', 'subagent_fork', 'list_subagent_models', 'send_message', 'workflow', 'ralph'])
+const WORK = new Set(['skill', 'web_search', 'web_fetch', 'lsp', 'todo_write', 'get_goal', 'update_goal', 'job_output', 'job_list', 'job_kill', 'interrupt_agent', 'list_agents', 'wait_agent', 'ask_user_question', 'exit_plan_mode'])
+const TEAM = new Set(['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update'])
+const DELEGATION = new Set(['subagent', 'subagent_fork', 'list_subagent_models', 'send_message', 'workflow', 'ralph', ...TEAM])
 const WORKFLOW = new Set(['workflow', 'ralph'])
 /** Run-owned reading and writing tools remain available when installed by the Host. */
 const LIBRARY = new Set(['library_search', 'library_paper', 'library_update_paper', 'library_graph', 'writing_files', 'writing_read', 'writing_edit'])

@@ -509,7 +509,9 @@ export interface PiAiCompatProfile {
   supportsStrictTools?: boolean
   /** Anthropic gateway support for system-role turns carrying prompt, tool or effort changes. */
   supportsMidConvoSystemMessages?: boolean
+  /** Whether the exact model accepts in-history `tool_addition` and `tool_removal` blocks; requires `supportsMidConvoSystemMessages`. `anthropic-messages`. */
   supportsMidConvoToolChanges?: boolean
+  /** Whether the exact model transport accepts effort-only system messages and thinking binding controls; `anthropic-messages`. */
   supportsMidConvoEffort?: boolean
 }
 

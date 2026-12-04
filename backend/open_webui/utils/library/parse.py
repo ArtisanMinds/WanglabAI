@@ -13,7 +13,7 @@ import hashlib
 import re
 from pathlib import Path
 
-PARSE_VERSION = "pymupdf-2.2-doclayout-v4"
+PARSE_VERSION = "pymupdf-2.2-doclayout-v5"
 MAX_PAGES = 2000
 MAX_TEXT_CHARS = 8_000_000
 MAX_BLOCK_CHARS = 12000
@@ -79,7 +79,9 @@ def parse_pdf(path: str | Path, *, document_id: str, user_id: str,
     import pymupdf  # Native engine loads only when a parse job starts.
     from open_webui.utils.library.layout import reading_order
     from open_webui.utils.library.paragraphs import join_lines, reconstruct_paragraphs
-    from open_webui.utils.library.source_text import ocr_textpage, raw_source_blocks, source_line
+    from open_webui.utils.library.source_text import (
+        has_sparse_native_text_over_image, ocr_textpage, raw_source_blocks, source_line,
+    )
     from open_webui.utils.library import structure
 
     path = Path(path)
@@ -134,6 +136,7 @@ def parse_pdf(path: str | Path, *, document_id: str, user_id: str,
             tables, table_unavailable = page_tables(page, regions, width, height)
             if table_unavailable:
                 page_info["table_detection"] = "unavailable"
+            sparse_native_scan = has_sparse_native_text_over_image(page)
             textpage = ocr_textpage(page, language=ocr_language)
             text_extraction = "ocr" if textpage is not None else "text_layer"
             raw_blocks = raw_source_blocks(page, textpage=textpage)
@@ -193,7 +196,14 @@ def parse_pdf(path: str | Path, *, document_id: str, user_id: str,
                 block.update(id=block_id(document_id, page_index, index), block_index=index)
             blocks[start:] = ordered
             images = page.get_image_info()
-            page_info["extraction"] = text_extraction if ordered else "needs_ocr" if images or drawings else "blank"
+            page_info["extraction"] = (
+                # A successful partial OCR only covers embedded image regions;
+                # it does not prove that all content in a sparse-overlay scan
+                # was recognized. Keep it eligible for the billed page reader.
+                "needs_ocr" if sparse_native_scan
+                else text_extraction if ordered
+                else "needs_ocr" if images or drawings else "blank"
+            )
             page_info["regions"] = [{"kind": block["kind"], "bbox": block["bbox"]} for block in ordered]
             page_info["regions"].extend(region for region in regions if region["kind"] == "figure"
                                         or not ordered)
