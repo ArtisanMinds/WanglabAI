@@ -121,3 +121,10 @@ test('expired capability refreshes once before opening the raw stream', async t 
 	assert.equal(h.calls.filter(call => call.path === '/internal/v1/executor/route').length, 2);
 	assert.equal(attempts, 2);
 });
+
+test('plain HTTP error details remain visible when resolving an executor path', async t => {
+	const h = await fixture(t, () => Response.json({ detail: 'Executor workspace escapes its private root' }, { status: 403 }));
+	await assert.rejects(h.fs.resolve('/workspace'), {
+		code: 'FS_IO_ERROR', message: 'Executor workspace escapes its private root',
+	});
+});

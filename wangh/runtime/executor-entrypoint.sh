@@ -8,11 +8,10 @@ export OPEN_TERMINAL_WORKSPACE_TERMINAL=true
 # HOME is persistent and writable by full-access commands; a config.toml there
 # must not be able to reconfigure the executor's own server.
 export OPEN_TERMINAL_ISOLATED=true
-# WebUI only proxies files/workspace routes. Keep OpenTerminal's browser and
-# desktop surfaces off unless a deployment opts in explicitly; the model drives
-# Chromium through agent-browser, whose traffic is pinned to the egress proxy.
+# Embedded Browser uses OpenTerminal's per-user sessions and resource proxy.
+# The model's Chromium traffic remains pinned to the egress proxy.
 export OPEN_TERMINAL_ENABLE_DESKTOP="${OPEN_TERMINAL_ENABLE_DESKTOP:-false}"
-export OPEN_TERMINAL_ENABLE_BROWSER="${OPEN_TERMINAL_ENABLE_BROWSER:-false}"
+export OPEN_TERMINAL_ENABLE_BROWSER="${OPEN_TERMINAL_ENABLE_BROWSER:-true}"
 # Running /execute background processes follow the gateway's per-user cap.
 export OPEN_TERMINAL_MAX_PROCESSES="${OPEN_TERMINAL_MAX_PROCESSES:-${AGENT_EXECUTOR_MAX_PROCESSES:-8}}"
 

@@ -739,6 +739,21 @@ async def test_workspace_resume_preserves_range_headers_and_status(monkeypatch, 
 
 
 @pytest.mark.asyncio
+async def test_conditional_workspace_upload_returns_its_saved_etag(monkeypatch):
+    context = _context()
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    uploaded = {"path": "report.xlsx", "size": 16, "etag": '"saved-version"'}
+    save = AsyncMock(return_value=uploaded)
+    monkeypatch.setattr(dsh_web, "_upload_dsh_workspace_file", save)
+    request = Request({"type": "http", "method": "POST", "path": "/", "query_string": b"",
+        "headers": [(b"if-match", b'"opened-version"')]})
+    response = await dsh_web.upload_dsh_chat_workspace_file(request, context.chat_id, _user())
+    assert response.headers["etag"] == '"saved-version"'
+    assert json.loads(response.body) == uploaded
+    assert save.call_args.args[0].headers["if-match"] == '"opened-version"'
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("method,status", [("HEAD", 200), ("GET", 206), ("GET", 416)])
 async def test_pdf_preview_reuses_bounded_workspace_stream_and_keeps_ranges(monkeypatch, method, status):
     context = _context()

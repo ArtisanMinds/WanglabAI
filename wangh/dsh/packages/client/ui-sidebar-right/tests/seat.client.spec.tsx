@@ -312,23 +312,23 @@ function element(container: HTMLElement, selector: string): HTMLElement {
 }
 
 describe('RightbarSeat presentation', () => {
-  it.each([1440, 390])('starts new embedded conversations with Files closed at %i px and restores the previous conversation', async (width) => {
+  it.each([1440, 390])('starts embedded conversations with the native guide closed at %i px and restores the previous conversation', async (width) => {
     vi.stubGlobal('__DSH_EMBEDDED__', true)
     onTestFinished(() => { vi.unstubAllGlobals() })
     const h = await mountSeat(width)
     await act(async () => { h.registerPage('files') })
     expect(h.controller.isExpanded()).toBe(false)
     act(() => { h.controller.toggleExpanded() })
-    expect(h.controller.active()?.kind).toBe('files')
+    expect(h.controller.active()?.kind).toBe('guide')
     await act(async () => { await h.runtime.sessions.add({ id: OTHER }) })
     act(() => { h.selectSession(OTHER) })
     expect(h.controller.isExpanded()).toBe(false)
     act(() => { h.selectSession(SESSION) })
     expect(h.controller.isExpanded()).toBe(true)
-    expect(h.controller.active()?.kind).toBe('files')
+    expect(h.controller.active()?.kind).toBe('guide')
   })
 
-  it.each(['absent', 'closed', 'existing'] as const)('opens the embedded Files view from a file preview when Files is %s without duplicating it', async (filesState) => {
+  it.each(['absent', 'closed', 'existing'] as const)('opens Files through the native embedded guide when Files is %s without duplicating it', async (filesState) => {
     vi.stubGlobal('__DSH_EMBEDDED__', true)
     onTestFinished(() => { vi.unstubAllGlobals() })
     const h = await mountSeat()
@@ -336,7 +336,10 @@ describe('RightbarSeat presentation', () => {
     expect(h.view.container.querySelector('button[aria-label="New tab"]')).not.toBeNull()
     await act(async () => {
       h.registerPage('terminal', true)
-      h.registerPage('files')
+      h.runtime.ctx.sidebarRightTabs.register({
+        id: 'test/files', kind: 'files', title: () => 'Files',
+        guide: [{ id: 'default', order: 1, title: () => 'Files' }],
+      })
     })
     let filesId: TabId | undefined
     if (filesState !== 'absent') {
@@ -346,7 +349,9 @@ describe('RightbarSeat presentation', () => {
       if (filesState === 'closed') act(() => { h.controller.close(filesId!) })
     }
     expect(h.controller.active()?.id).toBe(preview.id)
-    fireEvent.click(element(h.view.container, 'button[aria-label="Open folder"]'))
+    fireEvent.click(element(h.view.container, 'button[aria-label="New tab"]'))
+    expect(h.controller.active()?.kind).toBe('guide')
+    fireEvent.click(element(h.view.container, '[data-sidebar-right-guide-entry="files"]'))
     const opened = h.controller.active()!
     expect(opened.kind).toBe('files')
     if (filesState === 'existing') expect(opened.id).toBe(filesId)
@@ -354,7 +359,8 @@ describe('RightbarSeat presentation', () => {
     expect(h.controller.tabsIn(SESSION).filter(tab => tab.kind === 'files')).toHaveLength(1)
     expect(h.controller.tabsIn(SESSION).some(tab => tab.kind === 'guide')).toBe(false)
     expect(h.layout().tabs[preview.id]).toBeDefined()
-    fireEvent.click(element(h.view.container, 'button[aria-label="Open folder"]'))
+    fireEvent.click(element(h.view.container, 'button[aria-label="New tab"]'))
+    fireEvent.click(element(h.view.container, '[data-sidebar-right-guide-entry="files"]'))
     expect(h.controller.active()?.id).toBe(opened.id)
     expect(h.controller.tabsIn(SESSION).filter(tab => tab.kind === 'files')).toHaveLength(1)
     fireEvent.click(element(h.view.container, 'button[aria-label="New terminal"]'))
@@ -362,7 +368,26 @@ describe('RightbarSeat presentation', () => {
     expect(h.controller.tabsIn(SESSION).some(tab => tab.kind === 'files')).toBe(true)
   })
 
-  it('updates the embedded folder add label with the locale and restores guide add when Files unregisters', async () => {
+  it('opens the native guide and Browser from embedded Files when Browser is available', async () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const h = await mountSeat()
+    await act(async () => {
+      h.registerPage('files')
+      h.runtime.ctx.sidebarRightTabs.register({
+        id: 'test/browser', kind: 'browser', title: () => 'Browser',
+        guide: [{ id: 'default', order: 1, title: () => 'Browser' }],
+      })
+      h.controller.openTab('files')
+    })
+    fireEvent.click(element(h.view.container, 'button[aria-label="New tab"]'))
+    expect(h.controller.active()?.kind).toBe('guide')
+    fireEvent.click(element(h.view.container, '[data-sidebar-right-guide-entry="browser"]'))
+    expect(h.controller.active()?.kind).toBe('browser')
+    expect(h.controller.tabsIn(SESSION).some(tab => tab.kind === 'files')).toBe(true)
+  })
+
+  it('uses the native embedded new-tab label when the locale and Files registration change', async () => {
     vi.stubGlobal('__DSH_EMBEDDED__', true)
     onTestFinished(() => { vi.unstubAllGlobals() })
     const h = await mountSeat()
@@ -374,12 +399,12 @@ describe('RightbarSeat presentation', () => {
         guide: [{ id: 'default', order: 1, title: () => 'Files' }],
       })
     })
-    expect(h.view.container.querySelector('button[aria-label="Open folder"]')).not.toBeNull()
+    expect(h.view.container.querySelector('button[aria-label="New tab"]')).not.toBeNull()
     act(() => { h.runtime.ctx.locale.setLocale('zh') })
-    const add = element(h.view.container, 'button[aria-label="打开文件夹"]')
+    const add = element(h.view.container, 'button[aria-label="新标签页"]')
     fireEvent.keyDown(add, { key: 'Tab' })
     fireEvent.focus(add)
-    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('打开文件夹')
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('新标签页')
     await act(async () => { releaseFiles() })
     expect(h.view.container.querySelector('button[aria-label="新标签页"]')).not.toBeNull()
   })

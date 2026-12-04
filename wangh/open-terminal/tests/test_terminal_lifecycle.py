@@ -71,6 +71,34 @@ def terminal(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_browser_websocket_without_subprotocol_echoes(terminal, monkeypatch):
+    import httpx
+    import websockets
+    from open_terminal.browser import router as browser
+
+    async def echo(socket):
+        await socket.send(await socket.recv())
+
+    session = SimpleNamespace(owner="browser-owner", peers=set())
+    monkeypatch.setattr(browser, "capability", lambda *_: session)
+    messages = asyncio.Queue()
+    messages.put_nowait({"type": "websocket.receive", "text": "browser-echo"})
+    async with httpx.AsyncClient() as profile:
+        monkeypatch.setattr(browser, "profiles", {session.owner: profile})
+        async with websockets.serve(echo, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            websocket = Mock(
+                accept=AsyncMock(), close=AsyncMock(), send_json=AsyncMock(),
+                send_text=AsyncMock(), receive=messages.get,
+                receive_json=AsyncMock(return_value={"url": f"ws://127.0.0.1:{port}/"}),
+            )
+            await asyncio.wait_for(browser.proxy_socket(websocket, "session", "capability"), 3)
+    websocket.send_json.assert_awaited_once_with({"type": "open", "protocol": ""})
+    websocket.send_text.assert_awaited_once_with("browser-echo")
+    assert not session.peers
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("requested_cwd", [None, "project"])
 async def test_execute_reports_resolved_starting_directory(
     terminal, monkeypatch, tmp_path, requested_cwd

@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, status
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, JSONResponse
 from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile
 from sqlalchemy import and_, cast, func, literal, String, or_
@@ -1108,6 +1108,8 @@ async def upload_workspace_file(
         if parent != ".":
             directory = parent if directory == "." else f"{directory}/{parent}"
     result = await upload_to_workspace(request, user, directory, scope)
+    if result.get("etag"):
+        return JSONResponse(result, headers={"ETag": result["etag"]})
     return result
 
 
@@ -1181,7 +1183,8 @@ async def upload_to_workspace(
             headers["X-Writing-Storage-Bytes"] = str(await asyncio.to_thread(workspace_writing_bytes, scope.user_id))
         proxied = _request_with(
             request,
-            query={"directory": scope.terminal_path(directory)},
+            query={"directory": scope.terminal_path(directory),
+                   "root": scope.root if request.headers.get("if-match") is not None else None},
             headers=headers,
         )
         payload, _ = await _proxy_json(proxied, user, "files/upload")
@@ -1196,6 +1199,8 @@ async def upload_to_workspace(
         "status": "ready",
         "metered": scope.metered,
     }
+    if isinstance(payload.get("etag"), str):
+        entry["etag"] = payload["etag"]
     uploaded_at = int(time.time())
     await asyncio.to_thread(_record_workspace_upload, scope, path, size, uploaded_at)
     entry["uploaded_at"] = uploaded_at

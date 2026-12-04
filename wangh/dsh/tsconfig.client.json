@@ -56,6 +56,9 @@
     "packages/client/*/tests/**/*.host.ts"
   ],
   "references": [
+    { "path": "./packages/extensions/dsh-context/tsconfig.client.json" },
+    { "path": "./packages/extensions/dsh-rewind/tsconfig.client.json" },
+    { "path": "./packages/extensions/dsh-notification/tsconfig.client.json" },
     { "path": "./packages/client/ui-action-cards" },
     { "path": "./packages/client/ui-creation-recommendations" },
     { "path": "./packages/client/ui-plugin-recommendations" },

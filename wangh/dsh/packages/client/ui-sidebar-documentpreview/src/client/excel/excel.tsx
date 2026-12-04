@@ -7,6 +7,7 @@ import type { ExcelFormat } from './format.ts'
 import type { ExcelPreview } from './model.ts'
 import type { LoadedExcelBodyProps } from './LazyExcelBody.tsx'
 import { parseExcel } from './parse.ts'
+import { UniverWorkbook } from './UniverWorkbook.tsx'
 import css from './ExcelBody.module.css'
 
 type State = { data: Uint8Array<ArrayBuffer>; format: ExcelFormat } & ({ value: ExcelPreview } | { error: string })
@@ -18,13 +19,14 @@ const scopedStyles = `@scope ([data-excel-preview]) { ${fortuneCss} }`
  * @param props - Complete workbook bytes, limits, and locale.
  * @returns An isolated spreadsheet surface with cancellable loading.
  */
-export function ExcelBody({ content, format, limits, t, loading }: LoadedExcelBodyProps): ReactNode {
+export function ExcelBody({ content, format, limits, t, loading, ...document }: LoadedExcelBodyProps): ReactNode {
   const data = content.kind === 'bytes' ? content.data : undefined
   const [state, setState] = useState<State>()
   const [attempt, setAttempt] = useState(0)
+  const [editing, setEditing] = useState(false)
   const workbookRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (data === undefined) return
+    if (data === undefined || editing) return
     const controller = new AbortController()
     setState(undefined)
     void parseExcel(data, format, limits, controller.signal).then(
@@ -32,7 +34,7 @@ export function ExcelBody({ content, format, limits, t, loading }: LoadedExcelBo
       (error: unknown) => { if (!controller.signal.aborted) setState({ data, format, error: error instanceof Error ? error.message : 'invalid' }) },
     )
     return () => { controller.abort() }
-  }, [data, format, limits, attempt])
+  }, [data, format, limits, attempt, editing])
   useEffect(() => {
     const element = workbookRef.current
     if (element === null || typeof ResizeObserver === 'undefined') return
@@ -41,8 +43,8 @@ export function ExcelBody({ content, format, limits, t, loading }: LoadedExcelBo
     observer.observe(element)
     return () => { observer.disconnect() }
   }, [state])
-  if (data === undefined) return <p className={css.status} role="alert">{t('invalid')}</p>
-  if (state?.data !== data || state.format !== format) return loading
+  if (data === undefined && !editing) return <p className={css.status} role="alert">{t('invalid')}</p>
+  if (state === undefined || (!editing && state.data !== data) || state.format !== format) return loading
   if ('error' in state) return <div className={css.status} role="alert">
     <span>{t(state.error === 'tooLarge' || state.error === 'timeout' || state.error === 'encoding' ? state.error : 'invalid')}</span>
     <Button size="sm" onClick={() => { setAttempt(value => value + 1) }}>{t('retry')}</Button>
@@ -54,6 +56,8 @@ export function ExcelBody({ content, format, limits, t, loading }: LoadedExcelBo
       <IconWarningTriangleOutlineRegular size={16} />
       <span>{t('unsupportedNotice', { features: state.value.unsupportedFeatures.map(feature => t(feature)).join(t('featureSeparator')) })}</span>
     </div>}
+    {format === 'xlsx' ? <UniverWorkbook key={document.resourceAddress} {...document} limits={limits} t={t}
+      data={state.data} preview={state.value} onEditingChange={setEditing} /> :
     <div ref={workbookRef} className={`${css.workbook} ${hasFormulas ? css.withFormulaWarning : ''}`}>
       {hasFormulas && <Tooltip portal openOnClick label={t('formulaWarning')} side="bottom" delayMs={500}>
         <button type="button" className={css.formulaWarning} aria-label={t('formulaWarning')} data-excel-formula-warning>
@@ -63,6 +67,6 @@ export function ExcelBody({ content, format, limits, t, loading }: LoadedExcelBo
       <Workbook key={`${attempt}:${t('language')}`} data={state.value.sheets} lang={t('language')}
         allowEdit={false} showToolbar={false} showFormulaBar showSheetTabs forceCalculation={false}
         cellContextMenu={['copy']} headerContextMenu={[]} sheetTabContextMenu={[]} filterContextMenu={[]} />
-    </div>
+    </div>}
   </section>
 }

@@ -1,6 +1,6 @@
 /** Iframe navigation provider with bounded application-known history. */
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { IframePresentation } from '../view/IframePresentation.ts'
+import type { BrowserPresentation } from '../view/BrowserPresentation.ts'
 import { emptyBrowserFrame, type BrowserFrame, type BrowserFrameState, type BrowserLoadError, type BrowserSandboxControl } from './BrowserFrame.ts'
 import type { BrowserPageOptions } from './BrowserPage.ts'
 import { BrowserNavigation } from './BrowserNavigation.ts'
@@ -8,7 +8,7 @@ import type { BrowserTarget } from './url.ts'
 
 /** Owns iframe navigation; the view reports loads without reading cross-origin content. */
 export class IframeImpl implements BrowserFrame {
-  readonly sandbox: BrowserSandboxControl = { setEnabled: (enabled) => { this.setSandbox(enabled) } }
+  readonly sandbox?: BrowserSandboxControl
   private readonly navigation: BrowserNavigation
   private readonly store: SnapshotStore<BrowserFrameState>
   private sandboxed = true
@@ -17,9 +17,13 @@ export class IframeImpl implements BrowserFrame {
   private disposal: Promise<void> | undefined
 
   /** @param options - initial checkpoint and persistence writer. @param presentation - iframe DOM adapter. */
-  constructor(private readonly options: BrowserPageOptions, private readonly presentation: IframePresentation) {
+  constructor(private readonly options: BrowserPageOptions, private readonly presentation: BrowserPresentation & {
+    show(value: { readonly target: BrowserTarget; readonly revision: number; readonly sandboxed: boolean }): void
+    dispose(): void
+  }, sandboxControl = true) {
+    if (sandboxControl) this.sandbox = { setEnabled: (enabled) => { this.setSandbox(enabled) } }
     this.navigation = new BrowserNavigation(options.initial)
-    this.store = createSnapshotStore({ ...emptyBrowserFrame(), sandboxEnabled: this.sandboxed })
+    this.store = createSnapshotStore({ ...emptyBrowserFrame(), sandboxEnabled: this.sandbox === undefined ? undefined : this.sandboxed })
   }
 
   /**
@@ -94,7 +98,7 @@ export class IframeImpl implements BrowserFrame {
     return { target, address: target === undefined ? 'empty' : state.navigation.status === 'unknown' ? 'unknown' : 'requested',
       loading: state.navigation.status === 'loading' && this.error === undefined,
       canGoBack: this.navigation.canGoBack, canGoForward: this.navigation.canGoForward,
-      error: this.error, sandboxEnabled: this.sandboxed }
+      error: this.error, sandboxEnabled: this.sandbox === undefined ? undefined : this.sandboxed }
   }
 
   private publish(): void {

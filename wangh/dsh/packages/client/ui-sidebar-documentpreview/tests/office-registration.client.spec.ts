@@ -153,6 +153,21 @@ it('requests a Host PDF with source identity and borrows the same binary cache r
   } finally { await h.close() }
 })
 
+it('retains only current embedded DOCX and PPTX editors when the original file changes', async () => {
+  const h = await harness()
+  try {
+    const policy = h.registry.candidates('notes.docx')[0]!.autoRefresh!
+    expect(policy('notes.docx')).toBe(true)
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    expect(policy('notes.docx')).toBe(false)
+    expect(policy('slides.PPTX')).toBe(false)
+    expect(policy('notes.doc')).toBe(true)
+    expect(policy('slides.ppt')).toBe(true)
+    vi.stubGlobal('__DSH_READ_ONLY__', true)
+    expect(policy('notes.docx')).toBe(true)
+  } finally { vi.unstubAllGlobals(); await h.close() }
+})
+
 it.each([
   ['rendererGeneration', 'gateway/invocation-unavailable'], ['rendererGeneration', 'gateway/service-unavailable'],
   ['render', 'gateway/invocation-unavailable'], ['render', 'gateway/service-unavailable'],

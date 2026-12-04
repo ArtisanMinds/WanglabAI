@@ -113,6 +113,125 @@ def upstream(body=b'', status=200, etag='"source"'):
         content=SimpleNamespace(iter_chunked=lambda _: chunks(body)), release=Mock())
 
 
+def json_request(path, payload):
+    body = json.dumps(payload).encode()
+
+    async def receive():
+        return {'type': 'http.request', 'body': body}
+
+    return Request({'type': 'http', 'method': 'POST', 'scheme': 'http', 'path': '/' + path,
+        'query_string': b'', 'headers': [(b'content-type', b'application/json')]}, receive)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('path', 'payload'), [
+    ('api/dsh-context/detail', {'sessionId': 'mine'}),
+    ('api/dsh-context/detail', {'sessionId': 'child', 'head': True}),
+    ('api/dsh-context/delta', {'sessionId': 'mine', 'seq': None, 'baseSeq': 1}),
+    ('api/dsh-context/facts', {'sessionId': 'mine', 'parts': ['head', 'nodes'], 'window': {'nodesTail': 20}}),
+    ('api/dsh-context/history', {'sessionId': 'mine', 'part': 'events', 'beforeSeq': 30, 'beforeIndex': 4, 'limit': 10}),
+    ('api/dsh-context/commands', {'sessionId': 'mine', 'beforeSeq': 30, 'limit': 10}),
+    ('api/dsh-context/attachment', {'sessionId': 'mine', 'attachmentId': 'sha256:' + 'a' * 64}),
+    ('api/dsh-context/heads', {'ids': ['mine', 'child']}),
+    ('api/dsh-rewind/candidates', {'sessionId': 'mine'}),
+    ('api/dsh-rewind/v1/preview', {'sessionId': 'mine', 'seq': 3}),
+    ('api/dsh-rewind/v1/commit', {'sessionId': 'mine', 'seq': 3, 'headSeq': 5, 'mode': 'conversation'}),
+])
+async def test_owned_plugin_routes_proxy_actual_payloads(monkeypatch, path, payload):
+    context = dsh_web.DshChatContext('chat', {}, {
+        'harness_session_id': 'mine', 'user_id': 'owner', 'chat_id': 'chat',
+    })
+    monkeypatch.setattr(dsh_web, '_dsh_scope_sessions', {})
+    dsh_web._remember_dsh_session(context, 'child')
+    source = SimpleNamespace(status=200, headers={'content-type': 'application/json'},
+        read=AsyncMock(return_value=b'{"ok":true}'), release=Mock())
+    transport = SimpleNamespace(request=AsyncMock(return_value=source))
+    target = dsh_web.DshProxyTarget('http://worker/agent', {}, {}, 'shared-dsh', 'default', False)
+    monkeypatch.setattr(dsh_web, '_resolve_target', AsyncMock(return_value=target))
+    monkeypatch.setattr(dsh_web, '_get_proxy_session', AsyncMock(return_value=transport))
+
+    response = await dsh_web._proxy_http(json_request(path, payload), path,
+        SimpleNamespace(id='owner'), context=context)
+
+    assert response.status_code == 200
+    assert json.loads(response.body) == {'ok': True}
+    call = transport.request.await_args
+    assert call.args[:2] == ('POST', 'http://worker/agent/' + path)
+    assert json.loads(call.kwargs['data']) == payload
+    assert call.kwargs['allow_redirects'] is False
+    assert response.headers['cache-control'] == 'private, no-store'
+    source.release.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('path', [
+    'api/dsh-context/detail', 'api/dsh-context/delta', 'api/dsh-context/facts',
+    'api/dsh-context/history', 'api/dsh-context/commands', 'api/dsh-context/attachment',
+    'api/dsh-context/heads',
+])
+async def test_context_routes_reject_foreign_session_before_upstream(monkeypatch, path):
+    context = dsh_web.DshChatContext('chat', {}, {
+        'harness_session_id': 'mine', 'user_id': 'owner', 'chat_id': 'chat',
+    })
+    transport = SimpleNamespace(request=AsyncMock())
+    monkeypatch.setattr(dsh_web, '_get_proxy_session', AsyncMock(return_value=transport))
+    payload = {'ids': ['other']} if path.endswith('/heads') else {'sessionId': 'other'}
+    if path.endswith('/delta'):
+        payload.update(seq=1, baseSeq=0)
+    elif path.endswith('/history'):
+        payload['part'] = 'events'
+    elif path.endswith('/attachment'):
+        payload['attachmentId'] = 'sha256:' + 'a' * 64
+
+    with pytest.raises(HTTPException) as error:
+        await dsh_web._proxy_http(json_request(path, payload), path,
+            SimpleNamespace(id='owner'), context=context)
+    assert error.value.status_code == 403
+    transport.request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('path', 'payload', 'expected'), [
+    ('api/dsh-context/heads', {'ids': ['mine', 'other']}, 403),
+    ('api/dsh-context/heads', {'ids': ['mine', 7]}, 400),
+    ('api/dsh-context/heads', {'ids': []}, 400),
+    ('api/dsh-context/heads', {'ids': ['mine'], 'sessionId': 'other'}, 400),
+    ('api/dsh-context/detail', {'sessionId': 'mine', 'ids': ['other']}, 400),
+    ('api/dsh-rewind/candidates', {'sessionId': 'other'}, 403),
+    ('api/dsh-rewind/v1/preview', {'sessionId': 'mine', 'seq': True}, 400),
+    ('api/dsh-rewind/v1/commit', {'sessionId': 'mine', 'seq': 3, 'headSeq': 5, 'mode': 'workspace'}, 400),
+])
+async def test_owned_plugin_routes_reject_mixed_scope_and_invalid_mutations(monkeypatch, path, payload, expected):
+    context = dsh_web.DshChatContext('chat', {}, {'harness_session_id': 'mine', 'user_id': 'owner'})
+    other = dsh_web.DshChatContext('other-chat', {}, {'harness_session_id': 'other', 'user_id': 'other-owner'})
+    monkeypatch.setattr(dsh_web, '_dsh_scope_sessions', {})
+    dsh_web._remember_dsh_session(other, 'other')
+    resolve = AsyncMock()
+    monkeypatch.setattr(dsh_web, '_resolve_target', resolve)
+    with pytest.raises(HTTPException) as error:
+        await dsh_web._proxy_http(json_request(path, payload), path, SimpleNamespace(id='owner'), context=context)
+    assert error.value.status_code == expected
+    resolve.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('path', ['api/dsh-context/detail', 'api/dsh-rewind/candidates'])
+@pytest.mark.parametrize('access', ['foreign-owner', 'no-context', 'wrong-method'])
+async def test_owned_plugin_routes_require_post_and_conversation_owner(monkeypatch, path, access):
+    context = dsh_web.DshChatContext('chat', {}, {'harness_session_id': 'mine', 'user_id': 'owner'})
+    request = json_request(path, {'sessionId': 'mine'})
+    if access == 'wrong-method':
+        request.scope['method'] = 'GET'
+    resolve = AsyncMock()
+    monkeypatch.setattr(dsh_web, '_resolve_target', resolve)
+    with pytest.raises(HTTPException) as error:
+        await dsh_web._proxy_http(request, path,
+            SimpleNamespace(id='other-owner' if access == 'foreign-owner' else 'owner'),
+            context=None if access == 'no-context' else context)
+    assert error.value.status_code == 403
+    resolve.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('method', ['list', 'search'])
 @pytest.mark.parametrize('projection_kind', ['sequenced', 'cached'])

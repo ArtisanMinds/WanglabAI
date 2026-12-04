@@ -46,7 +46,8 @@ function currentRunId(ctx) {
 function fsError(payload, fallback) {
 	const detail = payload?.detail;
 	const code = typeof detail?.code === 'string' ? detail.code : 'FS_IO_ERROR';
-	const message = typeof detail?.message === 'string' ? detail.message : fallback;
+	const message = typeof detail === 'string' ? detail
+		: typeof detail?.message === 'string' ? detail.message : fallback;
 	return new FsError(message, code);
 }
 

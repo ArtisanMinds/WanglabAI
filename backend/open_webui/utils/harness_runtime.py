@@ -3538,6 +3538,8 @@ class HarnessRunExecutor:
         usage = await self._usage_totals()
         data = {
             "id": self.run.message_id,
+            **({"notification_id": f"dsh:{self.run.harness_session_id}:{self.target_turn}"}
+               if self.metadata.get("dsh_native") is True and self.target_turn is not None else {}),
             "content": serialize_output(output),
             "output": output,
             "usage": usage,

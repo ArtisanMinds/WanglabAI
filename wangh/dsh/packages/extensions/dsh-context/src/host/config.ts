@@ -1,0 +1,78 @@
+import z from '@deepseek-ai/schemastery'
+import type { PluginSettings } from '../shared/types'
+
+export const DEFAULT_BOUNDS = {
+  maxRequestSteps: 1500,
+  maxKeptTurns: 300,
+  maxEvents: 400,
+  maxNodes: 2000,
+  maxArchiveNodes: 400,
+  maxFileOps: 400,
+  maxCommands: 400,
+  maxSpans: 2_000,
+  maxCommandChars: 4096,
+}
+
+export type FoldBounds = typeof DEFAULT_BOUNDS & {
+  headOnly?: boolean
+}
+
+export type Config = Partial<FoldBounds> & Partial<PluginSettings>
+
+export const HISTORY_LIMIT = Number.MAX_SAFE_INTEGER
+
+export function historyBounds(bounds: FoldBounds): FoldBounds {
+  return {
+    ...bounds,
+    maxRequestSteps: HISTORY_LIMIT,
+    maxKeptTurns: HISTORY_LIMIT,
+    maxEvents: HISTORY_LIMIT,
+    maxNodes: HISTORY_LIMIT,
+    maxArchiveNodes: HISTORY_LIMIT,
+    maxFileOps: HISTORY_LIMIT,
+    maxSpans: HISTORY_LIMIT,
+  }
+}
+
+export function volatileField<S extends z>(field: S): S {
+  const volatile = (field as unknown as { volatile?: () => S }).volatile
+  return typeof volatile === 'function' ? volatile.call(field) : field
+}
+
+function count(defaultValue: number) {
+  return z.number().min(1).step(1).default(defaultValue)
+}
+
+export const Config = z.object({
+  maxRequestSteps: count(DEFAULT_BOUNDS.maxRequestSteps),
+  maxKeptTurns: count(DEFAULT_BOUNDS.maxKeptTurns),
+  maxEvents: count(DEFAULT_BOUNDS.maxEvents),
+  maxNodes: count(DEFAULT_BOUNDS.maxNodes),
+  maxArchiveNodes: count(DEFAULT_BOUNDS.maxArchiveNodes),
+  maxFileOps: count(DEFAULT_BOUNDS.maxFileOps),
+  maxCommands: count(DEFAULT_BOUNDS.maxCommands),
+  maxSpans: count(DEFAULT_BOUNDS.maxSpans),
+  maxCommandChars: count(DEFAULT_BOUNDS.maxCommandChars),
+  defaultPlacement: volatileField(z.union(['all', 'tab', 'sidebar', 'hide']).default('all').loose()),
+  defaultGranularity: volatileField(z.union(['step', 'turn']).default('step').loose()),
+  defaultTimelineMode: volatileField(z.union(['total', 'delta']).default('total').loose()),
+  defaultDeltaBase: volatileField(z.union(['step', 'turn']).default('step').loose()),
+  defaultToolSort: volatileField(z.union(['size', 'count', 'name']).default('count').loose()),
+  defaultFileSort: volatileField(z.union(['count', 'lines', 'latest', 'path', 'name']).default('lines').loose()),
+  sessionPanelCard: volatileField(z.union(['show', 'hide']).default('show').loose()),
+})
+
+export function resolveBounds(config: Config | undefined): FoldBounds {
+  const resolved = Config(config ?? {}) as FoldBounds & Record<string, unknown>
+  return {
+    maxRequestSteps: resolved.maxRequestSteps,
+    maxKeptTurns: resolved.maxKeptTurns,
+    maxEvents: resolved.maxEvents,
+    maxNodes: resolved.maxNodes,
+    maxArchiveNodes: resolved.maxArchiveNodes,
+    maxFileOps: resolved.maxFileOps,
+    maxCommands: resolved.maxCommands,
+    maxSpans: resolved.maxSpans,
+    maxCommandChars: resolved.maxCommandChars,
+  }
+}

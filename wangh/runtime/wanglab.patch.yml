@@ -66,6 +66,9 @@
 - id: ui-workspace
   disabled: false
 
+- id: ui-sidebar-browser
+  disabled: false
+
 - id: session-log-download
   config:
     # OpenWebUI keeps the authenticated route for Sidebar downloads while

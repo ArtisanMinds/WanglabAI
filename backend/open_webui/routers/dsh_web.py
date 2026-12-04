@@ -30,7 +30,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import aiohttp
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, status
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import Response, StreamingResponse, JSONResponse
 from pydantic import BaseModel, Field, StrictBool
 from open_webui.env import (
     AGENT_DEFAULT_TERMINAL_ID,
@@ -69,6 +69,8 @@ from open_webui.routers.agent_files import (
 from open_webui.utils.dsh_workspace_cache import WorkspaceListingCache
 from open_webui.utils.dsh_static_archive import archived_static_response
 from open_webui.routers.dsh_attachments import router as attachment_router
+from open_webui.routers.dsh_browser import router as dsh_browser_router
+from open_webui.routers.dsh_office import router as dsh_office_router
 from open_webui.routers.dsh_history import router as history_router
 from open_webui.socket.main import get_event_emitter
 from open_webui.utils.upload_limits import MAX_UPLOAD_BYTES, MAX_COMPOSER_FILES
@@ -179,6 +181,8 @@ _dsh_event_results: dict[tuple[str, str, str, str], ScopedStreams] = {}
 router = APIRouter()
 router.include_router(attachment_router)
 router.include_router(history_router)
+router.include_router(dsh_browser_router)
+router.include_router(dsh_office_router)
 
 DSH_WEB_BASE_PATH = "/api/v1/wanglab/dsh"
 # Static DSH files are immutable build output.  Keep them below the same
@@ -8046,6 +8050,91 @@ async def _commit_native_prompt_files(request, user, context, session_id, conten
     return output
 
 
+async def _proxy_owned_post_json(
+    request: Request, path: str, user, context: DshChatContext, payload: dict,
+) -> Response:
+    """Send an already-authorized plugin JSON request to this chat's worker."""
+    target = await _resolve_target(request, user, context_id=context.terminal_context_id,
+        affinity_key=context.harness_session_id, agent_session=context.session)
+    session = await _get_proxy_session()
+    try:
+        upstream = await session.request("POST", _upstream_url(target, path, ""),
+            headers={**_request_headers(request, target), "Content-Type": "application/json"},
+            data=json.dumps(payload, ensure_ascii=True).encode(), allow_redirects=False)
+        try:
+            body = await upstream.read()
+        finally:
+            upstream.release()
+    except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+        raise HTTPException(503, "Owned conversation route is temporarily unavailable") from error
+    return Response(body, status_code=upstream.status,
+        headers={"Content-Type": "application/json", "Cache-Control": "private, no-store"})
+
+
+async def _proxy_rewind_request(request: Request, path: str, user, context: DshChatContext | None) -> Response:
+    """Carry the plugin's existing Fetch contract through the owned chat route."""
+    routes = {
+        "api/dsh-rewind/candidates": {"sessionId"},
+        "api/dsh-rewind/v1/preview": {"sessionId", "seq"},
+        "api/dsh-rewind/v1/commit": {"sessionId", "seq", "headSeq", "mode"},
+    }
+    if (context is None or request.method != "POST"
+        or str(_session_value(context.session, "user_id") or "") != str(user.id)):
+        raise HTTPException(403, "Rewind requires an owned conversation")
+    try:
+        payload = await request.json()
+    except ClientDisconnect:
+        return Response(status_code=499)
+    except (ValueError, UnicodeDecodeError) as error:
+        raise HTTPException(400, "Invalid rewind request") from error
+    if (not isinstance(payload, dict) or set(payload) != routes[path]
+        or not isinstance(payload.get("sessionId"), str)
+        or not _scoped_session_allowed(context, payload["sessionId"])):
+        raise HTTPException(403, "Rewind is limited to this conversation")
+    if any(type(payload[key]) is not int or payload[key] < 0 for key in ("seq", "headSeq") if key in payload):
+        raise HTTPException(400, "Invalid rewind position")
+    if "mode" in payload and payload["mode"] != "conversation":
+        raise HTTPException(400, "Workspace files are not part of conversation rewind")
+    return await _proxy_owned_post_json(request, path, user, context, payload)
+
+
+async def _proxy_context_request(request: Request, path: str, user, context: DshChatContext | None) -> Response:
+    """Forward Context reads only for sessions already scoped to this owned chat."""
+    routes = {
+        "api/dsh-context/detail": ({"sessionId", "head"}, {"sessionId"}),
+        "api/dsh-context/delta": ({"sessionId", "seq", "baseSeq"}, {"sessionId", "seq", "baseSeq"}),
+        "api/dsh-context/facts": ({"sessionId", "parts", "window"}, {"sessionId"}),
+        "api/dsh-context/history": ({"sessionId", "part", "beforeSeq", "beforeIndex", "limit"}, {"sessionId", "part"}),
+        "api/dsh-context/commands": ({"sessionId", "beforeSeq", "limit"}, {"sessionId"}),
+        "api/dsh-context/attachment": ({"sessionId", "attachmentId"}, {"sessionId", "attachmentId"}),
+        "api/dsh-context/heads": ({"ids"}, {"ids"}),
+    }
+    if (context is None or request.method != "POST"
+        or str(_session_value(context.session, "user_id") or "") != str(user.id)):
+        raise HTTPException(403, "Context reads require an owned conversation")
+    try:
+        payload = await request.json()
+    except ClientDisconnect:
+        return Response(status_code=499)
+    except (ValueError, UnicodeDecodeError) as error:
+        raise HTTPException(400, "Invalid Context request") from error
+    allowed, required = routes[path]
+    if (not isinstance(payload, dict) or not required.issubset(payload)
+        or not set(payload).issubset(allowed)):
+        raise HTTPException(400, "Invalid Context request fields")
+    if path == "api/dsh-context/heads":
+        ids = payload["ids"]
+        if (not isinstance(ids, list) or not ids or len(ids) > 64
+            or any(not isinstance(session_id, str) or not session_id for session_id in ids)):
+            raise HTTPException(400, "Invalid Context session ids")
+        if any(not _scoped_session_allowed(context, session_id) for session_id in ids):
+            raise HTTPException(403, "Context reads are limited to this conversation")
+    elif (not isinstance(payload["sessionId"], str)
+        or not _scoped_session_allowed(context, payload["sessionId"])):
+        raise HTTPException(403, "Context reads are limited to this conversation")
+    return await _proxy_owned_post_json(request, path, user, context, payload)
+
+
 async def _proxy_http(
     request: Request,
     path: str,
@@ -8103,6 +8192,12 @@ async def _proxy_http_request(
 ) -> Response:
     # The trailing slash is part of DSH's /plugins/??... batch resource URL.
     wire_path = path.lstrip("/")
+    if wire_path in {"api/dsh-rewind/candidates", "api/dsh-rewind/v1/preview", "api/dsh-rewind/v1/commit"}:
+        return await _proxy_rewind_request(request, wire_path, user, context)
+    if wire_path in {"api/dsh-context/detail", "api/dsh-context/delta", "api/dsh-context/facts",
+                     "api/dsh-context/history", "api/dsh-context/commands", "api/dsh-context/attachment",
+                     "api/dsh-context/heads"}:
+        return await _proxy_context_request(request, wire_path, user, context)
     if _is_static_resource_path(wire_path, request.url.query):
         archived = await archived_static_response(request, wire_path)
         if archived is not None:
@@ -9492,7 +9587,10 @@ async def upload_dsh_chat_workspace_file(
     """Stream one browser file into the selected conversation directory."""
 
     context = await _resolve_scoped_surface_context(request, user, chat_id)
-    return await _upload_dsh_workspace_file(request, user, context)
+    uploaded = await _upload_dsh_workspace_file(request, user, context)
+    if uploaded.get("etag"):
+        return JSONResponse(uploaded, headers={"ETag": uploaded["etag"]})
+    return uploaded
 
 
 def _dsh_file_scope(user, context):

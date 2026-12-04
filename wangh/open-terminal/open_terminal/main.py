@@ -44,7 +44,7 @@ from open_terminal.env import sanitized_environ
 from open_terminal.utils.runner import PipeRunner, ProcessRunner, create_runner, read_pty, write_pty, PtyRunner, windows_command_shell
 from open_terminal.utils.runner import subprocess_environment, workspace_terminal_command
 from open_terminal.env import WORKSPACE_TERMINAL
-from open_terminal.utils.fs import UserFS, FullFileResponse, TemporaryFileResponse, edit_patch, text_file_response, line_range_offsets
+from open_terminal.utils.fs import UserFS, FullFileResponse, TemporaryFileResponse, edit_patch, text_file_response, line_range_offsets, file_etag, FilePreconditionFailed
 from open_terminal.utils.limits import CHUNK_SIZE, NormalizeNullQueryMiddleware, run_io, run_worker
 from open_terminal.utils.office_preview import OFFICE_EXTENSIONS, MAX_PREVIEW_BYTES, cached_office_preview, render_office_preview
 from open_terminal.utils.git import GitRepository
@@ -1021,15 +1021,17 @@ async def display_file(
 class _WorkspaceDownloadResponse(FileResponse):
     def __init__(self, stream: BinaryIO, *, media_type: str = "application/octet-stream"):
         self.stream = stream
+        metadata = os.fstat(stream.fileno())
         # Keep the authorized inode open: FileResponse must not reopen a path
         # that could have been replaced with an out-of-workspace symlink.
         super().__init__(
             f"/proc/self/fd/{stream.fileno()}",
-            stat_result=os.fstat(stream.fileno()),
+            stat_result=metadata,
             media_type=media_type,
             headers={
                 "Cache-Control": "private, no-store",
                 "X-Content-Type-Options": "nosniff",
+                "ETag": file_etag(metadata),
             },
         )
 
@@ -1769,6 +1771,7 @@ async def upload_file(
     directory: str = Query(..., description="Destination directory for the file."),
     fs: UserFS = Depends(get_filesystem),
     overwrite: bool = True,
+    root: str | None = None,
 ):
     try:
         content_type, _ = parse_options_header(http_request.headers.get("content-type"))
@@ -1799,8 +1802,19 @@ async def upload_file(
 
     try:
         fs._check_path(path)
-        await fs.mkdir(directory)
-        size = await fs.write_chunks(path, chunks(), overwrite=overwrite)
+        if_match = http_request.headers.get("if-match")
+        version = None
+        if if_match is not None:
+            if not overwrite:
+                raise HTTPException(400, "If-Match cannot create a new file")
+            size, version = await fs.replace_workspace_chunks(path, chunks(), root=root, if_match=if_match)
+        else:
+            await fs.mkdir(directory)
+            size = await fs.write_chunks(path, chunks(), overwrite=overwrite)
+    except FilePreconditionFailed as e:
+        raise HTTPException(status_code=412, detail="The file changed after it was opened. Reload it before saving.") from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except FileExistsError as e:
         raise HTTPException(status_code=409, detail="A file with this name already exists") from e
     except PermissionError as e:
@@ -1809,6 +1823,8 @@ async def upload_file(
         raise HTTPException(status_code=400, detail=str(e))
     finally:
         await form.close()
+    if version is not None:
+        return JSONResponse({"path": path, "size": size, "etag": version}, headers={"ETag": version})
     return {"path": path, "size": size}
 
 

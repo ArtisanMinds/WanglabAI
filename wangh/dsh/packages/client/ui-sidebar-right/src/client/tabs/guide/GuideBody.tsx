@@ -17,10 +17,9 @@
  * while `sidebar.right.tab.guide.actions` has registrations.
  * Picking one opens that type as a page
  * in this tab's place, so the guide is a doorway rather than a page that stays
- * open. Embedded sessions replace saved guide tabs with Files, matching their default page.
+ * open.
  */
-import { useEffect, useState } from 'react'
-import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
+import { useState } from 'react'
 import { Menu, ShortcutKeys } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { ReactNode } from 'react'
@@ -134,10 +133,6 @@ export function GuideBody({
   const shortcuts = useShortcuts(entries => entries)
   const { tab } = useTabInfo()
   const entries = useGuideEntries(entries => entries)
-  const files = dshEmbedded() ? entries.find(entry => entry.kind === 'files') : undefined
-  useEffect(() => {
-    if (files !== undefined) tab.actions.openTab(files.kind, { replaceTab: true })
-  }, [files, tab.actions])
   const unpinned = useEntryPins(ids => ids)
   const hasEntryActions = useEntryActions(registered => registered)
   // A new page replaces the guide; a page already in its pane is revealed, and the guide then closes itself.
@@ -146,7 +141,6 @@ export function GuideBody({
     tab.actions.close()
   }
   const visibleEntries = entries.filter(entry => entry.kind === FIXED_GUIDE_KIND || !unpinned.includes(guideEntryId(entry)))
-  if (files !== undefined) return null
   const options = {
     hookContext: useTabInfo,
     fallback: (

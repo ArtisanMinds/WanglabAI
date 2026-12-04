@@ -89,11 +89,11 @@ function mountGuide(entries: readonly SidebarRightGuideBox[], custom?: (key: str
 }
 
 describe('GuideBody', () => {
-  it('replaces a saved embedded Start tab with Files without duplicate launcher cards', () => {
+  it('shows native launcher cards in an embedded Start tab without opening Files', () => {
     vi.stubGlobal('__DSH_EMBEDDED__', true)
     const h = mountGuide([box('files', 10), box('terminal', 20)])
-    expect(h.openTab).toHaveBeenCalledWith('files', { replaceTab: true })
-    expect(h.boxes()).toEqual([])
+    expect(h.openTab).not.toHaveBeenCalled()
+    expect(h.boxes()).toEqual(['files', 'terminal'])
   })
   it('shows configured guide bindings and omits cleared key labels', () => {
     for (const keys of [['Ctrl', 'P'], []]) {

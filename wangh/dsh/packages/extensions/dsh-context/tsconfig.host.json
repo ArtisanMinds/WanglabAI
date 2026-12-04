@@ -1,0 +1,20 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src", "outDir": "lib/types",
+    "strict": true, "noUncheckedIndexedAccess": false, "exactOptionalPropertyTypes": false, "noImplicitOverride": false,
+    "noUnusedLocals": false, "noUnusedParameters": false, "types": ["node"]
+  },
+  "include": ["src/index.ts", "src/host", "src/shared"],
+  "references": [
+    { "path": "../../../vendor/cordis" },
+    { "path": "../../core/session" },
+    { "path": "../../session/session-projection" },
+    { "path": "../../session/session-projection-cache" },
+    { "path": "../../client/connection/tsconfig.host.json" },
+    { "path": "../../api/session-controller/tsconfig.host.json" },
+    { "path": "../../util/crypto" },
+    { "path": "../../util/workspace-path" },
+    { "path": "../../../vendor/schemastery" }
+  ]
+}

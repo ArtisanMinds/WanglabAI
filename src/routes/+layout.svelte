@@ -247,8 +247,8 @@
 		const conversationNotifications = $settings.chatNotifications ?? true;
 		if (!conversationNotifications) return;
 		const messageId = event.message_id || data.id;
-		const notificationId = `${event.chat_id}:${messageId}`;
-		if (messageId) {
+		const notificationId = data.notification_id || (messageId ? `${event.chat_id}:${messageId}` : null);
+		if (notificationId) {
 			if (notifiedMessages.has(notificationId)) return;
 			notifiedMessages.add(notificationId);
 			if (notifiedMessages.size > 512) notifiedMessages.delete(notifiedMessages.values().next().value);
@@ -287,6 +287,7 @@
 		});
 	};
 	const TOKEN_EXPIRY_BUFFER = 60; // seconds
+	setContext('chatEventHandler', chatEventHandler);
 	const checkTokenExpiry = async () => {
 		const exp = $user?.expires_at; // token expiry time in unix timestamp
 		const now = Math.floor(Date.now() / 1000); // current time in unix timestamp

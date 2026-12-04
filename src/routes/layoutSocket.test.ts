@@ -114,6 +114,26 @@ describe('resident surface socket recovery', () => {
 });
 
 describe('completion notifications while the sidebar loads', () => {
+	it.each([false, true])('notifies once when the iframe and server report the same turn (server first: %s)', async (serverFirst) => {
+		const custom = vi.fn();
+		const handler = runInNewContext(`${chatEventHandlerOwner}; chatEventHandler;`, {
+			$chats: [], $chatId: 'another-chat', $settings: {}, $isLastActiveTab: true,
+			$playingNotificationSound: false, $i18n: { t: (key: string) => key },
+			document: { visibilityState: 'hidden' }, navigator: { userActivation: { hasBeenActive: false } },
+			notifiedMessages: new Set(), reconcileChatStates: vi.fn(), applyChatOutcome: vi.fn(),
+			chatCompletionOutcome, displayChatTitle, removeDetails: (content: string) => content,
+			completionNotificationContent: (content: string) => content,
+			toast: { custom }, NotificationToast: {}
+		}) as (event: unknown) => Promise<void>;
+		const completion = { chat_id: 'finished-chat', data: { type: 'chat:completion', data: {
+			done: true, notification_id: 'dsh:native-a:2', content: 'Finished', finish_reason: 'completed'
+		} } };
+		const server = { ...completion, message_id: 'receipt-id' };
+		for (const event of serverFirst ? [server, completion] : [completion, server]) await handler(event);
+		expect(custom).toHaveBeenCalledOnce();
+		await handler({ ...completion, data: { ...completion.data, data: { ...completion.data.data, notification_id: 'dsh:native-a:3' } } });
+		expect(custom).toHaveBeenCalledTimes(2);
+	});
 	it.each([
 		{ chats: null, title: undefined, expected: 'New Chat' },
 		{ chats: [], title: undefined, expected: 'New Chat' },

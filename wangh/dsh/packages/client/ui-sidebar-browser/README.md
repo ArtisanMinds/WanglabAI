@@ -42,6 +42,8 @@ The package has no plugin configuration. A Web profile enables the shipped entry
 
 Client plugins can open a tab through `ctx.sidebarRight.openTab('browser', { params: { url } })`. The optional URL passes the same validation as address-bar input before navigation.
 
+WangH embedded Web keeps this same tab, controller and toolbar, and loads pages through the current user's Executor Open Terminal Browser API. Each tab reuses one session for navigation and deletes it on close. The relay uses the current chat's identity and keeps the Executor route credential on the server. Its iframe always has an opaque sandbox origin, so the standalone sandbox toggle is unavailable. The resource proxy supports the Executor's loopback services; it does not start Chromium or expose a shared Worker browser. The direct iframe behavior described below applies to standalone Web.
+
 The `browser.new` command opens a separate Browser page in the focused dock pane, replacing a guide and retaining existing content pages. From the conversation or a floating content page, it uses the active dock pane. Desktop defaults to Cmd+T on macOS and Ctrl+T on Windows; Windows and macOS Web use the [shortcut service’s platform defaults](../shortcuts/README.md); Linux Web leaves the command unbound. The guide button uses a blue globe and displays the effective shortcut inline without a duplicate tooltip.
 
 The toolbar provides Back, Forward, Reload, Go, and Open in system browser. Web also offers a per-tab sandbox toggle; disabling it is temporary and displays an amber warning with neutral text. Desktop shows the observed page title. After a restart, Browser shows the saved title and URL; Restore or Reload opens that address only when requested.

@@ -4,6 +4,7 @@ import type {} from '../index.ts'
 import type { ExcelLimits } from '../../types.ts'
 import { LazyExcelBody } from './LazyExcelBody.tsx'
 import { en, ja, es, fr, de, ru, pt, zh } from './locales.ts'
+import { workspaceWriter } from '../document/workspace-writer.ts'
 
 /**
  * Register the browser Excel viewer and its lifecycle-owned slot.
@@ -16,9 +17,12 @@ export function apply(ctx: Context, limits: ExcelLimits): void {
   const t = ctx.locale.bind('sidebarExcel')
   ctx.effect(() => ctx.documentPreviews.register({
     id, extensions: ['xlsx', 'xls', 'csv', 'tsv'], binaryExtensions: ['xlsx', 'xls'], priority: 'builtin',
-    title: () => t('title'), loading: 'bytes-complete', wrap: false,
+    title: () => t('title'), loading: 'bytes-complete', wrap: false, autoRefresh: path => !/\.xlsx$/iu.test(path),
   }))
   ctx.effect(() => ctx.slots.inject('sidebar.right.tab.document', () => ctx.slots.register({
-    name: 'sidebar.right.tab.document', key: id, locale: 'sidebarExcel', inject: () => ({ limits }),
+    name: 'sidebar.right.tab.document', key: id, locale: 'sidebarExcel', inject: () => {
+      const { readBytes, saveBytes } = workspaceWriter(() => t('failed'))
+      return readBytes === undefined ? { limits } : { limits, readBytes, saveBytes }
+    },
   }, LazyExcelBody)))
 }

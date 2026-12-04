@@ -61,6 +61,15 @@
   border-bottom: 0.5px solid var(--dsw-alias-border-l1);
 }
 
+/* The body and its existing file navigator share the pane's remaining height. */
+.content {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
 .body {
   /* Lines are positioned against the scroller, so a line's offset is its scroll target. */
   position: relative;

@@ -192,6 +192,7 @@ export function TextPreview({
     if (canRead && selected !== undefined) prepareRenderer(tab.id, signal, selected.id, meta.value?.version, true)
   }, [canRead, prepareRenderer, tab.id, signal, selected?.id, meta.value?.version])
   const observedVersion = meta.value?.version
+  const allowsAutoRefresh = selected?.autoRefresh?.(file.path) !== false
   const changed = (current?.version !== undefined && observedVersion !== undefined
     && observedVersion !== current.version && observedVersion !== current.observedVersion)
     || state?.resourcesDirty === true
@@ -203,8 +204,8 @@ export function TextPreview({
   }, [canRead, mode, reloadPages, reloadAll, rendererReload, tab.id, file, signal, observedVersion])
   useEffect(() => tab.actions.bindCommands({ refresh: reload }), [tab.actions, reload])
   useEffect(() => {
-    if (tab.visible && state?.autoRefresh && changed && current !== undefined && !current.loading && meta.status === 'live') reload()
-  }, [tab.visible, state?.autoRefresh, changed, current?.loading, meta.status, reload])
+    if (tab.visible && state?.autoRefresh && allowsAutoRefresh && changed && current !== undefined && !current.loading && meta.status === 'live') reload()
+  }, [tab.visible, state?.autoRefresh, allowsAutoRefresh, changed, current?.loading, meta.status, reload])
   const content = useMemo((): DocumentContent | undefined => {
     if (mode === 'renderer') {
       if (current === undefined) return undefined
@@ -396,7 +397,7 @@ export function TextPreview({
         )}
         {content !== undefined && renderSlot('sidebar.right.tab.document', {
           resourceAddress: tab.contentId, content, wrap: state.wrap, scrollportRef: bindScrollport,
-          addResource: add, setResources: set,
+          addResource: add, setResources: set, reload,
         }, {
           entryKey: selected.id, hookContext: useTabInfo,
           fallback: <p className={css.statusLine}>{t('rendererUnavailable', { name: selected.title() })}</p>,

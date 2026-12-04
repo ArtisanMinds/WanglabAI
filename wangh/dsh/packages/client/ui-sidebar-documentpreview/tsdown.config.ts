@@ -15,6 +15,7 @@ const workerModule = '\0dsh-pdf-worker.mjs'
 /** FortuneSheet omits its repository license from the npm payload. */
 function excelLicenseBanner(): string {
   const fortune = readFileSync(join(import.meta.dirname, 'licenses/FortuneSheet.txt'), 'utf8')
+  const univer = readFileSync(join(dirname(dirname(dirname(require.resolve('@univerjs/core')))), 'LICENSE'), 'utf8')
   const excel = readFileSync(join(dirname(require.resolve('exceljs/package.json')), 'LICENSE'), 'utf8')
   const xml = readFileSync(join(dirname(dirname(require.resolve('fast-xml-parser'))), 'LICENSE'), 'utf8')
   const csv = readFileSync(join(dirname(require.resolve('papaparse/package.json')), 'LICENSE'), 'utf8')
@@ -22,7 +23,7 @@ function excelLicenseBanner(): string {
   const xlsRoot = dirname(require.resolve('xlsx'))
   const xls = readdirSync(xlsRoot).filter(name => /^(LICENSE|NOTICE)(\.|$)/u.test(name)).sort()
     .map(name => readFileSync(join(xlsRoot, name), 'utf8')).join('\n')
-  return ['//! Bundled spreadsheet license notices', ...`${fortune}\n${excel}\n${xml}\n${csv}\n${zip}\n${xls}`.trimEnd().split('\n').map(line => `// ${line}`)].join('\n')
+  return ['//! Bundled spreadsheet license notices', ...`${fortune}\n${univer}\n${excel}\n${xml}\n${csv}\n${zip}\n${xls}`.trimEnd().split('\n').map(line => `// ${line}`)].join('\n')
 }
 
 /** License files for PDF.js and the data embedded beside its runtime. */
@@ -97,6 +98,36 @@ const excelWorker: NonNullable<UserConfig['plugins']> = [{
   },
 }]
 
+/** Keep Univer's vendored dependencies in its lazy chunk, without sharing synchronous chunks with the shell. */
+const univerRuntime: NonNullable<UserConfig['plugins']> = [{
+  name: 'dsh-univer-runtime',
+  resolveId(source) { return /^\.\/univer-runtime\.(?:ts|js)$/u.test(source) ? '\0dsh-univer-runtime' : null },
+  async load(id) {
+    if (id !== '\0dsh-univer-runtime') return null
+    const parent = this
+    const runtime = await Rolldown.rolldown({
+      input: join(import.meta.dirname, 'src/client/excel/univer-runtime.ts'), platform: 'browser',
+      external: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'react-dom/client'],
+      resolve: { mainFields: ['browser', 'module', 'main'], aliasFields: [['browser']] },
+      transform: { define: { 'process.env.NODE_ENV': JSON.stringify('production') } },
+      plugins: [{
+        name: 'dsh-univer-runtime-dependencies',
+        async resolveId(source, importer) {
+          if (importer?.startsWith(join(import.meta.dirname, 'src')) && !source.startsWith('.')) await parent.resolve(source, importer)
+          return null
+        },
+      }],
+    })
+    try {
+      const result = await runtime.generate({ format: 'esm', codeSplitting: false, minify: true })
+      const chunk = result.output[0]
+      if (chunk?.type !== 'chunk') throw new Error('Univer runtime did not emit a JavaScript chunk')
+      for (const path of Object.keys(chunk.modules)) this.addWatchFile(path)
+      return chunk.code
+    } finally { await runtime.close() }
+  },
+}]
+
 export default (options: Parameters<typeof bundle>[0]): UserConfig[] => bundle(options).map(config =>
   config.name?.endsWith('/client') === true ? {
     ...config,
@@ -104,7 +135,7 @@ export default (options: Parameters<typeof bundle>[0]): UserConfig[] => bundle(o
       ...config.inputOptions,
       resolve: { ...config.inputOptions?.resolve, mainFields: ['browser', 'module', 'main'], aliasFields: [['browser']] },
     },
-    plugins: [config.plugins, pdfWorker, excelWorker],
+    plugins: [config.plugins, pdfWorker, excelWorker, univerRuntime],
     define: { ...config.define, __DSH_PDFJS_ASSETS__: pdfAssets() },
   } : config,
 )

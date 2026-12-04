@@ -13,7 +13,7 @@ import secrets
 import shutil
 import subprocess
 import time
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 HERE = Path(__file__).resolve().parent
@@ -321,6 +321,22 @@ def seed_assembled_current(state, identity):
         ]
         for file in files:
             file["absolutePath"] = f"{root}/{file['name']}"
+            # Saving edits opens an existing file; create the fixture through
+            # the same exclusive create entry used by the Files panel first.
+            boundary = "fixture-" + secrets.token_hex(12)
+            body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+                    f"filename=\"{file['name']}\"\r\nContent-Type: text/plain\r\n\r\n"
+                    f"\r\n--{boundary}--\r\n").encode()
+            create_request = Request(
+                identity["origin"] + f"/api/v1/wanglab/dsh/chats/{cases['nativeChats'][0]['id']}/_wangh/workspace/create",
+                data=body, headers={"Authorization": "Bearer " + identity["token"],
+                                    "Content-Type": f"multipart/form-data; boundary={boundary}"})
+            try:
+                with urlopen(create_request, timeout=60) as response:
+                    response.read()
+            except HTTPError as error:
+                if error.code != 409:
+                    raise
             request(identity["origin"],
                 f"/api/v1/wanglab/dsh/chats/{cases['nativeChats'][0]['id']}/_wangh/workspace/write",
                 {"path": file["absolutePath"], "content": file["text"]}, identity["token"], timeout=60)

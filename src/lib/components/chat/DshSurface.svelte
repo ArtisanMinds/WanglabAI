@@ -39,6 +39,8 @@
 		DSH_WORKSPACE_BOUND_MESSAGE,
 		createDshPreferencesMessage,
 		dshChatForkedMessage,
+		dshContextPreferencesMessage,
+		dshCompletionNotification,
 		dshModelSelectedMessage,
 		dshWorkspaceBindingMessage,
 		dshRuntimeStateMessage,
@@ -79,6 +81,8 @@
 	type Phase = 'starting' | 'loading' | 'ready' | 'error';
 
 	const i18n: Writable<I18n> = getContext('i18n');
+	const reportChatEvent =
+		getContext<((event: NonNullable<ReturnType<typeof dshCompletionNotification>>) => Promise<void>) | undefined>('chatEventHandler');
 	let frameSource = '';
 	let frameDocumentId = 0;
 	let phase: Phase = 'starting';
@@ -853,6 +857,13 @@
 	};
 
 	const handleMessage = async (event: MessageEvent) => {
+		if ($user?.id && !transitioning && phase === 'ready' && boundChatId === chatId) {
+			const completion = dshCompletionNotification(event, window.origin, frame?.contentWindow ?? null, boundChatId, frameSessionId);
+			if (completion !== null) {
+				await reportChatEvent?.(completion);
+				return;
+			}
+		}
 		if (event.origin === window.origin && event.source === frame?.contentWindow &&
 			event.data?.type === 'wangh:dsh:insert-draft-result' &&
 			event.data.sessionId === frameSessionId && event.data.requestId === pendingDraftInsertion?.requestId) {
@@ -989,6 +1000,14 @@
 			event.data?.type === 'wangh:dsh:model-preferences'
 		) {
 			showSettings.set({ tab: 'models' });
+			return;
+		}
+		const contextPreferences = dshContextPreferencesMessage(event, window.origin, frame?.contentWindow ?? null);
+		if (contextPreferences !== null) {
+			void saveUISettings({ 'dsh-context': { ...$settings['dsh-context'], ...contextPreferences } }).then((ok) => {
+				if (!ok) toast.error($i18n.t('Failed to update settings'));
+				publishPreferences($theme, $settings, backgroundImageUrl, normalizedLocale);
+			});
 			return;
 		}
 		if (

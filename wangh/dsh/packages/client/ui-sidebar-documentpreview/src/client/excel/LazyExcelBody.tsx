@@ -8,10 +8,14 @@ import { hostFileOf } from '../rpc.ts'
 import { LoadingIndicator } from '../LoadingIndicator.tsx'
 
 /** Document input plus parser limits and localized copy. */
-export type ExcelBodyProps = DocumentPreviewProps & PropsLocale<'sidebarExcel'> & { readonly limits: ExcelLimits }
+export type ExcelBodyProps = DocumentPreviewProps & PropsLocale<'sidebarExcel'> & {
+  readonly limits: ExcelLimits
+  readBytes?: ((path: string, signal: AbortSignal) => Promise<{ data: Uint8Array<ArrayBuffer>; version: string }>) | undefined
+  saveBytes?: ((path: string, bytes: Uint8Array<ArrayBuffer>, version: string, signal: AbortSignal) => Promise<void>) | undefined
+}
 
 /** Lazily loaded renderer input with the parser choice and main-bundle loading content. */
-export type LoadedExcelBodyProps = ExcelBodyProps & { readonly format: ExcelFormat; readonly loading: ReactNode }
+export type LoadedExcelBodyProps = ExcelBodyProps & { readonly format: ExcelFormat; readonly loading: ReactNode; readonly filePath: string }
 
 const LoadedExcelBody = lazy(async () => ({ default: (await import('./excel.tsx')).ExcelBody }))
 
@@ -21,9 +25,10 @@ const LoadedExcelBody = lazy(async () => ({ default: (await import('./excel.tsx'
  * @returns Localized loading state or Excel preview.
  */
 export function LazyExcelBody(props: ExcelBodyProps): ReactNode {
-  const format = excelFormat(hostFileOf(props.resourceAddress).path)
+  const file = hostFileOf(props.resourceAddress)
+  const format = excelFormat(file.path)
   const loading = <LoadingIndicator label={props.t('loading')} />
   return <Suspense fallback={loading}>
-    <LoadedExcelBody {...props} format={format} loading={loading} />
+    <LoadedExcelBody {...props} format={format} filePath={file.path} loading={loading} />
   </Suspense>
 }

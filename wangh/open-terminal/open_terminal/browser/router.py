@@ -443,7 +443,7 @@ async def proxy_socket(ws: WebSocket, sid: str, token: str):
         )
         async with websockets.connect(
             url,
-            subprotocols=protocols,
+            subprotocols=protocols or None,
             additional_headers=headers,
             max_size=16 * 1024 * 1024,
         ) as upstream:

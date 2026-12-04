@@ -28,6 +28,15 @@
     // not declaration path aliases, keep each package/vendor source compiled
     // under its own tsconfig boundary.
     "paths": {
+      "dsh-context": ["./packages/extensions/dsh-context/src/index.ts"],
+      "dsh-context/client": ["./packages/extensions/dsh-context/src/client/index.ts"],
+      "dsh-context/src/*": ["./packages/extensions/dsh-context/src/*"],
+      "dsh-rewind-plugin": ["./packages/extensions/dsh-rewind/src/index.ts"],
+      "dsh-rewind-plugin/client": ["./packages/extensions/dsh-rewind/src/client/index.ts"],
+      "dsh-rewind-plugin/src/*": ["./packages/extensions/dsh-rewind/src/*"],
+      "dsh-notification": ["./packages/extensions/dsh-notification/src/index.ts"],
+      "dsh-notification/client": ["./packages/extensions/dsh-notification/src/client/index.ts"],
+      "dsh-notification/src/*": ["./packages/extensions/dsh-notification/src/*"],
       "@deepseek-ai/dsh-desktop-publisher/*": ["./apps/desktop-publisher/src/*"],
       "@deepseek-ai/dsh-client-script-realm": ["./packages/client/script-realm/src/index.ts"],
       "@deepseek-ai/dsh-client-script-realm/client": ["./packages/client/script-realm/src/client/index.ts"],

@@ -15,6 +15,7 @@ import { OfficeBody, type OfficeBodyInjected } from './OfficeBody.tsx'
 import { OfficeFontAction } from './OfficeFontAction.tsx'
 import { officeFace } from './face.ts'
 import { createOfficeStore } from './store.ts'
+import { onlyOfficeEditor, onlyOfficePath } from './onlyoffice.ts'
 import type { OfficeLimits } from '../../types.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -42,6 +43,10 @@ export function apply(ctx: Context, config: OfficeLimits): void {
     id,
     extensions, binaryExtensions: extensions, priority: 'builtin',
     title: () => t('title'), loading: 'renderer', wrap: false,
+    autoRefresh: path => {
+      const host = globalThis as { __DSH_EMBEDDED__?: boolean; __DSH_READ_ONLY__?: boolean }
+      return host.__DSH_EMBEDDED__ !== true || host.__DSH_READ_ONLY__ === true || !onlyOfficePath(path)
+    },
   }))
   const store = createOfficeStore()
   ctx.effect(() => ctx.slots.inject('sidebar.right.tab.document.action', () => ctx.slots.register({
@@ -60,6 +65,7 @@ export function apply(ctx: Context, config: OfficeLimits): void {
     } },
     inject: (sessionId, actions): OfficeBodyInjected => ({
       ...face(sessionId, actions),
+      ...onlyOfficeEditor(t),
       retainTab: (tabId, signal) => { retainTab(tabId, signal, actions.forget) },
     }),
   }, OfficeBody)))

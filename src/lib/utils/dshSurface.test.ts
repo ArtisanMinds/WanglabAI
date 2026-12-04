@@ -14,6 +14,9 @@ import {
 	type DshDraftWorkspaceTarget,
 	type DshWorkspaceBinding,
 	dshChatForkedMessage,
+	dshContextPreferencesMessage,
+	dshCompletionNotification,
+	DSH_NOTIFICATION_MESSAGE,
 	dshDocxPreviewRequest,
 	dshModelSelectedMessage,
 	dshPptxPreviewRequest,
@@ -31,6 +34,67 @@ import {
 	normalizeTranscriptView
 } from './dshSurface';
 import { recoverDshRuntimeConnection } from './dshSurface';
+
+const contextDefaults = {
+	defaultPlacement: 'all', defaultGranularity: 'step', defaultTimelineMode: 'total',
+	defaultDeltaBase: 'step', defaultToolSort: 'count', defaultFileSort: 'lines', sessionPanelCard: 'show'
+};
+
+describe('embedded Context account preferences', () => {
+	const frame = {} as Window;
+	const preferences = {
+		defaultPlacement: 'sidebar', defaultGranularity: 'turn', defaultTimelineMode: 'delta',
+		defaultDeltaBase: 'turn', defaultToolSort: 'size', defaultFileSort: 'path', sessionPanelCard: 'hide'
+	} as const;
+	const event = { origin: 'https://app.test', source: frame,
+		data: { type: 'wangh:dsh:preferences', 'dsh-context': preferences } };
+	const parse = (message: Pick<MessageEvent, 'origin' | 'source' | 'data'>) =>
+		dshContextPreferencesMessage(message, event.origin, frame);
+	it('publishes and accepts all seven settings through the existing account bridge', () => {
+		expect(createDshPreferencesMessage('light', { 'dsh-context': preferences }, '', 'en')['dsh-context']).toEqual(preferences);
+		expect(parse(event)).toEqual(preferences);
+	});
+	it('rejects foreign frames and origins, and only accepts known enum fields', () => {
+		expect(parse({ ...event, origin: 'https://elsewhere.test' })).toBeNull();
+		expect(parse({ ...event, source: {} as Window })).toBeNull();
+		expect(dshContextPreferencesMessage({ ...event, source: null }, event.origin, null)).toBeNull();
+		expect(parse({ ...event, data: { type: 'other', 'dsh-context': preferences } })).toBeNull();
+		for (const value of [null, [], 'all', {}, { defaultPlacement: 'invalid', promptPrefix: 'removed' }]) {
+			expect(parse({ ...event, data: { type: event.data.type, 'dsh-context': value } })).toBeNull();
+		}
+		expect(parse({ ...event, data: { type: event.data.type, theme: 'dark', 'dsh-context': {
+			defaultGranularity: 'turn', defaultToolSort: 'invalid', promptSuffix: 'removed'
+		} } })).toEqual({ defaultGranularity: 'turn' });
+	});
+	it('defaults missing or invalid stored values without exposing removed settings', () => {
+		const stored = { defaultGranularity: 'turn', defaultToolSort: 'invalid', promptPrefix: 'removed' };
+		const payload = createDshPreferencesMessage('light', { 'dsh-context': stored } as never, '', 'en');
+		expect(payload['dsh-context']).toEqual({ ...contextDefaults, defaultGranularity: 'turn' });
+	});
+});
+
+describe('embedded completion notifications', () => {
+	const frame = {} as Window;
+	const payload = { type: DSH_NOTIFICATION_MESSAGE, sessionId: 'native-a', turn: 2,
+		title: 'Response complete', body: 'Finished', reason: 'completed' };
+	const event = (data = payload) => ({ origin: 'https://app.test', source: frame, data });
+	it('routes the current session to the existing host completion handler', () => {
+		expect(dshCompletionNotification(event(), 'https://app.test', frame, 'chat-a', 'native-a'))
+			.toEqual({ chat_id: 'chat-a', data: { type: 'chat:completion', data: {
+				done: true, notification_id: 'dsh:native-a:2', content: 'Finished', finish_reason: 'completed'
+			} } });
+	});
+	it('ignores other frames, origins, sessions and malformed completions', () => {
+		const parse = (message: Parameters<typeof dshCompletionNotification>[0]) =>
+			dshCompletionNotification(message, 'https://app.test', frame, 'chat-a', 'native-a');
+		expect(parse({ ...event(), origin: 'https://elsewhere.test' })).toBeNull();
+		expect(parse({ ...event(), source: {} as Window })).toBeNull();
+		for (const patch of [{ sessionId: 'native-b' }, { turn: 0 }, { turn: 1.5 }, { reason: 'unknown' }, { body: null }]) {
+			expect(parse({ ...event(), data: { ...payload, ...patch } })).toBeNull();
+		}
+		expect(dshCompletionNotification(event(), 'https://app.test', frame, 'chat-a', null)).toBeNull();
+	});
+});
 
 describe('resident runtime recovery', () => {
 	it('restores immediately while release metadata is delayed', async () => {
@@ -163,6 +227,7 @@ it('builds one complete preference payload for live and inspection frames', () =
 	}, '/bg.png', 'zh-CN');
 	expect(payload).toEqual({
 		type: 'wangh:dsh:preferences', locale: 'zh', theme: 'dark', textScale: 1.25,
+		'dsh-context': contextDefaults,
 		highContrastMode: true, widescreenMode: false, chatWidth: 'wide',
 		ctrlEnterToSend: true, largeTextAsFile: true, pastedTextCharacterLimit: 1024,
 		busyEnterBehavior: 'steer', transcriptView: 'compact', wrapCodeBlocks: true,
@@ -182,6 +247,7 @@ it('defaults work details to compact and reads the legacy normal mode as standar
 it('uses the same defaults and legacy width fallback for every frame', () => {
 	expect(createDshPreferencesMessage('system', {}, '', 'en-GB')).toEqual({
 		type: 'wangh:dsh:preferences', locale: 'en', theme: 'system', textScale: 1,
+		'dsh-context': contextDefaults,
 		highContrastMode: false, widescreenMode: false, chatWidth: 'standard',
 		ctrlEnterToSend: false, largeTextAsFile: true, pastedTextCharacterLimit: 512,
 		busyEnterBehavior: 'queue', transcriptView: 'compact', wrapCodeBlocks: false,

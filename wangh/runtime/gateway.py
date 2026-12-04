@@ -3326,6 +3326,7 @@ async def _store_upload(
     directory: str,
     file: UploadFile,
     writing_bytes: int = 0,
+    *, if_match: str | None = None, root: str | None = None,
 ) -> dict[str, str | int]:
     destination_directory, destination = _upload_destination(
         directory,
@@ -3346,6 +3347,50 @@ async def _store_upload(
         if soft_quota
         else 0
     )
+
+    if if_match is not None:
+        # Reuse OpenTerminal's descriptor-confined conditional replacement.
+        # Ordinary upload below deliberately keeps its existing unique names.
+        from open_terminal.utils.fs import UserFS, FilePreconditionFailed
+
+        try:
+            selected = Path(root) if root else None
+            if (selected is None or not selected.is_absolute()
+                    or not selected.is_relative_to(_workspace_root())
+                    or not destination_directory.is_relative_to(selected)):
+                raise HTTPException(403, "Upload directory is outside the selected workspace")
+            try:
+                metadata = destination.stat(follow_symlinks=False)
+            except FileNotFoundError as error:
+                raise FilePreconditionFailed() from error
+            if not stat_module.S_ISREG(metadata.st_mode):
+                raise HTTPException(403, "Conditional upload target must be a regular file")
+            used_without_original = max(0, used_bytes - metadata.st_size)
+            disk_available = (await asyncio.to_thread(_workspace_pool, destination_directory) or {}).get("available_bytes", 0)
+
+            async def chunks():
+                nonlocal written
+                while chunk := await file.read(UPLOAD_CHUNK_BYTES):
+                    written += len(chunk)
+                    if written > MAX_UPLOAD_BYTES:
+                        raise HTTPException(413, UPLOAD_TOO_LARGE)
+                    if written > disk_available:
+                        raise HTTPException(507, "Insufficient storage space")
+                    if soft_quota and used_without_original + written > quota_bytes:
+                        raise HTTPException(413, "Harness workspace quota exceeded")
+                    yield chunk
+
+            size, version = await UserFS(home=str(_workspace_root())).replace_workspace_chunks(
+                str(destination), chunks(), root=str(selected), if_match=if_match)
+            return {"path": str(destination), "size": size, "etag": version}
+        except FilePreconditionFailed as error:
+            raise HTTPException(412, "The file changed after it was opened. Reload it before saving.") from error
+        except PermissionError as error:
+            raise HTTPException(403, "The file is not writable in the selected workspace") from error
+        except (ValueError, OSError) as error:
+            raise HTTPException(400, "The file could not be saved") from error
+        finally:
+            await file.close()
 
     try:
         if file.size is not None and file.size > MAX_UPLOAD_BYTES:
@@ -3472,12 +3517,17 @@ async def upload_file(
     request: Request,
     directory: str = Query(...),
     file: UploadFile = Depends(_bounded_workspace_upload),
+    root: str | None = None,
 ) -> dict[str, str | int]:
     _verify_terminal_key(request)
     # Serialize gateway uploads so two concurrent streams cannot both pass the
     # same logical quota snapshot on hosts where XFS project quota is absent.
     async with _workspace_upload_lock:
-        return await _store_upload(directory, file, _writing_storage_bytes(request))
+        result = await _store_upload(directory, file, _writing_storage_bytes(request),
+            if_match=request.headers.get("if-match"), root=root)
+        if result.get("etag"):
+            return JSONResponse(result, headers={"ETag": result["etag"]})
+        return result
 
 
 def _writing_storage_bytes(request: Request) -> int:

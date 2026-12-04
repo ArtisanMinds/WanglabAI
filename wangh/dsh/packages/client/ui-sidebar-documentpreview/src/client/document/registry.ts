@@ -25,6 +25,8 @@ export interface DocumentPreviewDefinition {
   readonly loading: DocumentLoadMode
   /** Whether the implementation consumes the document's wrap preference. */
   readonly wrap?: boolean
+  /** Whether metadata changes may replace this file's body automatically; editors may retain their unsaved document. @param path - decoded workspace file path. @returns false to require an explicit reload. */
+  readonly autoRefresh?: (path: string) => boolean
   /**
    * Whether a `text-pages` body exposes source-line anchors for line navigation;
    * without it, a navigation to a line is answered without moving the body.

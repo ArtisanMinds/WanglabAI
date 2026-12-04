@@ -2,6 +2,7 @@ import json
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import parse_qs
 
 import pytest
 from fastapi import HTTPException
@@ -238,6 +239,35 @@ async def test_failed_executor_mutation_does_not_change_upload_metadata(upload_d
             await agent_files.delete_workspace_entry(request(), path="notes.md", purge=operation == "purge",
                 project_id=None, user=SimpleNamespace(id="owner"), chat_id="chat", folder_id=None)
     assert agent_files._stored_file_sources("owner", selected.root) == {"notes.md": {"id": None, "created_at": 123}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conflict", [False, True])
+async def test_conditional_upload_keeps_captured_root_version_and_failure_metadata(upload_database, monkeypatch, conflict):
+    selected = scope()
+    agent_files._record_workspace_upload(selected, "report.xlsx", 3, 123)
+    monkeypatch.setattr(agent_files, "_ensure_workspace_root", AsyncMock())
+    original = request()
+    original.scope["headers"] = [(b"if-match", b'"opened-version"')]
+
+    async def proxy(proxied, user, endpoint):
+        assert endpoint == "files/upload"
+        assert proxied.headers["if-match"] == '"opened-version"'
+        assert parse_qs(proxied.scope["query_string"].decode()) == {
+            "directory": [selected.root], "root": [selected.root]}
+        if conflict:
+            raise HTTPException(412, "File changed")
+        return {"path": selected.root + "/report.xlsx", "size": 12, "etag": '"saved-version"'}, 200
+
+    monkeypatch.setattr(agent_files, "_proxy_json", proxy)
+    if conflict:
+        with pytest.raises(HTTPException) as raised:
+            await agent_files.upload_to_workspace(original, SimpleNamespace(id="owner"), ".", selected)
+        assert raised.value.status_code == 412
+        assert agent_files._stored_file_sources("owner", selected.root) == {"report.xlsx": {"id": None, "created_at": 123}}
+    else:
+        saved = await agent_files.upload_to_workspace(original, SimpleNamespace(id="owner"), ".", selected)
+        assert saved["etag"] == '"saved-version"'
 
 
 @pytest.mark.asyncio

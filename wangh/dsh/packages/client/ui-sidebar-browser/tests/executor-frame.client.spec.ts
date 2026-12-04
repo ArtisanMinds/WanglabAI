@@ -1,0 +1,84 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ExecutorPresentation } from '../src/client/executor/ExecutorPresentation.ts'
+import { createExecutorPage } from '../src/client/executor/pages.ts'
+
+const presentations: ExecutorPresentation[] = []
+const root = '/api/v1/wanglab/dsh/chats/first/_wangh/browser'
+const events = () => ({ loaded: vi.fn(), failed: vi.fn(), remounted: vi.fn() })
+const navigation = (revision: number) => ({
+  revision, sandboxed: true,
+  target: { kind: 'https' as const, url: `https://example.test/${revision}`, title: 'example.test' },
+})
+const response = (revision: number) => new Response(JSON.stringify({ id: 'session', viewPath: `/view/${revision}` }))
+
+afterEach(() => {
+  for (const presentation of presentations.splice(0)) presentation.dispose()
+  document.body.replaceChildren()
+  vi.unstubAllGlobals()
+})
+
+describe('Executor Browser presentation', () => {
+  it('reuses a pending session for the newest navigation and keeps the frame isolated', async () => {
+    vi.stubGlobal('__DSH_BASE_PATH__', root.replace('/_wangh/browser', ''))
+    let finish!: (value: Response) => void
+    const pending = new Promise<Response>(resolve => { finish = resolve })
+    const fetch = vi.fn().mockImplementationOnce(() => pending)
+      .mockResolvedValueOnce(response(3)).mockResolvedValue(new Response('{}'))
+    vi.stubGlobal('fetch', fetch)
+    const presentation = new ExecutorPresentation(events())
+    presentations.push(presentation)
+    const host = document.createElement('div')
+    host.id = 'browser-viewport'
+    document.body.append(host)
+    presentation.mount(host.id)
+    presentation.show(navigation(1))
+    await vi.waitFor(() => { expect(fetch).toHaveBeenCalledTimes(1) })
+    presentation.show(navigation(2))
+    presentation.show(navigation(3))
+    finish(response(1))
+    await vi.waitFor(() => { expect(host.querySelector('iframe')?.getAttribute('src')).toBe('/view/3') })
+    expect(fetch.mock.calls.map(([url, options]) => [url, options.method])).toEqual([
+      [`${root}/sessions`, 'POST'], [`${root}/sessions/session`, 'PATCH'],
+    ])
+    expect(JSON.parse(fetch.mock.calls[1]![1].body)).toEqual({ url: 'https://example.test/3' })
+    expect(host.querySelector('iframe')?.getAttribute('sandbox')).not.toContain('allow-same-origin')
+    expect(host.querySelector('iframe')?.getAttribute('sandbox')).toContain('allow-scripts')
+  })
+
+  it('closes a late created session through its original chat after disposal', async () => {
+    vi.stubGlobal('__DSH_BASE_PATH__', root.replace('/_wangh/browser', ''))
+    let finish!: (value: Response) => void
+    const fetch = vi.fn().mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+      .mockResolvedValue(new Response('{}'))
+    vi.stubGlobal('fetch', fetch)
+    const callbacks = events()
+    const presentation = new ExecutorPresentation(callbacks)
+    presentations.push(presentation)
+    presentation.show(navigation(1))
+    await vi.waitFor(() => { expect(fetch).toHaveBeenCalledTimes(1) })
+    presentation.show(navigation(2))
+    vi.stubGlobal('__DSH_BASE_PATH__', '/api/v1/wanglab/dsh/chats/second')
+    presentation.dispose()
+    finish(response(1))
+    await vi.waitFor(() => { expect(fetch).toHaveBeenCalledTimes(2) })
+    expect(fetch.mock.calls[1]).toEqual([`${root}/sessions/session`, expect.objectContaining({ method: 'DELETE' })])
+    expect(callbacks.failed).not.toHaveBeenCalled()
+    expect(callbacks.loaded).not.toHaveBeenCalled()
+  })
+
+  it('uses the native frame with a fixed sandbox and releases its session', async () => {
+    vi.stubGlobal('__DSH_BASE_PATH__', root.replace('/_wangh/browser', ''))
+    const fetch = vi.fn().mockResolvedValueOnce(response(1)).mockResolvedValue(new Response('{}'))
+    vi.stubGlobal('fetch', fetch)
+    const page = createExecutorPage({ initial: undefined, persist: vi.fn(), openRequested: vi.fn() })
+    expect(page.frame.sandbox).toBeUndefined()
+    page.frame.loadUrl(navigation(1).target)
+    await vi.waitFor(() => { expect(fetch).toHaveBeenCalledTimes(1) })
+    await vi.waitFor(() => { expect(page.frame.getSnapshot().sandboxEnabled).toBeUndefined() })
+    // Let the session response complete before closing the native frame.
+    await Promise.resolve()
+    await page.frame.dispose()
+    await vi.waitFor(() => { expect(fetch.mock.calls.at(-1)?.[1]).toMatchObject({ method: 'DELETE' }) })
+  })
+})

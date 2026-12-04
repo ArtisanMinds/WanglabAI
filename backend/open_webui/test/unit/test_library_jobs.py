@@ -3348,6 +3348,7 @@ def test_explicit_source_correction_replaces_only_selected_page_and_stays_latest
     assert reads[2:] == [*([1] if fail_first else []), 1]
     assert paper_calls == ['paper', 'paper']
 
+    completed_reads = reads.copy()
     for options in ({}, {'page_indices': [1]}):
         followup = enqueue(options)
         asyncio.run(jobs.run_job(None, user, followup))
@@ -3355,7 +3356,7 @@ def test_explicit_source_correction_replaces_only_selected_page_and_stays_latest
             task = db.get(store.models.LibraryJob, followup)
             assert task.status == 'completed' and task.result['reused_pages'] == 2 and task.result['cost'] == 0
         assert guide.find_shared(key)['job_id'] == corrected_id
-    assert reads == [0, 1, *([1] if fail_first else []), 1]
+    assert reads == completed_reads
     assert paper_calls == ['paper', 'paper']
 
 

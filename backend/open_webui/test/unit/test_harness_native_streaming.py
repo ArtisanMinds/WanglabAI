@@ -114,6 +114,7 @@ async def test_native_stream_reaches_turn_end_without_mirroring_partial_replies(
         completion = executor.event_emitter.await_args.args[0]
         assert completion["type"] == "chat:completion"
         assert completion["data"]["done"] is True
+        assert completion["data"]["notification_id"] == "dsh:native-a:1"
         assert completion["data"]["content"] == "".join(chunks)
         assert completion["data"]["usage"]["total_cost"] == 1.05
         final = executor._append_event.await_args

@@ -10,6 +10,7 @@ interface UploadResult {
   status: number
   statusText: string
   contentType: string
+  etag?: string | null
   body: string
 }
 
@@ -17,8 +18,8 @@ type UploadMessage = UploadResult | { kind: 'progress'; loaded: number; total: n
 
 /** Self-contained Blob worker, following upstream file-upload's background carrier. */
 function uploadWorker(): void {
-  self.onmessage = (event: MessageEvent<{ url: string; file: File }>) => {
-    const { url, file } = event.data
+  self.onmessage = (event: MessageEvent<{ url: string; file: File; headers?: Record<string, string> }>) => {
+    const { url, file, headers } = event.data
     const body = new FormData()
     body.append('file', file)
     const xhr = new XMLHttpRequest()
@@ -26,11 +27,12 @@ function uploadWorker(): void {
     xhr.withCredentials = true
     xhr.setRequestHeader('Accept', 'application/json')
     xhr.setRequestHeader('X-File-Size', String(file.size))
+    for (const [name, value] of Object.entries(headers ?? {})) xhr.setRequestHeader(name, value)
     xhr.upload.onprogress = event => {
       if (event.lengthComputable) self.postMessage({ kind: 'progress', loaded: event.loaded, total: event.total })
     }
     xhr.onload = () => { self.postMessage({ kind: 'complete', status: xhr.status, statusText: xhr.statusText,
-      contentType: xhr.getResponseHeader('Content-Type') ?? 'application/json', body: xhr.responseText }) }
+      contentType: xhr.getResponseHeader('Content-Type') ?? 'application/json', etag: xhr.getResponseHeader('ETag'), body: xhr.responseText }) }
     xhr.onerror = () => { self.postMessage({ kind: 'error' }) }
     xhr.send(body)
   }
@@ -38,6 +40,7 @@ function uploadWorker(): void {
 
 function backgroundUpload(
   url: string, file: File, signal?: AbortSignal, onProgress?: (loaded: number, total: number) => void,
+  headers?: Record<string, string>,
 ): Promise<Response> | undefined {
   // Small multipart bodies already use asynchronous XHR without worker startup cost.
   if (file.size < 1024 * 1024 || typeof Worker === 'undefined' || typeof URL.createObjectURL !== 'function') return
@@ -70,13 +73,13 @@ function backgroundUpload(
       if (message.kind === 'error') { reject(new Error('Upload connection failed')); return }
       try {
         resolve(new Response(message.body || null, { status: message.status, statusText: message.statusText,
-          headers: { 'Content-Type': message.contentType } }))
+          headers: { 'Content-Type': message.contentType, ...(message.etag ? { ETag: message.etag } : {}) } }))
       } catch (error) { reject(error) }
     }
     worker.onerror = () => { cleanup(); reject(new Error('Upload connection failed')) }
     signal?.addEventListener('abort', abort, { once: true })
     try {
-      worker.postMessage({ url: new URL(url, location.href).href, file })
+      worker.postMessage({ url: new URL(url, location.href).href, file, ...(headers === undefined ? {} : { headers }) })
     } catch (error) { cleanup(); reject(error) }
   })
 }
@@ -87,22 +90,25 @@ function backgroundUpload(
  * @param file - original file including its name and media type.
  * @param signal - cancellation for the owning session or upload row.
  * @param onProgress - original-file bytes transferred; completion still waits for the server.
+ * @param headers - optional request preconditions, retained by each upload carrier.
  * @returns the server response, including failed HTTP responses.
  */
 export function uploadRequest(
   url: string, file: File, signal?: AbortSignal, onProgress?: (loaded: number, total: number) => void,
+  headers?: HeadersInit,
 ): Promise<Response> {
   if (file.size > MAX_UPLOAD_BYTES) {
     return Promise.resolve(new Response(JSON.stringify({ detail: 'File exceeds the 512 MiB upload limit', code: 'file-too-large' }), {
       status: 413, headers: { 'Content-Type': 'application/json' },
     }))
   }
-  const background = backgroundUpload(url, file, signal, onProgress)
+  const extraHeaders = headers === undefined ? undefined : Object.fromEntries(new Headers(headers))
+  const background = backgroundUpload(url, file, signal, onProgress, extraHeaders)
   if (background !== undefined) return background
   const body = new FormData()
   body.append('file', file)
   if (onProgress === undefined) {
-    return fetch(url, { method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json', 'X-File-Size': String(file.size) },
+    return fetch(url, { method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json', 'X-File-Size': String(file.size), ...extraHeaders },
       body, ...(signal === undefined ? {} : { signal }) })
   }
   return new Promise((resolve, reject) => {
@@ -114,13 +120,15 @@ export function uploadRequest(
     xhr.withCredentials = true
     xhr.setRequestHeader('Accept', 'application/json')
     xhr.setRequestHeader('X-File-Size', String(file.size))
+    for (const [name, value] of Object.entries(extraHeaders ?? {})) xhr.setRequestHeader(name, value)
     xhr.upload.onprogress = event => {
       if (event.lengthComputable) onProgress(Math.min(file.size, Math.round(event.loaded / event.total * file.size)), file.size)
     }
     xhr.onload = () => {
       cleanup()
       resolve(new Response(xhr.responseText || null, { status: xhr.status, statusText: xhr.statusText,
-        headers: { 'Content-Type': xhr.getResponseHeader('Content-Type') ?? 'application/json' } }))
+        headers: { 'Content-Type': xhr.getResponseHeader('Content-Type') ?? 'application/json',
+          ...(xhr.getResponseHeader('ETag') ? { ETag: xhr.getResponseHeader('ETag')! } : {}) } }))
     }
     xhr.onerror = () => { cleanup(); reject(new Error('Upload connection failed')) }
     xhr.onabort = () => { cleanup(); reject(new DOMException('Upload cancelled', 'AbortError')) }

@@ -314,7 +314,6 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
   const { sessionId, surface, actions, t, openTab, width, reportRoom, fullscreen, panelRef } = panel
   const { expanded } = surface.layout
   const types = panel.useTabTypes(value => value)
-  const opensFiles = panel.embedded && types.some(type => type.kind === 'files')
   const intents = intentsFor(sessionId, actions, openTab, panel.closeTab, panel.splitPane)
   const labels = dockLabels(t, panel.shortcuts.find(entry => entry.id === 'pane.split'), panel.shortcuts.find(entry => entry.id === 'page.close'))
   const headerLabels = panel.embedded ? { ...labels, splitPaneKeys: undefined, closeTabKeys: undefined } : labels
@@ -387,10 +386,10 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
           canSplit={canSplit(surface.layout) && dockPaneIds(surface.layout).length < 2}
           dropZones="horizontal"
           minPaneFraction={0.2}
-          canAddTab={paneId => opensFiles || guideIn(surface.layout, paneId) === undefined}
+          canAddTab={paneId => guideIn(surface.layout, paneId) === undefined}
           canCloseTab={tabId => canCloseTab(surface, tabId)}
-          intents={opensFiles ? { ...intents, addTab: (paneId) => { openTab('files', { paneId }) } } : intents}
-          labels={opensFiles ? { ...headerLabels, addTab: t('dock.openFolder') } : headerLabels}
+          intents={intents}
+          labels={headerLabels}
           renderTab={bodiesFor(panel)}
           renderTabTitle={titlesFor(panel)}
           active={panel.active}

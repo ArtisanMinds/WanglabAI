@@ -319,6 +319,9 @@
     "scripts/client-bundle-purity.spec.ts"
   ],
   "references": [
+    { "path": "./packages/extensions/dsh-context/tsconfig.host.json" },
+    { "path": "./packages/extensions/dsh-rewind/tsconfig.host.json" },
+    { "path": "./packages/extensions/dsh-notification/tsconfig.host.json" },
     { "path": "./packages/interaction/action-cards" },
     { "path": "./packages/extensions/creation-recommendations" },
     { "path": "./packages/extensions/plugin-recommendations" },

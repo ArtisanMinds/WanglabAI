@@ -10,6 +10,8 @@ import { hostFileOf } from '../rpc.ts'
 import { LoadingIndicator } from '../LoadingIndicator.tsx'
 import type { OfficeLoadInjected } from './face.ts'
 import type { OfficeStore } from './store.ts'
+import { OnlyOfficeBody } from './OnlyOfficeBody.tsx'
+import { onlyOfficePath, type MountOfficeEditor } from './onlyoffice.ts'
 import common from '../TextPreview.module.css'
 import css from './OfficeBody.module.css'
 
@@ -28,6 +30,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 /** Office loading callbacks supplied by the registration's services. */
 export interface OfficeBodyInjected extends OfficeLoadInjected {
+  /** Full editor supplied only by the embedded workspace integration. */
+  readonly mountOfficeEditor?: MountOfficeEditor
   /** @param tab - owning tab. @param signal - tab lifetime, including hidden bodies. */
   readonly retainTab: (tab: TabId, signal: AbortSignal) => void
 }
@@ -42,6 +46,13 @@ export type OfficeBodyProps = DocumentPreviewProps & PropsStore<OfficeStore> & O
  * @returns conversion status or the PDF scrollport.
  */
 export function OfficeBody(props: OfficeBodyProps): ReactNode {
+  if (props.mountOfficeEditor !== undefined && onlyOfficePath(hostFileOf(props.resourceAddress).path)) {
+    return <OnlyOfficeBody {...props} mountOfficeEditor={props.mountOfficeEditor} />
+  }
+  return <OfficePdfBody {...props} />
+}
+
+function OfficePdfBody(props: OfficeBodyProps): ReactNode {
   const { tab } = props.useTabInfo()
   const { load, retainTab, resourceAddress, t } = props
   const request = props.content.kind === 'renderer' ? props.content : undefined

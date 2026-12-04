@@ -62,6 +62,155 @@ async def test_http_upload_keeps_validation_and_atomic_workspace_publish(termina
         terminal.app.dependency_overrides.clear()
 
 
+@pytest.mark.asyncio
+async def test_conditional_binary_upload_detects_ai_changes_and_returns_each_new_version(terminal, tmp_path):
+    import httpx
+    from open_terminal.utils.fs import UserFS
+
+    path = tmp_path / "edited.xlsx"
+    path.write_bytes(b"original\x00workbook")
+    terminal.app.dependency_overrides[terminal.get_filesystem] = lambda: UserFS(home=str(tmp_path))
+    auth = {"Authorization": f"Bearer {terminal.API_KEY}"}
+    params = {"path": str(path), "root": str(tmp_path)}
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=terminal.app), base_url="http://terminal") as client:
+            opened = await client.get("/files/download", params=params, headers=auth)
+            etag = opened.headers["etag"]
+            assert opened.content == path.read_bytes()
+            assert (await client.head("/files/download", params=params, headers=auth)).headers["etag"] == etag
+            # An AI tool writes the same workspace path while the editor is open.
+            path.write_bytes(b"AI changed\x00workbook")
+            stale = await client.post("/files/upload", params={"directory": str(tmp_path), "root": str(tmp_path)},
+                headers={**auth, "If-Match": etag}, files={"file": (path.name, b"stale editor bytes")})
+            assert stale.status_code == 412
+            assert path.read_bytes() == b"AI changed\x00workbook"
+            etag = (await client.get("/files/download", params=params, headers=auth)).headers["etag"]
+            for content in [b"first human edit\x00\xff", b"second human edit\xff\x00"]:
+                saved = await client.post("/files/upload", params={"directory": str(tmp_path), "root": str(tmp_path)},
+                    headers={**auth, "If-Match": etag}, files={"file": (path.name, content)})
+                assert saved.status_code == 200, saved.text
+                assert path.read_bytes() == content
+                assert saved.headers["etag"] == saved.json()["etag"] != etag
+                etag = saved.headers["etag"]
+                read = await client.get("/files/download", params=params, headers=auth)
+                assert read.content == content and read.headers["etag"] == etag
+            assert list(tmp_path.glob(".upload-*")) == []
+    finally:
+        terminal.app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_conditional_upload_rechecks_after_streaming_and_serializes_competing_saves(terminal, tmp_path):
+    from open_terminal.utils.fs import UserFS, file_etag, FilePreconditionFailed
+
+    path = tmp_path / "report.docx"
+    path.write_bytes(b"old")
+    fs = UserFS(home=str(tmp_path))
+    etag = file_etag(path.stat())
+
+    async def changed():
+        yield b"editor update"
+        path.write_bytes(b"AI during upload")
+
+    with pytest.raises(FilePreconditionFailed):
+        await fs.replace_workspace_chunks(str(path), changed(), root=str(tmp_path), if_match=etag)
+    assert path.read_bytes() == b"AI during upload"
+    etag = file_etag(path.stat())
+    arrived = 0
+    ready = asyncio.Event()
+
+    async def chunks(content):
+        nonlocal arrived
+        arrived += 1
+        if arrived == 2:
+            ready.set()
+        await ready.wait()
+        yield content
+
+    results = await asyncio.gather(*[fs.replace_workspace_chunks(str(path), chunks(content),
+        root=str(tmp_path), if_match=etag) for content in [b"save one", b"save two"]], return_exceptions=True)
+    assert sum(isinstance(result, FilePreconditionFailed) for result in results) == 1
+    assert path.read_bytes() in [b"save one", b"save two"]
+    assert list(tmp_path.glob(".upload-*")) == []
+
+
+@pytest.mark.asyncio
+async def test_conditional_upload_confines_paths_and_never_creates_a_missing_target(terminal, tmp_path):
+    from open_terminal.utils.fs import UserFS, FilePreconditionFailed
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "private.bin"
+    outside.write_bytes(b"private")
+    fs = UserFS(home=str(tmp_path))
+
+    async def chunks():
+        yield b"must not publish"
+
+    for path in [outside, workspace / "link.bin"]:
+        if path != outside:
+            path.symlink_to(outside)
+        with pytest.raises(PermissionError):
+            await fs.replace_workspace_chunks(str(path), chunks(), root=str(workspace), if_match="*")
+    with pytest.raises(FilePreconditionFailed):
+        await fs.replace_workspace_chunks(str(workspace / "missing.bin"), chunks(), root=str(workspace), if_match="*")
+    assert outside.read_bytes() == b"private"
+    assert not (workspace / "missing.bin").exists()
+    assert list(workspace.glob(".upload-*")) == []
+
+
+@pytest.mark.asyncio
+async def test_conditional_upload_keeps_captured_directory_and_rejects_weak_versions(terminal, tmp_path):
+    from open_terminal.utils.fs import UserFS, file_etag, FilePreconditionFailed
+
+    workspace = tmp_path / "workspace"
+    directory = workspace / "docs"
+    directory.mkdir(parents=True)
+    path = directory / "report.docx"
+    path.write_bytes(b"old")
+    path.chmod(0o640)
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / path.name).write_bytes(b"private bytes")
+    fs = UserFS(home=str(tmp_path))
+    etag = file_etag(path.stat())
+
+    async def chunks():
+        directory.rename(workspace / "captured")
+        directory.symlink_to(private, target_is_directory=True)
+        yield b"edited document"
+
+    with pytest.raises(FilePreconditionFailed):
+        await fs.replace_workspace_chunks(str(path), chunks(), root=str(workspace), if_match="W/" + etag)
+    _, saved = await fs.replace_workspace_chunks(str(path), chunks(), root=str(workspace), if_match=etag)
+    captured = workspace / "captured" / path.name
+    assert captured.read_bytes() == b"edited document"
+    assert saved == file_etag(captured.stat())
+    assert stat.S_IMODE(captured.stat().st_mode) == 0o640
+    assert (private / path.name).read_bytes() == b"private bytes"
+
+
+@pytest.mark.asyncio
+async def test_conditional_upload_preserves_multiuser_group_fixup_through_captured_descriptor(terminal, monkeypatch, tmp_path):
+    import os
+    from open_terminal.utils.fs import UserFS, file_etag
+
+    path = tmp_path / "report.xlsx"
+    path.write_bytes(b"original")
+    calls = []
+    monkeypatch.setattr("open_terminal.utils.fs.subprocess.run", lambda args, **kwargs: calls.append(args))
+    fs = UserFS(username="alice", home=str(tmp_path))
+
+    async def chunks():
+        yield b"edited"
+
+    _, etag = await fs.replace_workspace_chunks(str(path), chunks(), root=str(tmp_path), if_match=file_etag(path.stat()))
+    assert etag == file_etag(path.stat())
+    assert calls[0][:3] == ["sudo", "chown", f"alice:{os.getegid()}"]
+    assert calls[1][:3] == ["sudo", "chmod", "g+rw"]
+    assert path.read_bytes() == b"edited"
+
+
 @pytest.fixture
 def terminal(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(__file__).parents[1]))

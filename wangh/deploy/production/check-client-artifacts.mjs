@@ -8,14 +8,19 @@ const root = resolve(process.argv[2] ?? '');
 assert(process.argv.length === 3, 'Usage: check-client-artifacts.mjs DEPLOYED_RUNTIME');
 const scope = resolve(root, 'node_modules/@deepseek-ai');
 assert(existsSync(scope), 'The deployed runtime has no @deepseek-ai package scope');
+const modules = resolve(root, 'node_modules');
+const packagePaths = readdirSync(modules).filter(name => !name.startsWith('.')).flatMap(name =>
+	name.startsWith('@')
+		? readdirSync(resolve(modules, name)).map(child => `${name}/${child}`)
+		: [name]);
 const seen = new Set();
 const violations = [];
 let packages = 0;
 let files = 0;
 let asyncChunks = 0;
 
-for (const name of readdirSync(scope).sort()) {
-	const lib = resolve(scope, name, 'lib');
+for (const name of packagePaths.sort()) {
+	const lib = resolve(modules, name, 'lib');
 	if (!existsSync(lib)) continue;
 	const artifacts = readdirSync(lib).filter(file => /^client(?:\.[\w.-]+)?\.js$/.test(file));
 	if (artifacts.length === 0) continue;

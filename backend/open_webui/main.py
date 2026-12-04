@@ -89,6 +89,7 @@ from open_webui.routers import (
     agents,
     agent_files,
     dsh_web,
+    onlyoffice_proxy,
     agent_runtime as agent_runtime_router,
 )
 
@@ -768,6 +769,7 @@ if ENABLE_ADMIN_ANALYTICS:
     app.include_router(analytics.router, prefix="/api/v1/analytics", tags=["analytics"])
 app.include_router(utils.router, prefix="/api/v1/utils", tags=["utils"])
 app.include_router(agents.router, prefix="/api/v1/wanglab/agents", tags=["agents"])
+app.include_router(onlyoffice_proxy.router)
 app.include_router(
     dsh_web.router,
     prefix=dsh_web.DSH_WEB_BASE_PATH,

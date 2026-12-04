@@ -133,6 +133,15 @@ export interface OpenAIModel extends BaseModel {
 }
 
 type Settings = {
+	'dsh-context'?: {
+		defaultPlacement?: 'all' | 'tab' | 'sidebar' | 'hide';
+		defaultGranularity?: 'step' | 'turn';
+		defaultTimelineMode?: 'total' | 'delta';
+		defaultDeltaBase?: 'step' | 'turn';
+		defaultToolSort?: 'size' | 'count' | 'name';
+		defaultFileSort?: 'count' | 'lines' | 'latest' | 'path' | 'name';
+		sessionPanelCard?: 'show' | 'hide';
+	};
 	pinnedModels?: string[];
 	modelOrder?: string[];
 	modelPreferencesVersion?: string;

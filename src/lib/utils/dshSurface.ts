@@ -4,6 +4,37 @@ import { normalizePastedTextLimit } from './pastedText';
 import { normalizeTextScale } from './text-scale';
 
 type DshUserSettings = typeof settings extends Readable<infer Value> ? Value : never;
+type DshContextPreferences = NonNullable<DshUserSettings['dsh-context']>;
+
+const CONTEXT_DEFAULTS = {
+	defaultPlacement: 'all', defaultGranularity: 'step', defaultTimelineMode: 'total',
+	defaultDeltaBase: 'step', defaultToolSort: 'count', defaultFileSort: 'lines', sessionPanelCard: 'show'
+} as const;
+
+/** Keep the embedded config card within its seven account-owned preferences. */
+function contextPreferences(value: unknown): DshContextPreferences {
+	if (value === null || typeof value !== 'object' || Array.isArray(value)) return {};
+	const v = value as Record<string, unknown>;
+	return {
+		...(v.defaultPlacement === 'all' || v.defaultPlacement === 'tab' || v.defaultPlacement === 'sidebar' || v.defaultPlacement === 'hide' ? { defaultPlacement: v.defaultPlacement } : {}),
+		...(v.defaultGranularity === 'step' || v.defaultGranularity === 'turn' ? { defaultGranularity: v.defaultGranularity } : {}),
+		...(v.defaultTimelineMode === 'total' || v.defaultTimelineMode === 'delta' ? { defaultTimelineMode: v.defaultTimelineMode } : {}),
+		...(v.defaultDeltaBase === 'step' || v.defaultDeltaBase === 'turn' ? { defaultDeltaBase: v.defaultDeltaBase } : {}),
+		...(v.defaultToolSort === 'size' || v.defaultToolSort === 'count' || v.defaultToolSort === 'name' ? { defaultToolSort: v.defaultToolSort } : {}),
+		...(v.defaultFileSort === 'count' || v.defaultFileSort === 'lines' || v.defaultFileSort === 'latest' || v.defaultFileSort === 'path' || v.defaultFileSort === 'name' ? { defaultFileSort: v.defaultFileSort } : {}),
+		...(v.sessionPanelCard === 'show' || v.sessionPanelCard === 'hide' ? { sessionPanelCard: v.sessionPanelCard } : {})
+	};
+}
+
+export function dshContextPreferencesMessage(
+	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
+	expectedOrigin: string,
+	frameWindow: MessageEventSource | null
+): DshContextPreferences | null {
+	if (frameWindow === null || !isDshFrameMessage(event, expectedOrigin, frameWindow, 'wangh:dsh:preferences')) return null;
+	const preferences = contextPreferences(event.data['dsh-context']);
+	return Object.keys(preferences).length > 0 ? preferences : null;
+}
 
 /** Both live conversations and read-only inspections receive the same user preferences. */
 export const TRANSCRIPT_VIEW_MODES = ['compact', 'standard', 'detailed'] as const;
@@ -25,6 +56,7 @@ export function createDshPreferencesMessage(
 ) {
 	return {
 		type: 'wangh:dsh:preferences' as const,
+		'dsh-context': { ...CONTEXT_DEFAULTS, ...contextPreferences(preferences?.['dsh-context']) },
 		locale: locale.toLowerCase().startsWith('zh') ? 'zh' as const : 'en' as const,
 		theme: selectedTheme,
 		textScale: normalizeTextScale(preferences?.textScale),
@@ -84,6 +116,32 @@ export const DSH_DOCX_PREVIEW_REQUEST_MESSAGE = 'wangh:dsh:docx-preview-request'
 export const DSH_DOCX_PREVIEW_RESULT_MESSAGE = 'wangh:dsh:docx-preview-result';
 export const DSH_WORKSPACE_BOUND_MESSAGE = 'wangh:dsh:workspace-bound';
 export const DSH_CREATE_FOLDER_MESSAGE = 'wangh:dsh:create-folder';
+export const DSH_NOTIFICATION_MESSAGE = 'wangh:dsh:completion-notification';
+
+/** Route the embedded plugin's current-session completion through the host notification owner. */
+export function dshCompletionNotification(
+	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
+	origin: string,
+	frame: Window | null,
+	chatId: string,
+	sessionId: string | null
+) {
+	if (!isDshFrameMessage(event, origin, frame, DSH_NOTIFICATION_MESSAGE) ||
+		!chatId || sessionId === null || event.data.sessionId !== sessionId) return null;
+	const { turn, title, body, reason } = event.data;
+	if (!Number.isSafeInteger(turn) || turn < 1 || typeof title !== 'string' ||
+		typeof body !== 'string' || !['completed', 'error', 'aborted', 'blocked', 'max-tokens'].includes(reason)) return null;
+	return {
+		chat_id: chatId,
+		data: {
+			type: 'chat:completion',
+			data: {
+				done: true, notification_id: `dsh:${sessionId}:${turn}`,
+				content: body, finish_reason: reason
+			}
+		}
+	};
+}
 
 export type DshPanel = 'workspace' | 'terminal' | 'sidebar';
 

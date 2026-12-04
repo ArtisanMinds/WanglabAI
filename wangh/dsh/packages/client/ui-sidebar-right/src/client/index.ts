@@ -229,7 +229,7 @@ export function apply(ctx: ClientContext): void {
   }
 
   ctx.effect(() => {
-    const handle = createSidebarRightStore(() => defaultSeed(tabs, embedded ? 'files' : undefined))
+    const handle = createSidebarRightStore(() => defaultSeed(tabs))
     // Each Session Context generation owns one Store. Background tab actions
     // use the latest adoption for that Session.
     const adoptions = new Map<SessionId, () => void>()

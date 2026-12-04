@@ -1,5 +1,15 @@
 /** Locale-owned Excel preview controls and parser feedback. */
 export const zh = {
+  edit: "编辑",
+  save: "保存",
+  cancel: "取消",
+  saving: "保存中…",
+  failed: "保存失败。你的修改仍保留。",
+  editHint: "编辑单元格内容和公式",
+  conflict: "工作区中的同一单元格已更改。你的修改仍保留，请复制后取消编辑并重新打开。",
+  groupedFormula: "此单元格属于共享或数组公式，请使用系统应用编辑。",
+  protectedCell: "此工作表受保护，无法修改。",
+
   title: '表格', language: 'zh', loading: '文档渲染中...',
   invalid: '无法打开此表格。请检查文件格式、内容或密码保护。',
   tooLarge: '此表格超过预览大小限制。', timeout: '打开表格超时。请缩小文件后重试。',
@@ -15,6 +25,16 @@ export type ExcelPreviewKey = keyof typeof zh
 
 /** English Excel preview copy. */
 export const en = {
+  edit: "Edit",
+  save: "Save",
+  cancel: "Cancel",
+  saving: "Saving…",
+  failed: "Saving failed. Your changes are kept.",
+  editHint: "Edit cell values and formulas",
+  conflict: "The same cell changed in the workspace. Your changes are kept. Copy them, then cancel and reopen the file.",
+  groupedFormula: "This cell belongs to a shared or array formula. Edit it in a desktop application.",
+  protectedCell: "This worksheet is protected and cannot be edited.",
+
   title: 'Spreadsheet', language: 'en', loading: 'Rendering document...',
   invalid: 'This spreadsheet could not be opened. Check its format, contents, or password protection.',
   tooLarge: 'This workbook exceeds the preview size limit.', timeout: 'Opening this workbook timed out. Try a smaller file.',
@@ -34,6 +54,16 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 /** Japanese copy, checked against the English keys. */
 export const ja = {
+  edit: "編集",
+  save: "保存",
+  cancel: "キャンセル",
+  saving: "保存中…",
+  failed: "保存できませんでした。変更は保持されています。",
+  editHint: "セルの値と数式を編集",
+  conflict: "同じセルがワークスペースで変更されました。変更をコピーして編集をキャンセルし、ファイルを開き直してください。",
+  groupedFormula: "このセルは共有数式または配列数式に属しています。デスクトップアプリで編集してください。",
+  protectedCell: "このワークシートは保護されているため編集できません。",
+
   'title': 'スプレッドシート',
   'language': 'ja-JP',
   'loading': 'ドキュメントをレンダリング中...',
@@ -53,6 +83,16 @@ export const ja = {
 
 /** Spanish dictionary, checked against the English keys. */
 export const es = {
+  edit: "Editar",
+  save: "Guardar",
+  cancel: "Cancelar",
+  saving: "Guardando…",
+  failed: "No se pudo guardar. Se conservan los cambios.",
+  editHint: "Editar valores y fórmulas",
+  conflict: "La misma celda cambió en el espacio de trabajo. Copia tus cambios, cancela y vuelve a abrir el archivo.",
+  groupedFormula: "Esta celda pertenece a una fórmula compartida o matricial. Edítala en una aplicación de escritorio.",
+  protectedCell: "Esta hoja está protegida y no se puede editar.",
+
   title: 'Hoja de cálculo', language: 'en', loading: 'Representando documento...',
   invalid: 'Esta hoja de cálculo no se pudo abrir. Comprueba su formato, contenidos o protección con contraseña.',
   tooLarge: 'Este libro excede el límite de tamaño de vista previa.', timeout: 'Se agotó el tiempo de apertura de este libro. Pruebe con un archivo más pequeño.',
@@ -65,6 +105,16 @@ export const es = {
 
 /** French dictionary, checked against the English keys. */
 export const fr = {
+  edit: "Modifier",
+  save: "Enregistrer",
+  cancel: "Annuler",
+  saving: "Enregistrement…",
+  failed: "Échec de l’enregistrement. Vos modifications sont conservées.",
+  editHint: "Modifier les valeurs et les formules",
+  conflict: "La même cellule a changé dans l’espace de travail. Copiez vos modifications, annulez puis rouvrez le fichier.",
+  groupedFormula: "Cette cellule appartient à une formule partagée ou matricielle. Modifiez-la dans une application de bureau.",
+  protectedCell: "Cette feuille est protégée et ne peut pas être modifiée.",
+
   title: 'Feuille de calcul', language: 'en', loading: 'Rendu du document...',
   invalid: "Cette feuille de calcul n'a pas pu être ouverte. Vérifiez son format, son contenu ou sa protection par mot de passe.",
   tooLarge: "Ce classeur dépasse la limite de taille d'aperçu.", timeout: "L'ouverture de ce classeur a expiré. Essayez un fichier plus petit.",
@@ -77,6 +127,16 @@ export const fr = {
 
 /** German dictionary, checked against the English keys. */
 export const de = {
+  edit: "Bearbeiten",
+  save: "Speichern",
+  cancel: "Abbrechen",
+  saving: "Wird gespeichert…",
+  failed: "Speichern fehlgeschlagen. Ihre Änderungen bleiben erhalten.",
+  editHint: "Zellwerte und Formeln bearbeiten",
+  conflict: "Dieselbe Zelle wurde im Arbeitsbereich geändert. Kopieren Sie Ihre Änderungen, brechen Sie ab und öffnen Sie die Datei erneut.",
+  groupedFormula: "Diese Zelle gehört zu einer gemeinsamen oder Matrixformel. Bearbeiten Sie sie in einer Desktop-Anwendung.",
+  protectedCell: "Dieses Arbeitsblatt ist geschützt und kann nicht bearbeitet werden.",
+
   title: 'Tabellenkalkulation', language: 'en', loading: 'Dokument wird gerendert...',
   invalid: 'Diese Tabelle konnte nicht geöffnet werden. Überprüfen Sie Format, Inhalt oder Passwortschutz.',
   tooLarge: 'Diese Arbeitsmappe überschreitet die Größenbeschränkung für die Vorschau.', timeout: 'Beim Öffnen dieser Arbeitsmappe ist eine Zeitüberschreitung aufgetreten. Versuchen Sie es mit einer kleineren Datei.',
@@ -89,6 +149,16 @@ export const de = {
 
 /** Russian dictionary, checked against the English keys. */
 export const ru = {
+  edit: "Изменить",
+  save: "Сохранить",
+  cancel: "Отмена",
+  saving: "Сохранение…",
+  failed: "Не удалось сохранить. Ваши изменения сохранены в редакторе.",
+  editHint: "Изменение значений и формул",
+  conflict: "Эта же ячейка изменена в рабочем пространстве. Скопируйте свои изменения, отмените редактирование и откройте файл снова.",
+  groupedFormula: "Эта ячейка относится к общей формуле или формуле массива. Используйте настольное приложение.",
+  protectedCell: "Этот лист защищён от изменений.",
+
   title: 'электронная таблица', language: 'en', loading: 'Оформление документа...',
   invalid: 'Эту таблицу невозможно открыть. Проверьте его формат, содержимое или защиту паролем.',
   tooLarge: 'Размер этой книги превышает ограничение на размер предварительного просмотра.', timeout: 'Время открытия этой книги истекло. Попробуйте файл меньшего размера.',
@@ -101,6 +171,16 @@ export const ru = {
 
 /** Portuguese dictionary, checked against the English keys. */
 export const pt = {
+  edit: "Editar",
+  save: "Salvar",
+  cancel: "Cancelar",
+  saving: "Salvando…",
+  failed: "Falha ao salvar. Suas alterações foram mantidas.",
+  editHint: "Editar valores e fórmulas",
+  conflict: "A mesma célula mudou no espaço de trabalho. Copie suas alterações, cancele e abra o arquivo novamente.",
+  groupedFormula: "Esta célula pertence a uma fórmula compartilhada ou matricial. Edite-a em um aplicativo de desktop.",
+  protectedCell: "Esta planilha está protegida e não pode ser editada.",
+
   title: 'Planilha', language: 'en', loading: 'Renderizando documento...',
   invalid: 'Não foi possível abrir esta planilha. Verifique seu formato, conteúdo ou proteção por senha.',
   tooLarge: 'Esta pasta de trabalho excede o limite de tamanho de visualização.', timeout: 'A abertura desta pasta de trabalho expirou. Experimente um arquivo menor.',

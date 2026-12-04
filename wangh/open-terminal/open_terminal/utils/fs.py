@@ -10,6 +10,7 @@ so that files belong to the provisioned user, not the server process.
 """
 
 import asyncio
+import hashlib
 import difflib
 import os
 import json
@@ -19,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import uuid
+import weakref
 from collections.abc import AsyncIterable
 from typing import BinaryIO
 
@@ -27,6 +29,29 @@ import aiofiles.os
 from starlette.responses import FileResponse
 
 from open_terminal.utils.limits import CHUNK_SIZE, run_io
+
+
+def file_etag(metadata: os.stat_result) -> str:
+    """An opaque version of one opened inode, without reading the file."""
+    version = (metadata.st_dev, metadata.st_ino, metadata.st_ctime_ns,
+               metadata.st_mtime_ns, metadata.st_size)
+    return '"' + hashlib.sha256(repr(version).encode()).hexdigest() + '"'
+
+
+class FilePreconditionFailed(Exception):
+    """The file no longer has the version opened by the editor."""
+
+
+_upload_locks: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
+
+
+def _upload_lock(metadata, name):
+    key = (metadata.st_dev, metadata.st_ino, name)
+    lock = _upload_locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _upload_locks[key] = lock
+    return lock
 
 
 class FullFileResponse(FileResponse):
@@ -214,7 +239,7 @@ class UserFS:
         The server uses the user's group to read and overwrite uploaded files.
         """
         if self.username:
-            in_home = os.path.commonpath([os.path.abspath(path), self.home]) == self.home
+            in_home = os.path.commonpath([os.path.realpath(path), self.home]) == self.home
             group = self.username
             if in_home and (await aiofiles.os.stat(self.home)).st_gid == os.getegid():
                 group = os.getegid()
@@ -471,20 +496,57 @@ class UserFS:
 
     async def write_chunks(self, path: str, chunks: AsyncIterable[bytes], *, overwrite: bool = True) -> int:
         """Publish complete chunks atomically; overwrite=False requires an absent target."""
+        size, _ = await self._write_chunks(path, chunks, overwrite=overwrite)
+        return size
+
+    async def replace_workspace_chunks(self, path: str, chunks: AsyncIterable[bytes], *, root: str, if_match: str) -> tuple[int, str]:
+        """Conditionally replace a confined file; serialize this process's uploads.
+
+        External writers do not share this lock. Their changes are detected at
+        the final stat check, but stat+rename is not a filesystem-wide CAS.
+        """
+        return await self._write_chunks(path, chunks, root=root, if_match=if_match)
+
+    async def _write_chunks(self, path, chunks, *, overwrite=True, root=None, if_match=None):
         self._check_path(path)
         parent = os.path.dirname(path)
-        if parent:
+        conditional = if_match is not None
+        directory_fd = None
+        if conditional:
+            if not root:
+                raise ValueError("Conditional uploads require a workspace root")
+            try:
+                directory_fd = self.open_workspace_directory(parent, root)
+            except (FileNotFoundError, NotADirectoryError) as error:
+                raise FilePreconditionFailed() from error
+            # All subsequent staging and replacement use this captured parent,
+            # including chown's subprocess (whose /proc/self is a different PID).
+            parent = f"/proc/{os.getpid()}/fd/{directory_fd}"
+            path = os.path.join(parent, os.path.basename(path))
+        elif parent:
             await self._ensure_parents(parent)
-        try:
-            previous = await aiofiles.os.stat(path)
-        except FileNotFoundError:
-            previous = None
-        if previous is not None and not await asyncio.to_thread(self._is_writable_sync, path):
-            raise PermissionError(f"File is not writable: {path}")
         temporary = os.path.join(parent, f".upload-{uuid.uuid4().hex}")
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
-        os.close(descriptor)
+
+        def metadata():
+            try:
+                current = os.stat(path, follow_symlinks=not conditional)
+            except FileNotFoundError:
+                current = None
+            if conditional:
+                if current is not None and not stat.S_ISREG(current.st_mode):
+                    raise PermissionError("Conditional upload target must be a regular file")
+                if current is None or not (if_match.strip() == "*" or file_etag(current) in
+                        [tag.strip() for tag in if_match.split(",") if not tag.strip().startswith("W/")]):
+                    raise FilePreconditionFailed()
+            return current
+
         try:
+            previous = metadata()
+            if previous is not None and not await asyncio.to_thread(self._is_writable_sync, path):
+                raise PermissionError("File is not writable")
+            lock = _upload_lock(os.stat(parent or "."), os.path.basename(path))
+            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+            os.close(descriptor)
             size = 0
             async with aiofiles.open(temporary, "wb") as output:
                 async for chunk in chunks:
@@ -493,16 +555,22 @@ class UserFS:
             if previous is not None:
                 await asyncio.to_thread(os.chmod, temporary, stat.S_IMODE(previous.st_mode))
             await self._chown(temporary)
-            if overwrite:
-                os.replace(temporary, path)
-            else:
-                os.link(temporary, path)
-            return size
+            async with lock:
+                if conditional:
+                    metadata()
+                if overwrite:
+                    os.replace(temporary, path)
+                else:
+                    os.link(temporary, path)
+                version = file_etag(os.stat(path)) if conditional else None
+            return size, version
         finally:
             try:
                 os.unlink(temporary)
             except FileNotFoundError:
                 pass
+            if directory_fd is not None:
+                os.close(directory_fd)
 
     async def mkdir(self, path: str) -> None:
         """Create directory *path* and parents."""

@@ -80,6 +80,32 @@ it('lets a non-Office renderer load content, report its version, and reload thro
   expect(h.instance.getSnapshot().byTab[TAB_ID]?.complete).toBeUndefined()
 })
 
+it('retains an editor draft across metadata changes while explicit reload still starts a new revision', async () => {
+  const h = harness()
+  const requests: Extract<DocumentContent, { kind: 'renderer' }>[] = []
+  const custom: DocumentPreviewDefinition = {
+    id: 'editor', extensions: ['md'], binaryExtensions: ['md'], title: () => 'Editor', loading: 'renderer',
+    autoRefresh: () => false,
+  }
+  const renderSlot: TextPreviewProps['renderSlot'] = (name: string, input: unknown) => {
+    if (name !== 'sidebar.right.tab.document') return null
+    const content = (input as OwnerOf<'sidebar.right.tab.document'>).content
+    if (content.kind === 'renderer') requests.push(content)
+    return <p>Unsaved editor draft</p>
+  }
+  const useDocumentPreviews: TextPreviewProps['useDocumentPreviews'] = selector => selector([custom])
+  const view = render(<TextPreview {...h.props()} renderSlot={renderSlot} useDocumentPreviews={useDocumentPreviews} />)
+  await act(async () => { requests.at(-1)!.loaded('v1') })
+  const original = requests.at(-1)!.revision
+  h.setVersion('v2')
+  view.rerender(<TextPreview {...h.props()} renderSlot={renderSlot} useDocumentPreviews={useDocumentPreviews} />)
+  await settle()
+  expect(requests.at(-1)!.revision).toBe(original)
+  expect(screen.getByText('Unsaved editor draft')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'reloadNow' }))
+  expect(requests.at(-1)!.revision).not.toBe(original)
+})
+
 const definition: DocumentPreviewDefinition = {
   id: 'office', extensions: ['md'], binaryExtensions: ['md'], title: () => 'Office', loading: 'renderer',
 }

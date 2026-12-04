@@ -10,12 +10,13 @@ import type { ExcelBodyProps, LoadedExcelBodyProps } from '../src/client/excel/L
 const mocked = vi.hoisted(() => ({ parse: vi.fn(), workbook: vi.fn((_props: unknown) => null) }))
 vi.mock('../src/client/excel/parse.ts', () => ({ parseExcel: mocked.parse }))
 vi.mock('@fortune-sheet/react', () => ({ Workbook: mocked.workbook }))
+vi.mock('../src/client/excel/UniverWorkbook.tsx', () => ({ UniverWorkbook: (props: { preview: unknown }) => mocked.workbook(props.preview) }))
 import { ExcelBody } from '../src/client/excel/excel.tsx'
 import { LazyExcelBody } from '../src/client/excel/LazyExcelBody.tsx'
 import { LoadingIndicator } from '../src/client/LoadingIndicator.tsx'
 
-const props = { content: { kind: 'bytes', data: new Uint8Array([1]) }, limits: EXCEL_DEFAULTS, t: makeTranslate(en), resourceAddress: 'dsh-resource://file/session/s1/book.xlsx' } as ExcelBodyProps
-const loadedProps = { ...props, format: 'xlsx', loading: <LoadingIndicator label={en.loading} /> } satisfies LoadedExcelBodyProps
+const props = { content: { kind: 'bytes', data: new Uint8Array([1]) }, limits: EXCEL_DEFAULTS, t: makeTranslate(en), resourceAddress: 'dsh-resource://file/session/s1/book.xls' } as ExcelBodyProps
+const loadedProps = { ...props, format: 'xls', filePath: 'book.xls', loading: <LoadingIndicator label={en.loading} /> } satisfies LoadedExcelBodyProps
 const value = { sheets: [{ name: 'Budget', celldata: [] }], missingResults: 0, unsupportedFeatures: [] }
 const formulaValue = { sheets: [{ name: 'Budget', celldata: [{ r: 0, c: 0, v: { f: '=SUM(1,2)', m: '' } }] }], missingResults: 1, unsupportedFeatures: [] }
 afterEach(() => { cleanup(); vi.resetAllMocks(); vi.unstubAllGlobals(); vi.restoreAllMocks() })

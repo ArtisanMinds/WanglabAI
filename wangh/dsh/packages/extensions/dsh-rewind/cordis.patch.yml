@@ -1,0 +1,6 @@
+# dsh-rewind-plugin bundle patch: one dual-face row (node half = package
+# default export, browser half = ./client via dsh.client). The row name must
+# match the package name for the client module registry to resolve it.
+- insert:
+    - id: dsh-rewind-plugin
+      name: 'dsh-rewind-plugin'
