@@ -20,7 +20,8 @@ import {
   LocalSandboxProvider,
 } from '@deepseek-ai/dsh-sandbox-local'
 import type { Config } from '@deepseek-ai/dsh-sandbox-local'
-import { bwrapProfileArgs, landlockProfileArgs, seatbeltProfileArgs } from '../src/profiles.ts'
+import { bwrapProfileArgs } from '@deepseek-ai/dsh-util-bwrap'
+import { landlockProfileArgs, seatbeltProfileArgs } from '../src/profiles.ts'
 
 const RO: SandboxPolicy = { mode: 'read-only', workspaceRoot: '/ws' }
 const WW: SandboxPolicy = { mode: 'workspace-write', workspaceRoot: '/ws' }
@@ -73,17 +74,6 @@ function fakeSeatbeltExec(status: number): string {
 const SEATBELT_RO_PROFILE = '(version 1) (allow default) (deny file-write*) (allow file-write* (literal "/dev/null"))'
 
 describe('profile dialects', () => {
-  it('bwrap read-only: whole tree read-only with fresh /dev and private PID-scoped /proc, no writable mounts', () => {
-    expect(bwrapProfileArgs(RO)).toEqual(['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent'])
-  })
-
-  it('bwrap workspace-write: adds an ephemeral /tmp and rebinds the workspace root', () => {
-    expect(bwrapProfileArgs(WW)).toEqual([
-      '--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent',
-      '--tmpfs', '/tmp', '--bind', '/ws', '/ws',
-    ])
-  })
-
   it('bwrap workspace-write: mounts a configured private directory at /tmp instead of a fresh tmpfs', () => {
     expect(bwrapProfileArgs(WW, '/executor-tmp')).toEqual([
       '--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent',
@@ -102,18 +92,6 @@ describe('profile dialects', () => {
     expect(landlockProfileArgs(WW)).toEqual(['--ro', '/', '--rw', '/dev/null', '--rw', '/tmp', '--rw', '/ws'])
   })
 
-  it('bwrap workspace-write binds each explicit extra root beside the workspace', () => {
-    const ws = mkdtempSync(join(tmpdir(), 'dsh-ws-'))
-    const extra = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-extra-')))
-    tempDirs.push(ws, extra)
-    const realWs = realpathSync.native(ws)
-    const realExtra = realpathSync.native(extra)
-    expect(bwrapProfileArgs({ mode: 'workspace-write', workspaceRoot: ws, additionalWritableRoots: [extra] })).toEqual([
-      '--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent',
-      '--tmpfs', '/tmp', '--bind', realWs, realWs, '--bind', realExtra, realExtra,
-    ])
-  })
-
   it('landlock workspace-write adds each explicit extra root to the writable list', () => {
     const ws = mkdtempSync(join(tmpdir(), 'dsh-ws-'))
     const extra = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-extra-')))
@@ -123,9 +101,8 @@ describe('profile dialects', () => {
     ])
   })
 
-  it('read-only ignores extra roots in every backend dialect', () => {
+  it('read-only ignores extra roots in the landlock and seatbelt dialects', () => {
     const policy: SandboxPolicy = { mode: 'read-only', workspaceRoot: '/ws', additionalWritableRoots: ['/extra'] }
-    expect(bwrapProfileArgs(policy)).not.toContain('--bind')
     expect(landlockProfileArgs(policy)).toEqual(['--ro', '/', '--rw', '/dev/null'])
     expect(seatbeltProfileArgs(policy)).toEqual(['-p', SEATBELT_RO_PROFILE])
   })

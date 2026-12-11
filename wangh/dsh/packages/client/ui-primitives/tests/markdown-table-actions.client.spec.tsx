@@ -3,9 +3,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, it, vi } from 'vitest'
 import { MarkdownText } from './markdown-test-components.tsx'
 import { markdownLabels } from './labels.client.ts'
-import { writeClipboard } from '../src/clipboard.ts'
+import { writeClipboard } from '../src/client/clipboard.ts'
 
-vi.mock('../src/clipboard.ts', () => ({ writeClipboard: vi.fn(async () => true) }))
+vi.mock('../src/client/clipboard.ts', () => ({ writeClipboard: vi.fn(async () => true) }))
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
 const source = '| Name | Value | Unit | Note |\n| --- | ---: | --- | --- |\n| Example | $x^2$ | m | a, "b" |'

@@ -1,7 +1,7 @@
 /** A bundle's long description on its page: the Markdown document the Host reads for it. */
-import { useEffect, useMemo, type ReactNode } from 'react'
-import { DetailDocument, detailDocumentState, useDetailDocumentLabels, type MarkdownPathImages } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import { useCallback, useEffect, useMemo, type ReactNode } from 'react'
+import { DetailDocument, detailDocumentState, useDetailDocumentLabels, type MarkdownPathImages } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { BundleDetailFailure, BundleDetailsState } from './detail-store.ts'
 import type { PluginManagerPageHelpers } from './page-helpers.ts'
 
@@ -30,7 +30,6 @@ export interface BundleDetailSectionProps {
   readonly image: (name: string, document: string, destination: string, fromNpm: boolean) => string | undefined
 }
 
-/** Bind document presentation to the entry's existing detail-cache key. */
 export function createBundleDetailSection({ bundleDetailKey }: Pick<PluginManagerPageHelpers, 'bundleDetailKey'>) {
   /**
    * Read and render a bundle's detail document in the active language; relative images load from the Host beside it.
@@ -55,7 +54,9 @@ export function createBundleDetailSection({ bundleDetailKey }: Pick<PluginManage
     const shown = detailDocumentState(state?.status === 'error'
       ? { status: 'error', message: t(FAILURE_KEYS[state.failure]) }
       : state === undefined || state.status === 'loading' ? state : { status: 'ready', markdown: detail?.status === 'found' ? detail.markdown : undefined })
-    return <DetailDocument state={shown} labels={labels} images={images} onRetry={() => { retry(name, version, language, fromNpm) }} />
+    const retryDetail = useCallback((): void => { retry(name, version, language, fromNpm) },
+      [fromNpm, language, name, retry, version])
+    return <DetailDocument state={shown} labels={labels} images={images} onRetry={retryDetail} />
   }
   return BundleDetailSection
 }

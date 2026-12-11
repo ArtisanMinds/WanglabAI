@@ -7,10 +7,13 @@ const documentLeaves = {
   name: 'session-search-document-leaves',
   resolveId(source: string, importer: string | undefined): string | undefined {
     if (importer === undefined) return
-    const leaf = source === '@deepseek-ai/dsh-session' ? 'surface'
-      : source === '@deepseek-ai/dsh-llm' ? 'src/error.ts' : undefined
-    if (leaf === undefined) return
-    return createRequire(importer).resolve(`${source}/${leaf}`)
+    if (source === '@deepseek-ai/dsh-session-store' && /[\\/]documents\.[jt]s$/.test(importer)) {
+      return createRequire(importer).resolve(`${source}/src/surface.ts`)
+    }
+    if (source === '@deepseek-ai/dsh-llm' && /[\\/]session-query[\\/]src[\\/]config\.[jt]s$/.test(importer)) {
+      return createRequire(importer).resolve(`${source}/src/error.ts`)
+    }
+    return undefined
   },
 }
 

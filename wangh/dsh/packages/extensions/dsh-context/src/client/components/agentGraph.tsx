@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement } from 'react'
-import { IconAgentPresetOutlineRegular, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconAgentPresetOutlineRegular, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { CATS } from '../categories'
 import type { AgentHeads } from '../agentHeads'
 import { makeAgentHeads } from '../agentHeads'
@@ -11,13 +11,14 @@ import { openSessionVia, type ClientCtx } from '../services'
 import type { ViewKit } from '../viewkit'
 import type { FleetDetail } from '../../shared/types'
 import { useFleetModel } from '../fleetModel'
-import { teammateNameOf, teamMemberOf, type FleetTeam, type FleetTeamMember } from '../fleetTeam'
+import { teammateNameOf, type FleetTeam, type FleetTeamMember } from '../fleetTeam'
 import type { AgentForest, AgentNode, AgentSelfStats } from '../agentTree'
 import {
   AGENT_CARD_COMPACT_H,
   AGENT_CARD_H,
   LEAD_HUE,
   barSegments,
+  fallbackLabel,
   familyHue,
   fmtDurationCompact,
   layoutForest,
@@ -51,22 +52,15 @@ const STAGE_H = 560
 const GRAPH_OVERSCAN = 320
 const GRAPH_WINDOW_SEED = 60
 
-function hueOf(node: AgentNode, team: FleetTeam | null, members: readonly FleetTeamMember[]): string {
-  const member = teamMemberOf(team, node.id)
-  return member?.role === 'lead' ? LEAD_HUE
-    : member !== null ? familyHue(members.indexOf(member))
-      : node.isCurrent ? LEAD_HUE : familyHue(node.family)
-}
-
 function linkPath(x1: number, y1: number, x2: number, y2: number): string {
   const k = Math.min(96, Math.max(24, (y2 - y1) * 0.5))
   return `M ${x1} ${y1} C ${x1} ${y1 + k}, ${x2} ${y2 - k}, ${x2} ${y2}`
 }
 
-function avatarIdentityOf(team: FleetTeam | null, node: AgentNode, t: ViewKit['t']): { name: string; role: CommsRole } {
-  const member = teamMemberOf(team, node.id)
-  const role: CommsRole = member === null ? (node.isCurrent ? 'agent' : 'subagent') : member.role
-  return { name: avatarNameOf(member === null ? node.label : member.name, role, t), role }
+function avatarIdentityOf(member: FleetTeamMember | undefined, node: AgentNode, t: ViewKit['t']): { name: string; role: CommsRole } {
+  const role: CommsRole = member?.role ?? (node.subagent ? 'subagent' : 'agent')
+  const name = member?.name && member.name !== node.id ? member.name : fallbackLabel(node, t)
+  return { name: avatarNameOf(name, role, t), role }
 }
 
 export function makeAgentGraph(
@@ -81,7 +75,6 @@ export function makeAgentGraph(
     const internal = useFleetModel(ctx, heads, sessionId, props.self, props.forest === undefined)
     const forest = props.forest !== undefined ? props.forest : internal.forest
     const team = props.team !== undefined ? props.team : internal.team
-    const members = team?.members ?? []
 
     const [internalHover, setInternalHover] = useState<string | null>(null)
     const [showAll, setShowAll] = useState(false)
@@ -113,12 +106,17 @@ export function makeAgentGraph(
       () => (viewForest !== null ? layoutForest(viewForest, stageSize.width, props.compact === true) : null),
       [viewForest, props.compact, stageSize.width],
     )
-    const avatarLabels = useMemo(
-      () => viewForest === null
-        ? null
-        : avatarLabelsOf(viewForest.nodes.map(node => ({ id: node.id, name: avatarIdentityOf(team, node, t).name }))),
-      [viewForest, team, t],
-    )
+    const members = useMemo(() => new Map(team?.members.map((member, index) => [member.id, { member, index }])), [team])
+    const entries = useMemo(() => (viewForest?.nodes ?? []).map(node => {
+      const entry = members.get(node.id)
+      const avatar = avatarIdentityOf(entry?.member, node, t)
+      const hue = entry ? (entry.member.role === 'lead' ? LEAD_HUE : familyHue(entry.index))
+        : node.isCurrent ? LEAD_HUE : familyHue(node.family)
+      return { node, hue, avatar }
+    }), [viewForest, members, t])
+    const avatarLabels = useMemo(() => avatarLabelsOf(entries.map(({ node, avatar }) => ({
+      id: node.id, name: avatar.name,
+    }))), [entries])
     const cardHeight = props.compact === true ? AGENT_CARD_COMPACT_H : AGENT_CARD_H
     const seededHeight = !stageScroll.measured && viewForest !== null && viewForest.nodes.length > GRAPH_WINDOW_SEED ? STAGE_H : 0
     const viewportHeight = stageScroll.height > 0 ? stageScroll.height : seededHeight
@@ -129,7 +127,6 @@ export function makeAgentGraph(
       if (viewForest === null || layout === null) return null
       const points = new Map(layout.points.map(point => [point.id, point]))
       const nodes = new Map(viewForest.nodes.map(node => [node.id, node]))
-      const entries = viewForest.nodes.map(node => ({ node, hue: hueOf(node, team, members) }))
       const hues = new Map(entries.map(entry => [entry.node.id, entry.hue]))
       const visible = band === null ? entries : entries.filter(({ node }) => {
         const point = points.get(node.id)
@@ -140,12 +137,11 @@ export function makeAgentGraph(
         nodes,
         hues,
         visible,
-        lit: neighborhoodOf(viewForest, litId),
         links: band === null
           ? layout.links
           : layout.links.filter(link => Math.min(link.y1, link.y2) - cardHeight <= band.to && Math.max(link.y1, link.y2) >= band.from),
       }
-    }, [band?.from, band?.to, cardHeight, viewForest, layout, litId, members, team])
+    }, [band?.from, band?.to, cardHeight, viewForest, layout, entries])
     useEffect(() => {
       if (heardFocus === null || graph === null) return
       const point = graph.points.get(heardFocus)
@@ -172,7 +168,7 @@ export function makeAgentGraph(
     let totalTokens = 0
     for (const n of forest.nodes) totalTokens += n.head !== null ? n.head.tokens : 0
 
-    const lit = graph.lit
+    const lit = neighborhoodOf(viewForest, litId)
 
     const open = (id: string): void => {
       if (id === current.id) return
@@ -194,7 +190,7 @@ export function makeAgentGraph(
         detail={nullDetail}
         roster={[]}
         comms={[]}
-        labelOf={fallbackLabel(byId)}
+        labelOf={id => fallbackLabel(byId.get(id), t)}
         onOpen={open}
         onPin={noopPin}
         onFocusTask={noopPin}
@@ -315,7 +311,7 @@ export function makeAgentGraph(
                     )
                   })}
                 </svg>
-                {graph.visible.map(({ node, hue }, index) => {
+                {graph.visible.map(({ node, hue, avatar }, index) => {
                   const point = graph.points.get(node.id)
                   /* v8 ignore next 2 */
                   if (point === undefined) return null
@@ -340,7 +336,7 @@ export function makeAgentGraph(
                       memberName={teammateNameOf(team, node)}
                       avatar={{
                         id: node.id,
-                        ...avatarIdentityOf(team, node, t),
+                        ...avatar,
                         self: node.isCurrent,
                         hue,
                         initials: avatarLabels?.get(node.id),
@@ -370,11 +366,6 @@ const nullDetail: { detail: FleetDetail | null } = { detail: null }
 /* v8 ignore next */
 const noopPin = (): void => {}
 
-/* v8 ignore next 2 */
-function fallbackLabel(byId: ReadonlyMap<string, AgentNode>): (id: string) => string {
-  return id => byId.get(id)?.label ?? id
-}
-
 interface CardProps {
   node: AgentNode
   x: number
@@ -399,6 +390,7 @@ interface CardProps {
 
 function AgentCard(props: CardProps): ReactElement {
   const { node, x, y, width } = props
+  const name = props.memberName ?? fallbackLabel(node, props.t)
   const pct = node.head !== null ? node.head.pct : null
   const segs = node.head !== null ? barSegments(node.head.parts, pct, pressureColorOf(pct)) : []
   const consumed = node.billed !== null && node.billed > 0 ? node.billed
@@ -443,10 +435,10 @@ function AgentCard(props: CardProps): ReactElement {
         {node.running || node.completed
           ? <StateDot state={node.running ? 'ongoing' : 'done'} size={11} className="lc-agent-state" />
           : null}
-        <div className="lc-agent-label" title={props.memberName ?? node.label}>{props.memberName ?? node.label}</div>
+        <div className="lc-agent-label" title={name}>{name}</div>
         {node.isCurrent ? <span className="lc-agents-badge lc-agent-self-badge">{props.t('agents.self')}</span> : null}
       </div>
-      {props.memberName !== undefined ? <div className="lc-agent-duty" title={node.label}>{node.label}</div> : null}
+      {props.memberName !== undefined && node.label && node.label !== name ? <div className="lc-agent-duty" title={node.label}>{node.label}</div> : null}
       <div className="lc-agent-metric">
         <span className="lc-agent-tokens">{metricBits.length > 0 ? metricBits.join(' · ') : '—'}</span>
       </div>

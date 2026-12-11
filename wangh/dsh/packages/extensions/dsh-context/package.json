@@ -1,6 +1,6 @@
 {
   "name": "dsh-context",
-  "version": "0.90.1",
+  "version": "0.92.0",
   "description": "Context insight and management for DeepSeek Harness sessions",
   "type": "module",
   "main": "lib/index.js",
@@ -46,8 +46,8 @@
     "@deepseek-ai/dsh-session": "workspace:*",
     "@deepseek-ai/dsh-session-projection": "workspace:*",
     "@deepseek-ai/schemastery": "workspace:~",
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0"
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "dependencies": {
     "zod": "4.6.6"
@@ -64,11 +64,13 @@
     "@deepseek-ai/dsh-client-ui-session-panel": "workspace:*",
     "@deepseek-ai/dsh-client-ui-sidebar-right": "workspace:*",
     "@deepseek-ai/dsh-session": "workspace:*",
+    "@deepseek-ai/dsh-session-data": "workspace:*",
     "@deepseek-ai/dsh-session-projection": "workspace:*",
+    "@deepseek-ai/dsh-session-store": "workspace:*",
     "@deepseek-ai/dsh-util-workspace-path": "workspace:*",
     "@deepseek-ai/schemastery": "workspace:~",
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^6.0.0",
     "tsdown": "^0.22.0",
     "vitest": "^4.0.0"

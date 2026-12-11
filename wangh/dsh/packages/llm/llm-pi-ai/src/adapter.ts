@@ -34,6 +34,7 @@ import type {
   Models,
   ModelThinkingLevel,
   MutableModels,
+  ProviderResponse,
   SimpleStreamOptions,
   ThinkingLevel,
 } from '@earendil-works/pi-ai'
@@ -43,6 +44,7 @@ import {
   LlmAdapter,
   LlmError,
 } from '@deepseek-ai/dsh-llm'
+import { makeStrictJsonSchema } from '@earendil-works/pi-ai/api/constrained-sampling'
 import type {
   GenerateOptions,
   ImageAttachmentAccess,
@@ -178,14 +180,13 @@ function profileOptions(
  * belongs: describing what a model can do must not fail because a deployment
  * asked it for something it cannot.
  * @param model - the resolved model descriptor.
- * @param effort - the profile's configured level, if any.
+ * @param effort - the profile's configured level.
  * @returns the level when this model supports it, otherwise undefined.
  */
 function describableReasoningLevel(
   model: Model<Api>,
-  effort: ReasoningEffortIdType | ModelThinkingLevel | undefined,
+  effort: ReasoningEffortIdType | ModelThinkingLevel,
 ): ModelThinkingLevel | undefined {
-  if (effort === undefined) return undefined
   return getSupportedThinkingLevels(model).some(level => level === effort)
     ? effort as ModelThinkingLevel
     : undefined
@@ -233,7 +234,7 @@ function resolveReasoningLevel(
  * capability is unavailable, which leaves the surface offering only the
  * provider's default.
  * @param model - the resolved model descriptor.
- * @param defaultLevel - the profile's configured effort, already validated.
+ * @param defaultLevel - the profile's configured effort, or the level a request that names none runs at.
  * @returns the `reasoning` field, or an empty object when none can be offered.
  */
 function reasoningInfo(
@@ -295,36 +296,97 @@ function requestHeaders(
 }
 
 function supportsStrictAnthropicSearch(model: Model<Api>): boolean {
-  if (model.api !== 'anthropic-messages' || !['claude-opus-5-5', 'claude-sonnet-5-5'].includes(model.id)) return false
+  if (model.api !== 'anthropic-messages') return false
   const compat = model.compat
-  if (compat && 'supportsStrictTools' in compat && compat.supportsStrictTools !== undefined) return compat.supportsStrictTools
+  if (compat !== undefined && 'supportsStrictTools' in compat) {
+    const configured = compat.supportsStrictTools
+    if (typeof configured === 'boolean') return configured
+  }
   const url = URL.parse(model.baseUrl)
   return url?.hostname === 'api.anthropic.com' || url?.pathname.replace(/\/$/u, '') === '/api/v1/wanglab/agents/relay'
 }
 
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
 /** Constrain the client search declaration while preserving Anthropic's optional count field. */
-function strictAnthropicSearch(payload: unknown): unknown {
-  if (payload === null || typeof payload !== 'object' || !('tools' in payload) || !Array.isArray(payload.tools)) return payload
+function strictAnthropicSearchTool(tool: unknown): unknown {
+  const candidate = asRecord(tool)
+  if (candidate === undefined) return tool
+  if (candidate.name !== 'web_search' || (candidate.type !== undefined && candidate.type !== 'custom')) return tool
+  const schema = asRecord(candidate.input_schema)
+  const properties = asRecord(schema?.properties)
+  const queries = asRecord(properties?.queries)
+  const count = asRecord(properties?.count)
+  if (schema === undefined || properties === undefined || queries === undefined || count === undefined) return tool
+  const countAlternatives = Array.isArray(count.anyOf)
+    ? count.anyOf as unknown[]
+    : Array.isArray(count.oneOf) ? count.oneOf as unknown[] : undefined
+  const countAllowsIntegerAndNull = count.type === 'integer' || (
+    countAlternatives !== undefined
+    && countAlternatives.some(property => asRecord(property)?.type === 'integer')
+    && countAlternatives.some(property => asRecord(property)?.type === 'null')
+  )
+  const required = Array.isArray(schema.required) ? schema.required as unknown[] : []
+  const supportedRequired = required.length === 0 || (required.length === 1 && required[0] === 'queries')
+  if (schema.type !== 'object' || !supportedRequired
+    || Object.keys(properties).length !== 2 || queries.type !== 'array'
+    || asRecord(queries.items)?.type !== 'string' || !countAllowsIntegerAndNull) return tool
+  const normalizedCount = Array.isArray(count.oneOf)
+    ? { anyOf: count.oneOf, description: count.description }
+    : count
+  const strictSchema = makeStrictJsonSchema({
+    ...schema,
+    properties: { ...properties, count: normalizedCount },
+  })
+  const strictProperties = strictSchema.properties as Record<string, Record<string, unknown>>
   return {
-    ...payload,
-    tools: payload.tools.map(tool => {
-      if (tool.name !== 'web_search' || (tool.type !== undefined && tool.type !== 'custom')) return tool
-      const schema = tool.input_schema
-      const queries = schema?.properties?.queries
-      const count = schema?.properties?.count
-      if (schema?.type !== 'object' || schema.required?.length !== 1 || schema.required[0] !== 'queries'
-        || Object.keys(schema.properties ?? {}).length !== 2 || queries?.type !== 'array'
-        || queries.items?.type !== 'string' || count?.type !== 'integer') return tool
-      return {
-        ...tool,
-        strict: true,
-        input_schema: {
-          ...schema,
-          properties: { ...schema.properties, queries: { ...queries, minItems: 1 } },
-          additionalProperties: false,
-        },
-      }
-    }),
+    ...candidate,
+    strict: true,
+    input_schema: {
+      ...strictSchema,
+      properties: { ...strictProperties, queries: { ...queries, minItems: 1 } },
+    },
+  }
+}
+
+/** Apply the search schema to both the initial tool list and in-history additions. */
+function strictAnthropicSearch(payload: unknown): unknown {
+  const request = asRecord(payload)
+  if (request === undefined) return payload
+  const originalTools = request.tools
+  const tools = Array.isArray(originalTools)
+    ? (originalTools as unknown[]).map((tool: unknown) => strictAnthropicSearchTool(tool))
+    : originalTools
+  const originalMessages = request.messages
+  const messages = Array.isArray(originalMessages) ? (originalMessages as unknown[]).map((message: unknown) => {
+    const entry = asRecord(message)
+    if (entry === undefined) return message
+    const originalContent = entry.content
+    if (!Array.isArray(originalContent)) return message
+    const content = (originalContent as unknown[]).map((block: unknown) => {
+      const item = asRecord(block)
+      if (item?.type !== 'tool_addition') return block
+      const declaration = asRecord(item.tool)
+      if (declaration === undefined) return block
+      if (declaration.type !== 'tool_definition') return block
+      const definition = declaration.definition
+      const strictDefinition = strictAnthropicSearchTool(definition)
+      return strictDefinition === definition
+        ? block
+        : { ...item, tool: { ...declaration, definition: strictDefinition } }
+    })
+    return content.some((block: unknown, index: number) => block !== (originalContent as unknown[])[index])
+      ? { ...entry, content }
+      : message
+  }) : request.messages
+  return {
+    ...request,
+    ...(Array.isArray(originalTools) ? { tools } : {}),
+    ...(Array.isArray(originalMessages) ? { messages } : {}),
   }
 }
 
@@ -577,6 +639,9 @@ export class PiAiAdapter extends LlmAdapter {
       const { context, digest } = bindThinkingToPrefix(normalizedContext, model.api, prefixDigests, manualThinking, (count) => {
         this.config.onThinkingOmitted?.({ provider: options.provider, model: options.model, count })
       })
+      // The last response decides: pi-ai reports each one, and a call it
+      // resends ends on the response to the request it sent last.
+      let lastResponse: ProviderResponse | undefined
       const nativeId = profile.requestModelIds.get(model.id)
       const requestModel = nativeId === undefined ? model : { ...model, id: nativeId }
       const compactionRouteKey = this.compactionRouteKey(profile, options.provider, options.model)
@@ -588,6 +653,7 @@ export class PiAiAdapter extends LlmAdapter {
       const streamOptions = {
         ...profileOptions(profile, reasoning, apiKey),
         ...options.purpose === 'compaction' ? { cacheRetention: 'none' as const } : {},
+        onResponse: (response: ProviderResponse) => { lastResponse = response },
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: Math.min(options.maxTokens, model.maxTokens) },
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
@@ -610,7 +676,7 @@ export class PiAiAdapter extends LlmAdapter {
         // A zero window disables pi-ai's estimated output clamp for dispatch.
         const events = snapshot.models.streamSimple({ ...requestModel, contextWindow: 0 }, context, streamOptions)
         chunks = toStreamChunks(events, model.contextWindow,
-          options.signal, model.id, profile.replayIdentity, digest)
+          options.signal, model.id, profile.replayIdentity, digest, () => lastResponse)
       }
       const iterator = chunks[Symbol.asyncIterator]()
       let exhausted = false

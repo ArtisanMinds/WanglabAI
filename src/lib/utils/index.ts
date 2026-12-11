@@ -310,8 +310,8 @@ async function resizeImageToDataURL(
 	return Promise.resolve(toDataURL());
 }
 
-export const compressImage = async (imageUrl, maxWidth, maxHeight) => {
-	return new Promise((resolve, reject) => {
+export const compressImage = async (imageUrl: string, maxWidth?: number, maxHeight?: number) => {
+	return new Promise<string>((resolve, reject) => {
 		const img = new Image();
 		img.onload = async () => {
 			let width = img.width;
@@ -779,8 +779,8 @@ export { getTimeRange } from './chatTime';
  * @param content {string} - The content string with potential frontmatter.
  * @returns {Object} - The extracted frontmatter as a dictionary.
  */
-export const extractFrontmatter = (content) => {
-	const frontmatter = {};
+export const extractFrontmatter = (content: string): Record<string, string> => {
+	const frontmatter: Record<string, string> = {};
 	let frontmatterStarted = false;
 	let frontmatterEnded = false;
 	const frontmatterPattern = /^\s*([a-z_]+):\s*(.*)\s*$/i;

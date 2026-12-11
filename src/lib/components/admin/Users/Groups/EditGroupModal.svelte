@@ -8,7 +8,7 @@
 	import General from './General.svelte';
 	import Permissions from './Permissions.svelte';
 	import Users from './Users.svelte';
-	import { DEFAULT_PERMISSIONS } from '$lib/constants/permissions';
+	import { DEFAULT_PERMISSIONS, type PartialPermissions, type Permissions as GroupPermissions } from '$lib/constants/permissions';
 	import UserPlusSolid from '$lib/components/icons/UserPlusSolid.svelte';
 	import WrenchSolid from '$lib/components/icons/WrenchSolid.svelte';
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
@@ -21,7 +21,7 @@
 	export let edit = false;
 
 	export let group = null;
-	export let defaultPermissions = {};
+	export let defaultPermissions: PartialPermissions = {};
 
 	export let custom = true;
 
@@ -37,7 +37,7 @@
 	export let description = '';
 	export let data: Record<string, any> = {};
 
-	export let permissions = DEFAULT_PERMISSIONS;
+	export let permissions: GroupPermissions = DEFAULT_PERMISSIONS;
 
 	const submitHandler = async () => {
 		loading = true;
@@ -59,7 +59,7 @@
 		if (group) {
 			name = group.name;
 			description = group.description;
-			const loadedPermissions = group?.permissions ?? {};
+			const loadedPermissions: PartialPermissions = group?.permissions ?? {};
 			// Create fresh object from defaults, then overlay loaded values
 			permissions = {
 				workspace: { ...DEFAULT_PERMISSIONS.workspace, ...loadedPermissions.workspace },

@@ -2,12 +2,52 @@
 /** Workspace upload availability and its visible refusal share the existing menu. */
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { useState } from 'react'
+import type { EntrySelection } from '../src/client/WorkspaceActions.tsx'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { WorkspaceActions } from '../src/client/WorkspaceActions.tsx'
 import { createWorkspaceOperations, type WorkspaceOperations } from '../src/client/workspace-ops.ts'
 import { zh } from '../src/client/locales.ts'
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+it('opens file actions beside the selected row, keeps the toolbar in place, and restores row focus', async () => {
+  const onDownload = vi.fn()
+  const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }),
+    createFile: vi.fn(), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(), downloadEntries: vi.fn(), compare: vi.fn() }
+  const t = makeTranslate(zh)
+  function Fixture() {
+    const [selected, setSelected] = useState<EntrySelection>()
+    return <>
+      <button onClick={event => { event.currentTarget.focus(); setSelected({ path: '/work/report.pdf', name: 'report.pdf', directory: false,
+        rect: { left: 580, right: 604, top: 400, bottom: 424, width: 24, height: 24 } }) }}>report.pdf</button>
+      <WorkspaceActions root="/work" operations={operations} scope="s" selected={selected} onDismiss={() => { setSelected(undefined) }}
+        onDownload={onDownload} onTrash={vi.fn()} onDropReady={vi.fn()} refresh={vi.fn()} t={t} />
+    </>
+  }
+  const view = render(<Fixture />)
+  const trigger = view.getByRole('button', { name: 'report.pdf' })
+  fireEvent.click(trigger)
+  const menu = view.getByRole('menu')
+  const anchor = Array.from(view.container.querySelectorAll('span')).find(node => node.style.anchorName === menu.style.positionAnchor)
+  expect(anchor?.style.left).toBe('604px')
+  expect(anchor?.style.top).toBe('424px')
+  expect(anchor?.contains(view.getByRole('button', { name: zh['file.actions'] }))).toBe(false)
+  await waitFor(() => { expect(document.activeElement).toBe(view.getByRole('menuitem', { name: zh['file.download'] })) })
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  expect(view.queryByRole('menu')).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+  fireEvent.click(trigger)
+  fireEvent.click(view.getByRole('menuitem', { name: zh['file.download'] }))
+  expect(onDownload).toHaveBeenCalledWith({ path: '/work/report.pdf', name: 'report.pdf', directory: false })
+  expect(view.queryByRole('menu')).toBeNull()
+  await waitFor(() => { expect(document.activeElement).toBe(trigger) })
+  fireEvent.click(view.getByRole('button', { name: zh['file.actions'] }))
+  expect(view.getByRole('menuitem', { name: zh['file.newFile'] })).toBeTruthy()
+  expect(view.queryByRole('menuitem', { name: zh['file.download'] })).toBeNull()
+  fireEvent.pointerDown(document.body)
+  expect(view.queryByRole('menu')).toBeNull()
+})
 
 it('captures the directory separately from the folder hierarchy before asynchronous drop collection', async () => {
   const upload = vi.fn().mockResolvedValue(undefined)
@@ -93,8 +133,12 @@ it('uses shared child virtual paths for rename and displays their listed names',
     onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
   fireEvent.click(view.getByRole('menuitem', { name: zh['file.rename'] }))
   expect((view.getByRole('textbox', { name: zh['file.name'] }) as HTMLInputElement).value).toBe('report.txt')
-  fireEvent.change(view.getByRole('textbox', { name: zh['file.name'] }), { target: { value: 'renamed.txt' } })
-  fireEvent.click(view.getByRole('button', { name: zh['file.confirm'] }))
+  const input = view.getByRole('textbox', { name: zh['file.name'] })
+  fireEvent.change(input, { target: { value: 'renamed.txt' } })
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+  expect(operations.change).not.toHaveBeenCalled()
+  fireEvent.keyDown(input, { key: 'Enter' })
   await waitFor(() => { expect(operations.change).toHaveBeenCalledWith(path, 'rename', 'renamed.txt', expect.any(AbortSignal)) })
   expect(view.container.textContent).not.toContain('hash-id')
 })

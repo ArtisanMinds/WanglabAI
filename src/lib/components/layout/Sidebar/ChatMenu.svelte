@@ -3,7 +3,6 @@
 	import { createEventDispatcher, getContext, onDestroy } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { flyAndScale } from '$lib/utils/transitions';
-	import { isDshBoundChat } from '$lib/utils/wangh';
 	import { getChatById, getChatExport, toggleChatPinnedStatusById } from '$lib/apis/chats';
 	import {
 		conversationDownloadFilename,
@@ -44,7 +43,6 @@
 	onDestroy(() => exportRequest?.abort());
 
 	$: canShareSnapshot = chat !== null;
-	$: canCloneLegacyChat = chat !== null && !isDshBoundChat(chat.chat);
 
 	const pinHandler = async () => {
 		try {
@@ -167,7 +165,7 @@
 				{/if}
 			</DropdownMenu.Item>
 
-			{#if canCloneLegacyChat}
+			{#if chatId}
 				<DropdownMenu.Item
 					draggable="false"
 					class="flex gap-2 items-center px-3 py-1.5 text-sm  cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl"

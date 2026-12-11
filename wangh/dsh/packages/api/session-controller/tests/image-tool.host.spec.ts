@@ -140,7 +140,7 @@ it.each(['minimal', 'standard'])('lists image generation before the first prompt
   const { agent } = await create(`default-${preset}`, preset)
   expect(agents.capabilities.listTools(agent)).toContainEqual(expect.objectContaining({ name: 'generate_image', enabled: false, required: false }))
   expect(ctx.tools.get('generate_image', agent)).toBeUndefined()
-  expect(ctx.tools.schemas()).toEqual([])
+  expect(ctx.tools.getAll()).toEqual([])
 })
 
 it('restores the durable image choice into its own session only', async () => {

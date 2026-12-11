@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -386,15 +387,41 @@ def test_render_selection_rejects_wrong_source_or_owner(store, column, value):
         jobs._render_inputs(job, document)
 
 
-@pytest.mark.parametrize("field,value", [("model_id", "wrong-model"), ("target_language", "en"),
-    ("glossary_hash", "a" * 64), ("version", "old-prompt"), ("glossary_hash", None)])
-def test_render_selection_rejects_mixed_translation_settings(store, field, value):
+@pytest.mark.parametrize("value", ["en", None, ""])
+def test_render_selection_rejects_mixed_target_languages(store, value):
     job, document = saved_translations(store)
     with store.db() as db:
         row = db.get(store.models.LibraryArtifact, "translation1")
-        row.data = {**row.data, field: value}
+        row.data = {**row.data, "target_language": value}
         db.commit()
     with pytest.raises(ValueError, match="translation_settings_mismatch"):
+        jobs._render_inputs(job, document)
+
+
+@pytest.mark.parametrize("field,value", [("model_id", "previous-model"),
+    ("glossary_hash", "a" * 64), ("version", "old-prompt"), ("glossary_hash", None)])
+def test_render_selection_reuses_readable_saved_translations_across_settings(store, field, value):
+    job, document = saved_translations(store)
+    with store.db() as db:
+        row = db.get(store.models.LibraryArtifact, "translation1")
+        row.data = {**row.data, field: value, "manually_edited": True}
+        if field == "model_id":
+            row.model_id = value
+        db.commit()
+    values, _, identity = jobs._render_inputs(job, document)
+    assert len(values) == 2 and values[1]["translation"] == "译文"
+    assert identity[1] == "zh-CN"
+    assert identity[{"model_id": 0, "glossary_hash": 2, "version": 3}[field]] is None
+
+
+@pytest.mark.parametrize("changes", [{"source": "Unrelated source"}, {"translation_stale": True}, {"translation": "\n\t"}])
+def test_render_selection_rejects_unreadable_translations(store, changes):
+    job, document = saved_translations(store)
+    with store.db() as db:
+        row = db.get(store.models.LibraryArtifact, "translation1")
+        row.data = {**row.data, **changes}
+        db.commit()
+    with pytest.raises(ValueError, match="translation_source_mismatch"):
         jobs._render_inputs(job, document)
 
 
@@ -864,6 +891,42 @@ def test_ai_guide_serial_mode_passes_previous_page_end_and_single_page_keeps_rec
         assert db.get(store.models.LibraryJob, single_id).status == "completed"
 
 
+def test_reference_abstract_lookup_runs_beside_the_paper_summary(store, monkeypatch):
+    from open_webui.utils.library import guide, references
+
+    task_id = _guide_task(store, pages=1)
+    order, summary_started = [], asyncio.Event()
+
+    async def read_page(path, page, **kwargs):
+        return {"regions": [*_guide_page(0)["regions"], {"kind": "reference", "label": "[1]", "text": "A. Example, Study (2010).",
+                "translation": "", "bbox": [.1, .8, .9, .9]}], "cost": .01, "tokens": 10, "status": "ready"}
+
+    async def complete(model, system, prompt, images=None):
+        order.append("summary")
+        summary_started.set()
+        return _paper_response()
+
+    async def slow_index(items):
+        # Public indexes answer after the summary has started; the pages are already saved.
+        await asyncio.wait_for(summary_started.wait(), 5)
+        order.append("abstracts")
+        return [{**item, "abstract": "Indexed abstract.", "abstract_checked_at": 1} for item in items]
+
+    monkeypatch.setattr(guide, "read_page", read_page)
+    monkeypatch.setattr(guide, "calibrate_page_regions", lambda path, page, regions: regions)
+    monkeypatch.setattr(jobs, "openwebui_complete", lambda *args, **kwargs: complete)
+    monkeypatch.setattr(references, "with_abstracts", slow_index)
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), task_id))
+    with store.db() as db:
+        job = db.get(store.models.LibraryJob, task_id)
+        assert job.status == "completed", job.error
+        assert order[:2] == ["summary", "abstracts"] and "references" not in job.result["timing"]
+        cited = db.query(store.models.LibraryArtifact).filter_by(kind="references").one().data["items"]
+        assert [item["abstract"] for item in cited] == ["Indexed abstract."]
+        state = db.get(store.models.LibraryPaper, "paper").metadata_json["guide"]
+        assert state["pipeline"]["references"]["abstracts"] == 1 == job.result["pipeline"]["references"]["abstracts"]
+
+
 def test_single_page_guides_save_merge_and_replace_only_finished_page_lists(store, monkeypatch):
     from open_webui.utils.library import guide, references
 
@@ -1208,6 +1271,35 @@ def test_guide_concurrency_is_per_person_or_group_including_direct_claims(store,
     assert store.service.claim_job(selected[0]["id"], selected[0]["user_id"])
 
 
+def test_guide_slot_is_released_after_its_page_stage(store, monkeypatch):
+    from open_webui.utils.library import dispatcher
+
+    monkeypatch.setattr(dispatcher, "get_db", store.db)
+    with store.db() as db:
+        for index in range(5):
+            db.add(store.models.LibraryPaper(id=f"p{index}", user_id="owner", document_id=f"d{index}",
+                title=f"p{index}", metadata_json={}, created_at=1, updated_at=1))
+            db.add(store.models.LibraryJob(id=f"g{index}", user_id="owner", paper_id=f"p{index}", kind="guide",
+                status="queued", options={"_guide_group_id": "a"}, created_at=index + 1, updated_at=1,
+                # A resumed attempt carries the previous attempt's later stage until it is claimed.
+                result={"stage": "paper"} if index == 3 else None, lease_until=0))
+        db.commit()
+    claims = [store.service.claim_job(f"g{index}", "owner") for index in range(3)]
+    assert all(claims) and store.service.claim_job("g3", "owner") is None
+    assert dispatcher.pending_jobs(available={"guide": 3}) == []
+    # Synthesis and graph stages make at most one model call; the page slot goes to the next paper.
+    for stage, claim in zip(("saving_pages", "paper"), claims):
+        assert store.service.checkpoint_job(claim["id"], "owner", claim["lease_token"],
+            lambda db, job, stage=stage: setattr(job, "result", {**job.result, "stage": stage}))
+    assert [job["id"] for job in dispatcher.pending_jobs(available={"guide": 3})] == ["g3", "g4"]
+    resumed = store.service.claim_job("g3", "owner")
+    assert resumed and resumed["result"]["stage"] == "pages"
+    assert store.service.claim_job("g4", "owner")
+    assert dispatcher.pending_jobs(available={"guide": 3}) == []
+    with store.db() as db:
+        assert db.query(store.models.LibraryJob).filter_by(status="running").count() == 5
+
+
 def test_guides_for_one_pi_rotate_waiting_groups(store, monkeypatch):
     from open_webui.utils.library import dispatcher
 
@@ -1338,6 +1430,21 @@ def test_parse_completion_queues_guide_before_its_embeddings_can_claim(store, mo
     assert dispatcher.pending_jobs(available={"embedding": 1, "guide": 1}) == [
         {"id": guide.id, "user_id": "owner", "resource": "guide"}]
     assert store.service.claim_job(embed.id, "owner") is None
+
+
+def test_native_embedding_waits_while_a_guide_waits_for_its_slot_or_retry(store):
+    with store.db() as db:
+        guide = store.service.enqueue_job(db, "owner", "paper", "guide", "vision")
+        # An automatic retry keeps the guide queued until its claim time.
+        guide.lease_until = int(time.time()) + 60
+        embed = store.service.enqueue_job(db, "owner", "paper", "embed", idempotency_key="parse-embed")
+        db.commit()
+    assert store.service.claim_job(embed.id, "owner") is None
+    with store.db() as db:
+        db.get(store.models.LibraryJob, guide.id).status = "failed"
+        db.commit()
+    # Without a guide to replace it, the native text is indexed as before.
+    assert store.service.claim_job(embed.id, "owner") is not None
 
 
 @pytest.mark.parametrize("saved_version, claimable", [("v1", True), (None, False), ("v0", False)])
@@ -1553,9 +1660,33 @@ def test_guide_preserves_selected_reasoning_for_formula_pages(store, monkeypatch
     monkeypatch.setattr(guide, "read_page", read_page)
     asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), task_id))
     assert ("0", True, "high") in calls
-    assert ("1", correcting, "high") in calls
+    # An ordinary page is read one level lower; re-recognition keeps the selected level.
+    assert ("1", correcting, "high" if correcting else "low") in calls
+    assert all(effort == "high" for prompt, _, effort in calls if prompt not in {"0", "1"})
     with store.db() as db:
         assert db.get(store.models.LibraryJob, task_id).status == "completed"
+
+
+@pytest.mark.parametrize(("selected", "page"), [("max", "high"), ("high", "low"), ("low", "low"), (None, None)])
+def test_guide_reads_ordinary_pages_one_level_below_the_selected_effort(store, monkeypatch, selected, page):
+    from open_webui.utils.library import guide
+
+    calls = []
+
+    def gateway(*_args, reasoning_effort=None, **_kwargs):
+        async def provider(_model, system, prompt, **kwargs):
+            calls.append(("page" if kwargs.get("images") else "paper", reasoning_effort))
+            return _paper_response()
+        return provider
+
+    async def read_page(_path, page_info, *, complete, **_kwargs):
+        await complete("vision", "Read page", str(page_info["page_index"]), images=["image"])
+        return _guide_page(page_info["page_index"])
+
+    monkeypatch.setattr(jobs, "openwebui_complete", gateway)
+    monkeypatch.setattr(guide, "read_page", read_page)
+    asyncio.run(jobs.run_job(None, SimpleNamespace(id="owner"), _guide_task(store, reasoning_effort=selected)))
+    assert sorted(calls, key=str) == sorted([("page", page), ("page", page), ("paper", selected)], key=str)
 
 
 @pytest.mark.parametrize(("failure", "output"), [
@@ -3559,7 +3690,8 @@ def test_embedding_job_rejects_a_different_revision_before_gpu_request(store, mo
     asyncio.run(jobs.run_job(None, SimpleNamespace(id='owner'), task_id))
     with store.db() as db:
         job = db.get(store.models.LibraryJob, task_id)
-        assert (job.status, job.error) == ('failed', code)
+        # A recognized text superseded the waiting embedding; the new text queues its own.
+        assert (job.status, job.error) == ('cancelled' if code == 'document_parser_changed' else 'failed', code)
         assert db.query(store.models.LibraryEmbedding).count() == 0
 
 

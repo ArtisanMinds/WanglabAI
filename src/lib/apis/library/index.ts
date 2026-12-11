@@ -412,7 +412,7 @@ export const listArtifacts = (token: string, paperId: string, kind = 'translatio
 export async function listSavedTranslations(token: string, paperId: string, signal?: AbortSignal) {
 	const items: LibraryArtifact[] = [];
 	for (let offset = 0; ; offset += 500) {
-		const page = await listArtifacts(token, paperId, 'translation', undefined, signal, offset);
+		const page = await listArtifacts(token, paperId, 'translation', undefined, signal, offset, true);
 		items.push(...page.items);
 		if (page.items.length < 500 || items.length >= (page.total ?? Infinity)) return items;
 	}

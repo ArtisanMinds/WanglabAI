@@ -1,4 +1,5 @@
 import { OPENAI_API_BASE_URL } from '$lib/constants';
+import type { ModelConnection } from '$lib/utils/model-connections';
 
 export const getOpenAIConfig = async (token: string = '') => {
 	let error = null;
@@ -76,7 +77,7 @@ export const updateOpenAIConfig = async (token: string = '', config: OpenAIConfi
 
 export const verifyOpenAIConnection = async (
 	token: string = '',
-	connection: dict = {},
+	connection: Partial<ModelConnection> = {},
 	direct: boolean = false
 ) => {
 	const { url, key, config } = connection;

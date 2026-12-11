@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
-import { IconFolderCloseRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit/client'
+import { IconFolderCloseRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { FilesTitle } from '../src/client/FilesTitle.tsx'
 
 afterEach(cleanup)

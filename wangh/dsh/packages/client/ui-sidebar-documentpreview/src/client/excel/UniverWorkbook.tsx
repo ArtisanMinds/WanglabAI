@@ -1,9 +1,9 @@
 /** Single-user editing adapted from the local open-source Univer Sheets mount example. */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ICellData, IContextService as ContextService } from '@univerjs/core'
 import { CommandType, DISABLE_AUTO_FOCUS_KEY, IContextService, LocaleType, createUniver, UniverSheetsCorePreset, enUS, zhCN } from './univer-runtime.ts'
 import univerCss from '@univerjs/preset-sheets-core/lib/index.css?inline'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ExcelPreview } from './model.ts'
 import type { LoadedExcelBodyProps } from './LazyExcelBody.tsx'
 import { assertNoCellConflicts, editedCells, univerSnapshot } from './univer-model.ts'
@@ -15,22 +15,25 @@ type Workbook = ReturnType<ReturnType<typeof createUniver>['univerAPI']['createW
 type Props = Pick<LoadedExcelBodyProps, 'filePath' | 'readBytes' | 'saveBytes' | 'reload' | 'limits' | 't'> & {
   data: Uint8Array<ArrayBuffer>
   preview: ExcelPreview
+  beforeClose?: Extract<LoadedExcelBodyProps['content'], { kind: 'bytes' }>['beforeClose']
   onEditingChange: (editing: boolean) => void
 }
 const scopedStyles = `@scope ([data-univer-workbook]) { ${univerCss} }`
 
 /** Retain a local draft while AI changes the same file; merge cell deltas into its latest package. */
-export function UniverWorkbook({ filePath, data, preview, readBytes, saveBytes, reload, limits, t, onEditingChange }: Props): ReactNode {
+export function UniverWorkbook({ filePath, data, preview, readBytes, saveBytes, reload, limits, t, onEditingChange, beforeClose }: Props): ReactNode {
   const hostRef = useRef<HTMLDivElement>(null)
   const workbookRef = useRef<Workbook | null>(null)
+  const apiRef = useRef<ReturnType<typeof createUniver>['univerAPI'] | null>(null)
   const contextRef = useRef<ContextService | null>(null)
-  const savingRef = useRef<AbortController | null>(null)
+  const savingRef = useRef<{ controller: AbortController; promise: Promise<boolean> } | null>(null)
+  const editingRef = useRef(false)
   const activeRef = useRef(true)
   const [editing, setEditing] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [generation, setGeneration] = useState(0)
-  const sourceRef = useRef(univerSnapshot(preview))
+  const source = useMemo(() => univerSnapshot(preview), [preview])
   const archiveRef = useRef<XlsxPreviewArchive | null>(null)
   const locale = t('language') === 'zh' ? LocaleType.ZH_CN : LocaleType.EN_US
   useEffect(() => {
@@ -40,7 +43,6 @@ export function UniverWorkbook({ filePath, data, preview, readBytes, saveBytes, 
     container.style.cssText = 'width:100%;height:100%'
     host.append(container)
     activeRef.current = true
-    sourceRef.current = univerSnapshot(preview)
     archiveRef.current = new XlsxPreviewArchive(data)
     const { univer, univerAPI } = createUniver({
       locale, locales: { [LocaleType.EN_US]: enUS, [LocaleType.ZH_CN]: zhCN },
@@ -52,7 +54,8 @@ export function UniverWorkbook({ filePath, data, preview, readBytes, saveBytes, 
         footer: { statisticBar: false, menus: false, zoomSlider: false, addSheetButtonConfig: { show: false } },
       })],
     })
-    const workbook = univerAPI.createWorkbook(structuredClone(sourceRef.current))
+    const workbook = univerAPI.createWorkbook(structuredClone(source))
+    apiRef.current = univerAPI
     contextRef.current = univer.__getInjector().get(IContextService)
     workbook.setEditable(false)
     workbookRef.current = workbook
@@ -77,57 +80,79 @@ export function UniverWorkbook({ filePath, data, preview, readBytes, saveBytes, 
     })
     return () => {
       activeRef.current = false
-      savingRef.current?.abort()
+      savingRef.current?.controller.abort()
       savingRef.current = null
       workbookRef.current = null
+      apiRef.current = null
       contextRef.current = null
       before.dispose()
       container.remove()
       // Univer owns a React root. Dispose it after the outer React commit finishes.
       queueMicrotask(() => { univer.dispose() })
     }
-  }, [data, preview, locale, generation])
-  const changeEditing = (value: boolean): void => {
+  }, [data, source, generation])
+  useEffect(() => { apiRef.current?.setLocale(locale) }, [locale])
+  const changeEditing = useCallback((value: boolean): void => {
     contextRef.current?.setContextValue(DISABLE_AUTO_FOCUS_KEY, !value)
     workbookRef.current?.setEditable(value)
+    editingRef.current = value
     setEditing(value)
     onEditingChange(value)
     setError('')
-  }
-  const save = async (): Promise<void> => {
+  }, [onEditingChange])
+  const save = useCallback((): Promise<boolean> => {
+    if (savingRef.current !== null) return savingRef.current.promise
     const workbook = workbookRef.current
-    if (workbook === null || saveBytes === undefined || readBytes === undefined || savingRef.current !== null) return
+    if (workbook === null || saveBytes === undefined || readBytes === undefined) return Promise.resolve(false)
     const controller = new AbortController()
-    savingRef.current = controller
     setSaving(true)
     setError('')
-    try {
-      await workbook.endEditingAsync(true)
-      controller.signal.throwIfAborted()
-      workbook.setEditable(false)
-      const edits = editedCells(sourceRef.current, workbook.save())
-      if (edits.length > 0) {
-        const result = await readBytes(filePath, controller.signal)
+    const promise = Promise.resolve().then(async (): Promise<boolean> => {
+      try {
         controller.signal.throwIfAborted()
-        const latest = result.data
-        const latestPreview = await parseExcel(latest, 'xlsx', limits, controller.signal)
+        await workbook.endEditingAsync(true)
         controller.signal.throwIfAborted()
-        assertNoCellConflicts(sourceRef.current, univerSnapshot(latestPreview), edits)
-        const bytes = new XlsxPreviewArchive(latest).writeCells(edits)
-        await saveBytes(filePath, bytes, result.version, controller.signal)
+        workbook.setEditable(false)
+        const edits = editedCells(source, workbook.save())
+        if (edits.length > 0) {
+          const result = await readBytes(filePath, controller.signal)
+          controller.signal.throwIfAborted()
+          const latest = result.data
+          const latestPreview = await parseExcel(latest, 'xlsx', limits, controller.signal)
+          controller.signal.throwIfAborted()
+          assertNoCellConflicts(source, univerSnapshot(latestPreview), edits)
+          const bytes = new XlsxPreviewArchive(latest).writeCells(edits)
+          await saveBytes(filePath, bytes, result.version, controller.signal)
+        }
+        if (!activeRef.current || controller.signal.aborted) return false
+        changeEditing(false)
+        reload?.()
+        return true
+      } catch (failure) {
+        if (!activeRef.current || controller.signal.aborted) return false
+        workbook.setEditable(true)
+        setError(failure instanceof Error && ['conflict', 'groupedFormula', 'protectedCell'].includes(failure.message) ? failure.message : 'failed')
+        return false
+      } finally {
+        if (savingRef.current?.controller === controller) savingRef.current = null
+        if (activeRef.current && !controller.signal.aborted) setSaving(false)
       }
-      if (!activeRef.current || controller.signal.aborted) return
-      changeEditing(false)
-      reload?.()
-    } catch (failure) {
-      if (!activeRef.current || controller.signal.aborted) return
-      workbook.setEditable(true)
-      setError(failure instanceof Error && ['conflict', 'groupedFormula', 'protectedCell'].includes(failure.message) ? failure.message : 'failed')
-    } finally {
-      if (savingRef.current === controller) savingRef.current = null
-      if (activeRef.current && !controller.signal.aborted) setSaving(false)
-    }
-  }
+    })
+    savingRef.current = { controller, promise }
+    return promise
+  }, [filePath, readBytes, saveBytes, limits, source, changeEditing, reload])
+  useEffect(() => {
+    if (beforeClose === undefined || saveBytes === undefined || readBytes === undefined) return
+    const controller = new AbortController()
+    beforeClose(() => savingRef.current?.promise ?? (editingRef.current ? save() : true), controller.signal, () => {
+      if (!editingRef.current) return true
+      if (savingRef.current !== null) return false
+      const workbook = workbookRef.current
+      if (workbook === null || (!workbook.isCellEditing() && editedCells(source, workbook.save()).length === 0)) return true
+      return typeof window.confirm === 'function' && window.confirm(t('refreshUnsavedConfirm'))
+    })
+    return () => { controller.abort() }
+  }, [beforeClose, readBytes, saveBytes, save, source, t])
   return <div className={css.editor} data-univer-workbook>
     <style>{scopedStyles}</style>
     {saveBytes !== undefined && readBytes !== undefined && <div className={css.editToolbar}>

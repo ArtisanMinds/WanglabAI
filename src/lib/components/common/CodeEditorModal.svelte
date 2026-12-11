@@ -12,6 +12,12 @@
 		lang = 'python',
 		onChange = () => {},
 		onSave = () => {}
+	}: {
+		show?: boolean;
+		value?: string;
+		lang?: string;
+		onChange?: (value: string) => void;
+		onSave?: () => void | Promise<void>;
 	} = $props();
 
 	let boilerplate = ``;

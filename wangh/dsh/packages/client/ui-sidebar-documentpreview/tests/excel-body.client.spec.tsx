@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 /** Excel preview lifecycle and read-only renderer settings. */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { EXCEL_DEFAULTS } from '../src/defaults.ts'
@@ -10,7 +11,16 @@ import type { ExcelBodyProps, LoadedExcelBodyProps } from '../src/client/excel/L
 const mocked = vi.hoisted(() => ({ parse: vi.fn(), workbook: vi.fn((_props: unknown) => null) }))
 vi.mock('../src/client/excel/parse.ts', () => ({ parseExcel: mocked.parse }))
 vi.mock('@fortune-sheet/react', () => ({ Workbook: mocked.workbook }))
-vi.mock('../src/client/excel/UniverWorkbook.tsx', () => ({ UniverWorkbook: (props: { preview: unknown }) => mocked.workbook(props.preview) }))
+vi.mock('../src/client/excel/UniverWorkbook.tsx', () => ({ UniverWorkbook: (props: { preview: typeof value; onEditingChange: (editing: boolean) => void }) => {
+  const [editing, setEditing] = useState(false)
+  mocked.workbook(props.preview)
+  const changeEditing = (value: boolean) => { setEditing(value); props.onEditingChange(value) }
+  return <div>
+    <span>{props.preview.sheets[0]?.name}</span>
+    {editing ? <><input aria-label={en.title} defaultValue="" /><button onClick={() => { changeEditing(false) }}>{en.cancel}</button></>
+      : <button onClick={() => { changeEditing(true) }}>{en.edit}</button>}
+  </div>
+} }))
 import { ExcelBody } from '../src/client/excel/excel.tsx'
 import { LazyExcelBody } from '../src/client/excel/LazyExcelBody.tsx'
 import { LoadingIndicator } from '../src/client/LoadingIndicator.tsx'
@@ -108,6 +118,74 @@ it('ignores a retired file result and cancels parsing when the bytes change', as
   expect(signal.aborted).toBe(true)
   finish(value)
   await waitFor(() => { expect(mocked.workbook).toHaveBeenCalledTimes(1) })
+})
+
+it('reuses the successful XLSX preview across repeated edit and cancel actions', async () => {
+  mocked.parse.mockResolvedValue(value)
+  render(<ExcelBody {...loadedProps} format="xlsx" />)
+  for (let cycle = 0; cycle < 2; cycle++) {
+    fireEvent.click(await screen.findByRole('button', { name: en.edit }))
+    fireEvent.change(screen.getByRole('textbox', { name: en.title }), { target: { value: 'Local draft' } })
+    fireEvent.click(screen.getByRole('button', { name: en.cancel }))
+    expect(screen.getByText('Budget')).toBeDefined()
+    expect(screen.queryByRole('status')).toBeNull()
+  }
+  await act(async () => {})
+  expect(mocked.parse).toHaveBeenCalledOnce()
+})
+
+it('retains an editable draft during external updates and parses only the latest bytes after cancel', async () => {
+  const latest = { ...value, sheets: [{ name: 'Latest AI revision', celldata: [] }] }
+  mocked.parse.mockResolvedValueOnce(value).mockResolvedValueOnce(latest)
+  const view = render(<ExcelBody {...loadedProps} format="xlsx" />)
+  fireEvent.click(await screen.findByRole('button', { name: en.edit }))
+  const draft = screen.getByRole('textbox', { name: en.title })
+  fireEvent.change(draft, { target: { value: 'Local draft' } })
+  view.rerender(<ExcelBody {...loadedProps} format="xlsx" content={{ kind: 'bytes', data: new Uint8Array([2]) }} />)
+  const latestBytes = new Uint8Array([3])
+  view.rerender(<ExcelBody {...loadedProps} format="xlsx" content={{ kind: 'bytes', data: latestBytes }} />)
+  expect(screen.getByRole('textbox', { name: en.title })).toBe(draft)
+  expect((draft as HTMLInputElement).value).toBe('Local draft')
+  expect(mocked.parse).toHaveBeenCalledOnce()
+  fireEvent.click(screen.getByRole('button', { name: en.cancel }))
+  await screen.findByText('Latest AI revision')
+  expect(mocked.parse).toHaveBeenCalledTimes(2)
+  expect(mocked.parse.mock.calls[1]![0]).toBe(latestBytes)
+})
+
+it('preserves the draft until cancel and then enforces tightened parser limits', async () => {
+  mocked.parse.mockResolvedValueOnce(value).mockRejectedValueOnce(new Error('tooLarge'))
+  const view = render(<ExcelBody {...loadedProps} format="xlsx" />)
+  fireEvent.click(await screen.findByRole('button', { name: en.edit }))
+  const draft = screen.getByRole('textbox', { name: en.title })
+  fireEvent.change(draft, { target: { value: 'Local draft' } })
+  const limits = { ...EXCEL_DEFAULTS, maxBytes: 0 }
+  view.rerender(<ExcelBody {...loadedProps} format="xlsx" limits={limits} />)
+  expect(screen.getByRole('textbox', { name: en.title })).toBe(draft)
+  expect((draft as HTMLInputElement).value).toBe('Local draft')
+  expect(mocked.parse).toHaveBeenCalledOnce()
+  fireEvent.click(screen.getByRole('button', { name: en.cancel }))
+  await screen.findByText(en.tooLarge)
+  expect(mocked.parse).toHaveBeenCalledTimes(2)
+  expect(mocked.parse.mock.calls[1]![2]).toEqual(limits)
+  expect(screen.queryByRole('button', { name: en.edit })).toBeNull()
+})
+
+it('reuses equal limits and reparses when any parser limit or the format changes', async () => {
+  mocked.parse.mockResolvedValue(value)
+  const view = render(<ExcelBody {...loadedProps} />)
+  await waitFor(() => { expect(mocked.workbook).toHaveBeenCalledOnce() })
+  view.rerender(<ExcelBody {...loadedProps} limits={{ ...EXCEL_DEFAULTS }} />)
+  expect(mocked.parse).toHaveBeenCalledOnce()
+  let count = 1
+  for (const key of ['maxBytes', 'maxCells', 'timeoutMs'] as const) {
+    view.rerender(<ExcelBody {...loadedProps} limits={{ ...EXCEL_DEFAULTS, [key]: EXCEL_DEFAULTS[key] - 1 }} />)
+    count++
+    await waitFor(() => { expect(mocked.parse).toHaveBeenCalledTimes(count) })
+  }
+  view.rerender(<ExcelBody {...loadedProps} format="csv" />)
+  await waitFor(() => { expect(mocked.parse).toHaveBeenCalledTimes(5) })
+  expect(mocked.parse.mock.calls.at(-1)![1]).toBe('csv')
 })
 
 it.each(['invalid', 'tooLarge', 'timeout', 'encoding', 'unexpected'])('shows localized %s errors and retries explicitly', async (error) => {

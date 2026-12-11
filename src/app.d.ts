@@ -11,6 +11,13 @@ declare global {
 	const APP_VERSION: string;
 	const APP_BUILD_HASH: string;
 
+	interface Window {
+		electronAPI?: {
+			load(page: 'home'): void;
+			send(message: { type: 'app:info' | 'app:data' }): Promise<unknown>;
+		};
+	}
+
 	namespace App {
 		interface PageState { writingHistoryId?: string; writingHistoryFromEditor?: boolean }
 		// interface Error {}

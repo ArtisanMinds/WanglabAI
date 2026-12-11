@@ -60,11 +60,16 @@ export function InsightPanelIcon({ size = 18 }: { size?: number }): ReactElement
   return <ContextIcon size={size} mono />
 }
 
+/** The guide entry's sheet, in the same ink as the other sidebar glyphs. */
+export function ContextGuideIcon({ size, className }: ContextIconProps): ReactElement {
+  return <ContextIcon size={size} className={className} mono />
+}
+
 export function makeContextTabTitle(t: Translate): () => ReactElement {
   return function ContextTabTitle(): ReactElement {
     return (
       <>
-        <ContextIcon size={16} className="lc-title-icon" />
+        <ContextIcon size={16} mono className="lc-title-icon" />
         <span className="lc-title-label">{t('tab.context')}</span>
       </>
     )

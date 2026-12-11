@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
-import { Type, validateToolArguments } from '@earendil-works/pi-ai'
+import { validateToolArguments } from '@earendil-works/pi-ai'
 import { parseToolCallArguments } from '@earendil-works/pi-ai/utils/json-parse'
 import { PiAiAdapter } from '../src/adapter.ts'
 import { resolveProfiles } from '../src/config.ts'
@@ -44,7 +44,7 @@ describe('final tool-call argument validation', () => {
     const parsed = parseToolCallArguments(raw)
     expect(parsed.arguments).toEqual({})
     expect(parsed.argumentsError).toContain(`Received arguments:\n${raw}`)
-    const tool = { name: 'noop', description: '', parameters: Type.Object({}) }
+    const tool = { name: 'noop', description: '', parameters: { type: 'object' as const, properties: {} } }
     expect(() => { validateToolArguments(tool, { type: 'toolCall', id: 'call', name: 'noop', ...parsed }) })
       .toThrow(`Invalid arguments for tool "noop": ${parsed.argumentsError}`)
   })
@@ -67,7 +67,7 @@ describe('final tool-call argument validation', () => {
     ] }])
     const ctx = await harness('openai-completions', server.url)
     const chunks = await collect(ctx.llm.stream({ provider, model, messages: [] }))
-    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: { code: 'MALFORMED_RESPONSE', message: expect.stringContaining(raw) } } })
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: { code: 'INVALID_TOOL_ARGUMENTS', message: expect.stringContaining(raw) } } })
     expect(chunks.filter(chunk => chunk.type === 'block-end' && chunk.block.type === 'tool-call')).toEqual([])
   })
 
@@ -82,7 +82,7 @@ describe('final tool-call argument validation', () => {
     ].map(event => JSON.stringify(event)) }])
     const ctx = await harness('openai-responses', server.url)
     const chunks = await collect(ctx.llm.stream({ provider, model, messages: [] }))
-    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: { code: 'MALFORMED_RESPONSE', message: expect.stringContaining(raw) } } })
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: { code: 'INVALID_TOOL_ARGUMENTS', message: expect.stringContaining(raw) } } })
     expect(chunks.filter(chunk => chunk.type === 'block-end' && chunk.block.type === 'tool-call')).toEqual([])
   })
 

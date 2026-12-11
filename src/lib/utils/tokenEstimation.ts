@@ -1,4 +1,4 @@
-import { compactTokenCount } from '../../../wangh/dsh/packages/client/ui-primitives/src/token-count';
+import { compactTokenCount } from '../../../wangh/dsh/packages/client/ui-primitives/src/client/token-count';
 
 export function getAttachmentContentType(file: any): string {
 	return (

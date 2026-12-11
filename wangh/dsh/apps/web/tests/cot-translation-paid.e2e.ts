@@ -1,14 +1,13 @@
 /** Recorded main conversation with independent audited native Flash translation from the real Web GUI. */
-/** Recorded main conversation with independent audited native Flash translation from the real Web GUI. */
 import { once } from 'node:events'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-
-
-import { pluginRecordOf } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-deepseek-account'
+import type {} from '@deepseek-ai/dsh-experimental-translator/types'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session/types'
 import { chromium, type Browser } from 'playwright'
 import { expect, it, onTestFailed, onTestFinished, vi } from 'vitest'

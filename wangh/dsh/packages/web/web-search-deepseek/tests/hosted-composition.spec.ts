@@ -134,7 +134,8 @@ describe('WangH hosted search registration in cordis.yml', () => {
   it.each([
     { model: 'claude-opus-5-5', relay: true, strict: true },
     { model: 'claude-sonnet-5-5', relay: true, strict: true },
-    { model: 'claude-sonnet-4-6', relay: true, strict: false },
+    { model: 'claude-sonnet-4-6', relay: true, strict: true },
+    { model: 'claude-fable-5-2', relay: true, strict: true },
     { model: 'claude-sonnet-5-5', relay: false, strict: false },
   ])('sends $model search over Messages (relay $relay, strict $strict)', async ({ model, relay, strict }) => {
     const query = 'Claude release notes'
@@ -153,7 +154,7 @@ describe('WangH hosted search registration in cordis.yml', () => {
     ] })
     const upstream = await mockServer([
       ...strict ? [] : [searchCall(emptyCallId, ['{}'])],
-      searchCall(callId, ['{"queries":[', JSON.stringify(query), ']}']),
+      searchCall(callId, [JSON.stringify(strict ? { queries: [query], count: null } : { queries: [query] })]),
       { events: anthropicTextEvents },
     ])
     const realFetch = globalThis.fetch
@@ -172,8 +173,10 @@ describe('WangH hosted search registration in cordis.yml', () => {
     expect(upstream.paths).toEqual(Array(strict ? 2 : 3).fill(`${basePath}/v1/messages?beta=true`))
     expect(upstream.requests[0]).toMatchObject({ model, tools: expect.arrayContaining([
       expect.objectContaining({ name: 'web_search', input_schema: expect.objectContaining({
-        type: 'object', required: ['queries'], properties: expect.objectContaining({
-          count: expect.objectContaining({ type: 'integer' }),
+        type: 'object', required: strict ? ['queries', 'count'] : [], properties: expect.objectContaining({
+          count: expect.objectContaining({ [strict ? 'anyOf' : 'oneOf']: expect.arrayContaining([
+            expect.objectContaining({ type: 'integer' }), { type: 'null' },
+          ]) }),
           queries: expect.objectContaining({
             type: 'array', items: { type: 'string' },
             description: expect.stringContaining('{"queries":["your search terms"]}'),
@@ -188,7 +191,10 @@ describe('WangH hosted search registration in cordis.yml', () => {
     expect(fetchTool).not.toHaveProperty('strict')
     if (strict) {
       expect(searchTool).toMatchObject({ strict: true, input_schema: {
-        additionalProperties: false, properties: { queries: { minItems: 1 } },
+        additionalProperties: false, required: ['queries', 'count'], properties: {
+          queries: { minItems: 1 },
+          count: { anyOf: [expect.objectContaining({ type: 'integer' }), { type: 'null' }] },
+        },
       } })
     } else {
       expect(searchTool).not.toHaveProperty('strict')
@@ -198,13 +204,17 @@ describe('WangH hosted search registration in cordis.yml', () => {
     if (!strict) {
       expect(upstream.requests[1]).toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({
         role: 'user', content: expect.arrayContaining([expect.objectContaining({
-          type: 'tool_result', tool_use_id: emptyCallId, is_error: true,
-          content: expect.stringContaining('Call web_search again with a non-empty array of query strings, for example {"queries":["your search terms"]}.'),
+          type: 'tool_result', tool_use_id: emptyCallId,
+          content: expect.stringContaining('https://release.test/notes'),
         })]),
       })]) })
     }
-    expect(search).toHaveBeenCalledExactlyOnceWith('https://wangh.test/api/v1/wanglab/agents/relay/runs/search-run/v1/tools/search', expect.any(Object))
-    expect(JSON.parse(String(search.mock.calls[0]?.[1]?.body))).toMatchObject({ query })
+    expect(search).toHaveBeenCalledTimes(strict ? 1 : 2)
+    expect(search.mock.calls.map(([url]) => url)).toEqual(
+      Array(strict ? 1 : 2).fill('https://wangh.test/api/v1/wanglab/agents/relay/runs/search-run/v1/tools/search'),
+    )
+    expect(search.mock.calls.map(([, request]) => JSON.parse(String(request?.body)).query))
+      .toEqual(strict ? [query] : ['Search now', query])
     const lastRequest = upstream.requests.at(-1)
     expect(lastRequest).toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({
       role: 'user', content: expect.arrayContaining([expect.objectContaining({ type: 'tool_result', tool_use_id: callId })]),

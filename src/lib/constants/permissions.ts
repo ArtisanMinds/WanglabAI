@@ -28,3 +28,13 @@ export const DEFAULT_PERMISSIONS = {
 		interface: true
 	}
 } as const;
+
+export type Permissions = {
+	-readonly [Section in keyof typeof DEFAULT_PERMISSIONS]: {
+		-readonly [Flag in keyof (typeof DEFAULT_PERMISSIONS)[Section]]: boolean;
+	};
+};
+
+export type PartialPermissions = {
+	[Section in keyof Permissions]?: Partial<Permissions[Section]>;
+};

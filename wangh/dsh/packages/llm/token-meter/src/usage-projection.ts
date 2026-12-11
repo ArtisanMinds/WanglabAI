@@ -8,9 +8,11 @@ import type {} from '@deepseek-ai/dsh-llm-retry/types'
 import type {} from '@deepseek-ai/dsh-compaction/types'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { canonicalHeader } from '@deepseek-ai/dsh-session-store'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type { ContextPressureProjection, TokenUsageProjection } from './projection.ts'
 import { foldSurfaceProjection } from './surface-projection.ts'
+import { estimateToolsTokens } from './estimate.ts'
 
 const zeroBuckets = (): TokenUsageProjection => ({
   uncachedInputTokens: 0,
@@ -121,6 +123,7 @@ const contextPressureStateSchema = z.object({
   contextWindow: z.number().int().positive().optional(),
   pressureTokens: z.number().int().nonnegative().optional(),
   surfaceTokens: z.number().int().nonnegative(),
+  toolsTokens: z.number().int().nonnegative(),
   nodes: z.array(z.object({
     seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(SessionSeq),
     heuristicTokens: z.number().int().nonnegative(),
@@ -137,9 +140,10 @@ export type ContextPressureState = z.infer<typeof contextPressureStateSchema>
 
 /** Occupancy after the signed surface movement since the last provider sample. */
 function projectedPressure(state: ContextPressureState): number | undefined {
-  return state.pressureTokens === undefined || state.sampledSurfaceTokens === undefined
-    ? undefined
-    : Math.max(0, state.pressureTokens + state.surfaceTokens - state.sampledSurfaceTokens)
+  if (state.pressureTokens === undefined) return undefined
+  const current = state.surfaceTokens + state.toolsTokens
+  if (state.sampledSurfaceTokens === undefined) return current
+  return Math.max(0, state.pressureTokens + current - state.sampledSurfaceTokens)
 }
 
 /**
@@ -189,34 +193,27 @@ export const tokenUsageProjectionDefinition = {
 } satisfies ProjectionDefinition<'tokenUsage', TokenUsageState>
 
 /**
- * Token-meter's context-occupancy projection unit.
- *
- * Independent last-wins slots: the newest usage sample supplies the provider
- * numerator, the newest `request/context` record the denominator. Both are
- * whole values, so replay order alone decides the result and no cross-field
- * consistency is claimed — the pair is explicitly not one atomic request
- * observation (see {@link ContextPressureProjection}).
- *
- * `pressureTokens` is prompt-side only, so it holds still while a turn streams
- * and steps forward once the next request reports its usage. Because nothing
- * but a request reports usage, it also cannot see a compaction: the fold
- * therefore carries a running surface total alongside it and publishes
- * `projectedTokens` — the sample plus the surface's signed movement since it
- * was taken — so occupancy answers for the next request rather than the last
- * one. The total rides {@link foldSurfaceProjection}, which retains only
- * current node identities and fixed prices. Replacements remove those prices
- * regardless of missing or incorrect historical shadow counts. A sample is stamped
- * BEFORE the same event joins the surface, so an `assistant/message` anchors
- * against the surface its own request saw.
+ * Context occupancy calibrated by the latest request. A committed history
+ * replacement invalidates that calibration and reprices retained content plus
+ * tools until a new request reports usage. Pruning individual tool results and
+ * updating system prompts keep their signed deltas. Billing is independent.
  */
 export const contextPressureProjectionDefinition = {
   key: 'contextPressure',
-  stateVersion: 7,
+  stateVersion: 8,
   stateSchema: contextPressureStateSchema,
-  init: () => ({ surfaceTokens: 0, nodes: [] }),
+  init: () => ({ surfaceTokens: 0, toolsTokens: 0, nodes: [] }),
   apply: (state, event) => {
     const fold = foldSurfaceProjection(state.nodes, state.claim, event)
     let next = state
+    if (event.type === 'request/header') {
+      const toolsTokens = estimateToolsTokens(canonicalHeader(event.data.header))
+      if (toolsTokens !== next.toolsTokens) next = { ...next, toolsTokens }
+    }
+    if (event.type === 'user/message' && event.surfaceOp !== 'append' && next.sampledSurfaceTokens !== undefined) {
+      const { sampledSurfaceTokens: _invalidated, ...current } = next
+      next = current
+    }
     if (event.type === 'request/context') {
       const contextWindow = event.data.contextWindow
       if (contextWindow !== state.contextWindow) {
@@ -231,8 +228,9 @@ export const contextPressureProjectionDefinition = {
     const usage = usageOf(event)
     if (usage !== undefined) {
       const pressureTokens = pressureFrom(usage)
-      if (pressureTokens !== next.pressureTokens || next.sampledSurfaceTokens !== next.surfaceTokens) {
-        next = { ...next, pressureTokens, sampledSurfaceTokens: next.surfaceTokens }
+      const sampledSurfaceTokens = next.surfaceTokens + next.toolsTokens
+      if (pressureTokens !== next.pressureTokens || next.sampledSurfaceTokens !== sampledSurfaceTokens) {
+        next = { ...next, pressureTokens, sampledSurfaceTokens }
       }
     }
     if (fold.nodes !== state.nodes) {
@@ -256,15 +254,17 @@ export const contextPressureProjectionDefinition = {
   },
   wire: {
     viewSchema: pressureSchema,
-    view: ({ contextWindow, pressureTokens, surfaceTokens, sampledSurfaceTokens, lastCompaction, compaction }) => ({
-      ...compaction === undefined ? {} : { compacting: true as const },
-      ...lastCompaction === undefined ? {} : { lastCompaction },
-      ...contextWindow === undefined ? {} : { contextWindow },
-      ...pressureTokens === undefined ? {} : { pressureTokens },
-      ...pressureTokens === undefined || sampledSurfaceTokens === undefined
-        ? {}
-        : { projectedTokens: Math.max(0, pressureTokens + surfaceTokens - sampledSurfaceTokens) },
-    }),
+    view: (state) => {
+      const { contextWindow, pressureTokens, lastCompaction, compaction } = state
+      const projectedTokens = projectedPressure(state)
+      return {
+        ...compaction === undefined ? {} : { compacting: true as const },
+        ...lastCompaction === undefined ? {} : { lastCompaction },
+        ...contextWindow === undefined ? {} : { contextWindow },
+        ...pressureTokens === undefined ? {} : { pressureTokens },
+        ...projectedTokens === undefined ? {} : { projectedTokens },
+      }
+    },
     summary: false,
   },
 } satisfies ProjectionDefinition<'contextPressure', ContextPressureState>

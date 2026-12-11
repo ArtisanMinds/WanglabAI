@@ -949,7 +949,8 @@ def test_migration_matches_models_and_is_additive(tmp_path):
                  "e8f9a0b1c2d3_add_library_search_text_and_mentions.py",
                  "f9a0b1c2d3e4_split_library_share_publication.py", "73af104ce120_library_writing.py",
                  "9ca46d85ab30_library_writing_history.py", "6fb30472e195_library_writing_annotations.py",
-                 "aba47a33ed21_library_writing_timeline.py", "0223913862db_library_writing_tags_viewers.py"):
+                 "aba47a33ed21_library_writing_timeline.py", "0223913862db_library_writing_tags_viewers.py",
+                 "71f86e4d2c35_library_group_output_archive.py", "a3b4c5d6e7f8_library_embedding_float32.py"):
         spec = spec_from_file_location(name[:-3], Path(__file__).parents[2] / "migrations/versions" / name)
         migrations.append(module_from_spec(spec))
         spec.loader.exec_module(migrations[-1])
@@ -961,7 +962,7 @@ def test_migration_matches_models_and_is_additive(tmp_path):
         connection.exec_driver_sql("INSERT INTO preserved VALUES ('unchanged')")
         baseline_tables = inspect(connection).get_table_names()
         with Operations.context(MigrationContext.configure(connection)):
-            for migration in migrations[:-3] * 2 + migrations[-3:]:
+            for migration in migrations[:6] * 2 + migrations[6:]:
                 migration.upgrade()
             inspector = inspect(connection)
             for model in TABLES:
@@ -1053,13 +1054,19 @@ async def test_artifacts_filter_current_page_translation_and_pdf_export_ranges(s
             output.write_bytes(PDF)
             db.add(models.LibraryArtifact(id="export", paper_id=paper["id"], document_id=document.id, user_id="alice",
                 kind="pdf_export", cache_key="export", model_id=None, source_version=version, created_at=1,
-                data={"dual_key": key}))
+                data={"dual_key": key, "target_language": "zh-CN"}))
+            for export_id, language, stale in [("english", "en", False), ("stale", "zh-CN", True)]:
+                db.add(models.LibraryArtifact(id=export_id, paper_id=paper["id"], document_id=document.id, user_id="alice",
+                    kind="pdf_export", cache_key=export_id, model_id="old", source_version=version, created_at=2,
+                    data={"dual_key": key, "target_language": language, "translation_stale": stale}))
             db.commit()
         base = f"/library/papers/{paper['id']}/artifacts"
         result = (await client.get(base + "?kind=translation&page_index=0&current_translation=true")).json()
         assert result["total"] == 1 and result["items"][0]["id"] == "chosen"
         result = (await client.get(base + "?kind=translation&page_index=0&limit=1&offset=1")).json()
         assert result["total"] == 3 and len(result["items"]) == 1
+        result = (await client.get(base + "?kind=pdf_export&reading=true")).json()
+        assert [item["id"] for item in result["items"]] == ["export"]
         output = await client.get(base + "/export/pdf?mode=dual", headers={"Range": "bytes=0-9"})
         assert output.status_code == 206 and output.content == PDF[:10]
         assert (await client.get(base + "/export/pdf?mode=mono")).status_code == 404
@@ -1278,12 +1285,17 @@ async def test_offline_upload_parse_translate_render_and_pdf_range_as_requester(
         assert all(call["user_id"] == "alice" and call["prefix"] == f"library:alice:{translation['id']}" for call in calls)
         assert artifacts[0]["data"]["receipt"]["usage"]["total_tokens"] == 28
         charged_calls = len(calls)
+        await client.put("/library/settings", json={"glossary": {"source": "updated term"}})
+        assert (await client.get(base + "/artifacts?kind=translation&current_translation=true")).json()["items"] == []
+        readable = (await client.get(base + "/artifacts?kind=translation&reading=true")).json()["items"]
+        assert {row["id"] for row in readable} == {row["id"] for row in artifacts}
+        assert (await client.get(base + "/content")).content == content
         render = (await client.post(base + "/jobs", json={"kind": "render",
-            "options": {"translation_artifact_ids": [row["id"] for row in artifacts]}})).json()
+            "options": {"translation_artifact_ids": [row["id"] for row in readable]}})).json()
         await jobs.run_job(request, setup.user, render["id"])
         completed = (await client.get(f"/library/jobs/{render['id']}")).json()
         assert completed["status"] == "completed", completed
-        exports = (await client.get(base + "/artifacts?kind=pdf_export")).json()["items"]
+        exports = (await client.get(base + "/artifacts?kind=pdf_export&reading=true")).json()["items"]
         assert exports and len(calls) == charged_calls
         path = base + f"/artifacts/{exports[0]['id']}/pdf?mode=dual"
         partial = await client.get(path, headers={"Range": "bytes=0-7"})
@@ -1308,6 +1320,7 @@ async def test_offline_upload_parse_translate_render_and_pdf_range_as_requester(
         fresh = (await client.get(base + "/artifacts?kind=translation")).json()["items"]
         assert next(row for row in fresh if row["id"] == artifacts[0]["id"])["data"]["translation"] == correction
         # Repeating saved source/configuration reuses translations without calls.
+        await client.put("/library/settings", json={"glossary": {}})
         retry = (await client.post(base + "/jobs", json={"kind": "translate", "model_id": "text-model",
             "options": {"target_language": "en", "glossary": {}}})).json()
         await jobs.run_job(request, setup.user, retry["id"])

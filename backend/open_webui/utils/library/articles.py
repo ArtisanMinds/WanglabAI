@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+from functools import cache
 from pathlib import Path
 
 from open_webui.utils.library.storage import library_root
@@ -99,6 +100,7 @@ def remove_paragraphs(markdown: str, remove) -> tuple[str, int]:
     return "\n\n".join(kept), len(parts) - len(kept)
 
 
+@cache
 def cleanup_prompt() -> str:
     text = (Path(__file__).with_name("skills") / "wechat_cleanup.md").read_text(encoding="utf-8")
     return text.split("## cleanup", 1)[1].strip()

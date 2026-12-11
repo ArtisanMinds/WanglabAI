@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
-import { useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import { createPortal } from 'react-dom'
+import { MenuSurface } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { IconCheck, IconChevronDown } from '../primitives'
 import type { StepPickOption } from './browserHelpers'
+import { HIDDEN_PANEL, useAnchoredPanel } from './anchoredPanel'
 import { ClearableInput } from './clearableInput'
 import { useEscapeClose } from './escapeClose'
-import { clampPopoverLeft } from './tip'
 
 export interface StepPickProps {
   value: string
@@ -21,17 +22,13 @@ export interface StepPickSearch {
   clearLabel: string
 }
 
-const VIEWPORT_MARGIN = 8
-
 export function StepPick(props: StepPickProps): ReactElement {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
-  const [panelLeft, setPanelLeft] = useState<number | null>(null)
-  const rootRef = useRef<HTMLSpanElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
-  const panelRef = useRef<HTMLSpanElement | null>(null)
+  const panelRef = useRef<HTMLDivElement | null>(null)
   const listRef = useRef<HTMLSpanElement | null>(null)
   const idBase = useId()
   const listId = idBase + '-list'
@@ -48,29 +45,13 @@ export function StepPick(props: StepPickProps): ReactElement {
   const close = useCallback((focusTrigger: boolean): void => {
     setOpen(false)
     setQuery('')
-    setPanelLeft(null)
     if (focusTrigger) triggerRef.current?.focus()
   }, [])
 
   const dismiss = useCallback((): void => { close(false) }, [close])
 
-  useDismissOnOutsidePointer(rootRef, open, dismiss)
+  const spot = useAnchoredPanel(open, triggerRef, panelRef, dismiss)
   useEscapeClose(open, () => { close(true) }, false)
-
-  useEffect(() => {
-    if (!open) return undefined
-    const onResize = (): void => { close(false) }
-    window.addEventListener('resize', onResize)
-    return () => { window.removeEventListener('resize', onResize) }
-  }, [open, close])
-
-  useLayoutEffect(() => {
-    if (!open) return
-    const wrapEl = rootRef.current as HTMLSpanElement
-    const panelEl = panelRef.current as HTMLSpanElement
-    const rect = wrapEl.getBoundingClientRect()
-    setPanelLeft(clampPopoverLeft(rect.right, panelEl.offsetWidth, window.innerWidth, VIEWPORT_MARGIN) - rect.left)
-  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -121,7 +102,7 @@ export function StepPick(props: StepPickProps): ReactElement {
   }
 
   return (
-    <span className="lc-br-pick-wrap" ref={rootRef}>
+    <span className="lc-br-pick-wrap">
       <button
         ref={triggerRef}
         type="button"
@@ -138,11 +119,12 @@ export function StepPick(props: StepPickProps): ReactElement {
         <span className="lc-br-pick-label">{selectedLabel}</span>
         <IconChevronDown size={12} />
       </button>
-      {open ? (
-        <span
+      {open ? createPortal(
+        <MenuSurface
           ref={panelRef}
+          compact
           className="lc-br-pick-pop"
-          style={panelLeft === null ? { right: 0, visibility: 'hidden' } : { left: panelLeft, right: 'auto' }}
+          style={spot ?? HIDDEN_PANEL}
         >
           {props.search !== undefined ? (
             <ClearableInput
@@ -188,7 +170,8 @@ export function StepPick(props: StepPickProps): ReactElement {
                 </button>
               ))}
           </span>
-        </span>
+        </MenuSurface>,
+        document.body,
       ) : null}
     </span>
   )

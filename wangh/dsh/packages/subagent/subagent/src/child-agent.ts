@@ -87,14 +87,13 @@ export function resolveChildDepth(parent: Agent, maxDepth: number | undefined): 
 }
 
 /**
- * Resolve the parent values inherited by a child. The Agent's current selection
- * owns provider, model, and reasoning effort, including an admitted run override.
- * Creation options retain the configured output-token limit.
+ * Capture the parent's current model choice and configured output controls.
+ * A recorded choice applies even before the parent uses it in a request;
+ * adapter-defaulted effort remains unselected.
  * @param parent - delegating parent Agent.
  * @returns detached Agent options for child-option merging.
  */
 export function parentAgentOptionsForDelegation(parent: Agent): AgentOptions {
-  const selection = parent.model.current()
   const {
     provider: _createdProvider,
     model: _createdModel,
@@ -103,11 +102,7 @@ export function parentAgentOptionsForDelegation(parent: Agent): AgentOptions {
   } = parent.options
   return {
     ...createdOptions,
-    ...selection === undefined ? {} : {
-      provider: selection.provider,
-      model: selection.model,
-      ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
-    },
+    ...parent.model.current(),
   }
 }
 

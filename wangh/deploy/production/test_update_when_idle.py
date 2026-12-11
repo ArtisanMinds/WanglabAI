@@ -295,6 +295,12 @@ class PluginVerificationTests(unittest.TestCase):
         record = {'images': app_images, 'plugins': self.plugins}
         compose.write_text(json.dumps({'services': config}))
         release.verify_compose_images(compose, record)
+        record['build_hash'] = 'candidate'
+        config['webui']['environment']['DEPLOYMENT_ID'] = 'previous'
+        compose.write_text(json.dumps({'services': config}))
+        with self.assertRaisesRegex(ValueError, 'DEPLOYMENT_ID'):
+            release.verify_compose_images(compose, record)
+        config['webui']['environment']['DEPLOYMENT_ID'] = record['build_hash']
         config['webui']['environment']['LIBRARY_TEX_IMAGE'] = 'tex:older'
         compose.write_text(json.dumps({'services': config}))
         with self.assertRaisesRegex(ValueError, 'LIBRARY_TEX_IMAGE'):

@@ -6,13 +6,14 @@ import hashlib
 import json
 import time
 
-from sqlalchemy import func, select
+from pydantic_core import from_json
+from sqlalchemy import Text, bindparam, cast, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from open_webui.internal.db import get_db
 from open_webui.models.library import LibraryBlock, LibraryDocument, LibraryEmbedding, LibraryPaper
 from open_webui.utils.library import semantic
-from open_webui.utils.library.embedding_profiles import is_valid_vector
+from open_webui.utils.library.embedding_profiles import encode_vector, is_valid_vector
 
 
 def coverage(db):
@@ -97,12 +98,14 @@ def index_active(*, limit=None):
                 {"id": identity(row), "user_id": row.user_id, "document_id": row.document_id,
                  "block_id": row.id, "source_version": source_version(row), "model_id": semantic.EMBED_MODEL,
                  "model_revision": semantic.EMBED_REVISION, "dimension": semantic.DIMENSION,
-                 "vector": cached[row.sha256, row.text], "created_at": int(time.time())}
+                 "vector": cached[row.sha256, row.text],
+                 "vector_f32": encode_vector(cached[row.sha256, row.text]), "created_at": int(time.time())}
                 for row in rows if fresh.get(row.id) == row]
             if values:
                 statement = insert(e).values(values)
                 result = db.execute(statement.on_conflict_do_update(constraint="uq_library_embedding_revision",
                     set_={"dimension": statement.excluded.dimension, "vector": statement.excluded.vector,
+                          "vector_f32": statement.excluded.vector_f32,
                           "created_at": func.greatest(statement.excluded.created_at, e.created_at + 1)}))
                 inserted += result.rowcount
                 db.commit()
@@ -117,7 +120,48 @@ def index_active(*, limit=None):
                           "inserted": inserted, "revisions": coverage(db)}), flush=True)
 
 
+def convert_binary(*, batch=500, limit=None):
+    """Add the float32 row to current vectors written before it existed; rerunnable after interruption.
+
+    Only rows recall can read are converted: the active profile and each document's current source.
+    created_at is unchanged, so loaded matrices stay valid; their values are identical.
+    """
+    e = LibraryEmbedding
+    table = e.__table__
+    store = update(table).where(table.c.id == bindparam("row_id"), table.c.vector_f32.is_(None)).values(
+        vector_f32=bindparam("blob"))
+    last, scanned, converted, unusable = "", 0, 0, 0
+    while limit is None or scanned < limit:
+        with get_db() as db:
+            rows = semantic._eligible_embeddings(db).filter(e.vector_f32.is_(None), e.id > last).with_entities(
+                e.id, cast(e.vector, Text)).order_by(e.id).limit(batch if limit is None else min(batch, limit - scanned)).all()
+            if not rows:
+                break
+            values = []
+            for identity, encoded in rows:
+                try:
+                    blob = encode_vector(from_json(encoded)) if encoded is not None else None
+                except ValueError:
+                    blob = None
+                if blob is None or len(blob) != semantic.DIMENSION * 4:
+                    unusable += 1
+                else:
+                    values.append({"row_id": identity, "blob": blob})
+            if values:
+                converted += db.execute(store, values).rowcount
+            db.commit()
+        last, scanned = rows[-1][0], scanned + len(rows)
+        print(json.dumps({"scanned": scanned, "converted": converted, "unusable": unusable}), flush=True)
+    return {"scanned": scanned, "converted": converted, "unusable": unusable}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int)
-    index_active(limit=parser.parse_args().limit)
+    parser.add_argument("--binary", action="store_true",
+                        help="store float32 rows for current vectors saved before the binary column")
+    arguments = parser.parse_args()
+    if arguments.binary:
+        convert_binary(limit=arguments.limit)
+    else:
+        index_active(limit=arguments.limit)

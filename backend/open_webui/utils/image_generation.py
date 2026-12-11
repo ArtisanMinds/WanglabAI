@@ -25,10 +25,6 @@ IMAGE_RELAY_TIMEOUT_MS = (IMAGE_GENERATION_TIMEOUT_SECONDS + 60) * 1000
 def image_model_family(model_id: object) -> Optional[str]:
     name = re.sub(r"\s+", "-", str(model_id or "").strip().lower())
     name = name.rsplit("/", 1)[-1]
-    # This gateway model only accepts /images/generations and /images/edits.
-    # Explicit image_api metadata can still select a different provider route.
-    if name == "nano-banana-2.1":
-        return "openai"
     if name.startswith(("gpt-image-", "seedream-", "doubao-seedream-")):
         return "openai"
     if name.startswith("nano-banana-") or (name.startswith("gemini-") and "image" in name):

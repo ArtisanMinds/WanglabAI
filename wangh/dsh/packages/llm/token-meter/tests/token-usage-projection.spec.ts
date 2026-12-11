@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { createMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
-import type { Session, SessionSeq } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import type { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import type { ContextPressureProjection, TokenUsageProjection } from '@deepseek-ai/dsh-token-meter/client'
@@ -11,6 +12,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { RetryId } from '@deepseek-ai/dsh-llm-retry/types'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 import type { CompactionId } from '@deepseek-ai/dsh-compaction/types'
+import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -33,9 +35,10 @@ async function harness(): Promise<{
 }> {
   const ctx = new Context()
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   const meterFiber = await ctx.plugin(TokenMeter)
-  return { ctx, session: ctx.sessions.create(), meterFiber }
+  return { ctx, session: await createLiveSession(ctx, { id: brandString<SessionId>('token-usage-harness') }), meterFiber }
 }
 
 function startStep(session: Session, turn: number, step: number): void {
@@ -465,7 +468,7 @@ describe('contextPressure session projection', () => {
     const checkpoint = JSON.parse(JSON.stringify(
       ctx.sessionProjections.checkpoint(session),
     )) as ReturnType<typeof ctx.sessionProjections.checkpoint>
-    expect(checkpoint.contextPressure?.ver).toBe(7)
+    expect(checkpoint.contextPressure?.ver).toBe(8)
 
     await meterFiber.dispose()
     expect(ctx.sessionProjections.snapshot(session).values).not.toHaveProperty('contextPressure')
@@ -478,7 +481,7 @@ describe('contextPressure session projection', () => {
     })
   })
 
-  it('carries the sample forward over surface growth and a compaction', async () => {
+  it('carries usage over appends and reestimates current content after compaction', async () => {
     const { ctx, session } = await harness()
     recordContext(session, 'large', 128_000)
     const question = appendUser(session, 'a first question worth a few tokens')
@@ -509,7 +512,8 @@ describe('contextPressure session projection', () => {
     })
     const compacted = pressure(ctx, session)
     expect(compacted.pressureTokens).toBe(900)
-    expect(compacted.projectedTokens).toBeLessThan(beforeCompaction!)
+    expect(compacted.projectedTokens).toBe(ctx.tokenMeter.measure(session).totalTokens)
+    expect(compacted.projectedTokens).toBeLessThan(100)
   })
 
   it('publishes the existing compaction lifecycle through checkpoints and matching settlement', async () => {
@@ -523,7 +527,7 @@ describe('contextPressure session projection', () => {
     expect(pressure(ctx, session).compacting).toBe(true)
 
     const checkpoint = ctx.sessionProjections.checkpoint(session)
-    expect(checkpoint.contextPressure?.ver).toBe(7)
+    expect(checkpoint.contextPressure?.ver).toBe(8)
     expect(ctx.sessionProjections.viewCheckpoint(checkpoint).contextPressure?.compacting).toBe(true)
 
     session.append('compaction/end', { compactionId: brandString<CompactionId>('another-compaction'), turn: null })
@@ -561,8 +565,6 @@ describe('contextPressure session projection', () => {
     usageChunk(session, { inputTokens: 100, outputTokens: 1 }, 1, 1)
     session.append('step/end', { turn: 1, step: 1 })
     const before = pressure(ctx, session)
-    const originalTokens = ctx.tokenMeter.measure(session).surfaceTokens
-
     session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'summary without a preceding claim' }],
       source: { kind: 'test' },
@@ -573,7 +575,7 @@ describe('contextPressure session projection', () => {
 
     expect(pressure(ctx, session)).toEqual({
       pressureTokens: before.pressureTokens,
-      projectedTokens: before.projectedTokens! + ctx.tokenMeter.measure(session).surfaceTokens - originalTokens,
+      projectedTokens: ctx.tokenMeter.measure(session).totalTokens,
     })
   })
 
@@ -597,7 +599,7 @@ describe('contextPressure session projection', () => {
         })
         replaced = appendReplacement(session, replaced, text)
         session.append('compaction/end', { compactionId, turn: null })
-        const afterTokens = 10_000 + ctx.tokenMeter.measure(session).surfaceTokens - originalTokens
+        const afterTokens = ctx.tokenMeter.measure(session).surfaceTokens
         expect(pressure(ctx, session)).toMatchObject({
           projectedTokens: afterTokens,
           lastCompaction: { beforeTokens, afterTokens },
@@ -619,7 +621,7 @@ describe('contextPressure session projection', () => {
     }
   })
 
-  it('clamps a projection that heuristic error drove below zero', async () => {
+  it('keeps surviving content priced when an old provider sample is too small', async () => {
     const { ctx, session } = await harness()
     recordContext(session, 'large', 128_000)
     const question = appendUser(session, 'a question long enough to outprice the sample'.repeat(4))
@@ -636,6 +638,7 @@ describe('contextPressure session projection', () => {
       surfaceOp: { op: 'replace', startSeq: question, endSeq: question },
       sourceEventSeqs: [question],
     })
-    expect(pressure(ctx, session).projectedTokens).toBe(0)
+    expect(pressure(ctx, session).projectedTokens).toBe(ctx.tokenMeter.measure(session).totalTokens)
+    expect(pressure(ctx, session).projectedTokens).toBeGreaterThan(0)
   })
 })

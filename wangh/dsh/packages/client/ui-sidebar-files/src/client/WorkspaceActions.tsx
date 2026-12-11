@@ -1,11 +1,12 @@
 /** Existing upload queue, shared menus and dialogs around the native file tree. */
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { Button, Input, Menu, Modal, Tooltip, IconPaperclipOutlineRegular, IconPlusOutlineRegular,
   IconFolderCloseRegular, IconEditOutlineRegular, IconTrashOutlineRegular, IconDownloadOutlineRegular, IconChevronRightOutlineRegular, IconChevronLeftOutlineRegular,
   uploadItemsFromFiles, uploadItemsFromDrop, fileSizeText, MAX_UPLOAD_BYTES,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { WorkspaceOperations } from './workspace-ops.ts'
 import { useUploadQueue } from './useUploadQueue.ts'
 import { UploadProgressList } from './UploadProgressList.tsx'
@@ -93,34 +94,39 @@ export function WorkspaceActions({ root, operations, scope, selected, onDismiss,
     } catch (reason) { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : t('file.failed')) }
     finally { if (!controller.signal.aborted) setBusy(false) }
   }
+  const menu = {
+    onClose: close,
+    items: [
+      ...(!directory || uploadReason === undefined ? [] : [{ type: 'label' as const, id: 'upload-reason', text: uploadReason }]),
+      ...(directory ? [
+        { id: 'create', label: t('file.newFile'), icon: <IconPlusOutlineRegular />, disabled: !canUpload },
+        { id: 'mkdir', label: t('file.newFolder'), icon: <IconFolderCloseRegular /> },
+        { id: 'files', label: t('file.upload'), icon: <IconPaperclipOutlineRegular />, disabled: !canUpload },
+        { id: 'folder', label: t('file.uploadFolder'), icon: <IconFolderCloseRegular />, disabled: !canUpload },
+      ] : [{ id: 'download', label: t('file.download'), icon: <IconDownloadOutlineRegular /> }]),
+      ...(menuPath === root || selected?.shared === true ? [] : [
+        ...(onBrowse === undefined ? [] : [{ id: 'move', label: t('file.move'), icon: <IconFolderCloseRegular /> }]),
+        { id: 'rename', label: t('file.rename'), icon: <IconEditOutlineRegular /> },
+        { id: 'trash', label: t('file.trash'), icon: <IconTrashOutlineRegular /> },
+      ]),
+      ...(binding?.availableBytes === undefined ? [] : [{ id: 'quota', label: t('file.remaining', { size: fileSizeText(binding.availableBytes) }), disabled: true }]),
+    ] satisfies MenuEntry[],
+    onSelect: (id: string) => {
+      if (id === 'files' || id === 'folder') { destination.current = menuPath; if (canUpload) (id === 'files' ? input : folder).current?.click() }
+      else if (id === 'download') onDownload({ path: menuPath, name: selected?.name ?? menuPath.split('/').at(-1) ?? '', directory })
+      else if (id === 'trash') { if (selected !== undefined) onTrash(selected) }
+      else if (id === 'move') { setError(undefined); setEdit({ path: menuPath, action: 'move', name: root }); onBrowse?.(root) }
+      else if (id === 'create' || id === 'mkdir' || id === 'rename') { selectRename.current = id === 'rename'; setError(undefined); setEdit({ path: menuPath, action: id, directory, name: id === 'rename' ? selected?.name ?? menuPath.split('/').at(-1) ?? '' : '' }) }
+      close()
+    },
+  }
   return <>
-    <Menu open={open || selected !== undefined} onClose={close} portal side="bottom" align="end"
-      {...(selected === undefined ? {} : { getAnchorRect: () => new DOMRect(selected.rect.left, selected.rect.top, selected.rect.width, selected.rect.height) })}
+    <Menu {...menu} open={open && selected === undefined} portal side="bottom" align="end"
       anchor={<Tooltip label={t('file.actions')} side="bottom"><button type="button" className={css.tool}
-        aria-label={t('file.actions')} aria-haspopup="menu" aria-expanded={open} onClick={() => { setOpen(value => !value) }}>
-        <IconPlusOutlineRegular /></button></Tooltip>}
-      items={[
-        ...(!directory || uploadReason === undefined ? [] : [{ type: 'label' as const, id: 'upload-reason', text: uploadReason }]),
-        ...(directory ? [
-          { id: 'create', label: t('file.newFile'), icon: <IconPlusOutlineRegular />, disabled: !canUpload },
-          { id: 'mkdir', label: t('file.newFolder'), icon: <IconFolderCloseRegular /> },
-          { id: 'files', label: t('file.upload'), icon: <IconPaperclipOutlineRegular />, disabled: !canUpload },
-          { id: 'folder', label: t('file.uploadFolder'), icon: <IconFolderCloseRegular />, disabled: !canUpload },
-        ] : [{ id: 'download', label: t('file.download'), icon: <IconDownloadOutlineRegular /> }]),
-        ...(menuPath === root || selected?.shared === true ? [] : [
-          ...(onBrowse === undefined ? [] : [{ id: 'move', label: t('file.move'), icon: <IconFolderCloseRegular /> }]),
-          { id: 'rename', label: t('file.rename'), icon: <IconEditOutlineRegular /> },
-          { id: 'trash', label: t('file.trash'), icon: <IconTrashOutlineRegular /> },
-        ]),
-        ...(binding?.availableBytes === undefined ? [] : [{ id: 'quota', label: t('file.remaining', { size: fileSizeText(binding.availableBytes) }), disabled: true }]),
-      ]} onSelect={(id) => {
-        if (id === 'files' || id === 'folder') { destination.current = menuPath; if (canUpload) (id === 'files' ? input : folder).current?.click() }
-        else if (id === 'download') onDownload({ path: menuPath, name: selected?.name ?? menuPath.split('/').at(-1) ?? '', directory })
-        else if (id === 'trash') { if (selected !== undefined) onTrash(selected) }
-        else if (id === 'move') { setError(undefined); setEdit({ path: menuPath, action: 'move', name: root }); onBrowse?.(root) }
-        else if (id === 'create' || id === 'mkdir' || id === 'rename') { selectRename.current = id === 'rename'; setError(undefined); setEdit({ path: menuPath, action: id, directory, name: id === 'rename' ? selected?.name ?? menuPath.split('/').at(-1) ?? '' : '' }) }
-        close()
-      }} />
+        aria-label={t('file.actions')} aria-haspopup="menu" aria-expanded={open && selected === undefined} onClick={() => { setOpen(value => !value) }}>
+        <IconPlusOutlineRegular /></button></Tooltip>} />
+    <Menu {...menu} open={selected !== undefined} portal contextual autoFocus anchor={null} align="end"
+      anchorPoint={{ x: selected?.rect.right ?? 0, y: selected?.rect.bottom ?? 0 }} />
     <input hidden ref={input} type="file" multiple onChange={(event) => { upload(uploadItemsFromFiles(event.currentTarget.files ?? [])); event.currentTarget.value = '' }} />
     <input hidden ref={folder} type="file" multiple {...{ webkitdirectory: '' }} onChange={(event) => { upload(uploadItemsFromFiles(event.currentTarget.files ?? [])); event.currentTarget.value = '' }} />
     <div className={css.uploads}>
@@ -153,7 +159,11 @@ export function WorkspaceActions({ root, operations, scope, selected, onDismiss,
           event.currentTarget.setSelectionRange(0, extension > 0 ? extension : value.length)
         }}
         onChange={(event) => { if (edit) setEdit({ ...edit, name: event.currentTarget.value }) }}
-        onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void save() } }} />}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing || Reflect.get(event.nativeEvent, 'keyCode') === 229) return
+          event.preventDefault()
+          void save()
+        }} />}
       {error !== undefined && <p className={css.error} role="alert">{error}</p>}
     </Modal>
   </>

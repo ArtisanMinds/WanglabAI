@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CodeBlock } from '../src/markdown/CodeBlock.tsx'
-import { MarkdownDelegateProvider } from '../src/markdown/MarkdownDelegate.tsx'
+import { CodeBlock } from '../src/client/markdown/CodeBlock.tsx'
+import { MarkdownDelegateProvider } from '../src/client/markdown/MarkdownDelegate.tsx'
 import { markdownLabels } from './labels.client.ts'
-vi.mock('../src/markdown/document-preview.ts', () => ({
+vi.mock('../src/client/markdown/document-preview.ts', () => ({
   cachedDocumentPreview: () => undefined,
   documentPreview: async (source: string) => source.includes('changed') ? '# Changed document' : '# Original document',
 }))

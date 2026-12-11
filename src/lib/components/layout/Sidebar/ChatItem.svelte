@@ -27,6 +27,7 @@
 		pinnedChats,
 		showSidebar,
 		currentChatPage,
+		refreshFolderChatLists,
 		selectedFolder,
 		activeChatIds,
 		chatAttention,
@@ -61,7 +62,7 @@
 	export let selected = false;
 	export let shiftKey = false;
 
-	export let onDragEnd = () => {};
+	export let onDragEnd: (event: DragEvent) => void = () => {};
 
 	function formatTimeAgo(timestamp: number, now: number): string {
 		const diff = Math.max(0, now - timestamp * 1000);
@@ -144,6 +145,7 @@
 			currentChatPage.set(1);
 			await chats.set(await getChatList(localStorage.token, $currentChatPage));
 			await pinnedChats.set(await getPinnedChatList(localStorage.token));
+			if (res.folder_id) await refreshFolderChatLists(res.folder_id, res);
 		}
 	};
 
@@ -203,7 +205,7 @@
 		y = event.clientY;
 	};
 
-	const onDragEndHandler = (event) => {
+	const onDragEndHandler = (event: DragEvent) => {
 		event.stopPropagation();
 
 		itemElement.style.opacity = '1'; // Reset visual cue after drag
@@ -212,7 +214,7 @@
 		onDragEnd(event);
 	};
 
-	const watchTitleEdit = () => {
+	const watchTitleEdit = (_node: HTMLElement) => {
 		let frameFocusTimer: ReturnType<typeof setTimeout>;
 		const requestClose = (event?: Event) => {
 			if (!confirmEdit || showTitleSaveConfirm) return;

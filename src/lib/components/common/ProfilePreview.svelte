@@ -7,8 +7,8 @@
 
 	export let user = null;
 
-	export let align = 'center';
-	export let side = 'right';
+	export let align: 'start' | 'center' | 'end' = 'center';
+	export let side: 'top' | 'bottom' | 'left' | 'right' = 'right';
 	export let sideOffset = 8;
 
 	let openPreview = false;

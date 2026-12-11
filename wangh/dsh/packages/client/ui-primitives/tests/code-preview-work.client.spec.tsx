@@ -1,20 +1,20 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { CodeBlock } from '../src/markdown/CodeBlock.tsx'
-import { MarkdownDelegateProvider } from '../src/markdown/MarkdownDelegate.tsx'
-import { documentPreview } from '../src/markdown/document-preview.ts'
-import { highlightToHtml } from '../src/markdown/highlight.ts'
-import { useViewportHighlighting } from '../src/markdown/useViewportHighlighting.ts'
+import { CodeBlock } from '../src/client/markdown/CodeBlock.tsx'
+import { MarkdownDelegateProvider } from '../src/client/markdown/MarkdownDelegate.tsx'
+import { documentPreview } from '../src/client/markdown/document-preview.ts'
+import { highlightToHtml } from '../src/client/markdown/highlight.ts'
+import { useViewportHighlighting } from '../src/client/markdown/useViewportHighlighting.ts'
 import { markdownLabels } from './labels.client.ts'
 
-vi.mock('../src/markdown/useViewportHighlighting.ts', () => ({ useViewportHighlighting: vi.fn(() => true) }))
-vi.mock('../src/markdown/document-preview.ts', () => ({
+vi.mock('../src/client/markdown/useViewportHighlighting.ts', () => ({ useViewportHighlighting: vi.fn(() => true) }))
+vi.mock('../src/client/markdown/document-preview.ts', () => ({
   cachedDocumentPreview: () => undefined,
   documentPreview: vi.fn(async () => '# Document preview'),
 }))
-vi.mock('../src/markdown/highlight.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../src/markdown/highlight.ts')>(),
+vi.mock('../src/client/markdown/highlight.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/client/markdown/highlight.ts')>(),
   highlightToHtml: vi.fn(() => undefined),
 }))
 

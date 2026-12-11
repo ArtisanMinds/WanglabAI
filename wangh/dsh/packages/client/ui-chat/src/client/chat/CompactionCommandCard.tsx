@@ -1,6 +1,6 @@
 // Terminal outcomes retain the command's complete settlement diagnostics.
 
-import { IconCompactOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconCompactOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ChatViewSlotProps, CommandRowOwnerProps } from '../contract/slots.ts'
 import { CompactionItem, type CompactionRowInjected } from './CompactionItem.tsx'

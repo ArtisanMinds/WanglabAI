@@ -1,21 +1,21 @@
-import { compactTokenCount } from '@deepseek-ai/dsh-client-ui-primitives'
+import { compactTokenCount } from '@deepseek-ai/dsh-client-ui-primitives/client'
 /** Composer context-occupancy meter: a ring beside the send button fed by the
  * `contextPressure` projection, with a click-open panel of the heuristic
  * `contextBreakdown` composition (system prompt, tools, conversation).
  * Renders nothing until a provider reports both pressure and a route
  * capacity. */
 
-import { useEffect, useId, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
 // Type-only: the `contextPressure` / `contextBreakdown` projection key merges.
 import type {} from '@deepseek-ai/dsh-token-meter/client'
-import { IconCompactOutlineRegular, StateDot, Tooltip, useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconCompactOutlineRegular, StateDot, Tooltip, useAnchoredPosition, useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ComposerBarProps } from '../contract/slots.ts'
 import { contextOccupancy } from '../context-occupancy.ts'
 import css from './ContextMeter.module.css'
 
 /** Ring geometry: 14px viewBox, 2px stroke. */
+const FALLBACK_SIDES = ['bottom'] as const
 const RADIUS = 5.5
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS
 
@@ -50,9 +50,11 @@ export interface ContextMeterProps {
   onCompact?: (() => void) | undefined
   compactDisabled?: boolean
   compacting?: boolean
+  /** The owning bar's application-document portal, which holds the breakdown panel. */
+  Portal: ReturnType<ComposerBarProps['useDocumentPortal']>
 }
 
-export function ContextMeter({ useProjection, t, onCompact, compactDisabled = false, compacting = false }: ContextMeterProps) {
+export function ContextMeter({ useProjection, t, Portal, onCompact, compactDisabled = false, compacting = false }: ContextMeterProps) {
   const pressure = useProjection('contextPressure')
   const breakdown = useProjection('contextBreakdown')
   const compactBusy = compacting || pressure?.compacting === true
@@ -61,7 +63,10 @@ export function ContextMeter({ useProjection, t, onCompact, compactDisabled = fa
   const panelRef = useRef<HTMLDivElement | null>(null)
   const context = contextOccupancy(pressure)
   const available = context !== null
-  const anchorName = `--dsh-context-${useId().replaceAll(':', '')}`
+  const panelStyle = useAnchoredPosition({
+    open: open && available, anchorRef: rootRef, panelRef,
+    side: 'top', fallbackSides: FALLBACK_SIDES, gap: 8, margin: 12,
+  })
   useDismissOnOutsidePointer(rootRef, open && available, setOpen, panelRef)
 
   // A model switch can temporarily remove capacity while this component stays
@@ -70,14 +75,9 @@ export function ContextMeter({ useProjection, t, onCompact, compactDisabled = fa
     if (!available && open) setOpen(false)
   }, [available, open])
 
-  useEffect(() => {
-    if (!open || !available) return
-    const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setOpen(false)
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => { document.removeEventListener('keydown', onKeyDown) }
-  }, [available, open])
+  const closeOnEscape = useCallback((e: KeyboardEvent): void => {
+    if (e.key === 'Escape') setOpen(false)
+  }, [])
 
   if (context === null) return null
   const percent = context.percent
@@ -94,20 +94,18 @@ export function ContextMeter({ useProjection, t, onCompact, compactDisabled = fa
     .split(READING_SLOT)
     .map(part => part.trim())
 
-  // The bar's overall length stays the provider-anchored percent; the heuristic
-  // breakdown only proportions its colored parts. A zero-width part is dropped
-  // instead of rendered: `.segment`'s min-width keeps a hairline part visible,
-  // which at 0% occupancy would draw a filled bar over an empty context.
+  // Occupancy and composition have independent measurement bases. Never scale
+  // category estimates into the provider-anchored occupancy bar: doing so
+  // would give its colored segments different values from their legend rows.
   const breakdownTotal = breakdown === undefined
     ? 0
     : breakdown.systemTokens + breakdown.toolsTokens + breakdown.messageTokens
-  const parts = breakdown === undefined || breakdownTotal === 0
-    ? [{ key: 'total', color: undefined, width: percent }]
-    : ROWS.map(row => ({ key: row.key, color: row.color, width: percent * breakdown[row.key] / breakdownTotal }))
-  const segments = parts.filter(part => part.width > 0)
+  const segments = breakdown === undefined || breakdownTotal === 0 ? []
+    : ROWS.map(row => ({ key: row.key, color: row.color, width: 100 * breakdown[row.key] / breakdownTotal }))
+      .filter(part => part.width > 0)
 
   return (
-    <span ref={rootRef} style={{ anchorName }} className={css.root} data-tone={tone}>
+    <span ref={rootRef} className={css.root} data-tone={tone}>
       <Tooltip label={compactBusy ? t('input.compacting') : t('context.aria', { percent: reading })} side="top" delayMs={200} disabled={open} portal>
         <button
           type="button"
@@ -132,12 +130,13 @@ export function ContextMeter({ useProjection, t, onCompact, compactDisabled = fa
         </button>
       </Tooltip>
       <span className={css.announcer} role="status">{compactBusy && !open ? t('input.compacting') : ''}</span>
-      {open && createPortal(
+      {/* Escape anywhere closes the panel. */}
+      {open && <Portal onKeyDown={closeOnEscape}>
         <div
           ref={panelRef}
           className={css.panel}
           data-tone={tone}
-          style={{ positionAnchor: anchorName }}
+          style={panelStyle ?? { visibility: 'hidden' }}
           role="dialog"
           aria-label={t('context.used')}
         >
@@ -165,13 +164,7 @@ export function ContextMeter({ useProjection, t, onCompact, compactDisabled = fa
             )}
           </div>
           <div className={css.bar}>
-            {segments.map(segment => (
-              <div
-                key={segment.key}
-                className={segment.color === undefined ? css.segment : `${css.segment} ${segment.color}`}
-                style={{ width: `${segment.width}%` }}
-              />
-            ))}
+            {percent > 0 && <div className={css.segment} style={{ width: `${percent}%` }} />}
           </div>
           <dl className={css.rows}>
             <div className={css.row}>
@@ -185,7 +178,13 @@ export function ContextMeter({ useProjection, t, onCompact, compactDisabled = fa
                 <Tooltip label={t('context.compositionHelp')} side="top" portal>
                   <span tabIndex={0}>{t('context.composition')}</span>
                 </Tooltip>
-                <span className={css.unit}>{t('context.tokenUnit')}</span>
+                <span className={css.unit}>{t('context.tokenCount', { count: `~${formatTokens(breakdownTotal, t)}` })}</span>
+              </div>
+              <div className={css.bar}>
+                {segments.map(segment => (
+                  <div key={segment.key} className={`${css.segment} ${segment.color}`}
+                    style={{ width: `${segment.width}%` }} />
+                ))}
               </div>
               <dl className={css.rows}>
                 {ROWS.map(row => (
@@ -216,9 +215,8 @@ export function ContextMeter({ useProjection, t, onCompact, compactDisabled = fa
             </section>
           )}
           {compactBusy && <div className={css.progress} role="status">{t('input.compacting')}</div>}
-        </div>,
-        document.body,
-      )}
+        </div>
+      </Portal>}
     </span>
   )
 }

@@ -1,6 +1,7 @@
 /** Signed ONLYOFFICE configuration and the standard browser editor lifecycle. */
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import type { SessionFile } from '../rpc.ts'
+import { workspaceWriter } from '../document/workspace-writer.ts'
 import type { OfficePreviewKey } from './locales.ts'
 
 /** Editor callbacks belong to one document-body lifetime. */
@@ -8,7 +9,13 @@ export interface OfficeEditorEvents {
   readonly ready: (version: string) => void
   readonly failed: (message: string) => void
   readonly saved?: (version: string) => void
+  readonly reload?: () => void
+  readonly conflict?: (keepDraft: () => void) => void
+  readonly beforeClose?: (close: () => boolean | Promise<boolean>, beforeRefresh: () => boolean) => void
+  readonly saving?: (saving: boolean) => void
   readonly notice?: (message: string | undefined) => void
+  /** Editing stays modified until a newer version is confirmed in the original workspace file. */
+  readonly modified?: (modified: boolean) => void
 }
 
 /** Mount the standard editor; abort destroys its iframe and ignores late work. */
@@ -17,6 +24,7 @@ export type MountOfficeEditor = (
   file: SessionFile,
   signal: AbortSignal,
   events: OfficeEditorEvents,
+  language?: string,
 ) => Promise<void>
 
 /** The signed configuration contains no document-server secret. */
@@ -31,8 +39,16 @@ interface OfficeConfiguration {
   }
 }
 
+interface DocEditor {
+  destroyEditor(): void
+  downloadAs(format: string): void
+}
+
 interface DocsApi {
-  readonly DocEditor: new (id: string, config: Record<string, unknown>) => { destroyEditor: () => void }
+  readonly DocEditor: (new (id: string, config: Record<string, unknown>) => DocEditor) & {
+    /** Standard cache warm-up: replaces the element with a zero-size `preload.html` frame. */
+    readonly warmUp?: (id: string) => void
+  }
 }
 
 /** A localized configuration failure that can be shown without internal diagnostics. */
@@ -53,85 +69,342 @@ export function onlyOfficeEditor(t: (key: OfficePreviewKey) => string): { mountO
     __DSH_EMBEDDED__?: boolean
     __DSH_READ_ONLY__?: boolean
     __DSH_STORAGE_NAMESPACE__?: string
+    __DSH_ONLYOFFICE_PUBLIC_URL__?: string
+    __DSH_WORKSPACE_ROOT__?: string
   }
   if (host.__DSH_EMBEDDED__ !== true) return {}
-  const base = new URL(document.baseURI)
-  const account = host.__DSH_STORAGE_NAMESPACE__
-  const mode = host.__DSH_READ_ONLY__ === true ? 'view' : 'edit'
-  const current = (): boolean => document.baseURI === base.href && host.__DSH_STORAGE_NAMESPACE__ === account
-  return { mountOfficeEditor: async (element, file, signal, events) => {
-    signal.throwIfAborted()
-    if (!current()) throw new OfficeEditorError(t('editorFailed'))
-    const response = await fetch(new URL('_wangh/workspace/office/config', base), {
-      method: 'POST', credentials: 'same-origin', signal,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: file.path, sessionId: file.sessionId, mode }),
-    })
-    if (!response.ok) {
-      throw new OfficeEditorError(t(response.status === 503 ? 'editorUnavailable'
-        : response.status === 409 ? 'editorConflict' : response.status === 403 ? 'editorDenied' : 'editorFailed'))
+  const pending = new Map<string, { controller: AbortController; readers: Set<AbortSignal>; promise: Promise<OfficeConfiguration> }>()
+  const configurationFor = async (file: SessionFile, signal: AbortSignal, base: URL, account: string | undefined,
+    workspace: string | undefined, mode: 'edit' | 'view', language?: string): Promise<OfficeConfiguration> => {
+    const body = JSON.stringify({ path: file.path, sessionId: file.sessionId, mode, language })
+    const key = JSON.stringify([base.href, account, workspace, body])
+    let entry = pending.get(key)
+    if (entry === undefined || entry.controller.signal.aborted) {
+      const controller = new AbortController()
+      const promise = (async () => {
+        const response = await fetch(new URL('_wangh/workspace/office/config', base), {
+          method: 'POST', credentials: 'same-origin', signal: controller.signal,
+          headers: { 'Content-Type': 'application/json' }, body,
+        })
+        if (!response.ok) {
+          throw new OfficeEditorError(t(response.status === 503 ? 'editorUnavailable'
+            : response.status === 409 ? 'changed' : response.status === 403 ? 'editorDenied' : 'editorFailed'))
+        }
+        return officeConfiguration(await response.json())
+      })()
+      entry = { controller, readers: new Set(), promise }
+      pending.set(key, entry)
     }
-    signal.throwIfAborted()
-    const configuration = officeConfiguration(await response.json())
-    const server = new URL(configuration.documentServerUrl, base)
-    if (server.origin !== base.origin || !current()) throw new OfficeEditorError(t('editorFailed'))
-    const api = await loadDocsApi(new URL(`${server.pathname.replace(/\/$/u, '')}/web-apps/apps/api/documents/api.js`, server).href)
-    signal.throwIfAborted()
-    if (!current()) throw new OfficeEditorError(t('editorFailed'))
-    const placeholder = document.createElement('div')
-    placeholder.id = `onlyoffice-${randomUUID()}`
-    element.replaceChildren(placeholder)
-    let editor: { destroyEditor: () => void } | undefined
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let checking = false
-    let version = configuration.version
-    const statusUrl = new URL(configuration.statusUrl, base)
-    if (statusUrl.origin !== base.origin) throw new OfficeEditorError(t('editorFailed'))
-    const checkStatus = async (): Promise<void> => {
-      if (signal.aborted || !current() || checking || configuration.config.editorConfig.mode !== 'edit') return
-      clearTimeout(timer)
-      checking = true
-      try {
-        const response = await fetch(statusUrl, { credentials: 'same-origin', signal })
-        if (!response.ok) throw new Error('Office save status is unavailable')
-        const status = officeStatus(await response.json())
-        if (signal.aborted || !current()) return
-        if (status.status === 'saved') {
-          if (status.version !== version) { version = status.version; events.saved?.(version) }
-          events.notice?.(undefined)
-        } else if (status.status === 'conflict') events.notice?.(t('editorConflict'))
-        else if (status.status === 'error') events.notice?.(t('editorSaveFailed'))
-      } catch (_error) {
-        if (!signal.aborted && current()) events.notice?.(t('editorSaveFailed'))
-      } finally {
-        checking = false
-        if (!signal.aborted && current()) timer = setTimeout(() => { void checkStatus() }, 2000)
+    const shared = entry
+    shared.readers.add(signal)
+    const release = (): void => {
+      shared.readers.delete(signal)
+      if (shared.readers.size === 0) {
+        shared.controller.abort()
+        if (pending.get(key) === shared) pending.delete(key)
       }
     }
-    const dispose = (): void => {
-      clearTimeout(timer)
-      editor?.destroyEditor()
-      element.replaceChildren()
-    }
-    signal.addEventListener('abort', dispose, { once: true })
+    signal.addEventListener('abort', release, { once: true })
     try {
-      editor = new api.DocEditor(placeholder.id, {
-        ...configuration.config,
-        width: '100%', height: '100%',
-        events: {
-          onDocumentReady: () => { if (!signal.aborted && current()) events.ready(configuration.version) },
-          onError: () => { if (!signal.aborted && current()) events.failed(t('editorFailed')) },
-          onDocumentStateChange: (event: { data: boolean }) => { if (event.data === false) void checkStatus() },
-        },
-      })
-      if (signal.aborted) dispose()
-      else if (configuration.config.editorConfig.mode === 'edit') timer = setTimeout(() => { void checkStatus() }, 2000)
+      const configuration = await shared.promise
+      signal.throwIfAborted()
+      return configuration
+    } finally {
+      signal.removeEventListener('abort', release)
+      release()
+    }
+  }
+  return { mountOfficeEditor: async (element, file, signal, events, language = t('language')) => {
+    signal.throwIfAborted()
+    // The embedded Client remains resident across chats. Capture each open's
+    // scope here, while keeping this injected callback stable across renders.
+    const base = new URL(document.baseURI)
+    const account = host.__DSH_STORAGE_NAMESPACE__
+    const workspace = host.__DSH_WORKSPACE_ROOT__
+    const mode = host.__DSH_READ_ONLY__ === true ? 'view' : 'edit'
+    const current = (): boolean => host.__DSH_EMBEDDED__ === true
+      && document.baseURI === base.href && host.__DSH_STORAGE_NAMESPACE__ === account
+      && host.__DSH_WORKSPACE_ROOT__ === workspace
+      && (host.__DSH_READ_ONLY__ === true ? 'view' : 'edit') === mode
+    if (!current()) throw new OfficeEditorError(t('editorFailed'))
+    try {
+      // The bootstrap supplies only a public URL. Start the standard API beside
+      // the signed config request when the user opens this Office document.
+      const publicUrl = host.__DSH_ONLYOFFICE_PUBLIC_URL__
+      const script = publicUrl === undefined ? undefined : docsApiSource(publicUrl, base)
+      const [configuration, preloaded] = await Promise.all([
+        configurationFor(file, signal, base, account, workspace, mode, language),
+        script === undefined ? undefined : loadDocsApi(script),
+      ])
+      signal.throwIfAborted()
+      const source = docsApiSource(configuration.documentServerUrl, base)
+      if (!current()) throw new OfficeEditorError(t('editorFailed'))
+      const api = source === script && preloaded !== undefined ? preloaded : await loadDocsApi(source)
+      signal.throwIfAborted()
+      if (!current()) throw new OfficeEditorError(t('editorFailed'))
+      const placeholder = document.createElement('div')
+      placeholder.id = `onlyoffice-${randomUUID()}`
+      const container = document.createElement('div')
+      container.style.width = '100%'
+      container.style.height = '100%'
+      container.append(placeholder)
+      element.replaceChildren(container)
+      let editor: DocEditor | undefined
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let checking = false
+      let ready = false
+      let stopped: false | 'closed' | 'conflict' | 'editor' | 'save' = false
+      let modified = false
+      let modifiedVersion: string | undefined
+      let version = configuration.version
+      const { saveBytes } = workspaceWriter(() => t('editorSaveFailed'))
+      let exporting: string | undefined
+      let exportTimer: ReturnType<typeof setTimeout> | undefined
+      const fileType = file.path.toLowerCase().endsWith('.docx') ? 'docx' : 'pptx'
+      let close: { resolve: (saved: boolean) => void; timeout: ReturnType<typeof setTimeout> } | undefined
+      const nativeEditor = () => {
+        const window = container.querySelector('iframe')?.contentWindow as
+          (Window & { Asc?: { editor?: { asc_Save(): void; isDocumentModified(): boolean } } }) | null
+        return window?.Asc?.editor
+      }
+      const finishClose = (saved: boolean): void => {
+        if (!close) return
+        clearTimeout(close.timeout)
+        close.resolve(saved)
+        close = undefined
+        events.saving?.(false)
+      }
+      const statusUrl = new URL(configuration.statusUrl, base)
+      if (statusUrl.origin !== base.origin) throw new OfficeEditorError(t('editorFailed'))
+      const checkStatus = async (): Promise<void> => {
+        if (signal.aborted || !current() || !ready || stopped || checking || configuration.config.editorConfig.mode !== 'edit') return
+        clearTimeout(timer)
+        checking = true
+        let response: Response | undefined
+        try {
+          response = await fetch(statusUrl, { credentials: 'same-origin', signal })
+          if (!response.ok) throw new Error('Office save status is unavailable')
+          const status = officeStatus(await response.json())
+          if (signal.aborted || !current() || stopped) return
+          if (status.status === 'saved') {
+            if (status.version !== version) {
+              version = status.version
+              events.saved?.(version)
+            }
+            if (!modified && !nativeEditor()?.isDocumentModified() && modifiedVersion !== undefined && version !== modifiedVersion) {
+              modifiedVersion = undefined
+              events.modified?.(false)
+              finishClose(true)
+            }
+            events.notice?.(undefined)
+          } else if (status.status === 'conflict') {
+            stopped = 'conflict'
+            finishClose(false)
+            if (!modified && modifiedVersion === undefined && !nativeEditor()?.isDocumentModified() && events.reload) events.reload()
+            else {
+              modifiedVersion ??= version
+              events.modified?.(true)
+              events.notice?.(t('editorConflict'))
+              const baseline = status.currentVersion
+              if (baseline && saveBytes) events.conflict?.(() => {
+                if (signal.aborted || !current() || exporting || !editor) return
+                exporting = baseline
+                events.saving?.(true)
+                exportTimer = setTimeout(() => {
+                  exporting = undefined
+                  events.saving?.(false)
+                  events.notice?.(t('editorSaveFailed'))
+                }, 60_000)
+                editor.downloadAs(fileType)
+              })
+            }
+          } else if (status.status === 'error' || status.status === 'closed') {
+            stopped = status.status === 'closed' ? 'closed' : 'save'
+            if (close || status.status === 'error') events.notice?.(t('editorSaveFailed'))
+            finishClose(false)
+          }
+        } catch {
+          if (signal.aborted || !current() || stopped) return
+          if (response && response.status < 500) stopped = 'save'
+          if (close || stopped) events.notice?.(t('editorSaveFailed'))
+          finishClose(false)
+        } finally {
+          checking = false
+          if (!signal.aborted && current() && !stopped) timer = setTimeout(() => { void checkStatus() }, 2000)
+        }
+      }
+      const dispose = (): void => {
+        clearTimeout(timer)
+        clearTimeout(exportTimer)
+        exporting = undefined
+        finishClose(false)
+        editor?.destroyEditor()
+        container.remove()
+      }
+      signal.addEventListener('abort', dispose, { once: true })
+      try {
+        editor = new api.DocEditor(placeholder.id, {
+          ...configuration.config,
+          width: '100%', height: '100%',
+          events: {
+            onDownloadAs: async (event: { data: { url: string; fileType: string } }) => {
+              const baseline = exporting
+              if (!baseline || signal.aborted || !current() || !saveBytes) return
+              clearTimeout(exportTimer)
+              try {
+                const url = new URL(event.data.url, base)
+                if (url.origin !== base.origin || event.data.fileType.toLowerCase() !== fileType) throw new Error(t('editorSaveFailed'))
+                const response = await fetch(url, { credentials: 'same-origin', signal })
+                if (!response.ok) throw new Error(t('editorSaveFailed'))
+                const bytes = new Uint8Array(await response.arrayBuffer())
+                if (signal.aborted || !current()) return
+                await saveBytes(file.path, bytes, baseline, signal, response.headers.get('Content-Type') ?? 'application/octet-stream')
+                if (!signal.aborted && current()) events.reload?.()
+              } catch (error) {
+                if (signal.aborted || !current()) return
+                if (error instanceof Error && error.message === 'conflict') {
+                  stopped = false
+                  void checkStatus()
+                } else events.notice?.(t('editorSaveFailed'))
+              } finally {
+                exporting = undefined
+                if (!signal.aborted && current()) events.saving?.(false)
+              }
+            },
+            onDocumentReady: () => {
+              if (signal.aborted || !current() || stopped || ready) return
+              ready = true
+              if (configuration.config.editorConfig.mode === 'edit') events.beforeClose?.(() => {
+                const sdk = nativeEditor()
+                if (!modified && modifiedVersion === undefined && !sdk?.isDocumentModified()) return true
+                if (stopped === 'save') stopped = false
+                if (close || stopped) return false
+                if (!sdk) { events.notice?.(t('editorSaveFailed')); return false }
+                modifiedVersion ??= version
+                const pending = new Promise<boolean>(resolve => {
+                  close = { resolve, timeout: setTimeout(() => {
+                    events.notice?.(t('editorSaveFailed'))
+                    finishClose(false)
+                  }, 60_000) }
+                })
+                events.saving?.(true)
+                try {
+                  sdk.asc_Save()
+                  void checkStatus()
+                } catch {
+                  events.notice?.(t('editorSaveFailed'))
+                  finishClose(false)
+                }
+                return pending
+              }, () => {
+                if (exporting || close) return false
+                if (!modified && modifiedVersion === undefined && !nativeEditor()?.isDocumentModified()) return true
+                return typeof window.confirm === 'function' ? window.confirm(t('refreshUnsavedConfirm')) : false
+              })
+              events.ready(configuration.version)
+              void checkStatus()
+            },
+            onError: () => {
+              stopped = 'editor'
+              clearTimeout(timer)
+              finishClose(false)
+              if (!signal.aborted && current()) events.failed(t('editorFailed'))
+            },
+            onDocumentStateChange: (event: { data: boolean }) => {
+              if (signal.aborted || !current() || (stopped && stopped !== 'save')) return
+              modified = event.data
+              if (modified) { modifiedVersion = version; events.modified?.(true) }
+              else void checkStatus()
+            },
+          },
+        })
+        if (signal.aborted) dispose()
+      } catch (error) {
+        signal.removeEventListener('abort', dispose)
+        container.remove()
+        throw error
+      }
     } catch (error) {
-      signal.removeEventListener('abort', dispose)
-      element.replaceChildren()
-      throw error
+      // A late result belongs to its original chat, including load failures.
+      if (current()) throw error
     }
   } }
+}
+
+/** Idle cache warm-up of the standard editor, started at most once per page. */
+export interface OfficeWarmUp {
+  /** Schedule the warm-up for idle time; later calls do nothing. */
+  readonly schedule: () => void
+  /** Cancel a scheduled warm-up and remove its frame. */
+  readonly dispose: () => void
+}
+
+/**
+ * Fill the HTTP and script caches the editor reads on its first open through
+ * the standard `DocsAPI.DocEditor.warmUp`, using the same `api.js` address.
+ * A failed warm-up is silent; opening a document loads the editor normally.
+ * @returns the page's warm-up; it does nothing outside the embedded workspace.
+ */
+export function onlyOfficeWarmUp(): OfficeWarmUp {
+  const host = globalThis as { __DSH_EMBEDDED__?: boolean; __DSH_ONLYOFFICE_PUBLIC_URL__?: string }
+  let started = false
+  let disposed = false
+  let cancel: (() => void) | undefined
+  let container: HTMLElement | undefined
+  const warm = async (publicUrl: string): Promise<void> => {
+    const api = await loadDocsApi(docsApiSource(publicUrl, new URL(document.baseURI)))
+    if (disposed || api.DocEditor.warmUp === undefined) return
+    const placeholder = document.createElement('div')
+    placeholder.id = `onlyoffice-warmup-${randomUUID()}`
+    container = document.createElement('div')
+    container.setAttribute('aria-hidden', 'true')
+    container.dataset.onlyofficeWarmup = ''
+    Object.assign(container.style, { position: 'fixed', width: '0', height: '0', overflow: 'hidden', pointerEvents: 'none' })
+    container.append(placeholder)
+    document.body.append(container)
+    api.DocEditor.warmUp(placeholder.id)
+  }
+  return {
+    schedule: () => {
+      const publicUrl = host.__DSH_ONLYOFFICE_PUBLIC_URL__
+      if (started || disposed || host.__DSH_EMBEDDED__ !== true || publicUrl === undefined) return
+      started = true
+      cancel = whenIdle(() => {
+        cancel = undefined
+        warm(publicUrl).catch((_error: unknown) => {
+          // Warm-up only fills caches; opening a document loads and reports the editor itself.
+        })
+      })
+    },
+    dispose: () => {
+      disposed = true
+      cancel?.()
+      cancel = undefined
+      container?.remove()
+      container = undefined
+    },
+  }
+}
+
+/** Schedule work for an idle period, or soon where the browser offers none. */
+function whenIdle(work: () => void): () => void {
+  if (typeof requestIdleCallback === 'function') {
+    const handle = requestIdleCallback(work, { timeout: 2000 })
+    return () => { cancelIdleCallback(handle) }
+  }
+  const handle = setTimeout(work, 16)
+  return () => { clearTimeout(handle) }
+}
+
+function docsApiSource(publicUrl: string, base: URL): string {
+  const server = new URL(publicUrl, base)
+  if (server.origin !== base.origin || server.username || server.password || server.search || server.hash) {
+    throw new Error('Office editor must use the current origin')
+  }
+  const source = new URL(`${server.pathname.replace(/\/$/u, '')}/web-apps/apps/api/documents/api.js`, server)
+  const version = new URL(document.URL).searchParams.get('v')
+  if (version) source.searchParams.set('v', version)
+  return source.href
 }
 
 function officeConfiguration(value: unknown): OfficeConfiguration {
@@ -149,11 +422,11 @@ function officeConfiguration(value: unknown): OfficeConfiguration {
   return value as OfficeConfiguration
 }
 
-function officeStatus(value: unknown): { readonly status: 'editing' | 'saved' | 'closed' | 'conflict' | 'error'; readonly version: string } {
+function officeStatus(value: unknown): { readonly status: 'editing' | 'saved' | 'closed' | 'conflict' | 'error'; readonly version: string; readonly currentVersion?: string } {
   if (typeof value !== 'object' || value === null || !('status' in value)
     || !['editing', 'saved', 'closed', 'conflict', 'error'].includes(String(value.status))
     || !('version' in value) || typeof value.version !== 'string') throw new Error('Invalid Office save status')
-  return value as { status: 'editing' | 'saved' | 'closed' | 'conflict' | 'error'; version: string }
+  return value as { status: 'editing' | 'saved' | 'closed' | 'conflict' | 'error'; version: string; currentVersion?: string }
 }
 
 function loadDocsApi(source: string): Promise<DocsApi> {

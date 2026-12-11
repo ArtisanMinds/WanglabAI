@@ -7,9 +7,9 @@ import {
   IconChevronDownOutlineRegular, IconGoalOutlineRegular, IconPluginPinwheelOutlineRegular,
   IconSearchOutlineRegular, IconDatabaseOutlineRegular, IconImageOutlineRegular, IconMarketOutlineRegular,
   IconUsersOutlineRegular, IconWorkflowOutlineRegular, IconRefreshOutlineRegular, Menu, Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import css from './ExtensionControl.module.css'
 
 export interface ExtensionControlInjected {

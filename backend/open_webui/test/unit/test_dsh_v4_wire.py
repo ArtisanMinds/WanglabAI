@@ -125,6 +125,18 @@ def test_embedded_html_and_live_access_share_the_chat_snapshot():
     assert 'window.boot = true' in rendered
 
 
+def test_embedded_office_bootstrap_keeps_custom_public_url_without_loading_the_api(monkeypatch):
+    public_url = '/docs-custom'
+    monkeypatch.setenv('ONLYOFFICE_PUBLIC_URL', public_url)
+    embedded = dsh_web.rewrite_dsh_html('<head></head>', '/chat/mine', embedded=True)
+    assert 'window.__DSH_ONLYOFFICE_PUBLIC_URL__ = "/docs-custom"' in embedded
+    assert '/web-apps/apps/api/documents/api.js' not in embedded
+    standalone = dsh_web.rewrite_dsh_html('<head></head>', '/chat/mine')
+    assert '__DSH_ONLYOFFICE_PUBLIC_URL__' not in standalone
+    monkeypatch.delenv('ONLYOFFICE_PUBLIC_URL')
+    assert '__DSH_ONLYOFFICE_PUBLIC_URL__' not in dsh_web.rewrite_dsh_html('<head></head>', '/chat/mine', embedded=True)
+
+
 def test_readonly_page_access_retains_history_and_file_reading():
     baseline = scoped_access_baseline(['mine'], read_only=True)
     session = next(grant for grant in baseline['grants'] if grant['resource']['kind'] == 'session')

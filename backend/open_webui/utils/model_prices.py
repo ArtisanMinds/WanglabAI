@@ -1,4 +1,4 @@
-"""Published New API base prices; Gemini Neon and GLM 5.4 synchronized on 2026-11-29."""
+"""Published New API base prices shared by the model catalog."""
 
 import ast
 import json

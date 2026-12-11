@@ -1,7 +1,7 @@
 import { Fragment } from 'react'
 import { toolCostRows } from './tool-costs.ts'
 import { memo } from 'react'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { formatCost } from '../billing.ts'
 import { TurnUsagePanel } from './TurnUsagePanel.tsx'
 import css from './stat-dialog.module.css'

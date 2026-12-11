@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { uploadDirectory, uploadItemsFromDrop } from '../src/upload-items.ts'
+import { uploadDirectory, uploadItemsFromDrop } from '../src/client/upload-items.ts'
 
 function entry(name: string): FileSystemEntry {
   return { name, isFile: true, isDirectory: false, file: (resolve: (file: File) => void) => resolve(new File([name], name)) } as FileSystemFileEntry

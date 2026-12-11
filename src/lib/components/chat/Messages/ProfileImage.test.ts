@@ -24,7 +24,7 @@ function createModule() {
 }
 
 describe('ProfileImage shared user images', () => {
-	afterEach(() => vi.restoreAllMocks());
+	afterEach(() => { vi.restoreAllMocks(); });
 
 	it('uses one request and one object URL for every mounted avatar of a user', async () => {
 		const { acquireUserImage, fetch } = createModule();

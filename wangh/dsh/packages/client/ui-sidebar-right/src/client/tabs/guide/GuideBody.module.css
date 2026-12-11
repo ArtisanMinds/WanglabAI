@@ -67,9 +67,7 @@
   }
 }
 
-/* A fixed 26px box — the described glyph's size — so an entry's glyph sits
-   centred and every capsule's words start at the same left edge while glyph
-   sizes differ. */
+/* Every entry uses the same icon size and aligns its text to the same edge. */
 .entryIcon {
   display: flex;
   flex: none;

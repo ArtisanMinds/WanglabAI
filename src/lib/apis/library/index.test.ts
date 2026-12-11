@@ -1,7 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { libraryResponse, getLibraryGraph, getLibraryGraphIndexStatus, getOutputStats, getGroupStats, listGroupMembers, listGroupShares, listPapers, memberIdentities, paperVersionUrl, replacePaperPdf, searchLibrary, userTagGroups } from './index';
+import { libraryResponse, getLibraryGraph, getLibraryGraphIndexStatus, getOutputStats, getGroupStats, listGroupMembers, listGroupShares, listPapers, listSavedTranslations, memberIdentities, paperVersionUrl, replacePaperPdf, searchLibrary, userTagGroups } from './index';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+describe('Saved PDF translations', () => {
+	it('uses the reader selection on every page, including saved translations from older settings', async () => {
+		const items = Array.from({ length: 501 }, (_, index) => ({ id: `saved-${index}`, model_id: 'previous-model' }));
+		const fetchMock = vi.fn().mockImplementation(async (path) => {
+			const query = new URL(path, 'http://library.test').searchParams;
+			expect(query.get('reading')).toBe('true');
+			expect(query.has('current_translation')).toBe(false);
+			const offset = Number(query.get('offset'));
+			return new Response(JSON.stringify({ items: items.slice(offset, offset + 500), total: items.length }));
+		});
+		vi.stubGlobal('fetch', fetchMock);
+		expect(await listSavedTranslations('token', 'paper')).toEqual(items);
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+	});
+});
 
 describe('Library errors', () => {
  it('preserves the funding explanation and duplicate metadata returned by the server', async () => {

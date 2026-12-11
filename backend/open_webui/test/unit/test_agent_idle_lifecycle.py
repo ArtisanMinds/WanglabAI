@@ -131,7 +131,7 @@ def test_passive_route_lookup_reuses_expired_route_without_discovery(terminals):
 
 
 def test_idle_watchers_share_absence_but_active_requests_provision_immediately(terminals):
-    session = terminals((404, {}), (200, {
+    session = terminals((404, {"detail": "Executor is idle"}), (200, {
         "direct": True, "url": "http://new-executor", "api_key": "new-key",
     }))
 
@@ -153,10 +153,33 @@ def test_idle_watchers_share_absence_but_active_requests_provision_immediately(t
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("status, payload", [
+    (200, {"direct": False}), (404, {"detail": "Not Found"}), (405, {}), (501, {}),
+])
+def test_existing_browser_session_keeps_compatibility_proxy(terminals, status, payload):
+    session = terminals((status, payload))
+    assert asyncio.run(agent_terminal.existing_agent_runtime_route(
+        CONNECTION, user_id=USER, policy_id="wanglabai", require_running=True,
+    )) is None
+    assert session.calls[0][1]["provision"] is False
+
+
+def test_expired_browser_session_uses_shared_idle_observation(terminals):
+    session = terminals((404, {"detail": "Executor is idle"}))
+    async def observe():
+        for _ in range(2):
+            with pytest.raises(agent_terminal._WorkspaceExecutorIdle):
+                await agent_terminal.existing_agent_runtime_route(
+                    CONNECTION, user_id=USER, policy_id="wanglabai", require_running=True,
+                )
+    asyncio.run(observe())
+    assert len(session.calls) == 1
+
+
 def test_idle_route_observation_expires_without_hiding_real_failures(terminals, monkeypatch):
     now = [100.0]
     monkeypatch.setattr(agent_terminal.time, "monotonic", lambda: now[0])
-    session = terminals((404, {}), (503, {}), (200, {
+    session = terminals((404, {"detail": "Executor is idle"}), (503, {}), (200, {
         "direct": True, "url": "http://running-executor", "api_key": "key",
     }))
     async def lookup():
@@ -186,7 +209,7 @@ def test_ensure_agent_runtime_is_the_single_reprovision_path(monkeypatch):
     assert route == ("http://fresh", "k2")
     policy.assert_awaited_once_with(CONNECTION)
     assert routes.await_args_list[0].kwargs["policy_id"] == "wanglabai"
-    assert routes.await_args_list[1].kwargs["force_refresh"] is True
+    assert not routes.await_args_list[1].kwargs.get("force_refresh")
 
 
 def test_callers_do_not_pair_policy_and_route_themselves():

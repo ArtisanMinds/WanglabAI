@@ -838,9 +838,23 @@ def test_inspection_remote_streams_reuse_native_follow_without_claiming_decision
     streams = InspectionStreams("native", "/workspace")
     def opening(identity, endpoint, args):
         return {"type": "open", "streamId": identity, "endpoint": endpoint, "payload": {"args": args}}
-    assert streams.admit(opening("follow", "session/follow", {"request": {
-        "address": {"kind": "session", "sessionId": "native"}, "assistantStream": True,
-        "maxMessages": 500, "turnWindow": {"minMessages": 50, "minTurns": 2}}}))
+    assert streams.admit(opening("access", "remoteAccess/follow", {}))
+    assert not streams.admit(opening("foreign-access", "remoteAccess/follow", {"sessionId": "foreign"}))
+    access = streams.filter({"type": "item", "streamId": "access", "value": {"type": "baseline", "owner": True}})["value"]
+    assert access["owner"] is False
+    global_grant, session_grant = access["grants"]
+    assert "remoteAccess/follow" in global_grant["actions"]
+    assert session_grant["resource"] == {"kind": "session", "id": "native"}
+    assert "session/follow" in session_grant["actions"]
+    assert "session/prompt" not in session_grant["actions"]
+    assert "job/follow" not in session_grant["actions"]
+    request = {"address": {"kind": "session", "sessionId": "native"}, "assistantStream": True,
+        "activate": True, "maxMessages": 500, "turnWindow": {"minMessages": 50, "minTurns": 2}}
+    assert streams.admit(opening("follow", "session/follow", {"request": request}))
+    assert "activate" not in request
+    assert request["assistantStream"] is True
+    snapshot = {"type": "item", "streamId": "follow", "value": {"type": "snapshot", "records": []}}
+    assert streams.filter(snapshot) == snapshot
     assert not streams.admit(opening("foreign", "session/follow", {"request": {
         "address": {"kind": "session", "sessionId": "other"}}}))
     assert not streams.admit(opening("unbounded", "session/follow", {"request": {

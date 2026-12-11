@@ -60,7 +60,7 @@ async function bench(language: 'en' | 'zh' = 'en') {
         <button onClick={() => { setView('chat') }}>Chat</button>
         <button onClick={() => { setView('trajectory') }}>Trajectory</button>
         {view === 'chat' ? <div data-testid="chat-body" /> : renderSlot('conversation.view', {
-          inspectCall: undefined, viewRequest: null, openView, completeViewRequest: () => {},
+          inspectCall: undefined, inspectRequest: undefined, viewRequest: null, openView, completeViewRequest: () => {},
         }, { only: 'trajectory' })}
       </SessionProvider>
     })
@@ -104,7 +104,7 @@ async function bench(language: 'en' | 'zh' = 'en') {
       react: await import('react'),
       'react/jsx-runtime': await import('react/jsx-runtime'),
       '@deepseek-ai/dsh-client-store': await import('@deepseek-ai/dsh-client-store'),
-      '@deepseek-ai/dsh-client-ui-primitives': await import('@deepseek-ai/dsh-client-ui-primitives'),
+      '@deepseek-ai/dsh-client-ui-primitives/client': await import('@deepseek-ai/dsh-client-ui-primitives/client'),
     }).map(([id, exports]) => ({ id, factory: () => exports })),
     loadBundle,
   })

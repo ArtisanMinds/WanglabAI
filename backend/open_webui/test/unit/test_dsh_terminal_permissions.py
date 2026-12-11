@@ -9,6 +9,29 @@ from fastapi import HTTPException
 from open_webui.routers import dsh_web
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", ["ours", "other", "unavailable"])
+async def test_lost_lock_reply_preserves_ownership(monkeypatch, owner):
+    redis = SimpleNamespace(set=AsyncMock(side_effect=dsh_web.RedisTimeoutError()), eval=AsyncMock())
+    async def stored_token(_key):
+        if owner == "unavailable":
+            raise dsh_web.RedisConnectionError()
+        return redis.set.await_args.args[1].encode() if owner == "ours" else b"other"
+    redis.get = AsyncMock(side_effect=stored_token)
+    monkeypatch.setattr(dsh_web, "_TERMINAL_LOCK_WAIT_SECONDS", 0)
+    if owner == "ours":
+        async with dsh_web._terminal_distributed_lock(redis, "onlyoffice:test"):
+            redis.eval.assert_not_awaited()
+        redis.eval.assert_awaited_once()
+        assert redis.eval.await_args.args[-1] == redis.set.await_args.args[1]
+    else:
+        with pytest.raises(HTTPException) as failed:
+            async with dsh_web._terminal_distributed_lock(redis, "onlyoffice:test"):
+                pytest.fail("acquired another owner's or unavailable lock")
+        assert failed.value.status_code == 503
+        redis.eval.assert_not_awaited()
+
+
 def context():
     return dsh_web.DshChatContext(
         chat_id="permission-chat",

@@ -663,7 +663,7 @@
 								placeholder={$i18n.t('Custom Parameter Name')}
 								value={key}
 								on:change={(e) => {
-									const newKey = e.target.value.trim();
+									const newKey = e.currentTarget.value.trim();
 									if (newKey && newKey !== key) {
 										params.custom_params[newKey] = params.custom_params[key];
 										delete params.custom_params[key];

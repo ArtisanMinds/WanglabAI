@@ -59,15 +59,15 @@
 	// Add custom table rule to handle headers properly
 	turndownService.addRule('tables', {
 		filter: 'table',
-		replacement: function (content, node) {
+		replacement: function (content, node: HTMLElement) {
 			// Extract rows
-			const rows = Array.from(node.querySelectorAll('tr'));
+			const rows = Array.from(node.querySelectorAll<HTMLTableRowElement>('tr'));
 			if (rows.length === 0) return content;
 
 			let markdown = '\n';
 
 			rows.forEach((row, rowIndex) => {
-				const cells = Array.from(row.querySelectorAll('th, td'));
+				const cells = Array.from(row.querySelectorAll<HTMLTableCellElement>('th, td'));
 				const cellContents = cells.map((cell) => {
 					// Get the text content and clean it up
 					let cellContent = turndownService.turndown(cell.innerHTML).trim();
@@ -120,10 +120,11 @@
 	const i18n = getContext('i18n');
 	const eventDispatch = createEventDispatcher();
 
-	import { Fragment } from 'prosemirror-model';
+	import { Fragment, Slice } from 'prosemirror-model';
 	import { EditorState, Plugin, PluginKey, TextSelection } from 'prosemirror-state';
 	import { Decoration, DecorationSet } from 'prosemirror-view';
-	import { Editor, Extension, markInputRule, mergeAttributes } from '@tiptap/core';
+	import { Editor, Extension, markInputRule, mergeAttributes, type Content, type Storage } from '@tiptap/core';
+	import type { Placement } from 'tippy.js';
 
 	import StarterKit from '@tiptap/starter-kit';
 
@@ -201,7 +202,7 @@
 
 	export let socket = null;
 	export let user = null;
-	export let files = [];
+	export let files: NonNullable<Storage['files']> = [];
 
 	export let documentId = '';
 
@@ -277,7 +278,7 @@
 	export let onSelectionUpdate = (e) => {};
 
 	export let id = '';
-	export let value = '';
+	export let value: Content = '';
 	export let html = '';
 
 	export let json = false;
@@ -292,18 +293,18 @@
 	export let shiftEnter = false;
 	export let largeTextAsFile = false;
 	export let pastedTextCharacterLimit = PASTED_TEXT_CHARACTER_LIMIT;
-	export let floatingMenuPlacement = 'bottom-start';
+	export let floatingMenuPlacement: Placement = 'bottom-start';
 
 	let content = null;
 	let htmlValue = '';
-	let jsonValue = '';
+	let jsonValue: ReturnType<Editor['getJSON']> | '' = '';
 	let mdValue = '';
 
 	let provider: SocketIOCollaborationProvider | null = null;
 
-	let floatingMenuElement: Element | null = null;
-	let bubbleMenuElement: Element | null = null;
-	let element: Element | null = null;
+	let floatingMenuElement: HTMLElement | null = null;
+	let bubbleMenuElement: HTMLElement | null = null;
+	let element: HTMLElement | null = null;
 
 	const options = {
 		throwOnError: false
@@ -465,9 +466,9 @@
 					props: {
 						decorations: (state) => {
 							const { selection } = state;
-							const { focused } = this.editor;
+							const { isFocused } = this.editor;
 
-							if (focused || selection.empty) {
+							if (isFocused || selection.empty) {
 								return null;
 							}
 
@@ -545,7 +546,7 @@
 			element: element,
 			extensions: [
 				StarterKit.configure({
-					link: link,
+					link: link ? {} : false,
 					code: false, // Disabled in favor of FixedCode (see workaround above)
 					...(messageInput ? { italic: false } : {}),
 					// When rich text is on, ListKit + CodeBlockLowlight provide these.
@@ -737,7 +738,7 @@
 						});
 
 						const fragment = Fragment.fromArray(nodes);
-						dispatch(state.tr.replaceSelectionWith(fragment, false).scrollIntoView());
+						dispatch(state.tr.replaceSelection(new Slice(fragment, 0, 0)).scrollIntoView());
 
 						return true; // handled
 					}
@@ -960,8 +961,8 @@
 
 						// Only take the selected text & HTML, not the full doc
 						const plain = state.doc.textBetween(from, to, '\n');
-						const slice = state.doc.cut(from, to);
-						const html = editor.schema ? editor.getHTML(slice) : editor.getHTML(); // depending on your editor API
+						const { dom } = view.serializeForClipboard(state.selection.content());
+						const html = dom.innerHTML;
 
 						event.clipboardData.setData('text/plain', plain);
 						event.clipboardData.setData('text/html', html);
@@ -1035,7 +1036,7 @@
 					selectTemplate();
 				}
 			} else {
-				if (value !== mdValue) {
+				if (typeof value === 'string' && value !== mdValue) {
 					editor.commands.setContent(
 						preserveBreaks
 							? value

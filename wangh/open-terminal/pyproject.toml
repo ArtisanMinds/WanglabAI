@@ -1,6 +1,6 @@
 [project]
 name = "open-terminal"
-version = "0.18.9"
+version = "0.19.0"
 description = "A remote machine API."
 license = "MIT"
 readme = "README.md"
@@ -40,6 +40,7 @@ mcp = ["fastmcp>=4.0.0"]
 
 [project.scripts]
 open-terminal = "open_terminal.cli:main"
+owui = "open_terminal.owui:main"
 
 [build-system]
 requires = ["hatchling"]

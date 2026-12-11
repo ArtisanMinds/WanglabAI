@@ -525,6 +525,83 @@ def _request():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("folder_id", [None, "invoices"])
+async def test_sidebar_clone_uses_native_fork_and_keeps_workspace_rules(database, monkeypatch, folder_id):
+    from starlette.responses import Response
+    from open_webui.routers import chats as chat_routes
+    from open_webui.utils.dsh_wire import remote_request
+    from open_webui.utils.dsh_wire_compat import DSH_WIRE_HEADER, DSH_WIRE_VERSION
+
+    monkeypatch.setattr(chat_models, "get_db_context", lambda _db=None: nullcontext(database))
+    source = database.get(Chat, "source")
+    source.folder_id = folder_id
+    source.project_id = None
+    database.commit()
+    context = dsh_web.DshChatContext(
+        chat_id="source", chat=source, session=database.get(AgentSession, "parent")
+    )
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+
+    async def proxy(request, path, user, **kwargs):
+        envelope = await request.json()
+        assert path == "api/session/fork" and path[4:] == envelope["method"]
+        assert envelope == remote_request("session.fork", {"sessionId": "session-parent"}, envelope["rpcId"])
+        assert request.headers[DSH_WIRE_HEADER] == DSH_WIRE_VERSION
+        assert kwargs["context"] is context and user.id == "owner"
+        fork(database, independent_workspace=folder_id is None)
+        return Response(_fork_body("session-child"), media_type="application/json")
+
+    monkeypatch.setattr(dsh_web, "_proxy_http", proxy)
+    result = await chat_routes.clone_chat_by_id(
+        chat_routes.CloneForm(title="Clone of Invoice total"), "source", _request(),
+        SimpleNamespace(id="owner"), database,
+    )
+    assert result.id == "session-child" and result.folder_id == folder_id
+    assert result.title == "Clone of Invoice total"
+    assert result.chat["wangh_surface"] == "dsh"
+    assert result.chat["history"] == {"messages": {}, "currentId": None}
+    child = database.query(AgentSession).filter_by(chat_id=result.id).one()
+    assert ("workspace_private_root" in child.context_state) is (folder_id is None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code,status_code", [("session/fork-unavailable", 409), ("internal", 502)])
+async def test_sidebar_clone_reports_native_or_file_copy_failure(database, monkeypatch, code, status_code):
+    from fastapi import HTTPException
+    from open_webui.routers import chats as chat_routes
+
+    monkeypatch.setattr(chat_models, "get_db_context", lambda _db=None: nullcontext(database))
+    database.get(Chat, "source").project_id = None
+    database.commit()
+    context = SimpleNamespace(harness_session_id="session-parent")
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, "_proxy_http", AsyncMock(return_value=dsh_web._rpc_error(
+        "fork", code=code, message="Cannot copy source files", details={})))
+    with pytest.raises(HTTPException) as error:
+        await chat_routes.clone_chat_by_id(
+            chat_routes.CloneForm(), "source", _request(), SimpleNamespace(id="owner"), database,
+        )
+    assert error.value.status_code == status_code
+    assert error.value.detail == "Cannot copy source files"
+    assert database.query(Chat).count() == 1
+
+
+@pytest.mark.asyncio
+async def test_sidebar_clone_cannot_fork_another_users_conversation(database, monkeypatch):
+    from fastapi import HTTPException
+    from open_webui.routers import chats as chat_routes
+
+    monkeypatch.setattr(chat_models, "get_db_context", lambda _db=None: nullcontext(database))
+    proxy = AsyncMock()
+    monkeypatch.setattr(dsh_web, "_proxy_http", proxy)
+    with pytest.raises(HTTPException):
+        await chat_routes.clone_chat_by_id(
+            chat_routes.CloneForm(), "source", _request(), SimpleNamespace(id="someone-else"), database,
+        )
+    proxy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_standalone_branch_copies_the_parent_execution_root(monkeypatch):
     from open_webui.routers import agent_files
     from open_webui.utils.agent_workspace import conversation_workspace_path

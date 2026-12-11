@@ -13,7 +13,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { ShortcutCommand } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { SidebarRightTabRegistry } from '@deepseek-ai/dsh-client-ui-sidebar-right/src/client/tab-registry.ts'
-import type { PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
+import type { PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { FILES_ID, FILES_KIND } from '../src/client/definition.tsx'
 import type { FilesInjected } from '../src/client/face.ts'
@@ -96,7 +96,7 @@ async function boot() {
   ctx.provide('remote.workspaceFiles', workspaceFiles as never)
   const fiber = ctx.plugin({ inject: [...inject], apply })
   await fiber.await()
-  return { ctx, tabs, registered, dictionaries, fiber, sidebar, commands, slots, navigation, source }
+  return { ctx, tabs, registered, dictionaries, fiber, sidebar, commands, slots, navigation, source, workspaceFiles }
 }
 
 /** Run the files command for one target. */
@@ -108,6 +108,26 @@ function run(h: Awaited<ReturnType<typeof boot>>, target: object): void {
 }
 
 describe('ui-sidebar-files apply', () => {
+  it('announces each successful directory listing with its entries', async () => {
+    const h = await boot()
+    try {
+      const entries = [{ name: 'notes.docx', type: 'file' }]
+      h.workspaceFiles.list.mockResolvedValueOnce({ ok: true, value: { path: '/root', entries, truncated: false } })
+      const listed = vi.fn()
+      h.ctx.on('sidebar-files/listed', listed)
+      type Actions = ReturnType<ReturnType<typeof createFilesStore>['create']>['actions']
+      const page = h.registered.find(entry => entry.name === 'sidebar.right.pane.tab')!
+      const face = (page.inject as (sessionId: SessionId, actions: Actions) => FilesInjected)(SESSION, page.store!.create(SESSION).actions)
+      const tab = new AbortController()
+      const detach = face.attach(PANE, 'tab-1' as TabId, tab.signal)
+      const release = face.hold(PANE, '/root')
+      await vi.waitFor(() => { expect(listed).toHaveBeenCalledExactlyOnceWith(SESSION, '/root', entries) })
+      release()
+      detach()
+      tab.abort()
+    } finally { await h.fiber.dispose() }
+  })
+
   it('shares the lazy changes source by Session store lifetime and replaces captured account or conversation scope', async () => {
     vi.stubGlobal('document', { baseURI: 'https://chat.example/chat/one/' })
     vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'account-one')

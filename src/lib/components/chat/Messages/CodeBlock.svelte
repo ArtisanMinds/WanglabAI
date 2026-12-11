@@ -32,10 +32,10 @@
 	export let collapsed = false;
 	export let wrapCode = false;
 
-	export let token;
+	export let token: import('marked').Tokens.Code | import('marked').Tokens.Generic | undefined = undefined;
 	export let lang = '';
 	export let code = '';
-	export let attributes = {};
+	export let attributes: { output?: string } = {};
 
 	export let className = '';
 	export let editorClassName = '';

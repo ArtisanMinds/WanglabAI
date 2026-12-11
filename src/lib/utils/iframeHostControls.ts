@@ -9,6 +9,7 @@ export const reserveDshHostControls: Action<HTMLIFrameElement, string> = (frame)
 	const leadingProperty = '--wangh-host-controls-start-inset';
 	const colorProperty = '--wangh-host-sidebar-control-ink';
 	const hoverProperty = '--wangh-host-sidebar-control-hover';
+	const centerProperty = '--wangh-host-controls-center-y';
 	const sync = () => {
 		const root = frame.contentDocument?.documentElement;
 		if (!root) return;
@@ -23,6 +24,12 @@ export const reserveDshHostControls: Action<HTMLIFrameElement, string> = (frame)
 			toolbar.top < seat.bottom &&
 			toolbar.right > seat.left &&
 			toolbar.left < seat.right;
+		if (overlap) {
+			const center = `${toolbar.top + toolbar.height / 2 - seat.top}px`;
+			if (root.style.getPropertyValue(centerProperty) !== center) root.style.setProperty(centerProperty, center);
+		} else {
+			root.style.removeProperty(centerProperty);
+		}
 		const inset = overlap ? Math.max(0, Math.min(seat.width, seat.right - toolbar.left)) : 0;
 		const value = `${inset}px`;
 		if (root.style.getPropertyValue(property) !== value) root.style.setProperty(property, value);
@@ -70,6 +77,7 @@ export const reserveDshHostControls: Action<HTMLIFrameElement, string> = (frame)
 			frame.contentDocument?.documentElement.style.removeProperty(leadingProperty);
 			frame.contentDocument?.documentElement.style.removeProperty(colorProperty);
 			frame.contentDocument?.documentElement.style.removeProperty(hoverProperty);
+			frame.contentDocument?.documentElement.style.removeProperty(centerProperty);
 		}
 	};
 };

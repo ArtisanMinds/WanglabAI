@@ -14,6 +14,8 @@ from typing import Any, AsyncIterator, Literal, Optional
 from fastapi import APIRouter, Header, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from open_webui.env import (
     AGENT_MAX_CONCURRENT_RUNS_PER_USER,
@@ -438,7 +440,13 @@ async def resolve_executor_route(
             "expires_at": int(time.time()) + 120,
         }
 
-    connection = connection_for_run(request, user, run)
+    try:
+        connection = await asyncio.to_thread(connection_for_run, request, user, run)
+    except (RedisConnectionError, RedisTimeoutError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Executor configuration is temporarily unavailable. Please try again.",
+        ) from error
     run_config = run.config if isinstance(run.config, dict) else {}
     context_id = str(run_config.get("terminal_context_id") or "default")
     direct_route = await ensure_agent_runtime(

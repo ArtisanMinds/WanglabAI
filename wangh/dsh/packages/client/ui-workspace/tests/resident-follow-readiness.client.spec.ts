@@ -67,7 +67,7 @@ function navigate(client: TestClient): UiWorkspaceService {
   const workspaces = { list: createSnapshotStore({ items: [], archivedSessionIds: [], pinnedSessionIds: [],
     phase: 'ready', state: 'idle', error: null }) } as unknown as IWorkspaces
   return new UiWorkspaceService(client.ctx, {} as ClientRemote['directoryPicker'], workspaces, client.ctx.sessions,
-    { pinSessionOrder: vi.fn() }, vi.fn(), createSnapshotStore<number | undefined>(10))
+    { pinSessionOrder: vi.fn(), placeForkOrder: vi.fn() }, vi.fn(), createSnapshotStore<number | undefined>(10))
 }
 
 async function commitMain(client: TestClient, navigation: UiWorkspaceService, id = ID): Promise<void> {

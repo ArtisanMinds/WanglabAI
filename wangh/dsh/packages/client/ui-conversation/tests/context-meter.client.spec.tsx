@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { createDocumentPortal } from '@deepseek-ai/dsh-client-ui-renderer/src/client/document-portal.tsx'
 import { en as commonEn, zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/index.ts'
 import { ContextMeter, type ContextMeterProps } from '../src/client/skeleton/ContextMeter.tsx'
 import { contextOccupancy } from '../src/client/context-occupancy.ts'
@@ -10,6 +11,9 @@ import css from '../src/client/skeleton/ContextMeter.module.css'
 import { en, zh } from '../src/client/locales.ts'
 
 afterEach(cleanup)
+
+/** The renderer's portal into this test document, as a mounted Slot receives it. */
+const Portal = createDocumentPortal(document)
 
 const t = makeTranslate(zh, commonZh) as ContextMeterProps['t']
 const tEn = makeTranslate(en, commonEn) as ContextMeterProps['t']
@@ -24,7 +28,7 @@ function projections(values: Record<string, unknown>): ContextMeterProps['usePro
 }
 
 function meter(values: Record<string, unknown>, translate: ContextMeterProps['t'] = t) {
-  return render(<ContextMeter useProjection={projections(values)} t={translate} />)
+  return render(<ContextMeter useProjection={projections(values)} t={translate} Portal={Portal} />)
 }
 
 describe('ContextMeter', () => {
@@ -76,14 +80,18 @@ describe('ContextMeter', () => {
     expect(view.queryByRole('dialog')).toBeNull()
     fireEvent.click(trigger)
     const panel = view.queryByRole('dialog')!
+    // The panel leaves the composer subtree, so its overflow clips cannot crop it.
+    expect(view.container.contains(panel)).toBe(false)
+    expect(document.body.contains(panel)).toBe(true)
     expect(panel.textContent).toContain('~32K / 128K')
     expect(panel.textContent).toContain('25%')
     expect(panel.textContent).toContain('上下文已用')
     expect(panel.textContent).toContain('系统提示词~120')
     expect(panel.textContent).toContain('工具定义~21.5K')
     expect(panel.textContent).toContain('对话消息~477K')
-    // The occupancy bar splits into one colored segment per composition row.
-    expect(panel.getElementsByClassName(segmentClass)).toHaveLength(3)
+    // Occupancy is a separate neutral segment; the three composition segments
+    // share their own estimate total, matching the displayed legend values.
+    expect(panel.getElementsByClassName(segmentClass)).toHaveLength(4)
     // Clicking the trigger again toggles the panel shut.
     fireEvent.click(trigger)
     expect(view.queryByRole('dialog')).toBeNull()
@@ -115,10 +123,16 @@ describe('ContextMeter', () => {
     const panel = view.getByRole('dialog')
     expect(panel.textContent).toContain('~22.3K / 256K')
     expect(panel.textContent).toContain('组成估算')
-    expect(panel.textContent).not.toContain('~25.4K')
+    expect(panel.textContent).toContain('~25.4K toks')
     expect(panel.textContent).toContain('系统提示词~752')
     expect(panel.textContent).toContain('工具定义~2K')
     expect(panel.textContent).toContain('对话消息~22.6K')
+    const segments = Array.from(panel.getElementsByClassName(segmentClass)) as HTMLElement[]
+    expect(segments[0]!.style.width).toBe('8.7%')
+    const estimates = [752, 2_000, 22_600]
+    estimates.forEach((tokens, index) => {
+      expect(Number.parseFloat(segments[index + 1]!.style.width)).toBeCloseTo(tokens / 25_352 * 100)
+    })
   })
 
   it('keeps the ongoing feedback through local submission and host compaction settlement', () => {
@@ -127,7 +141,7 @@ describe('ContextMeter', () => {
       contextPressure: { projectedTokens: 22_300, contextWindow: 256_000 },
     }
     const useProjection: ContextMeterProps['useProjection'] = (key: string) => values[key]
-    const view = render(<ContextMeter useProjection={useProjection} t={t} onCompact={onCompact} compacting />)
+    const view = render(<ContextMeter Portal={Portal} useProjection={useProjection} t={t} onCompact={onCompact} compacting />)
     const trigger = view.getByRole('button', { name: '上下文已用 8.7%' })
     expect(trigger.getAttribute('aria-busy')).toBe('true')
     expect(view.getByRole('status').textContent).toBe('正在压缩对话历史')
@@ -139,29 +153,43 @@ describe('ContextMeter', () => {
     expect(onCompact).not.toHaveBeenCalled()
 
     values = { contextPressure: { projectedTokens: 22_300, contextWindow: 256_000, compacting: true } }
-    view.rerender(<ContextMeter useProjection={useProjection} t={t} onCompact={onCompact} />)
+    view.rerender(<ContextMeter Portal={Portal} useProjection={useProjection} t={t} onCompact={onCompact} />)
     expect(trigger.getAttribute('aria-busy')).toBe('true')
     expect(view.getByRole('dialog').querySelector('[role="status"]')?.textContent).toBe('正在压缩对话历史')
 
     values = { contextPressure: { projectedTokens: 3_000, contextWindow: 256_000 } }
-    view.rerender(<ContextMeter useProjection={useProjection} t={t} onCompact={onCompact} />)
+    view.rerender(<ContextMeter Portal={Portal} useProjection={useProjection} t={t} onCompact={onCompact} />)
     expect(trigger.getAttribute('aria-busy')).toBe('false')
     expect(view.queryByRole('status')?.textContent).toBe('')
     expect(compact.disabled).toBe(false)
     expect(view.getByRole('dialog').textContent).toContain('~3K / 256K')
   })
 
-  it('draws no bar segment at zero occupancy', () => {
+  it('draws no occupancy segment at zero occupancy while retaining composition', () => {
     const view = meter({
       contextPressure: { pressureTokens: 0, contextWindow: 128_000 },
       contextBreakdown: BREAKDOWN,
     })
     fireEvent.click(view.getByRole('button', { name: '上下文已用 0%' }))
     const panel = view.queryByRole('dialog')!
-    // `.segment` carries a min-width, so a zero-width part would still paint a
-    // filled sliver over an empty context.
-    expect(panel.getElementsByClassName(segmentClass)).toHaveLength(0)
+    // A nonzero independent composition remains visible even when occupancy
+    // is zero; its segments belong only to the composition estimate.
+    expect(panel.getElementsByClassName(segmentClass)).toHaveLength(3)
     expect(panel.textContent).toContain('~0 / 128K')
+  })
+
+  it('does not invent category shares when all composition estimates are zero', () => {
+    const view = meter({ contextPressure: { projectedTokens: 32_000, contextWindow: 128_000 },
+      contextBreakdown: { systemTokens: 0, toolsTokens: 0, messageTokens: 0 } })
+    fireEvent.click(view.getByRole('button', { name: '上下文已用 25%' }))
+    const panel = view.getByRole('dialog')
+    const segments = Array.from(panel.getElementsByClassName(segmentClass)) as HTMLElement[]
+    expect(segments).toHaveLength(1)
+    expect(segments[0]!.style.width).toBe('25%')
+    expect(panel.textContent).toContain('组成估算~0 toks')
+    expect(panel.textContent).toContain('系统提示词~0')
+    expect(panel.textContent).toContain('工具定义~0')
+    expect(panel.textContent).toContain('对话消息~0')
   })
 
   it('reads the ring from the projected figure so a compaction shows at once', () => {
@@ -183,7 +211,7 @@ describe('ContextMeter', () => {
       contextBreakdown: BREAKDOWN,
     }
     const useProjection: ContextMeterProps['useProjection'] = (key: string) => values[key]
-    const view = render(<ContextMeter useProjection={useProjection} t={t} />)
+    const view = render(<ContextMeter Portal={Portal} useProjection={useProjection} t={t} />)
     fireEvent.click(view.getByRole('button', { name: '上下文已用 30%' }))
     expect(view.getByRole('dialog').getAttribute('data-tone')).toBe('normal')
     expect(view.getByRole('dialog').textContent).toContain('~300K / 1M')
@@ -191,7 +219,7 @@ describe('ContextMeter', () => {
     expect(view.getByRole('dialog').textContent).toContain('toks')
 
     values = { ...values, contextPressure: { projectedTokens: 22_000, contextWindow: 128_000 } }
-    view.rerender(<ContextMeter useProjection={useProjection} t={t} />)
+    view.rerender(<ContextMeter Portal={Portal} useProjection={useProjection} t={t} />)
     expect(view.getByRole('button', { name: '上下文已用 17.2%' })).toBeTruthy()
     expect(view.getByRole('dialog').textContent).toContain('~22K / 128K')
     expect(view.getByRole('dialog').textContent).toContain('剩余容量~106K toks')
@@ -203,7 +231,7 @@ describe('ContextMeter', () => {
   ])('updates remaining space and the last successful compaction while open (%s)', (translate, name, remaining, title, saved) => {
     let values: Record<string, unknown> = { contextPressure: { projectedTokens: 194_000, contextWindow: 256_000 } }
     const useProjection: ContextMeterProps['useProjection'] = (key: string) => values[key]
-    const view = render(<ContextMeter useProjection={useProjection} t={translate} />)
+    const view = render(<ContextMeter Portal={Portal} useProjection={useProjection} t={translate} />)
     fireEvent.click(view.getByRole('button', { name }))
     expect(view.getByRole('dialog').textContent).toContain(remaining)
     expect(view.queryByRole('region', { name: title })).toBeNull()
@@ -212,7 +240,7 @@ describe('ContextMeter', () => {
       projectedTokens: 22_000, pressureTokens: 194_000, contextWindow: 256_000,
       lastCompaction: { beforeTokens: 194_000, afterTokens: 22_000 },
     } }
-    view.rerender(<ContextMeter useProjection={useProjection} t={translate} />)
+    view.rerender(<ContextMeter Portal={Portal} useProjection={useProjection} t={translate} />)
     const panel = view.getByRole('dialog')
     expect(panel.textContent).toContain('~22K / 256K')
     expect(panel.textContent).toContain(translate('context.tokenCount', { count: '~234K' }))
@@ -245,19 +273,19 @@ describe('ContextMeter', () => {
     expect(view.getByRole('dialog').getAttribute('data-tone')).toBe('normal')
 
     values.contextPressure.projectedTokens = warning
-    view.rerender(<ContextMeter useProjection={projections(values)} t={t} />)
+    view.rerender(<ContextMeter Portal={Portal} useProjection={projections(values)} t={t} />)
     expect(view.container.firstElementChild?.getAttribute('data-tone')).toBe('warning')
     expect(view.getByRole('dialog').getAttribute('data-tone')).toBe('warning')
 
     values.contextPressure.projectedTokens = critical
-    view.rerender(<ContextMeter useProjection={projections(values)} t={t} />)
+    view.rerender(<ContextMeter Portal={Portal} useProjection={projections(values)} t={t} />)
     expect(view.container.firstElementChild?.getAttribute('data-tone')).toBe('critical')
     expect(view.getByRole('dialog').getAttribute('data-tone')).toBe('critical')
 
     // A smaller projected surface clears the warning even while the last
     // provider sample still describes the pre-compaction request.
     values.contextPressure.projectedTokens = 3_000
-    view.rerender(<ContextMeter useProjection={projections(values)} t={t} />)
+    view.rerender(<ContextMeter Portal={Portal} useProjection={projections(values)} t={t} />)
     expect(view.container.firstElementChild?.getAttribute('data-tone')).toBe('normal')
     expect(view.getByRole('dialog').getAttribute('data-tone')).toBe('normal')
     expect(view.getByRole('dialog').textContent).toContain('~3K /')
@@ -279,19 +307,19 @@ describe('ContextMeter', () => {
       contextPressure: { pressureTokens: 32_000, contextWindow: 128_000 },
       contextBreakdown: BREAKDOWN,
     }
-    const view = render(<ContextMeter useProjection={(key: string) => values[key]} t={t} />)
+    const view = render(<ContextMeter useProjection={(key: string) => values[key]} t={t} Portal={Portal} />)
     fireEvent.click(view.getByRole('button', { name: '上下文已用 25%' }))
     expect(view.queryByRole('dialog')).not.toBeNull()
 
     values = { contextPressure: { pressureTokens: 32_000 }, contextBreakdown: BREAKDOWN }
-    view.rerender(<ContextMeter useProjection={(key: string) => values[key]} t={t} />)
+    view.rerender(<ContextMeter useProjection={(key: string) => values[key]} t={t} Portal={Portal} />)
     expect(view.container.textContent).toBe('')
 
     values = {
       contextPressure: { pressureTokens: 32_000, contextWindow: 128_000 },
       contextBreakdown: BREAKDOWN,
     }
-    view.rerender(<ContextMeter useProjection={(key: string) => values[key]} t={t} />)
+    view.rerender(<ContextMeter useProjection={(key: string) => values[key]} t={t} Portal={Portal} />)
     expect(view.getByRole('button', { name: '上下文已用 25%' }).getAttribute('aria-expanded')).toBe('false')
     expect(view.queryByRole('dialog')).toBeNull()
   })

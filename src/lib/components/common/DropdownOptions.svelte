@@ -5,7 +5,7 @@
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	const i18n = getContext('i18n');
 
-	export let align = 'center';
+	export let align: 'start' | 'center' | 'end' = 'center';
 	export let className = '';
 
 	export let value = '';

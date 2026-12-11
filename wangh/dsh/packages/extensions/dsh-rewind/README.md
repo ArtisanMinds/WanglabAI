@@ -4,17 +4,19 @@ DeepSeek Harness plugin: **in-window conversation rewind to any earlier user mes
 
 English | [中文](README.zh.md)
 
+WanglabAI bundles `dsh-rewind-plugin` 0.27.0-alpha.1 with DeepSeek Harness 0.2.3-alpha.4. Saved user messages use the Harness message action and are addressed by message ID. The commands and steering actions can still address a message by its log sequence. The embedded WebUI uses the same session ownership checks for these requests and supports the `conversation` effect.
+
 [![npm version](https://img.shields.io/npm/v/dsh-rewind-plugin.svg)](https://www.npmjs.com/package/dsh-rewind-plugin)
 [![npm downloads](https://img.shields.io/npm/dt/dsh-rewind-plugin.svg)](https://www.npmjs.com/package/dsh-rewind-plugin)
 [![tests](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2FSiriLee%2Fdb3b9260351c2b26eb3d201c2ed29df1%2Fraw%2Fbadge.json)](https://github.com/SiriLee/dsh-rewind/actions/workflows/ci.yml)
 
-![Rewind to an earlier message](docs/preview.svg)
+![Rewind to an earlier message](../../../../../subproject/plugin/dsh-rewind/docs/preview.svg)
 
 A deliberately focused plugin with one job: **rewind to any user message, no matter how far back, in place**.
 
 - **In-place rewind, no new session** — the target message and everything after it are withdrawn from the model context *and* the rendered transcript, and the target's prompt is restored into the input field so you can re-send or edit it. It all happens inside the original session: no new branch, no leftover copy.
 - **Conversation-only rewind** — returns the model context and transcript to an earlier user message; workspace files are left untouched.
-- **Safety guarantees** — the session log only ever appends rewind markers and is never deleted or rewritten; tests are comprehensive, and maintenance continues across DSH upgrades. Security model: [docs/security-model.md](docs/security-model.md).
+- **Safety guarantees** — the session log only ever appends rewind markers and is never deleted or rewritten; tests are comprehensive, and maintenance continues across DSH upgrades. Security model: [docs/security-model.md](../../../../../subproject/plugin/dsh-rewind/docs/security-model.md).
 
 ## Preview
 
@@ -67,10 +69,7 @@ The default install is built for the latest stable DSH release. If you are on a 
 ## Uninstall
 
 ```sh
-# Uninstall the plugin
 dsh plugin --profile <name> remove dsh-rewind-plugin
-
-# To also delete local data
 ```
 
 The plugin's configuration entries are stored in the current Profile's config file `cordis.patch.yml`. To clean up completely, delete the corresponding entries manually.
@@ -102,7 +101,7 @@ The design rests on one principle: **conversation rewind masks, never deletes**,
 
 ## Scope and division of labour
 
-This plugin deliberately stays lightweight and focused on one thing — "conversation rewind". The following are **out of its scope**, and each has a better owner (see [design boundaries](docs/boundaries.md)):
+This plugin deliberately stays lightweight and focused on one thing — "conversation rewind". The following are **out of its scope**, and each has a better owner (see [design boundaries](../../../../../subproject/plugin/dsh-rewind/docs/boundaries.md)):
 
 - **Subagent edits** — not tracked, and no rewind inside a subagent session: a subagent runs its own session, so its backups could never be restored by a rewind of the parent session, and none are kept for one.
 - **Fork / branch rewind** — DSH already provides this ("branch in new chat"); no need to reinvent the wheel.
@@ -110,7 +109,7 @@ This plugin deliberately stays lightweight and focused on one thing — "convers
 ## Compatibility
 
 - Supported DSH versions are declared by `package.json` `engines.dsh`.
-- Compatibility definition, verification method, and version alignment: see [docs/compat/audit.md](docs/compat/audit.md).
+- Compatibility definition, verification method, and version alignment: see [docs/compat/audit.md](../../../../../subproject/plugin/dsh-rewind/docs/compat/audit.md).
 
 > [!WARNING]
 > This project and DeepSeek Harness are both in developer preview. Pin exact versions in reproducible environments and review the behavior notes above.
@@ -121,7 +120,7 @@ This plugin deliberately stays lightweight and focused on one thing — "convers
 2. **A far rewind may show a blank transcript** — when the target predates the loaded history, the conversation area goes blank; click **Load earlier** to page back until the history appears.
 
 > [!NOTE]
-> Browser diagnostics are available; see [Browser diagnostics](docs/compat/diagnostics.md).
+> Browser diagnostics are available; see [Browser diagnostics](../../../../../subproject/plugin/dsh-rewind/docs/compat/diagnostics.md).
 
 ## Engine contract
 
@@ -131,13 +130,14 @@ dsh-rewind provides the contract. Third-party DSH plugins can use dsh-rewind as 
 - **Button-level takeover.** Take over only the row action's trigger; your own button opens the engine's panel.
 - **Commands.** Add commands that call the engine, or take over `/rewind` and `/undo`; the engine unregisters its own commands while the takeover holds.
 - **Effects.** Rewind the conversation in place. The contract accepts only `conversation` mode.
+- **Targets.** Preview and commit accept exactly one of `messageId` or `seq`. The message action sends `messageId`; the owning session resolves its log position. The WebUI proxy preserves both forms within the owned conversation.
 - **Packaging.** Optionally package the engine as a component of your plugin; your plugin then hosts its configuration.
 
-Details: [engine contract](docs/contracts/engine-v1.md) and [integration guide](docs/contracts/integration.md).
+Details: [engine contract](../../../../../subproject/plugin/dsh-rewind/docs/contracts/engine-v1.md) and [integration guide](../../../../../subproject/plugin/dsh-rewind/docs/contracts/integration.md).
 
 ## Security
 
-This plugin only appends rewind-marker events to the session log; it never deletes or rewrites logged history. Workspace files are never touched by this localized build. It never touches your git repository, makes no network requests, and accesses no credentials. Full security model: [docs/security-model.md](docs/security-model.md); to report a vulnerability, see [SECURITY.md](SECURITY.md).
+This plugin only appends rewind-marker events to the session log; it never deletes or rewrites logged history. Workspace files are never touched by this localized build. It never touches your git repository, makes no network requests, and accesses no credentials. Full security model: [docs/security-model.md](../../../../../subproject/plugin/dsh-rewind/docs/security-model.md); to report a vulnerability, see [SECURITY.md](../../../../../subproject/plugin/dsh-rewind/SECURITY.md).
 
 ## Development
 
@@ -152,9 +152,9 @@ node scripts/verify-host.mjs   # end-to-end verification of the built artifact
 
 `prepack` runs the full build, so `npm pack` / `npm publish` always ship a complete `lib/`. Install from npm or a packed tarball — a git checkout has no built `lib/`.
 
-Maintainers: the source layout and architecture are in [docs/architecture.md](docs/architecture.md); the harness interface reference is in [docs/harness-reference.md](docs/harness-reference.md).
+Maintainers: the source layout and architecture are in [docs/architecture.md](../../../../../subproject/plugin/dsh-rewind/docs/architecture.md); the harness interface reference is in [docs/harness-reference.md](../../../../../subproject/plugin/dsh-rewind/docs/harness-reference.md).
 
-Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md).
+Contributing guide: [CONTRIBUTING.md](../../../../../subproject/plugin/dsh-rewind/CONTRIBUTING.md).
 
 ## Release
 
@@ -164,8 +164,18 @@ Releases go out through GitHub Actions Trusted Publishing (OIDC, no stored `NPM_
 npm version patch && git push origin <branch> --tags
 ```
 
-One-time npm-side setup and the full workflow details: [docs/release/release.md](docs/release/release.md).
+One-time npm-side setup and the full workflow details: [docs/release/release.md](../../../../../subproject/plugin/dsh-rewind/docs/release/release.md).
 
 ## License
 
 [MIT](LICENSE)
+
+## WanglabAI alpha.4 adaptation
+
+The local package uses `dsh-rewind-plugin` 0.27.0-alpha.1. Durable user messages use DSH's native message action and `messageId`; commands and steering messages can still use `seq`. Embedded WebUI verifies conversation ownership before forwarding the request to the DSH Host.
+
+- `POST /api/dsh-rewind/v1/preview` accepts `{"sessionId":"...","messageId":"..."}`
+- `POST /api/dsh-rewind/v1/commit` accepts `{"sessionId":"...","messageId":"...","headSeq":122,"mode":"conversation"}`
+- `POST /api/dsh-rewind/candidates`: `{"sessionId":"..."}`
+
+Success responses are `{ok:true,value:...}`; errors are `{ok:false,error:{code,message}}`. The localized version only supports `conversation` mode; file checkpoints and workspace restoration are not connected to shared Workers. Conversation mode still withdraws context atomically through Session surface replacement.

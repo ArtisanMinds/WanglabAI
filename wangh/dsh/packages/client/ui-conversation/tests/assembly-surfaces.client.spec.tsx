@@ -10,7 +10,7 @@ import { act, cleanup, fireEvent, waitFor, within } from '@testing-library/react
 import { useState } from 'react'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { ISession } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import {
   RemoteError, SlotTestRuntime, usePinnedBrowserLanguages, stubConfigForm,
 } from '@deepseek-ai/dsh-client-test-runtime'
@@ -115,7 +115,7 @@ function ChatInspectionProbe({ inspectCall }: ConvViewProps) {
 }
 
 function TrajectoryInspectionProbe({ viewRequest }: ConvViewProps) {
-  return <div data-testid="trajectory-view">{viewRequest?.focus}</div>
+  return <div data-testid="trajectory-view">{viewRequest?.focus?.kind === 'tool-call' ? viewRequest.focus.callId : null}</div>
 }
 
 describe('embedded inspection navigation', () => {
@@ -127,7 +127,7 @@ describe('embedded inspection navigation', () => {
     const runtime = await bench({ loadOlder })
     runtime.ctx.uiConversation.views.register({
       target: 'trajectory',
-      toolCallFocus: callId => `tool:${callId}`,
+      accepts: ['tool-call'],
       create: () => ({ empty: null, replace: () => null, apply: () => null }),
     })
     runtime.slots.register({ name: 'conversation.view', id: 'chat', order: 0, label: '对话' }, ChatInspectionProbe)
@@ -148,7 +148,7 @@ describe('embedded inspection navigation', () => {
     expect(view.container.querySelector('[data-conversation-header-leading]')).toBeNull()
     expect(view.container.querySelector('[data-conversation-header-corner]')).toBeNull()
     fireEvent.click(view.getByRole('button', { name: 'Inspect' }))
-    expect(view.getByTestId('trajectory-view').textContent).toBe('tool:call-1')
+    expect(view.getByTestId('trajectory-view').textContent).toBe('call-1')
     expect(view.getByRole('tab', { name: '轨迹' }).getAttribute('aria-selected')).toBe('true')
 
     fireEvent.click(view.getByRole('tab', { name: '对话' }))

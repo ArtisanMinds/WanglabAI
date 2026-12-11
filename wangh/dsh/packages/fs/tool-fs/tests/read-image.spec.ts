@@ -5,20 +5,21 @@
  * commit + image-block rendering, attachment admission failures, and the
  * regression that `read` keeps its text-only contract.
  */
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import { executeToolFixture, executeModelToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import * as PtcToolExecutor from '@deepseek-ai/dsh-tool-executor-ptc'
-import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import * as PtcToolRegistry from '@deepseek-ai/dsh-tool-registry-ptc'
+import { createUnpublishedSession, MemorySessionDataService, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { AgentModel, modelSelectionProjectionDefinition, type AgentOptions, type ModelSelectionProjectionState } from '@deepseek-ai/dsh-agent'
-import { Session, type SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import { PtcImage, PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import type { PtcRunRequest, PtcRunResult } from '@deepseek-ai/dsh-ptc-runtime'
 import { ToolCallId, LlmAdapter, LlmRuntime } from '@deepseek-ai/dsh-llm'
@@ -34,6 +35,8 @@ import { FsError } from '@deepseek-ai/dsh-fs'
 import type { ImageAttachmentLimits, ImageAttachmentRef, SaveImageAttachment, StoredImageAttachment } from '@deepseek-ai/dsh-attachment'
 import * as ToolFs from '@deepseek-ai/dsh-tool-fs'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { buildHost, callIn, mountEnvironment } from './environment-daemon.ts'
+import { CallFileSelection } from '../src/environment.ts'
 import {
   applyReadImageTool,
   formatImageReadOutput,
@@ -118,10 +121,11 @@ async function setup(options: SetupOptions = {}) {
   const ctx = new Context()
   onTestFinished(async () => { await ctx.fiber.dispose() })
   provideWorkingDirectoryFixture(ctx)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin((options.toolMode ?? 'native') === 'ptc' ? PtcToolExecutor : NativeToolExecutor)
+  await ctx.plugin((options.toolMode ?? 'native') === 'ptc' ? PtcToolRegistry : NativeToolRegistry)
   if (options.toolMode === 'ptc') {
     await ctx.plugin(FakeRuntime)
   }
@@ -143,9 +147,12 @@ async function setup(options: SetupOptions = {}) {
 }
 
 /** A tool caller with the real durable model-selection fold. */
-function agentOn(model: string | undefined, provider = 'visual') {
+async function agentOn(model: string | undefined, provider = 'visual') {
   const id = brandString<SessionId>('read-image-caller')
-  const session = Session.create(id, [], { id, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false, cwd: dir })
+  const ctx = new Context()
+  onTestFinished(async () => { await ctx.fiber.dispose() })
+  await ctx.plugin(MemorySessionDataService)
+  const session = await createUnpublishedSession(ctx, { id, meta: { createdAt: 0, cwd: dir } })
   const options: AgentOptions = {}
   if (model !== undefined) session.append('request/header', { header: { config: { provider, model } }, reason: 'initial' })
   return {
@@ -226,7 +233,7 @@ describe('read_image happy path', () => {
   it('commits the bytes durably and renders the envelope beside an image block', async () => {
     await writeFile(join(dir, 'red.png'), PNG_1X1)
     const ctx = await setup()
-    const result = await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))
+    const result = await readImage(ctx, { file_path: 'red.png' }, await agentOn('vision-model'))
 
     expect(result.isError).toBe(false)
     expect(result.content).toHaveLength(2)
@@ -253,10 +260,26 @@ describe('read_image happy path', () => {
     expect(Buffer.from(stored.data)).toEqual(PNG_1X1)
   })
 
+  it.skipIf(process.platform === 'win32')('reads an image from the non-local environment a call targets', async (context) => {
+    // Only the directory this test created is removed.
+    const environmentDir = await realpath(await mkdtemp(join(tmpdir(), 'dsh-tool-fs-environment-image-')))
+    context.onTestFinished(() => rm(environmentDir, { recursive: true, force: true }))
+    await writeFile(join(environmentDir, 'red.png'), PNG_1X1)
+    const ctx = await setup()
+    await mountEnvironment(ctx)
+    expect(ctx.tools.get('read_image')?.environment).toBe('bound')
+    const result = await callIn(ctx, 'read_image', { file_path: 'red.png' }, { id: buildHost, cwd: environmentDir }, await agentOn('vision-model'))
+
+    expect(result).toMatchObject({ isError: false, value: { path: join(environmentDir, 'red.png') } })
+    const image = result.content[1] as { type: string; attachment: ImageAttachmentRef }
+    const stored = await mountedStore(ctx).readImage(image.attachment)
+    expect(Buffer.from(stored.data)).toEqual(PNG_1X1)
+  })
+
   it('commits a GIF durably and renders the normalized envelope beside an image block', async () => {
     await writeFile(join(dir, 'red.gif'), GIF_1X1)
     const ctx = await setup()
-    const result = await readImage(ctx, { file_path: 'red.gif' }, agentOn('vision-model'))
+    const result = await readImage(ctx, { file_path: 'red.gif' }, await agentOn('vision-model'))
 
     expect(result.isError).toBe(false)
     expect(result.content).toHaveLength(2)
@@ -289,14 +312,14 @@ describe('read_image happy path', () => {
     const ctx = await setup()
     const observed: string[] = []
     ctx.on('fs/observed', target => void observed.push(target.displayPath))
-    await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))
+    await readImage(ctx, { file_path: 'red.png' }, await agentOn('vision-model'))
     expect(observed).toEqual([join(dir, 'red.png')])
   })
 
   it('falls back to agent options when no request header exists yet', async () => {
     await writeFile(join(dir, 'red.png'), PNG_1X1)
     const ctx = await setup()
-    const agent = agentOn(undefined)
+    const agent = await agentOn(undefined)
     agent.options.provider = 'visual'
     agent.options.model = 'vision-model'
     const result = await readImage(ctx, { file_path: 'red.png' }, agent)
@@ -319,7 +342,7 @@ describe('read_image happy path', () => {
     const result = await call(ctx, RUN_CODE_NAME, {
       code: 'inspect("before", await tools.read_image({ file_path: "red.png" }), "after")',
       description: 'Read the image through PTC mode',
-    }, { ...agentOn('vision-model'), ctx })
+    }, { ...await agentOn('vision-model'), ctx })
 
     expect(result.isError).toBe(false)
     expect(result.additionalContexts).toBeUndefined()
@@ -366,7 +389,7 @@ describe('read_image happy path', () => {
 
     const result = await call(ctx, RUN_CODE_NAME, {
       code: 'inspect(await tools.read_image({ file_path: "red.png" }))', description: 'Inspect an image',
-    }, { ...agentOn('vision-model'), ctx })
+    }, { ...await agentOn('vision-model'), ctx })
 
     const blocked = decision === 'block' || decision === 'redact'
     expect(result.isError).toBe(blocked)
@@ -386,7 +409,7 @@ describe('read_image happy path', () => {
       }
     }
     const result = await call(ctx, RUN_CODE_NAME, { code: 'program', description: 'Inspect before stopping' }, {
-      ...agentOn('vision-model'), ctx,
+      ...await agentOn('vision-model'), ctx,
     })
     expect(result.isError).toBe(true)
     const diagnostic = result.content[0]
@@ -418,13 +441,13 @@ describe('extension-less paths', () => {
   it('reads a normalized attachment object path directly and dedups to the stored reference', async () => {
     await writeFile(join(dir, 'red.png'), PNG_1X1)
     const ctx = await setup()
-    const first = await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))
+    const first = await readImage(ctx, { file_path: 'red.png' }, await agentOn('vision-model'))
     expect(first.isError).toBe(false)
     const ref = (first.content[1] as { attachment: ImageAttachmentRef }).attachment
     const attachments = mountedStore(ctx)
     const objectPath = objectPathOf(attachments, ref)
 
-    const second = await readImage(ctx, { file_path: objectPath }, agentOn('vision-model'))
+    const second = await readImage(ctx, { file_path: objectPath }, await agentOn('vision-model'))
     expect(second.isError).toBe(false)
     const reread = (second.content[1] as { attachment: ImageAttachmentRef }).attachment
     expect(reread.attachmentId).toBe(ref.attachmentId)
@@ -435,7 +458,7 @@ describe('extension-less paths', () => {
   it('reads an ordinary extension-less image file by sniffing its content', async () => {
     await writeFile(join(dir, 'avatar'), PNG_1X1)
     const ctx = await setup()
-    const result = await readImage(ctx, { file_path: 'avatar' }, agentOn('vision-model'))
+    const result = await readImage(ctx, { file_path: 'avatar' }, await agentOn('vision-model'))
     expect(result.isError).toBe(false)
     const image = result.content[1] as { attachment: ImageAttachmentRef }
     expect(image.attachment.mediaType).toBe('image/png')
@@ -445,12 +468,12 @@ describe('extension-less paths', () => {
   it('pins the trailing-dot refusal and reads a dotfile through sniffing', async () => {
     await writeFile(join(dir, '.hidden'), PNG_1X1)
     const ctx = await setup()
-    const trailingDot = await readImage(ctx, { file_path: 'foo.' }, agentOn('vision-model'))
+    const trailingDot = await readImage(ctx, { file_path: 'foo.' }, await agentOn('vision-model'))
     expect(trailingDot.isError).toBe(true)
     expect(text(trailingDot)).toContain('cannot read "foo.": the . extension does not declare a supported image format')
     expect(trailingDot.error?.info).toEqual({ name: 'ImageInputError', code: 'IMAGE_UNSUPPORTED_FORMAT' })
 
-    const dotfile = await readImage(ctx, { file_path: '.hidden' }, agentOn('vision-model'))
+    const dotfile = await readImage(ctx, { file_path: '.hidden' }, await agentOn('vision-model'))
     expect(dotfile.isError).toBe(false)
     const image = dotfile.content[1] as { attachment: ImageAttachmentRef }
     expect(image.attachment.mediaType).toBe('image/png')
@@ -460,7 +483,7 @@ describe('extension-less paths', () => {
   it('refuses extension-less bytes that are not a supported image', async () => {
     await writeFile(join(dir, 'notes'), 'plain text, not an image')
     const ctx = await setup()
-    const result = await readImage(ctx, { file_path: 'notes' }, agentOn('vision-model'))
+    const result = await readImage(ctx, { file_path: 'notes' }, await agentOn('vision-model'))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain(`cannot read "${join(dir, 'notes')}": the file content is not a supported image format`)
     expect(result.error?.info).toEqual({ name: 'ImageInputError', code: 'IMAGE_UNSUPPORTED_FORMAT' })
@@ -469,7 +492,7 @@ describe('extension-less paths', () => {
   it('explains extension-less bytes that sniff as an image but do not decode', async () => {
     await writeFile(join(dir, 'broken'), PNG_1X1.subarray(0, 16))
     const ctx = await setup()
-    const result = await readImage(ctx, { file_path: 'broken' }, agentOn('vision-model'))
+    const result = await readImage(ctx, { file_path: 'broken' }, await agentOn('vision-model'))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('do not decode as a supported PNG/JPEG/WebP/GIF image')
     expect(result.error?.info).toEqual({ name: 'AttachmentError', code: 'INVALID_IMAGE' })
@@ -502,7 +525,7 @@ describe('extension-less paths', () => {
     await writeFile(join(dir, 'avatar'), PNG_1X1)
     const ctx = await setup({ attachments: false })
     await ctx.plugin(JpegOnlySniffStore)
-    const result = await readImage(ctx, { file_path: 'avatar' }, agentOn('vision-model'))
+    const result = await readImage(ctx, { file_path: 'avatar' }, await agentOn('vision-model'))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('image/png images are not accepted by this deployment')
     expect(result.error?.info).toEqual({ name: 'ImageInputError', code: 'IMAGE_UNSUPPORTED_FORMAT' })
@@ -535,7 +558,7 @@ describe('extension-less paths', () => {
     await writeFile(join(dir, 'sniffed'), PNG_1X1)
     const ctx = await setup({ attachments: false })
     await ctx.plugin(MismatchStore)
-    const result = await readImage(ctx, { file_path: 'sniffed' }, agentOn('vision-model'))
+    const result = await readImage(ctx, { file_path: 'sniffed' }, await agentOn('vision-model'))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('the file signature claims image/png, but the bytes decode as a different image format')
     expect(result.error?.info).toEqual({ name: 'AttachmentError', code: 'IMAGE_TYPE_MISMATCH' })
@@ -551,7 +574,7 @@ describe('strict image-modality gate', () => {
         { provider: 'visual', id: 'hidden-vision', name: 'Hidden Vision', inputModalities: ['text', 'image'] },
       ],
     })
-    const result = await readImage(ctx, { file_path: 'red.png' }, agentOn('hidden-vision'))
+    const result = await readImage(ctx, { file_path: 'red.png' }, await agentOn('hidden-vision'))
     expect(result.isError).toBe(false)
   })
 
@@ -562,7 +585,7 @@ describe('strict image-modality gate', () => {
   ])('refuses on %s', async (_label, model) => {
     await writeFile(join(dir, 'red.png'), PNG_1X1)
     const ctx = await setup()
-    const result = await readImage(ctx, { file_path: 'red.png' }, agentOn(model))
+    const result = await readImage(ctx, { file_path: 'red.png' }, await agentOn(model))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('does not declare image input')
     expect(result.error?.info).toEqual({ name: 'ImageInputError', code: 'MODEL_DOES_NOT_SUPPORT_IMAGES' })
@@ -576,7 +599,7 @@ describe('strict image-modality gate', () => {
     expect(text(noAgent)).toContain('route could not be resolved')
     expect(noAgent.error?.info).toEqual({ name: 'ToolContextUnavailableError', code: 'TOOL_CONTEXT_UNAVAILABLE' })
 
-    const noRoute = await readImage(ctx, { file_path: 'red.png' }, agentOn(undefined))
+    const noRoute = await readImage(ctx, { file_path: 'red.png' }, await agentOn(undefined))
     expect(noRoute.isError).toBe(true)
     expect(text(noRoute)).toContain('route could not be resolved')
     expect(noRoute.error?.info).toEqual({ name: 'ToolContextUnavailableError', code: 'TOOL_CONTEXT_UNAVAILABLE' })
@@ -585,7 +608,7 @@ describe('strict image-modality gate', () => {
   it('refuses when no llm service is mounted', async () => {
     await writeFile(join(dir, 'red.png'), PNG_1X1)
     const ctx = await setup({ llm: false })
-    const result = await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))
+    const result = await readImage(ctx, { file_path: 'red.png' }, await agentOn('vision-model'))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('route could not be resolved')
     expect(result.error?.info).toEqual({ name: 'ToolContextUnavailableError', code: 'TOOL_CONTEXT_UNAVAILABLE' })
@@ -595,12 +618,12 @@ describe('strict image-modality gate', () => {
 describe('argument and service preconditions', () => {
   it('rejects an empty path and a non-image extension', async () => {
     const ctx = await setup()
-    const empty = await readImage(ctx, { file_path: '   ' }, agentOn('vision-model'))
+    const empty = await readImage(ctx, { file_path: '   ' }, await agentOn('vision-model'))
     expect(empty.isError).toBe(true)
     expect(text(empty)).toContain('file_path must be a non-empty string')
     expect(empty.error?.info).toEqual({ name: 'ToolArgsError', code: 'INVALID_ARGS' })
 
-    const nonImage = await readImage(ctx, { file_path: 'notes.txt' }, agentOn('vision-model'))
+    const nonImage = await readImage(ctx, { file_path: 'notes.txt' }, await agentOn('vision-model'))
     expect(nonImage.isError).toBe(true)
     expect(text(nonImage)).toContain('the .txt extension does not declare a supported image format')
     expect(nonImage.error?.info).toEqual({ name: 'ImageInputError', code: 'IMAGE_UNSUPPORTED_FORMAT' })
@@ -611,8 +634,8 @@ describe('argument and service preconditions', () => {
     await writeFile(join(dir, 'red.png'), PNG_1X1)
     const ctx = await setup({ ...config, attachments: false })
     expect(ctx.tools.get('read_image')).toBeUndefined()
-    expect(ctx.tools.schemas().map(schema => schema.name)).not.toContain('read_image')
-    const result = await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))
+    expect(ctx.tools.getAll().map(schema => schema.name)).not.toContain('read_image')
+    const result = await readImage(ctx, { file_path: 'red.png' }, await agentOn('vision-model'))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('unknown tool "read_image"')
   })
@@ -620,8 +643,8 @@ describe('argument and service preconditions', () => {
   it('defensively refuses execution without an attachment service', async () => {
     await writeFile(join(dir, 'red.png'), PNG_1X1)
     const ctx = await setup({ attachments: false })
-    applyReadImageTool(ctx)
-    const result = await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))
+    applyReadImageTool(ctx, new CallFileSelection(ctx))
+    const result = await readImage(ctx, { file_path: 'red.png' }, await agentOn('vision-model'))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('no attachment service is mounted')
     expect(result.error?.info).toEqual({ name: 'ToolContextUnavailableError', code: 'TOOL_CONTEXT_UNAVAILABLE' })
@@ -653,7 +676,7 @@ describe('argument and service preconditions', () => {
     }
     const ctx = await setup({ attachments: false })
     await ctx.plugin(JpegOnlyStore)
-    const result = await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))
+    const result = await readImage(ctx, { file_path: 'red.png' }, await agentOn('vision-model'))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('image/png images are not accepted by this deployment')
     expect(result.error?.info).toEqual({ name: 'ImageInputError', code: 'IMAGE_UNSUPPORTED_FORMAT' })
@@ -664,7 +687,7 @@ describe('image admission failures', () => {
   it('explains how to repair a declared/actual media-type mismatch', async () => {
     await writeFile(join(dir, 'wrong.jpg'), PNG_1X1)
     const ctx = await setup()
-    const result = await readImage(ctx, { file_path: 'wrong.jpg' }, agentOn('vision-model'))
+    const result = await readImage(ctx, { file_path: 'wrong.jpg' }, await agentOn('vision-model'))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('the .jpg extension declares image/jpeg')
     expect(text(result)).toContain('rename the file to match its actual format if it is PNG/JPEG/WebP/GIF, or convert it to one of those formats')
@@ -674,7 +697,7 @@ describe('image admission failures', () => {
   it('caps an extension-less read at maxImageBytes before format detection', async () => {
     await writeFile(join(dir, 'red'), PNG_1X1)
     const ctx = await setup({ storeConfig: { maxImageBytes: PNG_1X1.length - 1 } })
-    const result = await readImage(ctx, { file_path: 'red' }, agentOn('vision-model'))
+    const result = await readImage(ctx, { file_path: 'red' }, await agentOn('vision-model'))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('exceeds')
     expect(result.error?.info).toEqual({ name: 'FsError', code: 'FS_TOO_LARGE' })
@@ -683,7 +706,7 @@ describe('image admission failures', () => {
   it('honors the tighter per-message aggregate byte bound', async () => {
     await writeFile(join(dir, 'red.png'), PNG_1X1)
     const ctx = await setup({ storeConfig: { maxMessageImageBytes: PNG_1X1.length - 1 } })
-    const result = await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))
+    const result = await readImage(ctx, { file_path: 'red.png' }, await agentOn('vision-model'))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('exceeds')
     expect(result.error?.info).toEqual({ name: 'FsError', code: 'FS_TOO_LARGE' })
@@ -692,7 +715,7 @@ describe('image admission failures', () => {
   it('surfaces the pixel limit from the attachment admission', async () => {
     await writeFile(join(dir, 'big.png'), PNG_3X3)
     const ctx = await setup({ storeConfig: { maxImagePixels: 4 } })
-    const result = await readImage(ctx, { file_path: 'big.png' }, agentOn('vision-model'))
+    const result = await readImage(ctx, { file_path: 'big.png' }, await agentOn('vision-model'))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('exceeds the 4-pixel decoded-size limit')
     expect(result.error?.info).toEqual({ name: 'AttachmentError', code: 'IMAGE_TOO_MANY_PIXELS' })
@@ -702,7 +725,7 @@ describe('image admission failures', () => {
   it('surfaces the per-side limit from attachment admission', async () => {
     await writeFile(join(dir, 'wide.png'), PNG_3X3)
     const ctx = await setup({ storeConfig: { maxImageDimension: 2 } })
-    const result = await readImage(ctx, { file_path: 'wide.png' }, agentOn('vision-model'))
+    const result = await readImage(ctx, { file_path: 'wide.png' }, await agentOn('vision-model'))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('at least one image side exceeds the 2px limit')
     expect(result.error?.info).toEqual({ name: 'AttachmentError', code: 'IMAGE_DIMENSION_TOO_LARGE' })
@@ -744,7 +767,7 @@ describe('image admission failures', () => {
       callId: brandString<ToolCallId>(`img-call-${++callCounter}`),
       name: 'read_image',
       arguments: { file_path: file },
-      agent: agentOn('vision-model') as never,
+      agent: await agentOn('vision-model') as never,
     })
   }
 
@@ -819,13 +842,13 @@ describe('image admission failures', () => {
     const ctx = await setup()
     const observed: { path: string; kind: string }[] = []
     ctx.on('fs/observed', (target, observation) => void observed.push({ path: target.displayPath, kind: observation.kind }))
-    const missing = await readImage(ctx, { file_path: 'absent.png' }, agentOn('vision-model'))
+    const missing = await readImage(ctx, { file_path: 'absent.png' }, await agentOn('vision-model'))
     expect(missing.isError).toBe(true)
     expect(text(missing)).toContain('not found')
     expect(missing.error?.info).toEqual({ name: 'FsError', code: 'FS_NOT_FOUND' })
     expect(observed).toEqual([{ path: join(dir, 'absent.png'), kind: 'absent' }])
 
-    const directory = await readImage(ctx, { file_path: 'folder.png' }, agentOn('vision-model'))
+    const directory = await readImage(ctx, { file_path: 'folder.png' }, await agentOn('vision-model'))
     expect(directory.isError).toBe(true)
     expect(text(directory)).toContain('not a regular file')
     expect(directory.error?.info).toEqual({ name: 'FsError', code: 'FS_NOT_REGULAR_FILE' })
@@ -858,7 +881,7 @@ describe('image admission failures', () => {
     await writeFile(join(dir, 'red.png'), PNG_1X1)
     const ctx = await setup({ attachments: false })
     await ctx.plugin(NamelessStore)
-    const result = await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))
+    const result = await readImage(ctx, { file_path: 'red.png' }, await agentOn('vision-model'))
     expect(result.isError).toBe(false)
     const image = result.content[1] as { attachment: ImageAttachmentRef }
     expect(image.attachment.name).toBeUndefined()
@@ -898,7 +921,7 @@ describe('image admission failures', () => {
     await writeFile(join(dir, 'red.png'), PNG_1X1)
     const ctx = await setup({ attachments: false })
     await ctx.plugin(DownscalingStore)
-    const result = await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))
+    const result = await readImage(ctx, { file_path: 'red.png' }, await agentOn('vision-model'))
     expect(result.isError).toBe(false)
     expect(text(result)).toContain('image/png image, 2x1 px, 7 bytes (downscaled from 4x2 px; multiply coordinates by 2.00 to locate features in the original file)')
   })
@@ -916,10 +939,11 @@ describe('registration surface', () => {
   it('registers only read_image without text guidance', async () => {
     const ctx = await setup({ toolFs: { read: false, write: false, edit: false } })
     try {
-      expect(ctx.tools.schemas().map(tool => tool.name)).toEqual(['read_image'])
+      expect(ctx.tools.getAll().map(tool => tool.name)).toEqual(['read_image'])
+      expect(ctx.tools.get('read_image')?.environment).toBe('bound')
       expect((await ctx.systemPrompt.assemble()).sections.some(section => section.name.startsWith('tool:'))).toBe(false)
       await writeFile(join(dir, 'red.png'), PNG_1X1)
-      const result = await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))
+      const result = await readImage(ctx, { file_path: 'red.png' }, await agentOn('vision-model'))
       expect(result.isError).toBe(false)
       expect(result.content.some(block => block.type === 'image')).toBe(true)
     } finally {
@@ -929,23 +953,24 @@ describe('registration surface', () => {
 
   it('omits read_image while an attachment store is mounted when readImage is false', async () => {
     const ctx = await setup({ toolFs: { readImage: false } })
-    expect(ctx.tools.schemas().map(tool => tool.name).sort()).toEqual(['edit', 'read', 'write'])
+    expect(ctx.tools.getAll().map(tool => tool.name).sort()).toEqual(['apply_patch', 'edit', 'read', 'write'])
     expect(ctx.tools.get('read_image')).toBeUndefined()
-    expect((await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))).isError).toBe(true)
+    expect((await readImage(ctx, { file_path: 'red.png' }, await agentOn('vision-model'))).isError).toBe(true)
   })
 
   it('withdraws and restores image-only registration with the attachment store', async () => {
     const ctx = new Context()
     try {
       provideWorkingDirectoryFixture(ctx)
+      await ctx.plugin(PersistedSessionDataService)
       await ctx.plugin(SessionProjectionRegistry)
       await ctx.plugin(SystemPrompt)
       await ctx.plugin(ToolRuntime)
-      await ctx.plugin(NativeToolExecutor)
+      await ctx.plugin(NativeToolRegistry)
       await ctx.plugin(LocalFileSystem, { cwd: dir })
       const attachment = await ctx.plugin(LocalAttachmentStore, { dshHome: home })
       const plugin = await ctx.plugin(ToolFs, { read: false, write: false, edit: false })
-      const names = () => ctx.tools.schemas().map(tool => tool.name).sort()
+      const names = () => ctx.tools.getAll().map(tool => tool.name).sort()
       expect(names()).toEqual(['read_image'])
       await attachment.dispose()
       expect(names()).toEqual([])
@@ -961,25 +986,26 @@ describe('registration surface', () => {
   it('withdraws read_image when the tool-fs fiber or the attachment store is disposed (HMR safety)', async () => {
     const ctx = new Context()
     provideWorkingDirectoryFixture(ctx)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(LocalFileSystem, { cwd: dir })
     await ctx.plugin(FsPolicy)
     const attachmentsFiber = await ctx.plugin(LocalAttachmentStore, { dshHome: home })
     const toolFsFiber = await ctx.plugin(ToolFs)
-    const names = () => ctx.tools.schemas().map(schema => schema.name).sort()
-    expect(names()).toEqual(['edit', 'read', 'read_image', 'write'])
+    const names = () => ctx.tools.getAll().map(schema => schema.name).sort()
+    expect(names()).toEqual(['apply_patch', 'edit', 'read', 'read_image', 'write'])
 
     // Disposing only the attachment store tears down the scoped inject fiber:
     // read_image withdraws while the unconditional tools stay registered.
     await attachmentsFiber.dispose()
-    expect(names()).toEqual(['edit', 'read', 'write'])
+    expect(names()).toEqual(['apply_patch', 'edit', 'read', 'write'])
 
     // Remounting the store restores the conditional registration.
     const remounted = await ctx.plugin(LocalAttachmentStore, { dshHome: home })
-    expect(names()).toEqual(['edit', 'read', 'read_image', 'write'])
+    expect(names()).toEqual(['apply_patch', 'edit', 'read', 'read_image', 'write'])
 
     // Disposing the whole plugin withdraws every tool, read_image included.
     await toolFsFiber.dispose()
@@ -989,7 +1015,7 @@ describe('registration surface', () => {
 
   it('declares read_image parallel-safe and presents a read-family card', async () => {
     const ctx = await setup()
-    expect(new ToolExecutionPipeline(ctx).executionMode({
+    expect(new ToolExecutionPipeline(ctx, { get: (name, scope) => ctx.tools.get(name, scope) }).executionMode({
       signal: testToolSignal, callId: brandString<ToolCallId>('img-parallel'), name: 'read_image', arguments: { file_path: 'a.png' },
     })).toEqual({ kind: 'parallel' })
     expect(ctx.tools.get('read_image')?.presentCall?.({ file_path: 'shot.png' })).toEqual({
@@ -1007,11 +1033,11 @@ describe('read keeps its text-only contract', () => {
     await writeFile(join(dir, 'note.txt'), 'hello\nworld')
     const ctx = await setup()
 
-    const png = await call(ctx, 'read', { file_path: 'red.png' }, agentOn('vision-model'))
+    const png = await call(ctx, 'read', { file_path: 'red.png' }, await agentOn('vision-model'))
     expect(png.isError).toBe(true)
     expect(text(png)).toContain('binary file')
 
-    const txt = await call(ctx, 'read', { file_path: 'note.txt' }, agentOn('text-model'))
+    const txt = await call(ctx, 'read', { file_path: 'note.txt' }, await agentOn('text-model'))
     expect(txt.isError).toBe(false)
     expect(text(txt)).toContain('1: hello')
     expect(text(txt)).toContain('<type>file</type>')
@@ -1043,7 +1069,7 @@ describe('image result presentation', () => {
     // Proves the single source of truth on the path a live call actually takes.
     await writeFile(join(dir, 'red.png'), PNG_1X1)
     const ctx = await setup()
-    const result = await call(ctx, 'read_image', { file_path: 'red.png' }, agentOn('vision-model'))
+    const result = await call(ctx, 'read_image', { file_path: 'red.png' }, await agentOn('vision-model'))
     expect(result.isError).toBe(false)
     expect(result.meta).toEqual({ path: await realpath(join(dir, 'red.png')) })
     const image = result.content.find(block => block.type === 'image')

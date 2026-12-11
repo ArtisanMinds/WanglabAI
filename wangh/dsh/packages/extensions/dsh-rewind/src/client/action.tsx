@@ -14,7 +14,7 @@
 
 import { useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
-import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { TakeoverStore } from './claim.ts'
 import { RewindIcon } from './icon.tsx'
 import type { RewindKey } from './locales.ts'
@@ -74,27 +74,87 @@ function GatedRowAction(props: {
 }
 
 /**
- * Build the A2 mount's action renderer: one button per eligible row, nothing for
- * the rest or while a third-party claim or button takeover owns the trigger.
- * @param t - the plugin's own translate function (the action's copy).
- * @param eligible - render-time gate: whether a row's session may offer a rewind at all.
- * @param open - opens the mode popover for one row, anchored at the button.
- * @param takeover - the live takeover state.
- * @returns the renderer the mount calls for every user/steering row.
+ * One gated button for an eligible session, nothing otherwise or while a
+ * third-party claim or button takeover owns the trigger.
  */
+function gatedEntry<P extends { readonly sessionId: string }>(
+  t: Translate,
+  eligible: (sessionId: string) => boolean,
+  open: (props: P, anchor: HTMLElement) => void,
+  takeover: TakeoverStore,
+): (props: P) => ReactNode {
+  return props => (eligible(props.sessionId) ? (
+    <GatedRowAction
+      takeover={takeover}
+      t={t}
+      titleKey="button.title"
+      ariaKey="button.aria"
+      open={anchor => open(props, anchor)}
+    />
+  ) : null)
+}
+
+/** The A2 mount's action renderer (the steering row it takes over). */
 export function rewindActionRenderer(
   t: Translate,
   eligible: (sessionId: string) => boolean,
   open: (row: RowAction, anchor: HTMLElement) => void,
   takeover: TakeoverStore,
 ): RowActionRenderer {
-  return row => (eligible(row.sessionId) ? (
-    <GatedRowAction
-      takeover={takeover}
-      t={t}
-      titleKey="button.title"
-      ariaKey="button.aria"
-      open={anchor => open(row, anchor)}
-    />
-  ) : null)
+  return gatedEntry(t, eligible, open, takeover)
+}
+
+/** One durable user message addressed by the official user-action slot. */
+export interface UserActionTarget {
+  readonly sessionId: string
+  readonly messageId: string
+}
+
+/** Minimal chat-node face for the target-text seed (identity and text blocks). */
+interface ChatNodeText {
+  readonly kind: string
+  readonly data: {
+    readonly messageId?: string
+    readonly content?: readonly { readonly type: string; readonly text?: string }[]
+  }
+}
+
+/** The session-standard `useChat` selector hook, structurally typed. */
+export interface UserActionSlotProps extends UserActionTarget {
+  readonly useChat: <T>(selector: (snapshot: { readonly nodes: { values(): readonly ChatNodeText[] } }) => T) => T
+}
+
+/** Join the node's text blocks, matching the host's withdrawal text. */
+function textOf(nodes: { values(): readonly ChatNodeText[] }, messageId: string): string {
+  for (const node of nodes.values()) {
+    if (node.kind !== 'user' || node.data.messageId !== messageId) continue
+    return (node.data.content ?? [])
+      .map(block => block.type === 'text' ? block.text ?? '' : '')
+      .join('')
+  }
+  return ''
+}
+
+/** The official `conversation.chat.user-actions` entry (durable message id). */
+export function rewindSlotEntry(
+  t: Translate,
+  eligible: (sessionId: string) => boolean,
+  open: (target: UserActionTarget, anchor: HTMLElement, text: string) => void,
+  takeover: TakeoverStore,
+): (props: UserActionSlotProps) => ReactNode {
+  return function UserActionEntry(props: UserActionSlotProps): ReactNode {
+    // The slot carries identity only; the chat store is the client-side text
+    // source, so the target line does not wait for the preview transport.
+    const nodes = props.useChat(snapshot => snapshot.nodes)
+    return gatedEntry(
+      t,
+      eligible,
+      (target: UserActionTarget, anchor) => open(
+        { sessionId: target.sessionId, messageId: target.messageId },
+        anchor,
+        textOf(nodes, target.messageId),
+      ),
+      takeover,
+    )(props)
+  }
 }

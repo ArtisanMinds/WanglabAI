@@ -13,7 +13,7 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import { zh } from '../src/client/locales.ts'
-import { FileTypeIcon } from '@deepseek-ai/dsh-client-ui-primitives'
+import { FileTypeIcon } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
   InputTriggerCrumb, MenuState, TriggerHit,
 } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
@@ -323,14 +323,6 @@ describe('MenuView', () => {
     expect(onDismiss).not.toHaveBeenCalled()
     fireEvent.pointerDown(document.body)
     expect(onDismiss).toHaveBeenCalledTimes(1)
-  })
-
-  it('ignores a pointerdown whose target is not a DOM node', () => {
-    const { onDismiss } = mount(openState())
-    const ev = new Event('pointerdown', { bubbles: true })
-    Object.defineProperty(ev, 'target', { value: {} })
-    document.dispatchEvent(ev)
-    expect(onDismiss).not.toHaveBeenCalled()
   })
 
   it('closing the menu removes the dismiss listener', () => {

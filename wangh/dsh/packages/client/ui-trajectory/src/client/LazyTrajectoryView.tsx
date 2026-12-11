@@ -1,6 +1,6 @@
 /** Defer the trajectory renderer while keeping its registrations synchronous. */
 import { Component, lazy, Suspense, useState, type ComponentProps, type ReactNode } from 'react'
-import { Button, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { TrajectoryView } from './TrajectoryView.tsx'
 import css from './LazyTrajectoryView.module.css'
 

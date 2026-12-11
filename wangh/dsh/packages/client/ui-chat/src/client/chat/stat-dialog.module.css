@@ -1,5 +1,5 @@
 /* Shared surface for TurnUsagePanel and the session statistics pills.
-   CSS anchors place the portaled panel above its trigger, with a 12px window inset. */
+   The shared anchor primitive places the portaled panel with a 12px window inset. */
 .panel {
   position: fixed;
   z-index: 1100;
@@ -8,9 +8,8 @@
      Both bounds yield to a viewport narrower than themselves (12px margins),
      so a fixed floor cannot push the panel past the placement clamp. */
   width: max-content;
-  min-width: min(264px, calc(100vw - 24px));
-  max-width: min(400px, calc(100vw - 24px));
-  max-height: calc(100dvh - 24px);
+  min-width: min(264px, var(--dsh-anchored-max-width, calc(100vw - 24px)));
+  max-width: min(400px, var(--dsh-anchored-max-width, calc(100vw - 24px)));
   overflow-y: auto;
   padding: 16px;
   border: none;
@@ -22,19 +21,11 @@
   line-height: 18px;
   color: var(--dsw-alias-label-secondary);
   cursor: default;
-  max-height: calc(100dvh - 12px - max(12px, var(--dsh-frame-overlay-top, 12px)));
+  max-height: var(--dsh-anchored-max-height, calc(100dvh - 24px));
   overflow-x: hidden;
   overflow-y: auto;
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
-  position-area: none;
-  top: max(12px, var(--dsh-frame-overlay-top, 12px));
-  bottom: max(12px, calc(anchor(top) + 8px));
-  left: max(12px, anchor(left));
-  right: 12px;
-  position-try-fallbacks: --dsh-stat-window, --dsh-stat-opposite, --dsh-stat-wide-opposite, --dsh-stat-tall, --dsh-stat-viewport;
-  align-self: end;
-  justify-self: start;
   height: fit-content;
   min-height: 0;
   margin: 0;
@@ -119,47 +110,3 @@
 }
 
 .details dt { overflow-wrap: anywhere; }
-@position-try --dsh-stat-window {
-  position-area: none;
-  top: max(12px, var(--dsh-frame-overlay-top, 12px));
-  bottom: max(12px, calc(anchor(top) + 8px));
-  left: 12px;
-  right: 12px;
-  margin: 0;
-  align-self: safe end;
-  justify-self: safe end;
-}
-
-@position-try --dsh-stat-opposite {
-  top: max(12px, calc(anchor(bottom) + 8px));
-  bottom: 12px;
-  align-self: start;
-}
-
-@position-try --dsh-stat-wide-opposite {
-  top: max(12px, calc(anchor(bottom) + 8px));
-  bottom: 12px;
-  left: 12px;
-  right: 12px;
-  align-self: start;
-  justify-self: safe end;
-}
-
-@position-try --dsh-stat-tall {
-  position-area: none;
-  top: max(12px, var(--dsh-frame-overlay-top, 12px));
-  bottom: 12px;
-  left: max(12px, anchor(left));
-  right: 12px;
-  margin: 0;
-  align-self: safe start;
-  justify-self: start;
-}
-
-@position-try --dsh-stat-viewport {
-  position-area: none;
-  inset: max(12px, var(--dsh-frame-overlay-top, 12px)) 12px 12px;
-  margin: 0;
-  align-self: safe start;
-  justify-self: safe end;
-}

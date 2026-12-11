@@ -2,10 +2,10 @@
 import { lazy, Suspense } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
+import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit/client'
 import type { ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
-import { PluginArtworkTerminal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconTerminalOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ThemeSnapshot } from '@deepseek-ai/dsh-client-ui-theme/client'
 import { TerminalIcon } from './TerminalIcon.tsx'
 import { en, zh } from './locales.ts'
@@ -51,7 +51,7 @@ export function applyEmbeddedTerminal(ctx: Context, theme: HostObservable<ThemeS
   ctx.effect(() => () => { for (const path of leases) closeTerminal(path); routes.clear(); slots.clear() }, 'embedded terminal: cleanup')
   ctx.effect(() => ctx.locale.register(namespace, { zh, en }), 'embedded terminal: dictionaries')
   ctx.effect(() => ctx.sidebarRightTabs.register({ id, kind: 'terminal', multiple: true, keepMounted: true, priority: 'builtin', title: () => t('title'),
-    guide: [{ id: 'new', order: 20, title: () => t('new'), description: () => t('description'), icon: PluginArtworkTerminal }],
+    guide: [{ id: 'new', order: 20, title: () => t('new'), description: () => t('description'), icon: IconTerminalOutlineRegular }],
   }), 'embedded terminal: type')
   ctx.effect(() => ctx.sidebarRight.registerCloseHandler('terminal', (sessionId, tab) => {
     slots.get(sessionId)?.delete(tab.id)

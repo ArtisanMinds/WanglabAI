@@ -5,5 +5,5 @@
 .lc-settings-select:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 1px; }
 .lc-settings-note { color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 1.5; margin: 12px 0 4px; }
 .lc-settings-group .lc-settings-note { margin: 4px 0 0; }
-.lc-settings-group + .lc-settings-group { margin-top: 18px; padding-top: 18px; border-top: var(--lc-line-strong, 0.5px solid var(--dsw-alias-border-l2)); }
+.lc-settings-group + .lc-settings-group { margin-top: 18px; padding-top: 18px; border-top: 0.5px solid var(--lc-line-strong-color, var(--dsw-alias-border-l2)); }
 .lc-settings-group-title { font-size: 16px; font-weight: 600; line-height: 24px; letter-spacing: 0.01em; color: var(--dsw-alias-label-primary); }

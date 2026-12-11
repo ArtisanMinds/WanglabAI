@@ -11,8 +11,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { LayoutState, PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
-import { dockPaneIds, findTabPane, getPane } from '@deepseek-ai/dsh-client-ui-dockkit'
+import type { LayoutState, PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit/client'
+import { dockPaneIds, findTabPane, getPane } from '@deepseek-ai/dsh-client-ui-dockkit/client'
 import { createSidebarRightController } from '../src/client/service.ts'
 import { SidebarRightTabRegistry } from '../src/client/tab-registry.ts'
 import { createSidebarRightStore } from '../src/client/stores.ts'
@@ -742,6 +742,21 @@ describe('SidebarRightController — the on-screen Session', () => {
 })
 
 describe('explicit tab resource cleanup', () => {
+  it.each([true, false])('keeps the editor until the requested save settles (saved=%s)', async saved => {
+    const h = harness()
+    h.adopt(SESSION, h.instance)
+    h.publish()
+    h.controller.openResource('dsh-resource://file/session/s-test/draft')
+    const id = h.tabOf('draft')
+    const tab = h.controller.tabDomain.occurrence(SESSION, { id })
+    const pending = Promise.withResolvers<boolean>()
+    tab.tabActions.bindCommands({ beforeClose: () => pending.promise })
+    h.controller.closeIn(SESSION, id)
+    expect(tab.signal.aborted).toBe(false)
+    pending.resolve(saved)
+    await pending.promise
+    expect(tab.signal.aborted).toBe(saved)
+  })
   it.each(['close', 'replace'] as const)('immediately removes the tab after a synchronous cleanup handler during %s', (operation) => {
     const h = harness()
     const release = h.adopt(SESSION, h.instance)

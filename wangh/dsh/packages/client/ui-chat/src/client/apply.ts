@@ -79,6 +79,7 @@ export const CHAT_NODE_INJECT: ChatNodeInjected = {
     },
     disclosure: (_standard, { disclosureReset }) => bindDisclosure(disclosureReset),
     groupAction: (_standard, { useGroupAction }) => useGroupAction,
+    presentation: (_standard, { usePresentation }) => usePresentation,
   },
 }
 
@@ -99,11 +100,8 @@ export function apply(ctx: Context): void {
   }
   const chatNodeInject: ChatNodeInjected = {
     hooks: {
-      turnData: (_standard, { turnData }) => function useTurnData(key) {
-        return useTurnDataValue(turnData, key)
-      },
+      ...CHAT_NODE_INJECT.hooks,
       disclosure: (_standard, { disclosureReset }) => bindDisclosure(disclosureReset, disclosureDefaults),
-      groupAction: (_standard, { useGroupAction }) => useGroupAction,
     },
   }
 
@@ -205,10 +203,10 @@ export function apply(ctx: Context): void {
       getSnapshot: () => tabs.get('browser') !== undefined,
       subscribe: listener => tabs.subscribe(listener),
     }
-    scope.slots.inject('settings.general.item', () => scope.slots.register({
-      name: 'settings.general.item',
+    scope.slots.inject('settings.general.group.interaction.item', () => scope.slots.register({
+      name: 'settings.general.group.interaction.item',
       id: 'link-opening',
-      order: 17,
+      order: 10,
       locale: NS,
       inject: (): LinkOpeningRowInjected => ({
         hooks: { linkOpening, browserAvailable },
@@ -226,7 +224,7 @@ export function apply(ctx: Context): void {
   const performancePolicy = new PerformanceUsagePolicy(chatSettings)
   ctx.effect(() => () => { transcriptView.dispose(); performancePolicy.dispose() })
   const performanceUsage = performancePolicy.mode
-  registerChatNodeRenderers(ctx, performanceUsage, presentation)
+  registerChatNodeRenderers(ctx, performanceUsage)
   ctx.slots.registerFactory({
     name: 'conversation.chat.user.content', scope: 'session', locale: NS,
     children: { 'conversation.chat.user.images': { kind: 'single', scope: 'session' } },
@@ -240,8 +238,8 @@ export function apply(ctx: Context): void {
     }),
   }, UserContent)
 
-  ctx.slots.inject('settings.general.item', () => ctx.slots.register({
-    name: 'settings.general.item',
+  ctx.slots.inject('settings.general.group.display.item', () => ctx.slots.register({
+    name: 'settings.general.group.display.item',
     id: 'performance-usage',
     order: 30,
     locale: NS,
@@ -251,8 +249,8 @@ export function apply(ctx: Context): void {
     }),
   }, PerformanceUsageRow))
 
-  ctx.slots.inject('settings.general.item', () => ctx.slots.register({
-    name: 'settings.general.item',
+  ctx.slots.inject('settings.general.group.display.item', () => ctx.slots.register({
+    name: 'settings.general.group.display.item',
     id: 'transcript-view',
     order: 12,
     locale: NS,
@@ -389,9 +387,13 @@ export function apply(ctx: Context): void {
             const embeddedSessionId = dshInjectedSessionId()
             const turn = [...chat.getSnapshot().timeline.turns.values()].find(turn => turn.end?.seq === seq)
             const messageId = turn?.data.get('turn-tail')?.closing?.finalNode.messageId
-            ctx.sessions.fork({ sessionId, atSeq: seq, increaseTitle: !embedded, onCreated: (childId) => {
+            const onCreated = (childId: SessionId) => {
               ctx.get('productAnalytics')?.track('branch_session_click', { session_id: childId, parent_session_id: sessionId, ...messageId === undefined ? {} : { parent_message_id: messageId }, click_position: 'footer' })
-            } })
+            }
+            const fork = embedded
+              ? ctx.sessions.fork({ sessionId, atSeq: seq, increaseTitle: false, onCreated })
+              : ctx.uiWorkspace.forkSession(sessionId, onCreated, { atSeq: seq })
+            void fork
               .then((childId) => {
                 if (embedded) {
                   if (embeddedSessionId !== dshInjectedSessionId()) return

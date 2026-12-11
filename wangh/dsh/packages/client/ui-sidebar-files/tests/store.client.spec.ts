@@ -2,10 +2,11 @@ import { DEFAULT_FILE_TREE_SORT } from '../src/client/file-tree-sort.ts'
 /** Pane-local directory caches, expansion preferences, refresh settings, and navigator choices. */
 import { describe, expect, it } from 'vitest'
 import { RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
-import { createFilesStore } from '../src/client/store.ts'
+import { createFilesStore, locateFile } from '../src/client/store.ts'
+import type { FilesTreeState } from '../src/client/store.ts'
 import { DEFAULT_NAVIGATOR_WIDTH } from '../src/client/store.ts'
 import type { DirLevel, FilesSearchResult } from '../src/client/store.ts'
-import type { PaneId } from '@deepseek-ai/dsh-client-ui-dockkit'
+import type { PaneId } from '@deepseek-ai/dsh-client-ui-dockkit/client'
 
 const ROOT = '/work/app'
 const PANE = 'pane-1' as PaneId
@@ -274,5 +275,27 @@ describe('createFilesStore', () => {
     expect(search()?.result).toEqual({ kind: 'failed', query: 'ab', failure })
     actions.queried(PANE, '')
     expect(search()).toBeUndefined()
+  })
+})
+
+describe('locateFile', () => {
+  const tree = (): FilesTreeState => ({
+    root: ROOT,
+    sort: DEFAULT_FILE_TREE_SORT,
+    levels: {
+      [ROOT]: { kind: 'ready', level: LEVEL },
+      [`${ROOT}/src`]: { kind: 'ready', level: { entries: [{ name: 'a.ts', type: 'file', size: 1 }], truncated: false } },
+    },
+    expanded: [ROOT],
+    autoRefresh: true,
+  })
+
+  it('keeps the last segment to a file unless the reveal may look at directories', () => {
+    expect(locateFile(tree(), 'src')).toMatchObject({ ancestors: [], current: undefined })
+    expect(locateFile(tree(), 'src', 'any')).toMatchObject({ ancestors: [{ parent: ROOT, path: `${ROOT}/src` }], current: `${ROOT}/src` })
+    expect(locateFile(tree(), 'src/a.ts', 'any').current).toBe(`${ROOT}/src/a.ts`)
+    // A level still listing leaves the walk pending rather than claiming it is absent.
+    expect(locateFile({ ...tree(), levels: {} }, 'src', 'any').pending).toBe(true)
+    expect(locateFile({ ...tree(), levels: { [ROOT]: { kind: 'ready', level: LEVEL, refreshing: true } } }, 'gone', 'any').pending).toBe(true)
   })
 })

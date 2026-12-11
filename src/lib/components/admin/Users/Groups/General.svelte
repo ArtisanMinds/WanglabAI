@@ -78,7 +78,7 @@
 					class="text-sm bg-transparent outline-hidden rounded-lg px-2"
 					value={data?.config?.share ?? 'members'}
 					on:change={(e) => {
-						const value = e.target.value;
+						const value = e.currentTarget.value;
 						let shareValue;
 						if (value === 'false') {
 							shareValue = false;

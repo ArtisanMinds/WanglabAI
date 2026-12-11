@@ -29,9 +29,7 @@
 
 	export let show = false;
 
-	$: if (show) {
-		init();
-	}
+	$: if (show) inputValue = '';
 	$: if (!show) acknowledged = false;
 
 	let modalElement = null;
@@ -39,9 +37,6 @@
 
 	let focusTrap: FocusTrap.FocusTrap | null = null;
 
-	const init = () => {
-		inputValue = '';
-	};
 
 	const handleKeyDown = (event: KeyboardEvent) => {
 		if (event.key !== 'Escape' && event.key !== 'Enter') return;
@@ -89,19 +84,19 @@
 		} else if (modalElement) {
 			focusTrap.deactivate();
 
-			document.body.removeChild(modalElement);
+			modalElement.remove();
 
-			document.body.style.overflow = 'unset';
+			if (!document.querySelector('.modal')) document.body.style.overflow = 'unset';
 		}
 	}
 
 	onDestroy(() => {
-		show = false;
 		if (focusTrap) {
 			focusTrap.deactivate();
 		}
 		if (modalElement) {
-			document.body.removeChild(modalElement);
+			modalElement.remove();
+			if (!document.querySelector('.modal')) document.body.style.overflow = 'unset';
 		}
 	});
 </script>
@@ -116,7 +111,7 @@
 		aria-label={title || $i18n.t('Confirm your action')}
 		tabindex="-1"
 		on:keydown={handleKeyDown}
-		class=" fixed top-0 right-0 left-0 bottom-0 bg-black/60 w-full h-screen max-h-[100dvh] flex justify-center z-99999999 overflow-hidden overscroll-contain"
+		class="modal fixed top-0 right-0 left-0 bottom-0 bg-black/60 w-full h-screen max-h-[100dvh] flex justify-center z-99999999 overflow-hidden overscroll-contain"
 		in:fade={{ duration: 10 }}
 		on:mousedown={() => {
 			cancelHandler();

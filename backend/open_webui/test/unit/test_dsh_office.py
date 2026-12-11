@@ -117,14 +117,16 @@ def callback(config, status, url="http://docs/cache/files/document/output.docx",
 
 
 @pytest.mark.asyncio
-async def test_config_uses_existing_scope_version_and_service_specific_capabilities(office):
+@pytest.mark.parametrize("language", ["zh", "en"])
+async def test_config_uses_existing_scope_version_and_service_specific_capabilities(office, language):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=office.app), base_url="http://web") as client:
-        result = await config(client, office, sessionId="child")
+        result = await config(client, office, sessionId="child", language=language)
         value = result["config"]
         assert result["documentServerUrl"] == "/onlyoffice"
         assert result["version"] == '"v1"'
         signed = jwt.decode(value["token"], "office-test-secret-for-integration-at-least-32-bytes/", algorithms=["HS256"])
         assert signed["document"] == value["document"]
+        assert signed["editorConfig"]["lang"] == value["editorConfig"]["lang"] == language
         assert value["documentType"] == "word"
         assert value["editorConfig"]["customization"]["forcesave"] is True
         assert value["document"]["url"].startswith("http://webui:8080" + office.base + "/file/")
@@ -138,6 +140,27 @@ async def test_config_uses_existing_scope_version_and_service_specific_capabilit
         assert denied.status_code == 403
         office.state.version = '"external"'
         assert (await client.get(file_url.path + "?" + file_url.query)).status_code == 409
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix,zoom", [("docx", -2), ("pptx", -1)])
+async def test_config_uses_native_single_user_controls_and_fit_modes(office, suffix, zoom):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=office.app), base_url="http://web") as client:
+        value = (await config(client, office, path=f"/workspace/document.{suffix}"))["config"]
+        editor = value["editorConfig"]
+        assert editor["customization"]["zoom"] == zoom
+        assert editor["customization"]["layout"]["toolbar"]["collaboration"] is False
+        for option in ("plugins", "macros", "comments", "help", "feedback"):
+            assert editor["customization"][option] is False
+        assert editor["customization"]["autosave"] is True
+        assert editor["customization"]["forcesave"] is True
+        assert editor["coEditing"] == {"mode": "fast", "change": False}
+        assert value["document"]["permissions"] == {
+            "edit": True, "download": True, "print": False,
+            "comment": False, "review": False, "chat": False,
+        }
+        signed = jwt.decode(value["token"], "office-test-secret-for-integration-at-least-32-bytes/", algorithms=["HS256"])
+        assert signed["editorConfig"] == editor
 
 
 @pytest.mark.asyncio
@@ -229,7 +252,8 @@ async def test_signed_callback_cannot_be_tampered_rebound_or_used_by_another_use
 async def test_invalid_session_path_type_and_unconfigured_editor_do_not_open_any_file(office, monkeypatch):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=office.app), base_url="http://web") as client:
         for patch, code in [({"sessionId": "other-session"}, 403), ({"path": "/outside/file.docx"}, 404),
-                            ({"path": "/workspace/.cache/file.docx"}, 404), ({"path": "/workspace/file.pdf"}, 415)]:
+                            ({"path": "/workspace/.cache/file.docx"}, 404), ({"path": "/workspace/file.pdf"}, 415),
+                            ({"language": "invalid-locale"}, 422)]:
             response = await client.post(office.base + "/config", json={"path": "/workspace/file.docx", **patch})
             assert response.status_code == code
         office.dsh._open_scoped_workspace_download.assert_not_awaited()
@@ -259,6 +283,30 @@ async def test_public_proxy_save_url_is_mapped_to_the_fixed_internal_service(off
         body, headers = callback(result, 6, "http://web/onlyoffice/cache/files/version/output.docx?md5=opaque")
         assert (await client.post(result["config"]["editorConfig"]["callbackUrl"], json=body, headers=headers)).json() == {"error": 0}
         office.fetch.assert_awaited_once_with("http://docs/cache/files/version/output.docx?md5=opaque")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["docx", "pptx"])
+async def test_https_nonstandard_port_config_and_repeated_public_cache_saves(office, suffix):
+    # nginx passes Host without :8443; browsers still send their real Origin.
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=office.app), base_url="https://web") as client:
+        response = await client.post(office.base + "/config", headers={"Origin": "https://web:8443"},
+            json={"path": f"/workspace/document.{suffix}"})
+        assert response.status_code == 200
+        result = response.json()
+        key = result["config"]["document"]["key"]
+        state = await dsh_office._load(type("Request", (), {"app": office.app})(), key, "chat")
+        assert state["public_base"] == "https://web:8443/onlyoffice"
+        assert result["config"]["editorConfig"]["callbackUrl"].startswith("http://webui:8080/")
+        for number in [1, 2]:
+            internal = f"http://docs/cache/files/version/output{number}.{suffix}?md5=opaque"
+            public = f"https://web:8443/onlyoffice/cache/files/version/output{number}.{suffix}?md5=opaque"
+            office.state.outputs[internal] = f"saved edit {number}".encode()
+            body, headers = callback(result, 6, public)
+            saved = await client.post(result["config"]["editorConfig"]["callbackUrl"], json=body, headers=headers)
+            assert saved.json() == {"error": 0}
+            assert office.state.content == f"saved edit {number}".encode()
+            assert office.fetch.await_args.args == (internal,)
 
 
 @pytest.mark.asyncio

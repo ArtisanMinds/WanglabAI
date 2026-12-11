@@ -5,7 +5,7 @@
 	import Collapsible from '$lib/components/common/Collapsible.svelte';
 	import Favicon from '$lib/components/common/Favicon.svelte';
 
-	export let status = { urls: [], query: '' };
+	export let status: { urls?: string[]; query?: string; items?: SearchResult[] } = { urls: [], query: '' };
 	let state = false;
 
 	type SearchResult = {

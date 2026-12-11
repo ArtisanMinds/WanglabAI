@@ -27,7 +27,10 @@
 	let selectedContentIdx = 0;
 
 	let copied = false;
-	let iframeElement: HTMLIFrameElement;
+	let iframeElement: HTMLIFrameElement & {
+		webkitRequestFullscreen?: () => void;
+		msRequestFullscreen?: () => void;
+	};
 
 	function navigateContent(direction: 'prev' | 'next') {
 		selectedContentIdx =
@@ -40,7 +43,7 @@
 		iframeElement.contentWindow.addEventListener(
 			'click',
 			function (e) {
-				const target = e.target.closest('a');
+				const target = (e.target as Element).closest<HTMLAnchorElement>('a');
 				if (target && target.href) {
 					e.preventDefault();
 					const url = new URL(target.href, iframeElement.baseURI);

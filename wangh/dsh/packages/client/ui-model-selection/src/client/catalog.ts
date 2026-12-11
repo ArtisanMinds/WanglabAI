@@ -1,7 +1,9 @@
 /** One Host-generation model catalog shared by every Session selector. */
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
-import type { ModelCatalog, ModelSelection, ModelProviderGroup } from '@deepseek-ai/dsh-api-remotes/client'
+import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
+import type { ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelCatalog, ModelProviderGroup } from '@deepseek-ai/dsh-api-settings-controller/types'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 
 /** Observable lifecycle of the shared model catalog. */
@@ -37,8 +39,7 @@ export class ModelCatalogDirectory {
   private disposed = false
 
   /**
-   * @param ctx - the providing plugin's context, whose `remote.session`
-   * namespace carries the Host-generation catalog.
+   * @param ctx - the providing plugin’s context for native and embedded catalog reads.
    */
   constructor(private readonly ctx: ClientContext) {}
 
@@ -56,7 +57,10 @@ export class ModelCatalogDirectory {
       draft.status = 'loading'
       draft.error = null
     })
-    const operation = this.ctx.remote.session.modelCatalog().then((response) => {
+    const request = dshEmbedded()
+      ? this.ctx.remote.session.modelCatalog()
+      : this.ctx.remote.models.catalog()
+    const operation = request.then((response) => {
       if (!response.ok) {
         throw new Error(`${response.error.code}: ${response.error.message}`)
       }

@@ -67,7 +67,7 @@ function dialog(overrides = {}) {
 		isLibraryDuplicate: (reason, group) => group && reason?.code === 'library_group_duplicate',
 		libraryPaperTags: (paper) => paper.tags ?? [],
 		listPapers: vi.fn(async (_token: string, _query: string, _page: number, _signal: AbortSignal): Promise<Result> => ({ items: [], total: 0, page: 1, page_size: 30 })),
-		shareToGroup: vi.fn(async (): Promise<Result> => ({ id: 'synthetic-share' })),
+		shareToGroup: vi.fn(async (_token: string, _groupId: string, _input: Result): Promise<Result> => ({ id: 'synthetic-share' })),
 		uploadToGroup: vi.fn(async (_token: string, _groupId: string, _file: File, _input: Result): Promise<Result> => ({ id: 'uploaded-share', guide: 'started' })),
 		uploadSupplement: vi.fn(async (_token: string, _owner: Result, _file: File, _progress?: unknown, _signal?: unknown, _processing?: string, _category?: string): Promise<Result> => ({ id: 'supplement' })),
 	};

@@ -4,7 +4,7 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { FileChangesMenu } from '../src/client/FileChangesMenu.tsx'
 import { en, zh } from '../src/client/locales.ts'
-import type { WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { FilesTreeState } from '../src/client/store.ts'
 
 const state: FilesTreeState = { root: '/work', levels: {}, expanded: [], autoRefresh: true, sort: { key: 'name', direction: 'asc' } }

@@ -429,8 +429,12 @@
 
 		for (const file of files) {
 			const reader = new FileReader();
-			reader.onload = async (e) => {
-				const content = e.target.result;
+			reader.onload = async () => {
+				const content = reader.result;
+				if (typeof content !== 'string') {
+					toast.error($i18n.t(`Invalid file format.`));
+					return;
+				}
 
 				try {
 					const chatItems = JSON.parse(content);
@@ -1029,7 +1033,7 @@
 					if (['ArrowDown', 'PageDown', 'End'].includes(event.key)) pausePagination = false;
 				}}
 				on:scroll={(e) => {
-					scrollTop = e.target.scrollTop;
+					scrollTop = e.currentTarget.scrollTop;
 				}}
 			>
 				{#if visiblePinnedChats.length > 0}
@@ -1280,32 +1284,19 @@
 					</div>
 				</Folder>
 			</div>
-				{#if scrollTop > historyHeight || locatedBeyond}
-					<div class="flex shrink-0 justify-end px-3 pb-3">
-						<Tooltip content={$i18n.t('Back to latest')} placement="left">
-							<button
-								type="button"
-								aria-label={$i18n.t('Back to latest')}
-								class="flex size-7 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-600 hover:bg-gray-100 focus-visible:outline focus-visible:outline-2 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800"
-								on:click={scrollToLatest}
-							>
-								<ArrowUp size={16} aria-hidden="true" />
-							</button>
-						</Tooltip>
-					</div>
-				{/if}
 			</div>
 
-			<div class="shrink-0 px-1.5 pt-1.5 pb-2 sticky bottom-0 z-10 -mt-3">
+			<div class="shrink-0 px-1.5 pt-1.5 pb-2 sticky bottom-0 z-10">
 				<div
 					class=" sidebar-bg-gradient-to-t bg-linear-to-t from-gray-50 dark:from-gray-950 to-transparent from-50% pointer-events-none absolute inset-0 -z-10 -mt-6"
 				></div>
-				<div class="flex flex-col font-primary">
+				<div class="flex min-w-0 items-center gap-1 font-primary">
 					{#if $user !== undefined && $user !== null}
 						<UserMenu
 							role={$user?.role}
 							profile={$config?.features?.enable_user_status ?? true}
 							showActiveUsers={false}
+							triggerClassName="min-w-0 flex-1 text-left"
 							className="max-w-[calc(var(--sidebar-width)-1rem)]"
 							on:show={(e) => {
 								if (e.detail === 'archived-chat') {
@@ -1327,6 +1318,18 @@
 								<div class=" min-w-0 truncate self-center font-medium" title={$user?.name}>{$user?.name}</div>
 							</div>
 						</UserMenu>
+					{/if}
+					{#if scrollTop > historyHeight || locatedBeyond}
+						<Tooltip content={$i18n.t('Back to latest')} placement="top">
+							<button
+								type="button"
+								aria-label={$i18n.t('Back to latest')}
+								class="flex size-7 shrink-0 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-600 hover:bg-gray-100 focus-visible:outline focus-visible:outline-2 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800"
+								on:click={scrollToLatest}
+							>
+								<ArrowUp size={16} aria-hidden="true" />
+							</button>
+						</Tooltip>
 					{/if}
 				</div>
 			</div>

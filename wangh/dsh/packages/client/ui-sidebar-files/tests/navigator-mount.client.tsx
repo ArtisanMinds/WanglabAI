@@ -13,13 +13,13 @@ import type { RenderResult } from '@testing-library/react'
 import { onTestFinished, vi } from 'vitest'
 import type { Mock } from 'vitest'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
-import { contextMenuHook, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { contextMenuHook, makeTranslate, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { SidebarRightTabActions, SidebarRightTabInfo } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
+import type { SidebarRightTabActions, SidebarRightTabInfo, SidebarRightTabParams } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import { TreeFixture } from './tree-fixture.client.tsx'
 import type { FileTreeInput } from '../src/client/FileTree.tsx'
-import type { FactoryComponentPropsOf } from '@deepseek-ai/dsh-client-ui-slots'
-import type { PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
+import type { FactoryComponentPropsOf } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit/client'
 import { filesFace } from '../src/client/face.ts'
 import type { FilesInjected } from '../src/client/face.ts'
 import { FileNavigator } from '../src/client/FileNavigator.tsx'
@@ -65,6 +65,7 @@ export interface Placement {
   refreshShortcut?: SidebarRightTabInfo['tab']['refreshShortcut']
   /** The session's working directory as `useSessions` reports it; `null` for a session without one. */
   cwd: string | null
+  params?: SidebarRightTabParams
 }
 
 /** What a spec holds after mounting: the rendered view and every hand on the tree. */
@@ -102,7 +103,7 @@ export interface Mounted {
 
 /** One store instance, one face, one owner share. */
 function harness(placement: Placement, controller: AbortController, book: WorkspaceSearchPreferenceBook) {
-  const instance = createFilesStore().create()
+  const instance = createFilesStore().create(SESSION)
   const script = scriptedList()
   const searches = scriptedSearch()
   const search = searches.search
@@ -124,7 +125,7 @@ function harness(placement: Placement, controller: AbortController, book: Worksp
   }
   // The owner's count of drawings that placed the face beside each tab.
   const placed = new Map<TabId, number>()
-  const navigation = createSnapshotStore({ address: placement.contentId, params: undefined, revision: 0 })
+  const navigation = createSnapshotStore({ address: placement.contentId, params: placement.params, revision: 0 })
   const face = filesFace(script.list, script.watch, canOpen, () => navigation, search, book)(SESSION, instance, (tabId) => {
     placed.set(tabId, (placed.get(tabId) ?? 0) + 1)
     return () => { placed.set(tabId, placed.get(tabId)! - 1) }
@@ -151,7 +152,7 @@ function harness(placement: Placement, controller: AbortController, book: Worksp
     panel: { id: PANE, isFloating: placement.isFloating ?? false },
     tab: {
       id: placement.tabId, kind: 'files', contentId: placement.contentId, title: zh['type.label'], visible: true,
-      navigation: { address: placement.contentId, params: undefined, revision: 1 },
+      navigation: { address: placement.contentId, params: placement.params, revision: 1 },
       signal: placement.signal,
       actions: tabActions, refreshShortcut: placement.refreshShortcut,
     },
@@ -161,6 +162,8 @@ function harness(placement: Placement, controller: AbortController, book: Worksp
   const onOpen = vi.fn<(address: string) => void>()
   const openMenu = vi.fn()
   const shared = {
+    ...responsiveHooks(),
+    ...themeHooks(),
     onOpen,
     useTabInfo,
     renderSlot: () => null,

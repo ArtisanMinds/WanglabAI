@@ -10,10 +10,7 @@
 
 	export let banners = [];
 
-	let sortable = null;
-	let bannerListElement = null;
-
-	const positionChangeHandler = () => {
+	const positionChangeHandler = (bannerListElement: HTMLElement) => {
 		const bannerIdOrder = Array.from(bannerListElement.children).map((child) =>
 			child.id.replace('banner-item-', '')
 		);
@@ -32,28 +29,17 @@
 		error: 'bg-red-500/20 text-red-700 dark:text-red-200'
 	};
 
-	$: if (banners) {
-		init();
-	}
-
-	const init = () => {
-		if (sortable) {
-			sortable.destroy();
-		}
-
-		if (bannerListElement) {
-			sortable = new Sortable(bannerListElement, {
-				animation: 150,
-				handle: '.item-handle',
-				onUpdate: async (event) => {
-					positionChangeHandler();
-				}
-			});
-		}
+	const init = (node: HTMLElement) => {
+		const sortable = new Sortable(node, {
+			animation: 150,
+			handle: '.item-handle',
+			onUpdate: () => positionChangeHandler(node)
+		});
+		return { destroy: () => sortable.destroy() };
 	};
 </script>
 
-<div class=" flex flex-col gap-3 {banners?.length > 0 ? 'mt-2' : ''}" bind:this={bannerListElement}>
+<div class=" flex flex-col gap-3 {banners?.length > 0 ? 'mt-2' : ''}" use:init>
 	{#each banners as banner, bannerIdx (banner.id)}
 		<div class=" flex justify-between items-start -ml-1" id="banner-item-{banner.id}">
 			<EllipsisVertical className="size-4 cursor-move item-handle" />

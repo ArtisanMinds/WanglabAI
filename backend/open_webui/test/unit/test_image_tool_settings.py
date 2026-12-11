@@ -130,8 +130,9 @@ def test_removed_model_keeps_preference_but_falls_back(accounts):
     assert "gpt-image-2.5-sunburst" not in [item["id"] for item in result["options"]]
 
 
-def test_nano_and_catalog_alias_are_offered(accounts):
+@pytest.mark.parametrize("model_id", ["nano-banana-2.1", "nano-banana-3"])
+def test_nano_and_catalog_alias_are_offered(accounts, model_id):
     _db, users, catalogs = accounts
-    catalogs["member"]["nano-banana-2.1"] = image("nano-banana-2.1", ("1K", "2K", "4K"))
+    catalogs["member"][model_id] = image(model_id, ("1K", "2K", "4K"))
     result = get(users["member"])
-    assert next(item for item in result["options"] if item["id"] == "nano-banana-2.1")["resolutions"] == ["1K", "2K", "4K"]
+    assert next(item for item in result["options"] if item["id"] == model_id)["resolutions"] == ["1K", "2K", "4K"]

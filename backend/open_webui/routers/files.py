@@ -1,3 +1,4 @@
+import errno
 import logging
 import os
 import uuid
@@ -114,20 +115,26 @@ def upload_file_handler(
         unsanitized_filename = file.filename
         filename = os.path.basename(unsanitized_filename)
 
-        # replace filename with uuid
         id = str(uuid.uuid4())
         name = filename
+        tags = {
+            "OpenWebUI-User-Email": user.email,
+            "OpenWebUI-User-Id": user.id,
+            "OpenWebUI-User-Name": user.name,
+            "OpenWebUI-File-Id": id,
+        }
         filename = f"{id}_{filename}"
-        contents, file_path = Storage.upload_file(
-            file.file,
-            filename,
-            {
-                "OpenWebUI-User-Email": user.email,
-                "OpenWebUI-User-Id": user.id,
-                "OpenWebUI-User-Name": user.name,
-                "OpenWebUI-File-Id": id,
-            },
-        )
+        try:
+            contents, file_path = Storage.upload_file(file.file, filename, tags)
+        except OSError as error:
+            if error.errno != errno.ENAMETOOLONG:
+                raise
+
+            file.file.seek(0)
+            extension = os.path.splitext(name)[1]
+            if len(os.fsencode(id + extension)) > 255:
+                extension = ""
+            contents, file_path = Storage.upload_file(file.file, id + extension, tags)
 
         file_item = Files.insert_new_file(
             user.id,

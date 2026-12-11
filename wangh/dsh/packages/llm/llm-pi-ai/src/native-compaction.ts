@@ -144,8 +144,16 @@ async function readCompactionResponse(response: Response, onProgress?: () => voi
     if ((event.type === 'response.completed' || event.type === 'response.incomplete') && record(event.response)) {
       const data = event.response
       // Some compatible routes only include the native item in output_item.done.
-      const output = Array.isArray(data.output) && data.output.length > 0
-        ? data.output : [...items.entries()].sort(([a], [b]) => a - b).map(([, item]) => item)
+      if (Array.isArray(data.output)) {
+        for (const [index, terminal] of data.output.entries()) {
+          const streamed = items.get(index)
+          if (record(terminal)) {
+            items.set(index, streamed !== undefined && streamed.type === terminal.type && streamed.id === terminal.id
+              ? { ...streamed, ...terminal } : terminal)
+          }
+        }
+      }
+      const output = [...items.entries()].sort(([a], [b]) => a - b).map(([, item]) => item)
       return { ...data, output }
     }
   }
@@ -192,7 +200,9 @@ export async function* compactResponses(
   const instructions = getCurrentSystemPrompt(transcript.messages)
   const replayed = apply({
     model: model.id,
-    input: convertResponsesMessages(model, transcript, new Set(['openai', 'openai-codex', model.provider]), { includeSystemPrompt: false }),
+    input: convertResponsesMessages(model, normalizeContext({
+      messages: context.messages.filter(message => message.role !== 'system'),
+    }), new Set(['openai', 'openai-codex', model.provider])),
     ...instructions.length === 0 ? {} : { instructions },
     store: false,
     stream: true,
@@ -234,7 +244,7 @@ export async function* compactResponses(
   let checkpointIndex = -1
   for (let index = data.output.length - 1; index >= 0; index -= 1) {
     const item: unknown = data.output[index]
-    if (record(item) && item.type === 'compaction'
+    if (record(item) && (item.type === 'compaction' || item.type === 'compaction_summary' || item.type === 'context_compaction')
       && typeof item.encrypted_content === 'string' && item.encrypted_content.length > 0) {
       checkpointIndex = index
       break
@@ -245,7 +255,8 @@ export async function* compactResponses(
   if (checkpointIndex < 0) {
     throw new LlmError('The Responses route completed without an encrypted compaction item', 'NATIVE_COMPACTION_FAILED')
   }
-  const output = data.output.slice(checkpointIndex) as Record<string, unknown>[]
+  const output = (data.output.slice(checkpointIndex) as Record<string, unknown>[]).map(item =>
+    item.type === 'compaction_summary' ? { ...item, type: 'compaction' } : item)
   if (nativeContextHasPendingToolCalls(output)) {
     throw new LlmError('The Responses compaction window contains a tool call without an output', 'NATIVE_COMPACTION_FAILED')
   }

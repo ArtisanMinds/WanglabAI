@@ -1,7 +1,7 @@
 /** Service-owned history import through the released format codecs and official persistence handles. */
 import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { buildSessionHeader, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { createSessionFormatCatalogWithChildren } from '@deepseek-ai/dsh-session-format-catalog'
 import { SessionAlreadyExistsError, type SessionHandle } from '@deepseek-ai/dsh-session-persistence'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
@@ -48,23 +48,23 @@ export class SessionHistoryImporter {
     const attached = this.ctx.sessions.get(request.sessionId)
     if (attached !== undefined) {
       this.assertSame(request.cwd, request.agentPreset, events, attached.header.cwd,
-        attached.header.agentPreset, attached.snapshotEvents())
+        attached.header.agentPreset, await attached.readEvents())
       await this.ctx.sessions.flush(attached)
       return
     }
-    const prepared = this.ctx.sessions.prepare(request.sessionId, {
-      seed: events, meta: { cwd: request.cwd, createdAt,
-        ...request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset } },
+    const header = buildSessionHeader(request.sessionId, {
+      cwd: request.cwd, createdAt,
+      ...request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset },
     })
     let handle: SessionHandle
-    try { handle = await persistence.create(prepared.header, { signal }) }
+    try { handle = await persistence.create(header, { signal }) }
     catch (error) {
       if (!(error instanceof SessionAlreadyExistsError)) throw error
       handle = await persistence.open(request.sessionId, 'write', { signal })
     }
     await using owned = handle
     const existing = (await owned.read(0, undefined, { signal })).events
-    this.assertSame(prepared.header.cwd, prepared.header.agentPreset, events, owned.header.cwd,
+    this.assertSame(header.cwd, header.agentPreset, events, owned.header.cwd,
       owned.header.agentPreset, existing)
     if (existing.length < events.length) await owned.append(events.slice(existing.length), { signal })
     await owned.flush({ signal })

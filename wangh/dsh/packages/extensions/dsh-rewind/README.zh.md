@@ -8,13 +8,13 @@ DeepSeek Harness 插件：**就地回退对话到任意更早的用户消息**�
 [![npm downloads](https://img.shields.io/npm/dt/dsh-rewind-plugin.svg)](https://www.npmjs.com/package/dsh-rewind-plugin)
 [![tests](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2FSiriLee%2Fdb3b9260351c2b26eb3d201c2ed29df1%2Fraw%2Fbadge.json)](https://github.com/SiriLee/dsh-rewind/actions/workflows/ci.yml)
 
-![回退到更早的消息](docs/preview.zh.svg)
+![回退到更早的消息](../../../../../subproject/plugin/dsh-rewind/docs/preview.zh.svg)
 
 刻意聚焦、保持极简，只做一件事：**就地回退到任意远的用户消息**。
 
 - **就地消息回退**——目标消息及其之后的内容同时从**模型上下文**和**渲染对话**中撤回，目标消息文本自动回填输入框。始终在原会话内完成，不新建分支、不残留副本。
 - **仅回退对话**——恢复模型上下文和渲染对话，工作区文件保持不变。
-- **安全保障**——会话日志仅追加回退标记，从不删改；工作区文件不会被改写；**完备测试**，随 DSH 升级长期维护。安全模型：[docs/security-model.md](docs/security-model.md)。
+- **安全保障**——会话日志仅追加回退标记，从不删改；工作区文件不会被改写；**完备测试**，随 DSH 升级长期维护。安全模型：[docs/security-model.md](../../../../../subproject/plugin/dsh-rewind/docs/security-model.md)。
 
 ## 效果预览
 
@@ -67,10 +67,7 @@ dsh plugin --profile <name> add dsh-rewind-plugin
 ## 卸载
 
 ```sh
-# 卸载插件
 dsh plugin --profile <name> remove dsh-rewind-plugin
-
-# 如需同时删除本地数据
 ```
 
 本插件的配置项保存在当前 Profile 的配置文件 `cordis.patch.yml` 中。如需彻底清理，可手动删除对应条目。
@@ -102,7 +99,7 @@ dsh plugin --profile <name> remove dsh-rewind-plugin
 
 ## 范围与分工
 
-本插件刻意保持轻量、聚焦「对话回退」这一件事，以下场景**不属于它的职责**，各自有更合适的归属（见[设计边界](docs/boundaries.zh.md)）：
+本插件刻意保持轻量、聚焦「对话回退」这一件事，以下场景**不属于它的职责**，各自有更合适的归属（见[设计边界](../../../../../subproject/plugin/dsh-rewind/docs/boundaries.md)）：
 
 - **子代理的编辑**——不追踪，子代理会话内也不提供回退：子代理运行在自己的会话里，其备份无法由父会话的回退还原，因此也不会为子会话保留备份。
 - **fork / 分支回退**——DSH 已内置「在新对话中分支」功能，不重复造轮子。
@@ -110,7 +107,7 @@ dsh plugin --profile <name> remove dsh-rewind-plugin
 ## 兼容性
 
 - 支持的 DSH 版本由 `package.json` 的 `engines.dsh` 声明。
-- 兼容性定义、验证方法与版本对齐详见 [docs/compat/audit.md](docs/compat/audit.md)。
+- 兼容性定义、验证方法与版本对齐详见 [docs/compat/audit.md](../../../../../subproject/plugin/dsh-rewind/docs/compat/audit.md)。
 
 > [!WARNING]
 > 本项目与 DeepSeek Harness 均处于开发者预览阶段。可复现环境请 pin 精确版本，并阅读上述行为说明。
@@ -121,7 +118,7 @@ dsh plugin --profile <name> remove dsh-rewind-plugin
 2. **较远回退可能显示空白**——回退目标早于已加载的历史时，对话区会显示空白；需点击「加载更早」往前翻，才能看到历史对话。
 
 > [!NOTE]
-> 本插件提供浏览器端诊断输出；详见 [浏览器诊断](docs/compat/diagnostics.zh.md)。
+> 本插件提供浏览器端诊断输出；详见 [浏览器诊断](../../../../../subproject/plugin/dsh-rewind/docs/compat/diagnostics.md)。
 
 ## 引擎契约
 
@@ -131,30 +128,31 @@ dsh-rewind 提供这份契约。第三方 DSH 插件可将 dsh-rewind 作为回�
 - **按钮级接管**：只隐藏行内回退按钮，由自己的按钮打开引擎面板。
 - **命令**：新增调用引擎的命令，或接管 `/rewind` 与 `/undo`；接管期间引擎会注销自己的命令。
 - **效果**：回退对话；契约只接受 `conversation` 模式。
+- **目标**：预览和提交必须且只能携带 `messageId` 或 `seq` 之一。消息按钮发送 `messageId`，由所属会话解析日志位置。WebUI 转发接口在当前用户所属对话内保留两种形式。
 - **打包**：可选把引擎作为组件打包进你的插件，由你的插件承载它的配置。
 
-细节见[引擎契约](docs/contracts/engine-v1.md)与[接入指南](docs/contracts/integration.md)。
+细节见[引擎契约](../../../../../subproject/plugin/dsh-rewind/docs/contracts/engine-v1.md)与[接入指南](../../../../../subproject/plugin/dsh-rewind/docs/contracts/integration.md)。
 
 ## 安全
 
-本插件只向会话日志追加回退标记事件，从不删除或改写已记录的历史。工作区文件不会被改写。不触碰你的 git 仓库，无网络请求，不访问任何凭据。完整安全模型：[docs/security-model.md](docs/security-model.md)；漏洞报告政策见 [SECURITY.md](SECURITY.md)。
+本插件只向会话日志追加回退标记事件，从不删除或改写已记录的历史。工作区文件不会被改写。不触碰你的 git 仓库，无网络请求，不访问任何凭据。完整安全模型：[docs/security-model.md](../../../../../subproject/plugin/dsh-rewind/docs/security-model.md)；漏洞报告政策见 [SECURITY.md](../../../../../subproject/plugin/dsh-rewind/SECURITY.md)。
 
 ## 开发
 
 ```sh
-npm install            # devDeps 来自 npm registry
-npm run check          # 一键全检：typecheck + build + test + verify:host + pack --dry-run
-npm run typecheck      # tsc 三面编译（host + client + client-test）
-npm test               # vitest：全部单元与兼容性测试套件
-npm run build          # esbuild：lib/index.js（host ESM）+ lib/client.js（loader 闭包）+ .d.ts
-node scripts/verify-host.mjs   # 端到端验证构建产物
+npm install            # devDeps from the npm registry
+npm run check          # one-shot full gate: typecheck + build + test + verify:host + pack --dry-run
+npm run typecheck      # tsc on all three surfaces (host + client + client-test)
+npm test               # vitest: all unit and compatibility suites
+npm run build          # esbuild: lib/index.js (host ESM) + lib/client.js (loader closure) + .d.ts
+node scripts/verify-host.mjs   # end-to-end verification of the built artifact
 ```
 
 `prepack` 在打包前执行完整构建，所以 `npm pack` / `npm publish` 总会产出完整的 `lib/`。请从 npm 或打好的 tarball 安装——git 检出的源码里没有构建好的 `lib/`。
 
-维护者：源码布局与架构见 [docs/architecture.md](docs/architecture.md)，harness 接口参考见 [docs/harness-reference.md](docs/harness-reference.md)。
+维护者：源码布局与架构见 [docs/architecture.md](../../../../../subproject/plugin/dsh-rewind/docs/architecture.md)，harness 接口参考见 [docs/harness-reference.md](../../../../../subproject/plugin/dsh-rewind/docs/harness-reference.md)。
 
-贡献指南：[CONTRIBUTING.md](CONTRIBUTING.md)
+贡献指南：[CONTRIBUTING.md](../../../../../subproject/plugin/dsh-rewind/CONTRIBUTING.md)
 
 ## 发布
 
@@ -164,18 +162,18 @@ node scripts/verify-host.mjs   # 端到端验证构建产物
 npm version patch && git push origin <branch> --tags
 ```
 
-一次性 npm 侧配置与完整流程：见 [docs/release/release.md](docs/release/release.md)。
+一次性 npm 侧配置与完整流程：见 [docs/release/release.md](../../../../../subproject/plugin/dsh-rewind/docs/release/release.md)。
 
 ## 许可
 
 [MIT](LICENSE)
 
-## WanglabAI alpha.2 适配
+## WanglabAI alpha.4 适配
 
-本地包保留上游 `dsh-rewind-plugin` 0.26.0 的 `/api/dsh-rewind/v1` 合同和客户端撤回入口。WanglabAI 的嵌入 WebUI 通过 BFF 转发请求；部署层必须只允许当前登录用户拥有的 `sessionId`，并将以下 JSON 原样转发给 DSH Host：
+本地包采用 `dsh-rewind-plugin` 0.27.0-alpha.1。已保存的用户消息使用 DSH 原生消息操作和 `messageId`，命令及引导消息可继续使用 `seq`。嵌入 WebUI 核对当前用户的会话归属后，将请求转发给 DSH Host。
 
-- `POST /api/dsh-rewind/v1/preview`：`{"sessionId":"...","seq":123}`
-- `POST /api/dsh-rewind/v1/commit`：`{"sessionId":"...","seq":123,"headSeq":122,"mode":"conversation"}`
+- `POST /api/dsh-rewind/v1/preview` 接受 `{"sessionId":"...","messageId":"..."}`
+- `POST /api/dsh-rewind/v1/commit` 接受 `{"sessionId":"...","messageId":"...","headSeq":122,"mode":"conversation"}`
 - `POST /api/dsh-rewind/candidates`：`{"sessionId":"..."}`
 
 成功响应为 `{ok:true,value:...}`，错误响应为 `{ok:false,error:{code,message}}`。本地化版本只支持 `conversation` 模式；文件检查点和工作区还原未接入共享 Worker。`conversation` 模式仍通过 Session 的 surface replacement 原子撤回上下文。

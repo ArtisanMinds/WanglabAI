@@ -47,7 +47,7 @@ const mocks = {
       scrollPaginationEnabled=store(false),currentChatPage=store(1),isApp=store(false),selectedFolder=store(null),WEBUI_NAME=store('WanglabAI'),
       activeChatIds=store(new Set()),chatAttention=store({}),chatTitleUpdates=store({}),
       sidebarWidth=store(260),socket=store(null),models=store([]),modelCatalogStatus=store('ready'),banners=store([]);
-    export const registerFolderRefreshHandler=()=>()=>{};`,
+    export const registerFolderRefreshHandler=()=>()=>{},refreshFolderChatLists=async()=>{};`,
   '$lib/constants': `export const WEBUI_API_BASE_URL='/api/v1',WEBUI_BASE_URL='';`,
   '$lib/apis': 'export const getModels=async()=>[],getUsage=async()=>null;',
   '$lib/apis/auths': 'export const userSignOut=async()=>null;',
@@ -212,7 +212,9 @@ try {
   const historyBox = await history.boundingBox();
   const accountBox = await account(page).boundingBox();
   assert.ok(button.y >= historyBox.y + historyBox.height, 'The arrow stays outside the scrollport that clips conversation titles');
-  assert.ok(button.y + button.height <= accountBox.y, 'The arrow leaves the account row clear');
+  assert.equal(historyBox.height, fullHistoryHeight, 'Showing the arrow preserves the history viewport');
+  assert.ok(Math.abs(button.y + button.height / 2 - accountBox.y - accountBox.height / 2) <= 1, 'The arrow aligns with the account row');
+  assert.ok(button.x >= accountBox.x + accountBox.width, 'The account menu and arrow have separate hit targets');
   assert.ok(button.x >= historyBox.x + historyBox.width / 2 && button.x + button.width <= historyBox.x + historyBox.width);
   assert.equal((await backToLatest.innerText()).trim(), '');
   assert.equal(await backToLatest.locator('svg').count(), 1);

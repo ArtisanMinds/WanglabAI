@@ -16,14 +16,14 @@
 
 	export let onClose = () => {};
 	export let onSubmit = (name) => {};
-	export let side = 'top';
-	export let align = 'start';
+	export let side: 'top' | 'bottom' | 'left' | 'right' = 'top';
+	export let align: 'start' | 'center' | 'end' = 'start';
 	export let user = null;
 
 	$: void user;
 
 	let show = false;
-	let emojis = emojiShortCodes;
+	let emojis: Record<string, string | string[]> = emojiShortCodes;
 	let search = '';
 	let flattenedEmojis = [];
 	let emojiRows = [];
@@ -49,7 +49,7 @@
 					}
 				}
 				return acc;
-			}, {});
+			}, {} as Record<string, string | string[]>);
 		} else {
 			emojis = emojiShortCodes;
 		}

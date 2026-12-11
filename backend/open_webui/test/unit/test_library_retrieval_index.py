@@ -317,3 +317,83 @@ def test_graph_artifacts_are_matched_by_decoded_names_and_aliases(db):
     artifact.data = {**graph, "entities": [{**graph["entities"][0], "aliases": ["库普曼算子"]}, graph["entities"][1]]}
     db.commit()
     assert service.search(db, "owner", "库普曼算子")["retrieval"]["graph_documents"] == 1
+
+
+def test_float32_rows_match_the_legacy_json_matrix_and_old_rows_fall_back(db, monkeypatch):
+    from sqlalchemy import update
+
+    from open_webui.utils.library import embedding_backfill
+
+    rng = np.random.default_rng(7)
+    vectors = {f"a{index}": rng.normal(size=semantic.DIMENSION) for index in range(6)}
+    add_paper(db, "a", {identity: f"passage {identity}" for identity in vectors}, vectors=vectors)
+    assert all(row.vector_f32 is not None for row in db.query(models.LibraryEmbedding))
+    stored = semantic._document_matrices(db, "owner", None)[0]
+
+    # Rows saved before the binary column existed read the JSON vector, with identical values.
+    table = models.LibraryEmbedding.__table__
+    db.execute(update(table).values(vector_f32=None))
+    db.commit()
+    semantic._vector_cache.clear()
+    semantic._vector_cache_bytes = 0
+    legacy = semantic._document_matrices(db, "owner", None)[0]
+    assert legacy[1] == stored[1]
+    assert np.array_equal(legacy[2], stored[2]) and legacy[2].dtype == np.float32
+
+    monkeypatch.setattr(embedding_backfill, "get_db", lambda: single_session(db))
+    db.execute(update(table).where(table.c.id == "vec-a2").values(vector=["bad"]))
+    db.commit()
+    assert embedding_backfill.convert_binary(batch=2) == {"scanned": 6, "converted": 5, "unusable": 1}
+    assert embedding_backfill.convert_binary(batch=2) == {"scanned": 1, "converted": 0, "unusable": 1}
+    semantic._vector_cache.clear()
+    semantic._vector_cache_bytes = 0
+    converted = semantic._document_matrices(db, "owner", None)[0]
+    keep = [index for index, identity in enumerate(stored[1]) if identity != "a2"]
+    assert converted[1] == [stored[1][index] for index in keep]
+    assert np.array_equal(converted[2], stored[2][keep])
+    assert semantic._vector_cache_bytes == converted[2].nbytes
+
+
+def test_unusable_float32_rows_are_skipped_and_counted_as_missing(db):
+    add_paper(db, "a", {"a1": "one", "a2": "two", "a3": "three"},
+              vectors={"a1": unit(0), "a2": unit(1), "a3": unit(2)})
+    db.get(models.LibraryEmbedding, "vec-a2").vector_f32 = np.full(semantic.DIMENSION, np.nan, "<f4").tobytes()
+    db.get(models.LibraryEmbedding, "vec-a3").vector_f32 = b"\0" * 8
+    db.commit()
+    assert semantic._document_matrices(db, "owner", None)[0][1] == ["a1"]
+    semantic._coverage_cache.clear()
+    assert semantic.readiness(db, "owner", paper_ids=["a"])["indexed_blocks"] == 1
+
+
+def test_query_embedding_starts_before_vectors_load_and_timings_are_logged(db, monkeypatch, caplog):
+    import httpx
+
+    monkeypatch.setenv("LIBRARY_SEMANTIC_URL", "http://worker")
+    monkeypatch.setenv("LIBRARY_SEMANTIC_TOKEN", "token")
+    add_paper(db, "a", {"a1": "one"}, vectors={"a1": unit(0)})
+    order, sent = [], Event()
+    original = semantic._matrix
+
+    def request(_path, _body, **_options):
+        order.append("embed")
+        sent.set()
+        return {"model_id": semantic.EMBED_MODEL, "revision": semantic.EMBED_REVISION,
+                "dimension": semantic.DIMENSION, "vectors": [unit(0).tolist()]}
+
+    def matrix(rows):
+        assert sent.wait(3)
+        order.append("load")
+        return original(rows)
+
+    monkeypatch.setattr(semantic, "_request", request)
+    monkeypatch.setattr(semantic, "_matrix", matrix)
+    ranked, _state = semantic.start_recall(db, "owner", "private question")
+    assert ranked() == [("a1", pytest.approx(1))] and order == ["embed", "load"]
+    order.clear()
+    assert semantic.start_recall(db, "owner", "q", paper_ids=[])[0]() == [] and order == []
+
+    response = httpx.Response(200, headers={"Server-Timing": 'queue;dur=12.5, inference;dur=80.0;desc="cold"'})
+    with caplog.at_level("INFO", logger=semantic.__name__):
+        semantic._log_timing("embed", {"texts": ["private question"]}, "user:owner", response, 101.25)
+    assert caplog.messages == [
+        "Library retrieval embed status=200 texts=1 scope=user total=101.2ms queue=12.5ms inference=80.0ms(cold)"]

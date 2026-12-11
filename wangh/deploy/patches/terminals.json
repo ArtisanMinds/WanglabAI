@@ -5,8 +5,8 @@
   "upstream_commit": "d8532cf814f52c45ef9e096e725f3ae5e399093d",
   "version": "0.5.2",
   "patch_level": "wanglab-1",
-  "patch_sha256": "3550c9fa4a30648e0361583ed78134e5be4e101937ce1c0723e96c9c03eb406f",
-  "source_fingerprint": "cc3a5849b9ef1f59a11af0a2629a4d22f0b46622de12cc9e0fa524aa6611730c",
+  "patch_sha256": "7bc264145da284b91dca40fa5e01cb7db313553ce3e0dac8a70ef3e0fc3c30ac",
+  "source_fingerprint": "221105bdf25040f8bccd53753eac37a0a3cc8cfb447c9d9891530f87d1f8682e",
   "files": [
     ".dockerignore",
     ".github/pull_request_template.md",

@@ -10,7 +10,6 @@
 
 	export let projectId: string;
 	export let path: string;
-	export let revision: number;
 	export let editable: boolean;
 	export let quote: string;
 	export let create: (content: string) => Promise<api.WritingAnnotation>;

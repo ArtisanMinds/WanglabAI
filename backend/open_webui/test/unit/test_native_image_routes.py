@@ -84,8 +84,9 @@ async def _generate(transport, family, *, options=None, references=(), config=No
     ("nano-banana-2", "gemini"), ("grok-image", "xai"),
     ("Seedream-5-Pro", "openai"), ("gemini-3.1-flash-image", "gemini"),
     ("doubao-seedream-5.0-pro", "openai"),
-    ("nano-banana-2.1", "openai"), ("Nano Banana 2.1", "openai"),
-    ("google/nano-banana-2.1", "openai"),
+    ("nano-banana-2.1", "gemini"), ("Nano Banana 2.1", "gemini"),
+    ("google/nano-banana-2.1", "gemini"), ("nano-banana-3", "gemini"),
+    ("doubao-seedream-5.5", "openai"),
     ("gpt-image-2.6-flare", "openai"), ("gpt-image-2.6-sunburst", "openai"),
 ])
 def test_model_id_selects_native_image_api(model, family):
@@ -93,8 +94,8 @@ def test_model_id_selects_native_image_api(model, family):
 
 
 def test_image_protocol_override_preserves_direct_provider_routes():
-    model = {"info": {"meta": {"catalogModelId": "nano-banana-2.1", "image_api": "gemini"}}}
-    assert image_generation_protocol(model, "nano-banana-2.1") == "gemini"
+    model = {"info": {"meta": {"catalogModelId": "nano-banana-2.1", "image_api": "openai"}}}
+    assert image_generation_protocol(model, "nano-banana-2.1") == "openai"
 
 
 @pytest.mark.asyncio

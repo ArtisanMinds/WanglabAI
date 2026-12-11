@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { FORK_ARROW_PATHS, FORK_ARROW_TRANSFORM } from '../../../../wangh/dsh/packages/client/ui-primitives/src/icons/fork-arrow-artwork';
+	import { FORK_ARROW_PATHS, FORK_ARROW_TRANSFORM } from '../../../../wangh/dsh/packages/client/ui-primitives/src/client/icons/fork-arrow-artwork';
 	export let className = 'w-4 h-4';
 	export let strokeWidth = '1.8';
 </script>

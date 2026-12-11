@@ -1,6 +1,6 @@
 /** Load the management page after its registered panel is selected. */
 import { Component, lazy, Suspense, useState, type ReactNode } from 'react'
-import { Button, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PluginManagerPageProps } from './PluginManagerPage.tsx'
 import { pluginManagerPageHelpers } from './page-helpers.ts'
 import css from './LazyPluginManagerPage.module.css'

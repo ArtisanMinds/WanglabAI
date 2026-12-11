@@ -352,7 +352,11 @@ async def frame(
     if request.headers.get("origin"):
         headers["origin"] = f"{scheme}://{host}"
     client = profiles[session.owner]
-    body = request.stream() if request.headers.get("content-length") or request.headers.get("transfer-encoding") else None
+    length = request.headers.get("content-length", "0")
+    chunked = "transfer-encoding" in request.headers
+    if not chunked and length != "0":
+        headers["content-length"] = length
+    body = request.stream() if chunked or length != "0" else None
     try:
         upstream = await client.send(
             client.build_request(

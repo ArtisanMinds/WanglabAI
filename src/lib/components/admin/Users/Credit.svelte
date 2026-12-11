@@ -7,6 +7,7 @@
 	import type { EChartsType } from 'echarts';
 	import { theme } from '$lib/stores';
 	import flatpickr from 'flatpickr';
+	import type { Instance } from 'flatpickr/dist/types/instance';
 	import 'flatpickr/dist/flatpickr.css';
 	import { Mandarin } from 'flatpickr/dist/l10n/zh.js';
 
@@ -50,8 +51,7 @@
 	let startTime = new Date();
 	startTime.setDate(endTime.getDate() - 7);
 
-	let dateRangeInput;
-	let fp;
+	let dateRangeInput: HTMLInputElement;
 	let query = '';
 
 	const mergeData = (data: Array<ChartItem>) => {
@@ -196,42 +196,49 @@
 		drawBarChart(userCostPieChart, $i18n.t('User Credit Cost'), data.user_cost_pie);
 	};
 
-	onMount(async () => {
-		if (echartsTheme === 'dark') {
-			await import('flatpickr/dist/themes/dark.css');
-		}
+	onMount(() => {
+		let destroyed = false;
+		let fp: Instance | undefined;
 
-		const locale = document.documentElement.getAttribute('lang') === 'zh-CN' ? Mandarin : null;
-		const minDays = new Date();
-		minDays.setDate(endTime.getDate() - 180);
-		const tomorrow = new Date();
-		tomorrow.setDate(endTime.getDate() + 1);
-
-		fp = flatpickr(dateRangeInput, {
-			locale,
-			mode: 'range',
-			dateFormat: 'Y-m-d H:i:S',
-			enableTime: true,
-			animate: true,
-			allowInput: true,
-			defaultDate: [startTime, endTime],
-			defaultHour: 0,
-			maxDate: tomorrow,
-			minDate: minDays,
-			position: 'auto center',
-			showMonths: 2,
-			time_24hr: true,
-			onChange: async (selectedDates) => {
-				if (selectedDates.length === 2) {
-					startTime = selectedDates[0];
-					endTime = selectedDates[1];
-					await doQuery();
-				}
+		void (async () => {
+			if (echartsTheme === 'dark') {
+				await import('flatpickr/dist/themes/dark.css');
 			}
-		});
+			if (destroyed) return;
+
+			const locale = document.documentElement.getAttribute('lang') === 'zh-CN' ? Mandarin : undefined;
+			const minDays = new Date();
+			minDays.setDate(endTime.getDate() - 180);
+			const tomorrow = new Date();
+			tomorrow.setDate(endTime.getDate() + 1);
+
+			fp = flatpickr(dateRangeInput, {
+				locale,
+				mode: 'range',
+				dateFormat: 'Y-m-d H:i:S',
+				enableTime: true,
+				animate: true,
+				allowInput: true,
+				defaultDate: [startTime, endTime],
+				defaultHour: 0,
+				maxDate: tomorrow,
+				minDate: minDays,
+				position: 'auto center',
+				showMonths: 2,
+				time_24hr: true,
+				onChange: async (selectedDates) => {
+					if (selectedDates.length === 2) {
+						startTime = selectedDates[0];
+						endTime = selectedDates[1];
+						await doQuery();
+					}
+				}
+			});
+		})();
 
 		return () => {
-			fp.destroy();
+			destroyed = true;
+			fp?.destroy();
 		};
 	});
 </script>

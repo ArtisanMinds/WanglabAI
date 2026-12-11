@@ -32,6 +32,7 @@ function contentBytes(value: unknown): number {
 function itemBytes(item: Record<string, unknown>): number {
   switch (item.type) {
     case 'compaction':
+    case 'compaction_summary':
     case 'context_compaction':
       // Codex protocol::estimate_compaction_content_length normalizes replay
       // caches and encryption/base64 growth before the four-byte heuristic.

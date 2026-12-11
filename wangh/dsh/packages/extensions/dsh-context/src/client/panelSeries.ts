@@ -1,14 +1,14 @@
 import type { ContextEventRecord, ContextTimeline, RequestRecord } from '../shared/types'
 import { CATS, type PartsPart } from '../shared/categories'
+import type { BriefRowFacts } from '../shared/brief'
+import { PANEL_SERIES_ROWS, PANEL_STEP_COUNT } from '../shared/panel'
 import { FACTS_ROUTE } from './apiRoutes'
 import { postRoute } from './route'
 import { factsOf } from './timelineWire'
 import { milestonesOf, type MilestoneGroup } from './components/timelineMilestones'
 import { preprocessTimeline } from './components/timelineModel'
 
-export const PANEL_STEP_COUNT = 20
-
-export const PANEL_SERIES_ROWS = PANEL_STEP_COUNT + 1
+export { PANEL_SERIES_ROWS, PANEL_STEP_COUNT }
 
 export interface PanelStep {
   readonly seq: number
@@ -103,4 +103,14 @@ export async function readPanelRecent(sessionId: string, signal: AbortSignal): P
   const recent = read === null || read.missing?.includes('recent') === true ? undefined : read.parts.recent
   if (recent === undefined) return { requests: null, events: [] }
   return { requests: recent.requests, events: recent.events }
+}
+
+export async function readPanelBriefs(sessionId: string, signal: AbortSignal): Promise<BriefRowFacts[] | null> {
+  const read = await postRoute(FACTS_ROUTE, {
+    sessionId,
+    parts: ['brief'],
+    window: { requestsTail: PANEL_SERIES_ROWS },
+  }, factsOf, { label: 'panel brief', signal })
+  if (read === null || read.missing?.includes('brief') === true || read.parts.brief === undefined) return null
+  return read.parts.brief
 }

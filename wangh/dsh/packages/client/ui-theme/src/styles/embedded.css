@@ -44,6 +44,44 @@ body {
   --dsw-markdown-rule-margin: 16px 0;
 }
 
+/* The panels beside the conversation take OpenWebUI's neutral gray ramp
+   (src/tailwind.css): the host's grays carry no blue, so tab fills, hover
+   washes and dividers read as the same grays as the chat's own controls, and
+   their dark steps land on the host's surfaces. */
+body,
+body[data-ds-dark-theme] {
+  --dsw-static-neutral-bluish-00: #fff;
+  --dsw-static-neutral-bluish-50: #f8f8f8;
+  --dsw-static-neutral-bluish-55: #f4f4f4;
+  --dsw-static-neutral-bluish-60: #f2f2f2;
+  --dsw-static-neutral-bluish-75: #ebebeb;
+  --dsw-static-neutral-bluish-90: #f0f0f0;
+  --dsw-static-neutral-bluish-100: #e8e8e8;
+  --dsw-static-neutral-bluish-150: #e6e6e6;
+  --dsw-static-neutral-bluish-200: #e4e4e4;
+  --dsw-static-neutral-bluish-300: #cdcdcd;
+  --dsw-static-neutral-bluish-310: #c9c9c9;
+  --dsw-static-neutral-bluish-400: #b4b4b4;
+  --dsw-static-neutral-bluish-500: #9b9b9b;
+  --dsw-static-neutral-bluish-600: #808080;
+  --dsw-static-neutral-bluish-700: #666;
+  --dsw-static-neutral-bluish-750: #4d4d4d;
+  --dsw-static-neutral-bluish-800: #333;
+  --dsw-static-neutral-bluish-850: #2c2c2c;
+  --dsw-static-neutral-bluish-875: #262626;
+  --dsw-static-neutral-bluish-900: #1f1f1f;
+  --dsw-static-neutral-bluish-950: #161616;
+  --dsw-static-neutral-bluish-1000: #0d0d0d;
+}
+
+/* Light hover washes are the host's ink tint; the dark palette keeps its white
+   alphas. */
+body:not([data-ds-dark-theme]) {
+  --dsw-alias-interactive-bg-hover: rgba(0, 0, 0, 0.05);
+  --dsw-alias-interactive-bg-active: rgba(0, 0, 0, 0.08);
+  --dsw-alias-interactive-bg-hover-accent: rgba(0, 0, 0, 0.12);
+}
+
 body[data-ds-dark-theme] {
   --dsw-alias-state-warn-primary: #ff8a3d;
   --dsw-alias-state-warn-tertiary: rgba(255, 138, 61, 0.12);

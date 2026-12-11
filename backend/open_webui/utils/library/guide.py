@@ -12,6 +12,7 @@ import math
 import re
 from collections import Counter
 from contextlib import ExitStack
+from functools import lru_cache
 from pathlib import Path
 from unicodedata import normalize
 
@@ -148,9 +149,10 @@ def pipeline_status(stages: dict) -> str:
     return "pending" if "pending" in states else "ready"
 
 
-def skill() -> dict[str, str]:
+@lru_cache(maxsize=3)
+def skill(filename: str = "ai_guide.md") -> dict[str, str]:
     """Sections of the skill file keyed by their ## heading."""
-    text = (Path(__file__).with_name("skills") / "ai_guide.md").read_text(encoding="utf-8")
+    text = (Path(__file__).with_name("skills") / filename).read_text(encoding="utf-8")
     sections = {}
     for part in re.split(r"^## ", text, flags=re.M)[1:]:
         name, _, body = part.partition("\n")
@@ -603,7 +605,6 @@ async def _read(path, page, crops, *, model_id: str, system: str, complete, rece
     from open_webui.utils.library.layout import vision_crop, merge_crop_regions
     from open_webui.utils.library.model_gateway import OutputTruncated
 
-    regions = []
     has_columns = True if columns else None
 
     async def read_crop(bounds, depth):
@@ -611,18 +612,16 @@ async def _read(path, page, crops, *, model_id: str, system: str, complete, rece
         step = cache_key("crop", bounds)
         saved = await load_step(step) if load_step else None
         if saved is not None and "regions" in saved:
-            regions.extend(saved["regions"])
-            return
+            return list(saved["regions"])
         if saved is not None:
-            for half in saved["bounds"]:
-                await read_crop(half, depth + 1)
-            return
+            # Halves run together; their regions keep the split order for merging.
+            return await read_halves(saved["bounds"], depth + 1)
         crop = await asyncio.to_thread(vision_crop, path, page["page_index"], bounds,
             **({"max_scale": max_scale} if max_scale != 3. else {}))
         if crop.get("blank"):
             if save_step:
                 await save_step(step, {"regions": []})
-            return
+            return []
         details = await asyncio.to_thread(page_formula_details, path, page, bounds)
         for attempt in range(2):
             try:
@@ -646,9 +645,7 @@ async def _read(path, page, crops, *, model_id: str, system: str, complete, rece
                 second[axis] = round(start + .47 * (stop - start), 6)
                 if save_step:
                     await save_step(step, {"bounds": [first, second]})
-                await read_crop(first, depth + 1)
-                await read_crop(second, depth + 1)
-                return
+                return await read_halves([first, second], depth + 1)
             receipts.append({key: value for key, value in receipt.items() if key != "text"})
             try:
                 recognized = page_regions(json_response(receipt["text"]), bounds, ordered=False,
@@ -659,11 +656,27 @@ async def _read(path, page, crops, *, model_id: str, system: str, complete, rece
                 continue
             if save_step:
                 await save_step(step, {"regions": recognized})
-            regions.extend(recognized)
-            return
+            return recognized
 
+    async def read_halves(halves, depth):
+        # Both halves of a split crop run at once. A failed half does not cancel the other's
+        # paid call: its saved step is reused by the retry. Regions keep the split order.
+        tasks = [asyncio.create_task(read_crop(bounds, depth)) for bounds in halves]
+        try:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+        except asyncio.CancelledError:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        return [region for result in results for region in result]
+
+    regions = []
     for bounds in crops:
-        await read_crop(bounds, 0)
+        regions.extend(await read_crop(bounds, 0))
     # Merge overlaps and establish the reading order after all crops have finished.
     merged = merge_crop_regions(regions, ordered=False)
     for region in merged:

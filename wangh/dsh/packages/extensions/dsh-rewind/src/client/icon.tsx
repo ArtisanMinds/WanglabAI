@@ -6,7 +6,7 @@
  */
 
 import type { ReactNode } from 'react'
-import type { IconProps } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { IconProps } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /**
  * The ↶ glyph, drawn inline because the product icon set has no rewind

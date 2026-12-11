@@ -13,6 +13,38 @@ const chatEventHandlerOwner = layout.slice(
 	layout.indexOf('const chatEventHandler = async'),
 	layout.indexOf('const TOKEN_EXPIRY_BUFFER')
 );
+const unregisterServiceWorkersOwner = layout.slice(
+	layout.indexOf('const unregisterServiceWorkers = async'),
+	layout.indexOf('const showRuntimeUpdate =')
+);
+
+describe('service workers during a WebUI refresh', () => {
+	it('preserves only the native Office worker in its exact versioned scope', async () => {
+		const origin = 'https://fixture.example';
+		const officeScope = `${origin}/onlyoffice/9.2.1-a123/`;
+		const registration = (scope: string, scriptURL: string, state = 'active') => ({
+			scope, [state]: { scriptURL }, unregister: vi.fn(async () => true)
+		});
+		const native = ['active', 'waiting', 'installing'].map(state => registration(
+			officeScope, `${officeScope}document_editor_service_worker.js`, state
+		));
+		const others = [
+			registration(`${origin}/`, `${origin}/service-worker.js`),
+			registration(officeScope, `${officeScope}other.js`),
+			registration(`${origin}/onlyoffice/`, `${origin}/onlyoffice/document_editor_service_worker.js`),
+			registration(`${origin}/other/9.2.1-a123/`, `${origin}/other/9.2.1-a123/document_editor_service_worker.js`),
+			registration(officeScope, `${officeScope}document_editor_service_worker.js?other=1`)
+		];
+		const unregister = runInNewContext(`${unregisterServiceWorkersOwner}; unregisterServiceWorkers;`, {
+			URL, location: { origin }, navigator: { serviceWorker: {
+				getRegistrations: async () => [...native, ...others]
+			} }
+		}) as () => Promise<boolean>;
+		expect(await unregister()).toBe(true);
+		for (const r of native) expect(r.unregister).not.toHaveBeenCalled();
+		for (const r of others) expect(r.unregister).toHaveBeenCalledOnce();
+	});
+});
 
 interface SocketOptions {
 	auth:
@@ -114,13 +146,16 @@ describe('resident surface socket recovery', () => {
 });
 
 describe('completion notifications while the sidebar loads', () => {
-	it.each([false, true])('notifies once when the iframe and server report the same turn (server first: %s)', async (serverFirst) => {
+	it.each([[false, false], [true, false], [false, true], [true, true]])('notifies once (server first: %s, manual dismiss: %s)', async (serverFirst, manualDismiss) => {
 		const custom = vi.fn();
 		const handler = runInNewContext(`${chatEventHandlerOwner}; chatEventHandler;`, {
 			$chats: [], $chatId: 'another-chat', $settings: {}, $isLastActiveTab: true,
 			$playingNotificationSound: false, $i18n: { t: (key: string) => key },
-			document: { visibilityState: 'hidden' }, navigator: { userActivation: { hasBeenActive: false } },
-			notifiedMessages: new Set(), reconcileChatStates: vi.fn(), applyChatOutcome: vi.fn(),
+			document: { visibilityState: 'hidden' },
+			sessionStorage: { getItem: () => 'dsh.wangh:user-a:old-chat.dsh-notification.v4' }, dshUserStoragePrefix: (id: string) => `dsh.wangh:${id}:`,
+			localStorage: { getItem: (key: string) => key === 'dsh.wangh:user-a:old-chat.dsh-notification.v4' ? JSON.stringify({requireInteraction: manualDismiss}) : null },
+			navigator: { userActivation: { hasBeenActive: false } },
+			$user: {id:'user-a'}, notifiedMessages: new Set(), reconcileChatStates: vi.fn(), applyChatOutcome: vi.fn(),
 			chatCompletionOutcome, displayChatTitle, removeDetails: (content: string) => content,
 			completionNotificationContent: (content: string) => content,
 			toast: { custom }, NotificationToast: {}
@@ -129,8 +164,10 @@ describe('completion notifications while the sidebar loads', () => {
 			done: true, notification_id: 'dsh:native-a:2', content: 'Finished', finish_reason: 'completed'
 		} } };
 		const server = { ...completion, message_id: 'receipt-id' };
-		for (const event of serverFirst ? [server, completion] : [completion, server]) await handler(event);
+		const iframe = { ...completion, data: { ...completion.data, data: { ...completion.data.data, requireInteraction: manualDismiss } } };
+		for (const event of serverFirst ? [server, iframe] : [iframe, server]) await handler(event);
 		expect(custom).toHaveBeenCalledOnce();
+		expect(custom.mock.calls[0][1].duration).toBe(manualDismiss ? Infinity : 15000);
 		await handler({ ...completion, data: { ...completion.data, data: { ...completion.data.data, notification_id: 'dsh:native-a:3' } } });
 		expect(custom).toHaveBeenCalledTimes(2);
 	});
@@ -158,7 +195,7 @@ describe('completion notifications while the sidebar loads', () => {
 				$i18n: { t: (key: string) => key },
 				document: { visibilityState: 'visible' },
 				navigator: { userActivation: { hasBeenActive: false } },
-				notifiedMessages: new Set(),
+				$user: null, notifiedMessages: new Set(),
 				reconcileChatStates,
 				applyChatOutcome,
 				chatCompletionOutcome,

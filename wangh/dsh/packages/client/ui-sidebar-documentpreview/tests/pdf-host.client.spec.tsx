@@ -2,7 +2,7 @@
 /** The shared host reader receives immutable document bytes and reports tab-local progress. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, render } from '@testing-library/react'
-import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
+import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit/client'
 import { HostPdfBody } from '../src/client/pdf/HostPdfBody.tsx'
 import type { PdfBodyProps } from '../src/client/pdf/pdf.tsx'
 

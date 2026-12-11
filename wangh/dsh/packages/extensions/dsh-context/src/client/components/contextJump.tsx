@@ -1,5 +1,5 @@
 import { useSyncExternalStore, type ReactElement } from 'react'
-import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ClientCtx, ConversationNodeLike, UseChatLike } from '../services'
 import { conversationNodesOf, seatKeyOf } from '../services'
 import { activateViewTab, openContextSidebar, requestContextFocus } from '../viewFocus'
@@ -27,10 +27,10 @@ function seqOfMessageId(nodes: readonly ConversationNodeLike[] | undefined, mess
 
 function JumpIcon(): ReactElement {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" className="fill-none" aria-hidden="true">
-      <rect x="2" y="3" width="12" height="2" rx="1" className="fill-current" />
-      <rect x="2" y="7" width="8.5" height="2" rx="1" className="fill-current" />
-      <rect x="2" y="11" width="5.5" height="2" rx="1" className="fill-current" />
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <rect x="2" y="3" width="12" height="2" rx="1" />
+      <rect x="2" y="7" width="8.5" height="2" rx="1" />
+      <rect x="2" y="11" width="5.5" height="2" rx="1" />
     </svg>
   )
 }
@@ -62,7 +62,7 @@ export function makeContextJumpButton(
     }
     return (
       <Tooltip label={t('jump.title')} side="bottom">
-        <button type="button" className="lc-jump hover:bg-(--dsw-alias-interactive-bg-hover) hover:text-(--dsw-alias-label-secondary)" aria-label={t('jump.title')} onClick={jump}>
+        <button type="button" className="lc-jump" aria-label={t('jump.title')} onClick={jump}>
           <JumpIcon />
         </button>
       </Tooltip>

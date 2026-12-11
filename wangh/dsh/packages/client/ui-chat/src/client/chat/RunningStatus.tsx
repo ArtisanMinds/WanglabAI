@@ -1,6 +1,6 @@
 /** Running reply and compaction clock isolated from the transcript's render cycle. */
 import { memo, useEffect, useMemo, useState } from 'react'
-import { IconCompactOutlineRegular, IconEditOutlineRegular, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconCompactOutlineRegular, IconEditOutlineRegular, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 import { startVisibleTimer } from '../visible-timer.ts'

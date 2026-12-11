@@ -11,7 +11,7 @@ import type {} from '@deepseek-ai/dsh-workspace-changes/types'
 import { registerPresentOpen } from './present-open.ts'
 
 /** Services required for tool-scoped card guidance, change summaries, and authenticated native opens. */
-export const inject = ['systemPrompt', 'tools', 'connection', 'sessionQuery', 'sessionController', 'workspaceFiles', 'fs', 'sandboxPolicy', 'workspaceChanges']
+export const inject = ['systemPrompt', 'tools', 'connection', 'sessionQuery', 'desktopFiles', 'workspaceFiles', 'fs', 'sandboxPolicy', 'workspaceChanges']
 
 /** File-card guidance rendered only while the current scope can reach present. */
 const PRESENT_PROMPT = 'Use present when a separate file card helps the user open the complete deliverable, including images, Office documents, spreadsheets, and slide decks. '
@@ -27,6 +27,9 @@ export function apply(ctx: Context): void {
   ctx.systemPrompt.section({
     name: 'ui:delivery-cards',
     order: ctx.systemPrompt.getSectionOrder('DELIVERABLE_FILE_REFERENCES'),
-    text: context => ctx.tools.get('present', context.scope) === undefined ? '' : PRESENT_PROMPT,
+    text: ({ scope, toolStep }) => {
+      const present = ctx.tools.get('present', scope)
+      return present !== undefined && (toolStep?.declares(present) ?? true) ? PRESENT_PROMPT : ''
+    },
   })
 }

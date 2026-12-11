@@ -1,9 +1,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import z from '@deepseek-ai/schemastery'
 import { listRewindCandidates } from './rewind.ts'
-import { CONTRACT_VERSION, RewindEngine } from './engine.ts'
+import { CONTRACT_VERSION, RewindEngine, seqOfUserMessage } from './engine.ts'
 
 export const name = 'dsh-rewind'
 export const inject = ['connection']
@@ -74,7 +74,7 @@ function createCandidatesHandler(agentsOf: () => AgentLookup | undefined): Rewin
       // Full surface (the store's 100-candidate window), not the loaded chat window.
       return Response.json({
         ok: true,
-        value: { candidates: listRewindCandidates(agent.session.snapshotEvents(), agent.session.surface.nodes) },
+        value: { candidates: listRewindCandidates(await agent.session.readEvents(), agent.session.surface.nodes) },
       } satisfies CandidatesResult)
     } catch (error) {
       return failure('rewind/failed', error instanceof Error ? error.message : String(error))
@@ -166,15 +166,33 @@ export function createContractHandlers(deps: ContractRouteDeps): {
 
   const health: RewindFetchHandler = async () => contractSuccess({ contract: CONTRACT_VERSION })
 
+  /** The action seat identifies messages by id. Existing callers can still pass a log position. */
+  const targetSeqOf = async (payload: Record<string, unknown>, session: Session): Promise<number | Response> => {
+    const seq = payload['seq']
+    const messageId = payload['messageId']
+    if (seq !== undefined) {
+      if (messageId !== undefined) return contractFailure('bad-request', 'give either seq or messageId')
+      if (typeof seq !== 'number' || seq < 0 || !Number.isSafeInteger(seq + 1)) {
+        return contractFailure('bad-request', 'seq must be a non-negative integer')
+      }
+      return seq
+    }
+    if (typeof messageId !== 'string' || messageId.length === 0) {
+      return contractFailure('bad-request', 'either seq or messageId is required')
+    }
+    const resolved = seqOfUserMessage(await session.readEvents(), messageId)
+    return resolved === undefined
+      ? contractFailure('target-missing', `no user message with id ${messageId}`)
+      : resolved
+  }
+
   const preview: RewindFetchHandler = async (request) => {
     const parsed = await readContractPayload(request)
     if (!parsed.ok) return parsed.response
     const agent = agentOf(parsed.payload)
     if (agent instanceof Response) return agent
-    const seq = parsed.payload['seq']
-    if (typeof seq !== 'number' || !Number.isSafeInteger(seq)) {
-      return contractFailure('bad-request', 'seq must be an integer')
-    }
+    const seq = await targetSeqOf(parsed.payload, agent.session)
+    if (seq instanceof Response) return seq
     const result = await deps.engine.preview({ session: agent.session, seq })
     if (!result.ok) {
       if (result.code === 'internal') deps.logError(`[dsh-rewind] preview failed: ${result.message}`)
@@ -192,18 +210,16 @@ export function createContractHandlers(deps: ContractRouteDeps): {
     if (!parsed.ok) return parsed.response
     const agent = agentOf(parsed.payload)
     if (agent instanceof Response) return agent
-    const seq = parsed.payload['seq']
     const headSeq = parsed.payload['headSeq']
     const mode = parsed.payload['mode']
-    if (typeof seq !== 'number' || !Number.isSafeInteger(seq)) {
-      return contractFailure('bad-request', 'seq must be an integer')
-    }
     if (typeof headSeq !== 'number' || !Number.isSafeInteger(headSeq)) {
       return contractFailure('bad-request', 'headSeq must be an integer')
     }
     if (mode !== 'conversation') {
       return contractFailure('bad-request', 'only conversation rewind is enabled')
     }
+    const seq = await targetSeqOf(parsed.payload, agent.session)
+    if (seq instanceof Response) return seq
     const result = await deps.engine.commit({ agent, seq, headSeq })
     if (!result.ok) {
       if (result.code === 'internal') deps.logError(`[dsh-rewind] commit failed: ${result.message}`)

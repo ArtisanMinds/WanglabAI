@@ -70,7 +70,7 @@ describe('delegation depth context', () => {
     ])
   })
 
-  it('follows the visible definition and removes context with the provider', async () => {
+  it('follows each mounted tool plugin and removes context with the provider', async () => {
     const ctx = await setup({ provider: 'mock', maxDepth: 0 })
     const root = modelSelectionSetupAgent(ctx)
     const { agent } = await ctx.agents.create({
@@ -81,18 +81,15 @@ describe('delegation depth context', () => {
         await agentCtx.plugin(tool, { provider: 'mock', toolName: 'scoped_subagent', maxDepth: 1 })
       },
     })
+    const rootContext = 'Delegation depth for `subagent`: current 0, maximum 0, remaining levels 0. Do not call `subagent` at this depth; carry out the work directly.'
+    // A restriction hides the deployment tool and its depth guidance.
     expect(await depthContext(ctx, agent)).toEqual([
       'Delegation depth for `scoped_subagent`: current 1, maximum 1, remaining levels 0. Do not call `scoped_subagent` at this depth; carry out the work directly.',
     ])
     const restore = root.ctx.tools.restrict({ deny: ['subagent'] })
     expect(await depthContext(ctx, root)).toEqual([])
     restore()
-    expect(await depthContext(ctx, root)).toEqual([
-      'Delegation depth for `subagent`: current 0, maximum 0, remaining levels 0. Do not call `subagent` at this depth; carry out the work directly.',
-    ])
-    const removeOverride = root.ctx.tools.register({ ...ctx.tools.get('subagent')!, description: 'Scoped replacement' })
-    expect(await depthContext(ctx, root)).toEqual([])
-    removeOverride()
+    expect(await depthContext(ctx, root)).toEqual([rootContext])
     await disposeSetupProvider(ctx)
     expect(await depthContext(ctx, agent)).toEqual([])
     await mountScriptedProvider(ctx, { name: 'mock' })

@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import type { Agent } from '@deepseek-ai/dsh-agent'
 import { CONTEXT_WINDOW_EXCEEDED_CODE, createAssistantMessage, createSystemMessage, createToolResultMessage, createUserMessage, LlmError, ToolCallId } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId, type Session } from '@deepseek-ai/dsh-session'
+import { createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { compactSurfaceRegion } from '../src/region.ts'
 import type { SummarizationInput, SummaryResult } from '../src/summarizer.ts'
+import { modelAgent } from './model-agent-fixture.ts'
 
 const contexts: Context[] = []
 afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose())) })
@@ -22,12 +23,13 @@ function summary(text = 'The older task details are summarized.'): SummaryResult
 }
 
 /** Each tool unit contains two calls and both results; user units contain one message. */
-function harness(units: readonly ('user' | 'tools')[]) {
+async function harness(units: readonly ('user' | 'tools')[]) {
   const ctx = new Context()
   contexts.push(ctx)
   new SessionProjectionRegistry(ctx)
   const meter = new TokenMeter(ctx)
-  const session = Session.create(SessionId('summary-overflow'))
+  await ctx.plugin(MemorySessionDataService)
+  const session = await createUnpublishedSession(ctx, { id: SessionId('summary-overflow') })
   session.append('turn/start', { turn: 1 })
   const head = session.append('system/message', {
     turn: 1, step: 1, message: createSystemMessage(historyText),
@@ -65,7 +67,7 @@ function harness(units: readonly ('user' | 'tools')[]) {
   const tail = session.append('user/message', createUserMessage({
     content: [{ type: 'text', text: 'Keep the newest request verbatim.' }], source: { kind: 'user' },
   }), { surfaceOp: 'append' })
-  const agent = { session, options: { provider: 'test', model: 'test' } } as Agent
+  const agent = modelAgent(session, { provider: 'test', model: 'test' }, ctx)
   const summarize = vi.fn<(input: SummarizationInput) => Promise<SummaryResult>>()
   const recover = vi.fn<Parameters<typeof compactSurfaceRegion>[0]['recover']>(() => false)
   const requests: SummarizationInput[] = []
@@ -90,7 +92,7 @@ function compactionTypes(session: Session): string[] {
 
 describe('summary context overflow', () => {
   it.each([8, 9])('halves complete prefixes until one fits and preserves the excluded suffix: %s units', async (count) => {
-    const h = harness(Array.from({ length: count }, () => 'user'))
+    const h = await harness(Array.from({ length: count }, () => 'user'))
     h.summarize.mockImplementation(async (input) => {
       if (sourceCount(input) > 2) throw overflow()
       return summary()
@@ -104,7 +106,7 @@ describe('summary context overflow', () => {
   })
 
   it('counts a tool-call message and all its results as one indivisible unit', async () => {
-    const h = harness(['tools', 'user', 'user', 'user'])
+    const h = await harness(['tools', 'user', 'user', 'user'])
     h.summarize.mockRejectedValueOnce(overflow()).mockResolvedValue(summary())
     const result = await h.run()
     expect(h.requests.map(sourceCount)).toEqual([6, 4])
@@ -114,7 +116,7 @@ describe('summary context overflow', () => {
   })
 
   it.each(['user', 'tools'] as const)('stops at one indivisible %s unit without committing a checkpoint', async (unit) => {
-    const h = harness([unit])
+    const h = await harness([unit])
     const error = overflow()
     h.summarize.mockRejectedValue(error)
     const original = [...h.session.surface.nodes]
@@ -125,7 +127,7 @@ describe('summary context overflow', () => {
   })
 
   it('exhausts progressively smaller prefixes when even the first unit overflows', async () => {
-    const h = harness(Array.from({ length: 8 }, () => 'user'))
+    const h = await harness(Array.from({ length: 8 }, () => 'user'))
     const error = overflow()
     h.summarize.mockRejectedValue(error)
     const original = [...h.session.surface.nodes]
@@ -136,7 +138,7 @@ describe('summary context overflow', () => {
   })
 
   it('keeps an explicitly requested range exact', async () => {
-    const h = harness(['user', 'user', 'user', 'user'])
+    const h = await harness(['user', 'user', 'user', 'user'])
     const error = overflow()
     h.summarize.mockRejectedValue(error)
     await expect(h.run(false)).rejects.toBe(error)
@@ -149,7 +151,7 @@ describe('summary context overflow', () => {
     Object.assign(new Error('summary truncated'), { code: 'MAX_TOKENS' }),
     Object.assign(new Error('unclassified failure'), { code: CONTEXT_WINDOW_EXCEEDED_CODE }),
   ])('does not shorten for other failures: %s', async (error) => {
-    const h = harness(['user', 'user', 'user', 'user'])
+    const h = await harness(['user', 'user', 'user', 'user'])
     h.summarize.mockRejectedValue(error)
     await expect(h.run()).rejects.toBe(error)
     expect(h.summarize).toHaveBeenCalledTimes(1)
@@ -157,7 +159,7 @@ describe('summary context overflow', () => {
   })
 
   it('does not retry or invoke recovery after cancellation', async () => {
-    const h = harness(['user', 'user', 'user', 'user'])
+    const h = await harness(['user', 'user', 'user', 'user'])
     const controller = new AbortController()
     const error = overflow()
     h.summarize.mockImplementation(async () => { controller.abort('cancelled'); throw error })
@@ -168,7 +170,7 @@ describe('summary context overflow', () => {
   })
 
   it('rejects a changed surface before considering a smaller selection', async () => {
-    const h = harness(['user', 'user', 'user', 'user'])
+    const h = await harness(['user', 'user', 'user', 'user'])
     h.summarize.mockImplementation(async () => {
       h.session.append('user/message', createUserMessage({
         content: [{ type: 'text', text: 'concurrent input' }], source: { kind: 'user' },
@@ -182,7 +184,7 @@ describe('summary context overflow', () => {
   })
 
   it.each(['manual', 'automatic'] as const)('retains %s stability rules when the excluded suffix changes after shortening', async (mode) => {
-    const h = harness(Array.from({ length: 8 }, () => 'user'))
+    const h = await harness(Array.from({ length: 8 }, () => 'user'))
     if (mode === 'manual') h.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     const replaced = h.selected[6]
     if (replaced === undefined) throw new Error('fixture needs a suffix node')
@@ -212,7 +214,7 @@ describe('summary context overflow', () => {
   })
 
   it('allows a registered durable repair to retain the entire selection', async () => {
-    const h = harness(['user', 'user', 'user', 'user'])
+    const h = await harness(['user', 'user', 'user', 'user'])
     h.summarize.mockRejectedValueOnce(overflow()).mockResolvedValue(summary())
     h.recover.mockImplementationOnce(() => {
       h.session.append('system/message', {
@@ -228,7 +230,7 @@ describe('summary context overflow', () => {
   })
 
   it('preserves the original surface if a smaller summary fails for another reason', async () => {
-    const h = harness(['user', 'user', 'user', 'user'])
+    const h = await harness(['user', 'user', 'user', 'user'])
     const error = new LlmError('provider unavailable', 'SERVER')
     h.summarize.mockRejectedValueOnce(overflow()).mockRejectedValue(error)
     const original = [...h.session.surface.nodes]
@@ -239,7 +241,7 @@ describe('summary context overflow', () => {
   })
 
   it('compares the checkpoint with the smaller source span before committing', async () => {
-    const h = harness(['user', 'user', 'user', 'user'])
+    const h = await harness(['user', 'user', 'user', 'user'])
     h.summarize.mockRejectedValueOnce(overflow()).mockResolvedValue(summary(historyText.repeat(3)))
     const original = [...h.session.surface.nodes]
     await expect(h.run()).rejects.toThrow('summary is not smaller than the shadowed content')

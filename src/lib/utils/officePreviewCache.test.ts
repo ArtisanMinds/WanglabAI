@@ -2,7 +2,9 @@ import { webcrypto } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { OfficePreviewCache } from './officePreviewCache';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+	vi.unstubAllGlobals();
+});
 
 it('coalesces identical conversions while separating sessions and source versions', async () => {
 	vi.stubGlobal('crypto', webcrypto);

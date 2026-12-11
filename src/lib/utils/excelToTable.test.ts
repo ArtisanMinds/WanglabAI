@@ -12,7 +12,8 @@ describe('spreadsheet preview coordinates', () => {
 		{ origin: 'C5', columns: ['C', 'D'], rows: [5, 6] },
 		{ origin: 'AA9', columns: ['AA', 'AB'], rows: [9, 10] }
 	])('keeps cell labels for a worksheet starting at $origin', async ({ origin, columns, rows }) => {
-		const worksheet = utils.aoa_to_sheet(
+		const worksheet = utils.sheet_add_aoa(
+			{},
 			[
 				['<heading>', 42],
 				['value', null]

@@ -3,7 +3,7 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ThemeSnapshot } from '@deepseek-ai/dsh-client-ui-theme/client'
 import { TerminalTheme } from './terminal-theme.ts'
 import type { EmbeddedTerminalFace, TerminalSlot } from './embedded.tsx'
@@ -25,7 +25,7 @@ export function EmbeddedTerminalPanel({
   id, chatId, slot, active, theme, createTerminal, connectTerminal, closeTerminal, t,
 }: TerminalPanelProps) {
   const host = useRef<HTMLDivElement>(null)
-  const colors = useRef<TerminalTheme>()
+  const colors = useRef<TerminalTheme>(undefined)
   const activeRef = useRef(active)
   activeRef.current = active
   const activate = useRef<() => void>(() => {})

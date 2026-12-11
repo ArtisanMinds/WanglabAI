@@ -2306,7 +2306,7 @@ def generated_image_data(images: object, user) -> list[dict]:
 
 
 IMAGE_TOOL_NATIVE_MODEL = "gpt-image-2.5-flare"
-IMAGE_TOOL_MODELS = frozenset((IMAGE_TOOL_NATIVE_MODEL, "gpt-image-2.6-flare", "nano-banana-2.1"))
+IMAGE_TOOL_MODELS = frozenset((IMAGE_TOOL_NATIVE_MODEL, "gpt-image-2.6-flare", "nano-banana-2.1", "nano-banana-3"))
 
 
 def _image_tool_models(request: Request, user) -> dict[str, dict]:

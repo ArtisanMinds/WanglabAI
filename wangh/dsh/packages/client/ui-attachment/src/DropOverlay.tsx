@@ -15,6 +15,7 @@ export interface DropOverlayLabels {
  * @param props.disabled - drops are currently refused; renders the blocked
  * illustration and drops the desc line.
  * @param props.labels - resolved title and limits strings.
+ * @param props.contained - position within the caller's drop region.
  * @returns the overlay layer.
  */
 export function DropOverlay({ disabled, labels, contained = false }: {

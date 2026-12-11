@@ -19,6 +19,7 @@
 	selected={value ? items.find((item) => item.value === value) : null}
 	{items}
 	onSelectedChange={(selectedItem) => {
+		if (typeof selectedItem?.value !== 'string') return;
 		value = selectedItem.value;
 		onChange(value);
 	}}

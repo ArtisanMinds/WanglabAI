@@ -68,8 +68,12 @@
 				const file = inputFiles[0];
 				const reader = new FileReader();
 
-				reader.onload = async (e) => {
-					const csv = e.target.result;
+				reader.onload = async () => {
+					const csv = reader.result;
+					if (typeof csv !== 'string') {
+						stopLoading();
+						return;
+					}
 					const rows = csv.split('\n');
 
 					let userCount = 0;
@@ -110,8 +114,8 @@
 					inputFiles = null;
 					const uploadInputElement = document.getElementById('upload-user-csv-input');
 
-					if (uploadInputElement) {
-						uploadInputElement.value = null;
+					if (uploadInputElement instanceof HTMLInputElement) {
+						uploadInputElement.value = '';
 					}
 
 					stopLoading();
@@ -232,10 +236,9 @@
 
 								<div class="flex-1">
 									<SensitiveInput
-										class="w-full text-sm bg-transparent disabled:text-gray-500 dark:disabled:text-gray-500 outline-hidden"
+										inputClassName="w-full text-sm bg-transparent disabled:text-gray-500 dark:disabled:text-gray-500 outline-hidden"
 										type="password"
 										bind:value={_user.password}
-										aria-label={$i18n.t('Password')}
 										placeholder={$i18n.t('Enter Your Password')}
 										autocomplete="off"
 										required

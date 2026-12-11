@@ -129,7 +129,7 @@
 
 <div
 	class=" flex w-full user-message group"
-	dir={$settings.chatDirection}
+	dir={$settings?.chatDirection === 'RTL' ? 'rtl' : $settings?.chatDirection === 'LTR' ? 'ltr' : 'auto'}
 	id="message-{message.id}"
 	style="scroll-margin-top: 3rem;"
 >
@@ -202,7 +202,7 @@
 				{#if message.files}
 					<div
 						class="mb-1 w-full flex flex-col justify-end overflow-x-auto gap-1 flex-wrap"
-						dir={$settings?.chatDirection ?? 'auto'}
+						dir={$settings?.chatDirection === 'RTL' ? 'rtl' : $settings?.chatDirection === 'LTR' ? 'ltr' : 'auto'}
 					>
 						{#each message.files as file}
 							{@const fileUrl =
@@ -307,8 +307,8 @@
 								const savedScrollTop = messagesContainer?.scrollTop;
 								const savedInnerScroll = editScrollContainer?.scrollTop;
 
-								e.target.style.height = '';
-								e.target.style.height = `${e.target.scrollHeight}px`;
+								e.currentTarget.style.height = '';
+								e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`;
 
 								if (messagesContainer) messagesContainer.scrollTop = savedScrollTop;
 								if (editScrollContainer) editScrollContainer.scrollTop = savedInnerScroll;
@@ -436,15 +436,15 @@
 											min="1"
 											max={siblings.length}
 											on:focus={(e) => {
-												e.target.select();
+												e.currentTarget.select();
 											}}
 											on:blur={(e) => {
-												gotoMessage(message, e.target.value - 1);
+												gotoMessage(message, Number(e.currentTarget.value) - 1);
 												messageIndexEdit = false;
 											}}
 											on:keydown={(e) => {
 												if (e.key === 'Enter') {
-													gotoMessage(message, e.target.value - 1);
+													gotoMessage(message, Number(e.currentTarget.value) - 1);
 													messageIndexEdit = false;
 												}
 											}}
@@ -460,7 +460,7 @@
 
 											await tick();
 											const input = document.getElementById(`message-index-input-${message.id}`);
-											if (input) {
+											if (input instanceof HTMLInputElement) {
 												input.focus();
 												input.select();
 											}
@@ -630,15 +630,15 @@
 											min="1"
 											max={siblings.length}
 											on:focus={(e) => {
-												e.target.select();
+												e.currentTarget.select();
 											}}
 											on:blur={(e) => {
-												gotoMessage(message, e.target.value - 1);
+												gotoMessage(message, Number(e.currentTarget.value) - 1);
 												messageIndexEdit = false;
 											}}
 											on:keydown={(e) => {
 												if (e.key === 'Enter') {
-													gotoMessage(message, e.target.value - 1);
+													gotoMessage(message, Number(e.currentTarget.value) - 1);
 													messageIndexEdit = false;
 												}
 											}}
@@ -654,7 +654,7 @@
 
 											await tick();
 											const input = document.getElementById(`message-index-input-${message.id}`);
-											if (input) {
+											if (input instanceof HTMLInputElement) {
 												input.focus();
 												input.select();
 											}

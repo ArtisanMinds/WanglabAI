@@ -35,8 +35,8 @@ it.each([false, true])('contributes original downloads without open-in-app (embe
     stat: async () => ({ ok: true, value: { absolutePath: '/workspace/image.png' } }),
     readBytes,
   }
-  const session = { openWorkspacePath: vi.fn() }
-  runtime.remote.provideNamespaces({ workspaceFiles, session })
+  const desktopFiles = { open: vi.fn() }
+  runtime.remote.provideNamespaces({ workspaceFiles, desktopFiles })
   const fiber = ctx.plugin({ apply })
   await fiber.await()
   try {

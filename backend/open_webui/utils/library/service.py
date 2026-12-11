@@ -1234,9 +1234,11 @@ def scoped_jobs(db):
         else_=func.coalesce(LibraryGroupShare.group_id, LibraryPaper.metadata_json["group_upload"].as_string(),
                             LibraryJob.options["_guide_group_id"].as_string()))
     scope = func.coalesce("group:" + group, "user:" + LibraryJob.user_id)
+    # A guide holds its scope's slot while reading pages; later stages make one call at a time.
+    stage = func.coalesce(LibraryJob.result["stage"].as_string(), "pages")
     return db.query(LibraryJob.id, LibraryJob.user_id, LibraryJob.kind, LibraryJob.status,
         LibraryJob.lease_until, LibraryJob.created_at, LibraryJob.updated_at, LibraryPaper.document_id,
-        scope.label("scope")).join(LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).outerjoin(
+        scope.label("scope"), stage.label("stage")).join(LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).outerjoin(
             LibraryGroupShare, and_(LibraryGroupShare.id == share_id, LibraryGroupShare.revoked_at.is_(None)))
 
 
@@ -1258,10 +1260,12 @@ def eligible_job_slots(db, now):
         and_(peer.kind.in_(changes_source), embeds_saved_guide_source == 0), LibraryJob.kind.in_(changes_source),
         (peer.kind == "embed") == (LibraryJob.kind == "embed"))).exists()
     # Pending recognition precedes work on its output. A guide will enqueue
-    # embeddings for the new revision, so give it the same precedence over embedding.
-    dependencies = same_document.where(peer.status == "queued", peer.lease_until <= now, or_(
-        and_(LibraryJob.kind.not_in(preparing), peer.kind.in_(preparing)),
-        and_(LibraryJob.kind == "recognize", peer.kind == "parse"),
+    # embeddings for the new revision, so give it the same precedence over embedding,
+    # including a guide that waits for its scope's slot or its retry time.
+    dependencies = same_document.where(peer.status == "queued", or_(
+        and_(peer.lease_until <= now, or_(
+            and_(LibraryJob.kind.not_in(preparing), peer.kind.in_(preparing)),
+            and_(LibraryJob.kind == "recognize", peer.kind == "parse"))),
         and_(LibraryJob.kind == "embed", peer.kind == "guide"))).exists()
     return db.query(LibraryJob.id.label("id")).join(
         LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).filter(
@@ -1294,7 +1298,7 @@ def claim_job(job_id: str, user_id: str, lease_seconds: int = 300):
                 db.execute(select(func.pg_advisory_xact_lock(lock)))
             running = db.query(func.count()).select_from(scoped).filter(
                 scoped.c.scope == scope, scoped.c.kind == "guide", scoped.c.status == "running",
-                scoped.c.lease_until >= now).scalar()
+                scoped.c.lease_until >= now, scoped.c.stage == "pages").scalar()
             if running >= GUIDE_CONCURRENCY:
                 return None
         if eligible_job_slots(db, now).filter(LibraryJob.id == job.id).first() is None:
@@ -1307,6 +1311,9 @@ def claim_job(job_id: str, user_id: str, lease_seconds: int = 300):
         if job.kind == "guide":
             result = dict(job.result or {})
             result.pop("automatic_retry_at", None)
+            # A page run holds its scope slot from the claim; a summary retry reads only saved pages.
+            if not (job.options or {}).get("_guide_cache_only"):
+                result["stage"] = "pages"
             result.setdefault("timing", {"started_at": now})
             fields["result"] = result
         changed = db.query(LibraryJob).filter_by(id=job_id, user_id=user_id, status="queued").update(

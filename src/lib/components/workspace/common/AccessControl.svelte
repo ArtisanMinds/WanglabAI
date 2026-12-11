@@ -159,16 +159,17 @@
 				grant.principal_type === 'user' && grant.principal_id === '*' && grant.permission === 'read'
 		);
 
-	const currentGrants = (): AccessGrant[] =>
-		Array.isArray(accessGrants) ? (accessGrants as AccessGrant[]) : [];
+	const currentGrants = (grants: unknown = accessGrants): AccessGrant[] =>
+		Array.isArray(grants) ? grants : [];
 
 	const getPrincipalIdsByPermission = (
 		principalType: 'user' | 'group',
-		permission: 'read' | 'write'
+		permission: 'read' | 'write',
+		grants: unknown
 	): string[] =>
 		Array.from(
 			new Set(
-				currentGrants()
+				currentGrants(grants)
 					.filter(
 						(grant) => grant.principal_type === principalType && grant.permission === permission
 					)
@@ -349,12 +350,14 @@
 	$: if (readGroupIds.length > 0 || writeGroupIds.length > 0) {
 		void ensureGroupsByIds([...readGroupIds, ...writeGroupIds]);
 	}
-	$: readGroupIds = (accessGrants, getPrincipalIdsByPermission('group', 'read'));
-	$: writeGroupIds = (accessGrants, getPrincipalIdsByPermission('group', 'write'));
-	$: readUserIds =
-		(accessGrants, getPrincipalIdsByPermission('user', 'read').filter((id) => id !== '*'));
-	$: writeUserIds =
-		(accessGrants, getPrincipalIdsByPermission('user', 'write').filter((id) => id !== '*'));
+	$: readGroupIds = getPrincipalIdsByPermission('group', 'read', accessGrants);
+	$: writeGroupIds = getPrincipalIdsByPermission('group', 'write', accessGrants);
+	$: readUserIds = getPrincipalIdsByPermission('user', 'read', accessGrants).filter(
+		(id) => id !== '*'
+	);
+	$: writeUserIds = getPrincipalIdsByPermission('user', 'write', accessGrants).filter(
+		(id) => id !== '*'
+	);
 
 	$: selectedUserIds = Array.from(new Set([...readUserIds, ...writeUserIds]));
 

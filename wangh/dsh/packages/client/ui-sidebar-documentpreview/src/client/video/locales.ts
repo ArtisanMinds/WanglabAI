@@ -29,7 +29,7 @@ export const en = {
   decode: 'The video could not be decoded. It may be damaged or use an unsupported codec.',
 } satisfies Record<VideoPreviewKey, string>
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Native video playback, loading, and failure text. */
     sidebarVideo: VideoPreviewKey

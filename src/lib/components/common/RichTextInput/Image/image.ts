@@ -1,4 +1,4 @@
-import { mergeAttributes, Node, nodeInputRule } from '@tiptap/core';
+import { mergeAttributes, Node, nodeInputRule, type Storage } from '@tiptap/core';
 
 export interface ImageOptions {
 	/**
@@ -33,6 +33,10 @@ export interface SetImageOptions {
 }
 
 declare module '@tiptap/core' {
+	interface Storage {
+		files?: Array<{ id: string; url?: string }>;
+	}
+
 	interface Commands<ReturnType> {
 		image: {
 			/**
@@ -149,9 +153,9 @@ export const Image = Node.create<ImageOptions>({
 			img.setAttribute('title', node.attrs.title || '');
 
 			img.addEventListener('data', (e) => {
-				const files = e?.files || [];
+				const files = (e as Event & { files?: Storage['files'] }).files || editor.storage.files || [];
 				if (files && node.attrs.src.startsWith('data://')) {
-					const file = editorFiles.find((f) => f.id === fileId);
+					const file = files.find((f) => f.id === fileId);
 					if (file) {
 						img.setAttribute('src', file.url || '');
 					} else {

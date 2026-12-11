@@ -309,7 +309,8 @@ async def test_stalled_upstream_handshake_is_cancelled_at_the_deadline(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_handshake_deadline_does_not_end_an_established_stream(monkeypatch, caplog):
+@pytest.mark.parametrize("end", ["upstream", "closed-browser", "timeout"])
+async def test_handshake_deadline_does_not_end_an_established_stream(monkeypatch, caplog, end):
     caplog.set_level(logging.INFO, logger=dsh_web.__name__)
     streaming = asyncio.Event()
     release = asyncio.Event()
@@ -318,6 +319,11 @@ async def test_handshake_deadline_does_not_end_an_established_stream(monkeypatch
     async def downlink(*_args, **_kwargs):
         streaming.set()
         await release.wait()
+        if end == "closed-browser":
+            socket.application_state = dsh_web.WebSocketState.DISCONNECTED
+            raise dsh_web.WebSocketDisconnected('Cannot call "send" once a close message has been sent.')
+        if end == "timeout":
+            raise asyncio.TimeoutError()
     upstream = SimpleNamespace(protocol=None, close=AsyncMock())
     client = SimpleNamespace(ws_connect=AsyncMock(return_value=upstream))
     monkeypatch.setattr(dsh_web, "_get_proxy_session", AsyncMock(return_value=client))
@@ -340,8 +346,12 @@ async def test_handshake_deadline_does_not_end_an_established_stream(monkeypatch
         release.set()
         await asyncio.wait_for(carrier, 1)
     socket.accept.assert_awaited_once()
-    socket.close.assert_awaited_once_with(code=1013, reason="Conversation connection lost")
+    if end == "closed-browser":
+        socket.close.assert_not_awaited()
+    else:
+        socket.close.assert_awaited_once_with(code=1013, reason="Conversation connection lost")
     upstream.close.assert_awaited_once()
+    assert ("DSH Remote stream failed" in caplog.text) == (end == "timeout")
     assert "phase=webui-to-worker-handshake" not in caplog.text
 
 

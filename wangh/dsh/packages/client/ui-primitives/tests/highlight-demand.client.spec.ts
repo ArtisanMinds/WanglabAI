@@ -17,7 +17,7 @@ afterEach(() => { vi.useRealTimers() })
 
 it('keeps a blank or prose-only client free of grammar initialization until code needs it', async () => {
   vi.useFakeTimers()
-  const { grammarForHint, highlightLines, highlightToHtml } = await import('../src/markdown/highlight.ts')
+  const { grammarForHint, highlightLines, highlightToHtml } = await import('../src/client/markdown/highlight.ts')
   expect(grammarForHint('ts')).toBe('typescript')
   expect(highlightToHtml('Plain text', undefined)).toBeUndefined()
   expect(highlightLines('Unsupported code', 'unknown')).toBeUndefined()

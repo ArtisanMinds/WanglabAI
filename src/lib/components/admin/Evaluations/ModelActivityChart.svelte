@@ -32,7 +32,7 @@
 
 		if (aggregateWeekly && history.length > 7) {
 			// Aggregate daily data into weekly buckets
-			const weeklyData: { [key: string]: { won: number; lost: number; startDate: string } } = {};
+			const weeklyData: Record<string, (typeof history)[number]> = {};
 			history.forEach((h) => {
 				const date = new Date(h.date);
 				// Get the Monday of this week as the bucket key
@@ -43,24 +43,20 @@
 				const weekKey = monday.toISOString().split('T')[0];
 
 				if (!weeklyData[weekKey]) {
-					weeklyData[weekKey] = { won: 0, lost: 0, startDate: weekKey };
+					weeklyData[weekKey] = { date: weekKey, won: 0, lost: 0 };
 				}
 				weeklyData[weekKey].won += h.won;
 				weeklyData[weekKey].lost += h.lost;
 			});
 
 			chartData = Object.values(weeklyData).sort(
-				(a, b) => new Date(a.startDate).getTime() - new Date(b.startDate).getTime()
+				(a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
 			);
 		}
 
-		const labels = chartData.map((h) => {
-			const date = new Date('startDate' in h ? h.startDate : h.date);
-			if (aggregateWeekly) {
-				return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-			}
-			return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-		});
+		const labels = chartData.map((h) =>
+			new Date(h.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+		);
 
 		// Diverging chart: wins go UP (positive), losses go DOWN (negative)
 		const wonData = chartData.map((h) => h.won);

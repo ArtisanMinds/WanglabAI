@@ -43,7 +43,7 @@ it('opens cold history, branches, reopens, and switches Chat/Work through a same
     socket.on('socketerror', error => diagnostic.push(`ws error ${String(error)}`))
   })
   try {
-    const fixture = createChatScrollFixture({ markerPrefix: 'EMBEDDED_WORKFLOW', title: 'Embedded workflow', turns: 2 })
+    const fixture = await createChatScrollFixture({ markerPrefix: 'EMBEDDED_WORKFLOW', title: 'Embedded workflow', turns: 2 })
     const sourceId = await seedSession(scaffold, fixture.log, 'embedded-workflow-source', 'standard')
     const target = { sessionId: sourceId, root: scaffold.workspaceCwd, chatPath: '/c/source', chatId: 'source' }
     await page.addInitScript(() => {
@@ -79,11 +79,14 @@ it('opens cold history, branches, reopens, and switches Chat/Work through a same
     const expandedPanel = column.locator('[data-sidebar-right-panel][data-sidebar-right-open]')
     const fullscreenPanel = column.locator('[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open]')
     const pushPanel = column.locator('[data-sidebar-right-panel="push"][data-sidebar-right-open]')
+    const openWorkspace = () => page.evaluate(() => document.querySelector('iframe')!.contentWindow!
+      .postMessage({ type: 'wangh:dsh:open-panel', panel: 'workspace' }, location.origin))
     await frame.getByText(fixture.markers.assistant(2), { exact: false }).waitFor({ timeout: 30_000 })
-    await pushPanel.locator('[data-files-body]').getByRole('button', { name: 'embedded-notes.txt', exact: true }).waitFor()
     await expect.poll(() => page.evaluate(() => Reflect.get(window, '__testMessages'))).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: 'wangh:dsh:runtime-state', sessionId: sourceId, ready: true }),
     ]))
+    await openWorkspace()
+    await pushPanel.locator('[data-files-body]').getByRole('button', { name: 'embedded-notes.txt', exact: true }).waitFor()
     await frame.locator('[data-turn-tail="2"]').getByRole('button', { name: 'Branch into a new conversation', exact: true }).click()
     await expect.poll(() => page.evaluate(() => Reflect.get(window, '__testMessages')), { timeout: 15_000 }).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: 'wangh:dsh:chat-rebound', requestId: 'branch-browser-test' }),
@@ -141,8 +144,7 @@ it('opens cold history, branches, reopens, and switches Chat/Work through a same
     await frame.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect.poll(() => input.textContent()).toBe('EMBEDDED_IDLE_DRAFT')
 
-    await page.evaluate(() => document.querySelector('iframe')!.contentWindow!
-      .postMessage({ type: 'wangh:dsh:open-panel', panel: 'workspace' }, location.origin))
+    await openWorkspace()
     await column.locator('[data-files-body]:visible').getByRole('button', { name: 'embedded-notes.txt', exact: true }).click()
     const preview = column.locator('[data-textpreview-body]:visible')
     await preview.getByText('EMBEDDED_FILE_PREVIEW', { exact: true }).waitFor()

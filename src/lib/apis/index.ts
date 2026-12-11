@@ -268,7 +268,16 @@ export interface ModelConfig {
 
 export interface ModelMeta {
 	description?: string;
-	capabilities?: object;
+	capabilities?: {
+		citations?: boolean;
+		file_upload?: boolean;
+		is_image_model?: boolean;
+		status_updates?: boolean;
+		vision?: boolean;
+		[key: string]: unknown;
+	};
+	tags?: { name: string }[];
+	user?: { community?: boolean; username?: string; name?: string };
 	profile_image_url?: string;
 	hidden?: boolean;
 }

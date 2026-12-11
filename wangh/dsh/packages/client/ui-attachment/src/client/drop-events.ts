@@ -1,6 +1,6 @@
 /** Document drag-and-drop listeners owned by one mounted attachment view. */
 import { FILE_DRAG_TOKEN_TYPE } from '@deepseek-ai/dsh-util-file-drag'
-import { uploadItemsFromDrop } from '@deepseek-ai/dsh-client-ui-primitives'
+import { uploadItemsFromDrop } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ComposerAttachmentsProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 
 /**
@@ -45,7 +45,7 @@ export function installDocumentDropEvents(
     const dataTransfer = event.dataTransfer
     if (dataTransfer === null || (!dataTransfer.types.includes('Files') && !dataTransfer.types.includes(FILE_DRAG_TOKEN_TYPE))) return null
     if (dataTransfer.types.includes(FILE_DRAG_TOKEN_TYPE)
-      && (!(event.target instanceof Element) || event.target.closest('[data-composer-card]') === null)) return null
+      && (event.target as Partial<Element>).closest?.('[data-composer-card]') == null) return null
     return dataTransfer
   }
   const reset = (): void => {

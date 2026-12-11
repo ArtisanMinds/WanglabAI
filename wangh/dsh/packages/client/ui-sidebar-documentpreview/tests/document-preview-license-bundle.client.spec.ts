@@ -93,17 +93,17 @@ describe('published document preview licenses', () => {
       } } } })
       expect(frontmatterInitialized).toBe(true)
       let initialized = false
-      runInNewContext(excel, { window: { __ModuleLoader__: { load: (registration: {
+      runInNewContext('globalThis.window = globalThis;\n' + excel, { __ModuleLoader__: { load: (registration: {
         factory: (resolve: (specifier: string) => unknown) => { ExcelBody: unknown }
       }) => {
         const loaded = registration.factory((specifier) => {
-          if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return {}
-          if (specifier === 'react' || specifier === 'react/jsx-runtime' || specifier === 'react-dom') return require(specifier)
+          if (specifier === '@deepseek-ai/dsh-client-ui-primitives/client') return {}
+          if (['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client'].includes(specifier)) return require(specifier)
           throw new Error(`Unexpected browser dependency: ${specifier}`)
         })
         expect(typeof loaded.ExcelBody).toBe('function')
         initialized = true
-      } } } })
+      } } })
       expect(initialized).toBe(true)
       const pdfRoot = dirname(require.resolve('pdfjs-dist/package.json'))
       for (const name of licenseNames) {

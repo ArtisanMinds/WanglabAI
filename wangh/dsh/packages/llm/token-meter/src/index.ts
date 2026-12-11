@@ -17,12 +17,11 @@ import type {
   SessionLogOffset as SessionLogOffsetType,
 } from '@deepseek-ai/dsh-session'
 import {
-  canonicalHeader,
-  headerEquals,
   isSurfaceEvent,
   SessionLogOffset,
   SessionSeq,
 } from '@deepseek-ai/dsh-session'
+import { canonicalHeader, headerEquals } from '@deepseek-ai/dsh-session-store'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type {
   ContextPressureProjection,
@@ -135,7 +134,8 @@ export class TokenMeter extends Service {
    * pricing charges each retained image its visual tokens plus its
    * model-visible text, while other routes keep the fixed heuristic. Provider
    * usage is reused only when the latest successful call's canonical request
-   * envelope matches `requestHeader` and its total is no lower than that
+   * envelope matches `requestHeader`, no later history replacement invalidates
+   * it, and its total is no lower than that
    * call's full route-priced anchor; otherwise the complete envelope and
    * surface are repriced. The anchor includes all surface nodes immediately
    * before the assistant message, including inputs admitted after step/start.
@@ -317,6 +317,9 @@ export class TokenMeter extends Service {
     if (event.type === 'assistant/message') {
       state.anchorNodes = [...state.surface]
       state.anchorHeader = state.header
+    } else if (event.type === 'user/message' && event.surfaceOp !== 'append') {
+      state.anchorNodes = []
+      state.anchorHeader = undefined
     }
     if (plan !== undefined) commitSurfaceTokens(state.surface, plan)
   }

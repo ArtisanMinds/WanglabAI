@@ -11,8 +11,8 @@ export interface AgentPreset {
 
 /** Registry selection policy. */
 export interface Config {
-  /** Deployment default when the caller omits a preset. */
-  default: string
+  /** Deployment default when the caller omits a preset. Without one, such a caller fails. */
+  default?: string
   /** Embedded deployments may switch completed conversations while truly idle. */
   allowIdleSelection?: boolean
   /** User-selected default; edited through Settings. */

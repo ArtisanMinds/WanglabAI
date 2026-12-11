@@ -11,7 +11,7 @@ kind: "package-reference"
 
 ## 概述
 
-通过输入框或 `/model` 弹窗切换既有 Session 的模型与思考等级。两个入口共用按提供方分组的选项，变更从下一次请求生效。图片模型仅在能力设置启用后显示质量和比例选项；已选模型不可用时，输入框保持禁用，直到选择或恢复可用模型。
+通过输入框或 `/model` 弹窗切换既有 Session 的模型与思考等级。两个入口共用按提供方分组的选项，变更从下一次请求生效。图片模型仅在能力设置启用后显示质量和比例选项；已选模型不可用时，输入框保持禁用，直到选择或恢复可用模型。 本地可继续子代理可以选择自己的模型，父代理和用户默认值保持原有选择。
 
 ## 目录
 
@@ -47,7 +47,7 @@ DeepSeek 账号和 API Key 路由显示为独立提供方分组，各自展示�
 
 composer 菜单中的模型名称和推理等级均使用 400（regular）字重，包括选中项。搜索框沿用 command 弹窗的紧凑样式，在浅／深色主题下均保持背景和边框透明，不显示前置图标，占位文字使用 caption 色。主指针精度较低的设备使用 16px 搜索文字，避免 Safari 聚焦缩放；精细指针设备保留 12px。搜索内容非空时显示清除按钮；点击后恢复完整列表，并将焦点留在搜索框。
 
-两个入口均按提供方分组，DeepSeek 账号排第一，DeepSeek API 排第二，第三方提供方保持目录原有顺序。两者采用 [ui-primitives](../ui-primitives/README.zh.md#understand-the-implementation) 异步观察的共享吸顶标题：原位透明，仅吸顶时使用主题的 94% 不透明填充，macOS 桌面端以外使用 `md` 圆角。composer 菜单只显示模型与推理强度名称。导航箭头与关联的模型或推理强度值使用相同的前景色。`/model` 弹窗以提供方名称作为分组标题、模型名称作为选项行，不在每行重复提供方，也不显示目录说明。搜索占位文字、无匹配提示和空目录提示与 composer 模型菜单共用同一组本地化文案。弹窗应用所选模型的默认推理强度；composer 随后可以选择任一已公布的推理强度。适配器没有推理元数据时不显示 Effort 行；不存在任意推理强度输入。
+两个入口均按提供方分组，DeepSeek 账号排第一，DeepSeek API 排第二，第三方提供方保持目录原有顺序。两者采用 [ui-primitives](../ui-primitives/README.zh.md#understand-the-implementation) 异步观察的共享吸顶标题：原位透明，仅吸顶时使用主题的 94% 不透明填充，macOS 桌面端以外使用 `md` 圆角。composer 菜单只显示模型与推理强度名称。对 DeepSeek 账号和 DeepSeek API 两个提供方，菜单不列出 `off`，除非它是模型的默认强度，因为关闭思考的对话效果不好；已保存的 `off` 仍在触发按钮上显示名称。导航箭头与关联的模型或推理强度值使用相同的前景色。`/model` 弹窗以提供方名称作为分组标题、模型名称作为选项行，不在每行重复提供方，也不显示目录说明。搜索占位文字、无匹配提示和空目录提示与 composer 模型菜单共用同一组本地化文案。弹窗应用所选模型的默认推理强度；composer 随后可以选择任一已公布的推理强度。适配器没有推理元数据时不显示 Effort 行；不存在任意推理强度输入。
 
 展开的控件无法排在同一行时，composer 将模型与推理强度文字替换为模型图标；空间足够后恢复文字。触发器的无障碍名称、提示和菜单仍提供完整选择。
 
@@ -81,7 +81,9 @@ composer 菜单中的模型名称和推理等级均使用 400（regular）字重
 
 composer 的 `ModelSelect` 与 `/model` 选项构建器共用[提供方排序](src/client/provider-order.ts)，两个搜索框均在每个提供方内使用共享的[文本搜索](../../util/text-search/README.zh.md)。命令通过 [popupSelect API](../ui-commands/README.zh.md#use-this-package) 提供可选分组；两个入口均使用 `MenuGroup`，并在渲染分组变化时重建其吸顶观察器。命令弹窗撑满 composer 浮层，按钮则保留紧凑菜单。
 
-两个入口共用 `ModelDirectoryResolver`（`ctx.modelDirectories`）持有的每个 Session 一份 `ModelDirectory`，以及一份共享 `ModelCatalogDirectory`：`/model` popupSelect 贡献项（经 `ctx.commandUi` 注册）与 composer 的具名 `conversation.input.model` 位都经 `session.modelCatalog` 加载共享目录、经 `session.selectModel` 通过同一个 `ModelDirectory` 实例提交，因此任一入口所做的切换正是另一个入口接下来显示的。目录加载与 Session 选择分别作废过期响应。目录把最近一次提交的选择发布为 `pending`，直到它完成或被替换连接作废；Session 投影仍遵循自己的代次生命周期。自动目录读取在首次连接就绪时开始；授权作用域不变时，共享已有的在途读取并保留其选择。替换连接或授权作用域变化会作废目录及待完成的选择。目录按会话惰性解析，随会话作用域一并 dispose（资源释放）；已寻址 subagent 会话不公开任一入口。转发的适配器、提供方设置及凭据更新刷新共享目录；展示与权限预设设置不触发目录刷新。
+两个入口共用 `ModelDirectoryResolver`（`ctx.modelDirectories`）持有的每个 Session 一份 `ModelDirectory`，以及一份共享 `ModelCatalogDirectory`：`/model` popupSelect 贡献项（经 `ctx.commandUi` 注册）与 composer 的具名 `conversation.input.model` 位都经 `models.catalog` 加载共享目录，并通过同一个 `ModelDirectory` 实例提交，因此任一入口所做的切换正是另一个入口接下来显示的。目录加载与 Session 选择分别作废过期响应。目录把最近一次提交的选择发布为 `pending`，直到它完成或被替换连接作废；Session 投影仍遵循自己的代次生命周期。自动目录读取在首次连接就绪时开始；授权作用域不变时，共享已有的在途读取并保留其选择。替换连接或授权作用域变化会作废目录及待完成的选择。目录按会话惰性解析，随会话作用域一并 dispose（资源释放）。转发的适配器、提供方设置及凭据更新刷新共享目录；展示与权限预设设置不触发目录刷新。 内嵌宿主通过 `session.modelCatalog` 提供当前用户授权的目录。
+
+普通 Session 通过 `session.selectModel` 提交。本地可继续子代理通过 `subagents.selectModelByUser` 提交，并订阅子 Session 的 `modelSelection` 投影。
 
 </details>
 
@@ -102,7 +104,7 @@ composer 的 `ModelSelect` 与 `/model` 选项构建器共用[提供方排序](s
 <a id="model-experience"></a>
 ## 模型体验
 
-两个入口提交的 `session.selectModel` 选择会间接影响模型：Host 会在下一次提示词组装边界为完整的 `ModelSelection` 创建快照，并负责使其对模型生效；运行中的步骤则保留已组装的选择。
+两个入口提交的模型选择会间接影响模型：Host 会在下一次提示词组装边界为完整的 `ModelSelection` 创建快照，并负责使其对模型生效；运行中的步骤则保留已组装的选择。
 
 #### KV Cache 影响
 
@@ -114,7 +116,7 @@ composer 的 `ModelSelect` 与 `/model` 选项构建器共用[提供方排序](s
 
 这些限制界定了当前模型选择界面。它们是当前包约束，不是通用模型路由器对比或任务积压。
 
-- **无创建期或已寻址 subagent 选择**——两个入口都要求既有普通会话的 agent（智能体）；没有可纳入会话创建的草稿阶段模型选择，subagent 继续执行也有意不公开独立的模型选择约定。
+- **选择需要既有会话**——普通 Session 和本地可继续子代理支持选择；一次性、未知模式和外部子代理保持只读。子代理选择要求拥有可恢复的本地子 Session 的访问权。
 - **目录名仅供呈现**——选择与持久化使用提供方／模型／推理强度 id；目录查询或确切模型元数据查询失败的提供方以不可选失败行列出，重新加载前保持原样。
 - **不能任意输入推理强度**——composer 仅提供确切模型由适配器公布的推理强度；适配器没有推理元数据时不显示 Effort 行。
 - **角标只出现在 composer 模型位**——`/model` 弹窗各行、触发按钮的无障碍名称及其提示仍只显示目录名称。

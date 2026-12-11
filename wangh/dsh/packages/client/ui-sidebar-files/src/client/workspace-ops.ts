@@ -1,8 +1,8 @@
 /** Account-scoped file operations use the existing BFF and Executor routes. */
-import type { WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { CompareWorkspaceFiles } from './file-comparison.ts'
 import { parseFileComparison } from './file-comparison.ts'
-import { downloadFile, requestBrowserDownload, MAX_UPLOAD_BYTES, uploadRequest } from '@deepseek-ai/dsh-client-ui-primitives'
+import { downloadFile, requestBrowserDownload, MAX_UPLOAD_BYTES, uploadRequest } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /** A live executor still needs the workspace archive endpoint. */
 export class WorkspaceUpdatingError extends Error {}

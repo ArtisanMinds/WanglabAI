@@ -1,7 +1,8 @@
 import asyncio
+import gzip
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -11,6 +12,107 @@ from websockets.asyncio.server import serve
 
 from terminals.routers import proxy as package_proxy
 from wangh.runtime import gateway, terminals_proxy
+
+
+@pytest.fixture(params=[package_proxy, terminals_proxy])
+def terminal_proxy(request, monkeypatch):
+    proxy = request.param
+    instance = SimpleNamespace(host="executor.test", port=8000, api_key="test-only")
+    monkeypatch.setattr(proxy, "_resolve_instance", AsyncMock(return_value=instance))
+    if proxy is terminals_proxy:
+        monkeypatch.setattr(proxy, "_activity_heartbeat", AsyncMock())
+
+    async def send(transport, method, path, body=b"", headers=()):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            monkeypatch.setattr(proxy, "_get_proxy_client", AsyncMock(return_value=client))
+            invalidate = Mock()
+            state = SimpleNamespace(backend=SimpleNamespace(invalidate_status=invalidate))
+            request = Request({
+                "type": "http", "method": method, "path": "/" + path,
+                "query_string": b"", "headers": list(headers),
+                "app": SimpleNamespace(state=state),
+            }, receive=AsyncMock(return_value={"type": "http.request", "body": body, "more_body": False}))
+            response = await proxy._proxy_request(request, "owner", path)
+            payload = getattr(response, "body", None)
+            if payload is None:
+                payload = b"".join([part async for part in response.body_iterator])
+            if response.background:
+                await response.background()
+            return response.status_code, response.headers, payload, invalidate.call_count
+
+    return send
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [httpx.ReadError, httpx.RemoteProtocolError])
+@pytest.mark.parametrize("method,path,body,expected", [
+    ("POST", "browser/sessions", b'{"profile":"test"}', 502),
+    ("POST", "files/move", b"", 502),
+    ("GET", "files/download", b"payload", 502),
+    ("GET", "files/download", b"", 200),
+    ("HEAD", "files/download", b"", 200),
+])
+async def test_terminal_proxy_only_retries_empty_reads_after_a_lost_response(terminal_proxy, method, path, body, expected, error):
+    upstream = []
+
+    async def transport(request):
+        upstream.append((request.method, request.content))
+        if len(upstream) == 1:
+            raise error("Upstream closed before sending response headers")
+        return httpx.Response(200, stream=httpx.ByteStream(b""))
+
+    code, _, _, invalidations = await terminal_proxy(transport, method, path, body)
+    assert code == expected
+    assert upstream == [(method, body)] * (2 if expected == 200 else 1)
+    assert invalidations == 1
+
+
+@pytest.mark.asyncio
+async def test_terminal_proxy_retries_a_write_if_no_connection_was_established(terminal_proxy):
+    accepted = []
+    attempts = 0
+
+    async def transport(request):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ConnectError("Connection refused")
+        accepted.append(request.content)
+        return httpx.Response(201, stream=httpx.ByteStream(b""))
+
+    code, _, _, invalidations = await terminal_proxy(transport, "POST", "browser/sessions", b"{}")
+    assert code == 201 and attempts == 2 and invalidations == 1
+    assert accepted == [b"{}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method,code", [("GET", 200), ("GET", 206), ("HEAD", 200)])
+async def test_terminal_proxy_preserves_compressed_bytes_and_headers(terminal_proxy, method, code):
+    plain = b"sample text" * 100
+    compressed = gzip.compress(plain)
+    upstream_headers = {"Content-Encoding": "gzip", "Content-Length": str(len(compressed))}
+    range_headers = ()
+    if code == 206:
+        upstream_headers["Content-Range"] = f"bytes 0-{len(compressed) - 1}/{len(compressed) + 10}"
+        range_headers = ((b"range", f"bytes=0-{len(compressed) - 1}".encode()),)
+    upstream = httpx.Response(code, headers=upstream_headers, stream=httpx.ByteStream(b"" if method == "HEAD" else compressed))
+
+    async def transport(request):
+        assert request.method == method
+        assert ("range" in request.headers) == (code == 206)
+        return upstream
+
+    status, headers, body, _ = await terminal_proxy(transport, method, "files/download", headers=range_headers)
+    assert status == code
+    assert len(compressed) < len(plain)
+    for key, value in upstream_headers.items():
+        assert headers[key] == value
+    if method == "HEAD":
+        assert body == b""
+    else:
+        assert body == compressed
+        assert gzip.decompress(body) == plain
+    assert upstream.is_closed
 
 
 @pytest.mark.parametrize("proxy", [gateway, package_proxy, terminals_proxy])

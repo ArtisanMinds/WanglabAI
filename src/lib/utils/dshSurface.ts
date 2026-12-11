@@ -137,7 +137,8 @@ export function dshCompletionNotification(
 			type: 'chat:completion',
 			data: {
 				done: true, notification_id: `dsh:${sessionId}:${turn}`,
-				content: body, finish_reason: reason
+				content: body, finish_reason: reason,
+				...(event.data.requireInteraction === true ? { requireInteraction: true } : {})
 			}
 		}
 	};

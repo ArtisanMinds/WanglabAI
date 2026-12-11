@@ -618,13 +618,16 @@ async function workspaceFiles({ defaultWorkspace = false, terminalThemes = false
   }
   await page.getByRole('button', { name: /^(Toggle Sidebar|切换侧边栏)$/ }).filter({ visible: true }).last().click();
   const filesTab = frame.getByRole('tab', { name: /^(Files|文件)(?:\s|$)/ }).filter({ visible: true }).first();
+  const panel = frame.locator('[data-sidebar-right-panel][data-sidebar-right-open]:visible');
+  await panel.waitFor();
+  if (!await filesTab.isVisible()) await panel.locator('[data-sidebar-right-guide-entry="files"]').click();
   await filesTab.click();
   const tree = frame.locator('[data-files-state="tree"]');
   await tree.waitFor({ state: 'visible', timeout: 60000 });
   await tree.locator('[data-files-row="loading"]').waitFor({ state: 'hidden', timeout: 60000 });
   assert.equal(await tree.locator('[data-files-row="failed"]').count(), 0, 'Workspace listing failed');
   const files = smallFiles();
-  await tree.getByRole('button', { name: /^(Upload attachments|上传附件)$/ }).click();
+  await tree.getByRole('button', { name: /^(File actions|文件操作)$/ }).click();
   const upload = frame.getByRole('menuitem', { name: /^(Upload files|上传文件)$/ });
   await upload.waitFor();
   await upload.evaluate(element => { if (element.disabled || element.getAttribute('aria-disabled') === 'true') throw new Error('Bound workspace upload is disabled'); });
@@ -698,7 +701,6 @@ async function workspaceFiles({ defaultWorkspace = false, terminalThemes = false
     assert(colors[0].screenBackground !== colors[1].screenBackground || colors[0].rowBackground !== colors[1].rowBackground || colors[0].textColor !== colors[1].textColor, 'Rendered xterm screen and text kept the same colors across light/dark changes');
     await changeTheme(/^(Light|浅色)$/, false);
   }
-  const panel = frame.locator('[data-sidebar-right-panel][data-sidebar-right-open]:visible');
   const beforePanel = await panel.boundingBox();
   const handle = frame.locator('[data-side="rightbar"]');
   const resizeEvidence = report.measurements.sidebarResize = { beforePanel, dragTargets: [] };

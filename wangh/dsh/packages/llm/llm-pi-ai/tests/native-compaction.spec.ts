@@ -54,6 +54,39 @@ async function assemble(adapter: PiAiAdapter, options: GenerateOptions): Promise
 }
 
 describe('native Responses compaction', () => {
+  it.each(['compaction', 'compaction_summary', 'context_compaction'])(
+    'replays the latest encrypted %s item through continuation and another compaction', async (type) => {
+      const checkpoint = { type, encrypted_content: 'x'.repeat(120) }
+      const window = [{ ...checkpoint, type: type === 'compaction_summary' ? 'compaction' : type }, assistant]
+      const server = await mockServer([
+        { body: JSON.stringify({ output: [output[0], checkpoint, assistant] }) },
+        { events: responseEvents },
+        { body: JSON.stringify({ output: [checkpoint] }) },
+      ])
+      const runtime = adapter(server.url)
+      const result = await assemble(runtime, { provider, model, nativeCompaction: true, messages: [] })
+      expect(result.blocks()[0]).toMatchObject({ type: 'native-context', output: window })
+      const messages = [createUserMessage({ source: { kind: 'compact-checkpoint',
+        compactionId: 'compatible-checkpoint' as import('@deepseek-ai/dsh-compaction/types').CompactionId }, content: result.blocks() })]
+      await assemble(runtime, { provider, model, messages })
+      await assemble(runtime, { provider, model, nativeCompaction: true, messages })
+      expect(server.requests[1]).toMatchObject({ input: window })
+      expect(server.requests[2]).toMatchObject({ input: [...window, { type: 'compaction_trigger' }] })
+    },
+  )
+
+  it('retains a streamed checkpoint when terminal output omits its encrypted content', async () => {
+    const checkpoint = { type: 'context_compaction', id: 'cmp-streamed', encrypted_content: 'x'.repeat(120) }
+    const server = await mockServer([{ events: [
+      JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: checkpoint }),
+      JSON.stringify({ type: 'response.output_item.done', output_index: 1, item: assistant }),
+      JSON.stringify({ type: 'response.completed', response: { status: 'completed', output: [{ type: checkpoint.type, id: checkpoint.id }] } }),
+    ] }])
+    const result = await assemble(adapter(server.url), { provider, model, nativeCompaction: true, messages: [] })
+    expect(result.blocks()[0]).toMatchObject({ output: [checkpoint, assistant] })
+    expect(server.requests).toHaveLength(1)
+  })
+
   it('accepts a streaming-only route and commits at the terminal event without waiting for EOF', async () => {
     const server = await mockServer([{ events: [
       JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: output[0] }),
@@ -145,7 +178,6 @@ describe('native Responses compaction', () => {
   it.each([
     { retained: [{ type: 'reasoning', encrypted_content: 'x'.repeat(1000), summary: [{ type: 'summary_text', text: 'ignored'.repeat(1000) }] }], tokens: 25 },
     { retained: [{ type: 'reasoning', encrypted_content: 'x'.repeat(800) }, { type: 'reasoning', summary: [{ text: 'not replayed'.repeat(1000) }] }], tokens: 0 },
-    { retained: [{ type: 'context_compaction', encrypted_content: 'x'.repeat(120) }], tokens: 10 },
     { retained: [{ type: 'agent_message', author: 'a', recipient: 'b', content: [{ type: 'encrypted_content', encrypted_content: 'x'.repeat(64) }] }], tokens: 10 },
     { retained: [{ type: 'web_search_call', id: 'metadata'.repeat(1000), action: { query: '文档' } }], tokens: 5 },
     { retained: [{ type: 'future_item', payload: 'retain me' }], tokens: 11 },

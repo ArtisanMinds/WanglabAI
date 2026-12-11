@@ -1,8 +1,7 @@
 /** Browser-safe durable image selection declaration and pure replay definition. */
 
 import type { Message } from '@deepseek-ai/dsh-llm'
-import type { SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session/types'
-import type { SessionMessageProjection } from '@deepseek-ai/dsh-session/surface'
+import type { SessionEvent, SessionMessageProjection, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import { offloadMessageImages } from './project-message.ts'
 
 /** Exact input-image occurrences selected by one durable offload decision. */

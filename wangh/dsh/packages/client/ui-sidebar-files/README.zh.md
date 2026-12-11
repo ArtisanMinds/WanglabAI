@@ -34,16 +34,20 @@ kind: "package-reference"
 
 命令 `workspace.files` 在焦点分栏内显示画在停靠 tab 内容旁的导航栏，并把键盘焦点移到目录树，保留该 tab；从聊天区触发时使用当前会话的活动停靠分栏。其他情况下（文件页本身、不带导航栏的 tab、没有工作目录的会话、浮动 tab）打开或聚焦文件页，文件页的目录树始终显示。文件页替换开始页，同一分栏内重复打开仍保留一个文件页。桌面默认键为 Mod+P。开始页入口显示有效快捷键；Windows 和 macOS Web 使用[快捷键服务的平台默认值](../shortcuts/README.zh.md)；Linux Web 默认不绑定此命令。
 
-- **类型**：`ctx.sidebarRightTabs.register(...)`，kind 为 `files`，id 为 `@deepseek-ai/dsh-client-ui-sidebar-files`，档位 `builtin`，没有 patterns，另有一个打开该类型的引导页入口（order 10，标题与描述取自 `sidebarFiles` 命名空间，图标为黄色文件夹）。
+- **类型**：`ctx.sidebarRightTabs.register(...)`，kind 为 `files`，id 为 `@deepseek-ai/dsh-client-ui-sidebar-files`，档位 `builtin`，没有 patterns，另有一个打开该类型的引导页入口（order 10，标题与描述取自 `sidebarFiles` 命名空间，图标为黄色文件夹）。它声明一个页面参数 `{ path?: string }`，供 [`ui-sidebar-documentpreview`](../ui-sidebar-documentpreview/README.zh.md) 移交目录链接：页面把目录树展开到该目录，把它的行画成当前行并滚动到可见位置，因此指向文件夹的链接落在该文件夹上而不是工作区根。周围的整个工作区目录树仍可正常浏览。
 - **正文**：以该 id 为键的 `sidebar.right.pane.tab` slot：strip 下的一行标题行，然后是树。非嵌入模式下，共享的 [`PathLabel`](../ui-primitives/README.zh.md#component-catalog) 显示根路径，目录使用弱化颜色，最后一段使用主色。路径过长时保留尾部字符并在左侧渐隐；悬停显示完整路径。重新读取控件和 Session 作用域的 `sidebar.right.tab.files.actions` 列表位于右端，并通过 `absolutePath` 传入当前显示的根目录；[`ui-open-in-app`](../ui-open-in-app/README.zh.md) 在此提供工作区目录打开按钮。
+- **各行**：root 作用域的 Component Factory `sidebar.files.tree`，接收调用方的条目和局部 `accessory` slot；见[复用目录树 Factory](#tree-factory)。
+- **导航栏**：Session 作用域的 Component Factory `sidebar.files.navigator`。文件页正文和 [`ui-sidebar-documentpreview`](../ui-sidebar-documentpreview/README.zh.md) 直接渲染它，显示在每个预览旁，无论停靠还是浮动。它绘制[搜索栏](#search)、目录树及其调整宽度的边缘，没有自己的标题行：预览旁只有预览自己的标题行，目录树的重新读取与目录操作留在 `files` 页上。
+- **开关**：Session 作用域的 Factory `sidebar.files.navigator.toggle`，在预览头部末端直接渲染，传入 `useTabInfo`。文件夹图形使用 16px，在共用的 28px 热区内补足横向轮廓的视觉尺寸，与相邻工具栏图标保持平衡。两个 Factory 共用文件页的 store handle 和 inject face，每个分栏保留一份开关状态；文件页正文没有导航栏开关。
 - **标签页标题**：以该 id 为键的 `sidebar.right.pane.tab.title` slot：类型标签前的一枚 16px 共享 `IconFolderCloseRegular` 图标，使用 Workspace 树的主题色。
+- **列目录事件**：目录树每次成功读取目录都会发出 `sidebar-files/listed`，携带 Session、目录绝对路径和其中的条目。[文档预览](../ui-sidebar-documentpreview/README.zh.md)据此在列出的 DOCX 或 PPTX 打开前预热 Office 编辑器。
 
 [注册入口](src/client/index.ts) 在共享 [files face](src/client/face.ts) 与[分栏 store](src/client/store.ts) 上组装文件页、导航栏、开关和目录树 Factory。
 
 <a id="the-navigator"></a>
 ## 导航栏
 
-用 `FileNavigatorInput` 渲染 `sidebar.files.navigator`：`{ useTabInfo, page, onOpen }`。必填的 `onOpen: (address: string) => void` 回调由容纳它的插件提供；导航栏构造文件地址，不决定落位。`page` 只控制呈现：`true` 时始终铺满文件页，`false` 时遵循预览所在分栏的偏好与可用宽度。Factory 要作为它与正文共用的那一行的直接子元素渲染，并给该行加上 `data-files-navigator-row`：铺满整行的布局只在带这个属性的行里隐藏其他子元素，宿主不加时，被盖住的正文仍可用键盘访问。
+用 `FileNavigatorInput` 渲染 `sidebar.files.navigator`：`{ useTabInfo, page, onOpen }`。必填的 `onOpen: (address: string) => void` 回调由容纳它的插件提供；导航栏构造文件地址，不决定落位。`page` 只控制呈现：`true` 时始终铺满文件页，`false` 时遵循预览所在分栏的偏好与可用宽度。Factory 要作为它与正文共用的那一行的直接子元素渲染。导航栏在其渲染的根元素上以 `data-files-navigator-mode` 报告布局；该值为 `fill` 时，或视口窄于 768px 且该值存在时，由宿主隐藏该行的其他子元素，使被盖住的正文保留布局但不能获得键盘焦点。宿主不写这条规则时，被盖住的正文仍可用键盘访问。
 
 导航栏画在横跨分栏的预览标题行下方，位于它与正文共用的那一行的右侧。在预览旁，是否显示由其分栏的记录决定：分栏默认隐藏，这一选择对分栏内的每个文件 tab 都有效，直到开关、Escape、工作区命令，或导航到被目录树遮住的预览改变它。自身没有记录的分栏（例如 tab 拖出后所在的浮窗）从隐藏、默认宽度开始。点击目录树以外的地方不会隐藏它；在另一分栏打开内容也不会隐藏它。在文件页上，目录树铺满标题行下方的整页，停靠与浮动时都一样，不显示分隔条，且始终显示：文件页不画导航栏开关，Escape 也不关闭它。文件页打开的文件沿用落定分栏自己的选择，尚未做过选择的分栏为隐藏。
 
@@ -53,7 +57,7 @@ kind: "package-reference"
 
 新的 `tab.navigation.revision` 只关闭目标预览的目录树，而且仅在它按目标当前宽度铺满内容行时关闭。该规则适用于任何导航来源，包括从浮动预览自己的目录树发起的打开。隐藏的目录树也消费导航，因此手动显示它不会重放旧的关闭操作。普通 tab 切换、浮出或停靠，以及刷新或 undo 恢复的 revision `0` 都不关闭目录树。files face 的消费记录按 tab 生命周期保存；导航订阅在 tab 关闭或插件卸载时释放。文件页始终可见的目录树不因导航而关闭。
 
-树用 `aria-current` 标出当前文件所在行。目录树绘制期间，分栏内尚未定位过的文件会逐层展开其已列出的祖先目录，并把该行滚动到可见区域；保留的某一层正在重新列出时（例如隐藏的目录树重新显示，或收起的目录重新展开），定位会等它列完，再认定其中缺少的名称不存在；分栏记住上次定位的文件，因此同一 tab 重新挂载时既不改变展开状态，也不改变滚动位置。定位期间读者收起某个目录会结束这次定位，分栏把该文件记为已定位。工作区根目录之外的文件或其他 Session 的文件不会被定位；在 Windows 盘符或 UNC 根目录下，判断是否位于根目录内时不区分大小写和斜杠方向，在 POSIX 根目录下区分大小写。
+树用 `aria-current` 标出当前文件所在行；分栏的目录树指向某个目录时，该目录行也以同样方式标出。目录树绘制期间，分栏内尚未定位过的文件会逐层展开其已列出的祖先目录，并把该行滚动到可见区域；保留的某一层正在重新列出时（例如隐藏的目录树重新显示，或收起的目录重新展开），定位会等它列完，再认定其中缺少的名称不存在；分栏记住上次定位的行——tab 显示的文件，或页面指定的目录——因此同一 tab 重新挂载时既不改变展开状态，也不改变滚动位置。定位期间读者收起某个目录会结束这次定位，分栏把该文件记为已定位。工作区根目录之外的文件或其他 Session 的文件不会被定位；在 Windows 盘符或 UNC 根目录下，判断是否位于根目录内时不区分大小写和斜杠方向，在 POSIX 根目录下区分大小写。链接以末尾分隔符或 `.` 段书写的路径定位到它实际指向的目录，因为 `.` 指的就是它所在的目录。指定另一个目录会先结束该分栏的搜索，目录因此不会被留在占据绘制的搜索结果之后；即使隐藏条目不显示，通往该目录的隐藏祖先与该目录本身也会绘制出来；文件 tab 自身的路径只标记普通文件，因此地址指向目录时该目录行既不展开也不标记。
 
 <a id="the-tree"></a>
 ## 树
@@ -114,7 +118,7 @@ kind: "package-reference"
 
 要绘制工作区列表、变更文件或本地 diff，在模块级声明 `const TREE_OPTIONS = { slots: { accessory: ModuleLevelComponent }, fallback: null }`，再调用 `renderFactorySlot('sidebar.files.tree', input, TREE_OPTIONS)`。保持 options 及其 `slots` 对象稳定；重新创建局部选择会让整棵树随父组件渲染而重画。该 root 作用域 Factory 仅在 files 插件加载时可用；未加载时，`renderFactorySlot` 绘制传入的 `fallback`，省略时不绘制内容。从 `@deepseek-ai/dsh-client-ui-sidebar-files/client` 仅以类型方式导入声明以及 `FileTreeInput`、`TreeEntry`、`TreeEntryMeta`、`TreeEntryKind`、`TreeDirectoryState`；不导出组件值。
 
-`FileTreeInput` 携带 `root`、扁平 `entries`、`expanded`、`onToggle(entry, expanded)` 和 `onOpen(entry)`。可选的 `directories` 按键提供加载、本地化失败和截断状态，并通过 `omitted` 决定没有绘制条目的目录显示什么：`hidden` 说明其隐藏条目未显示，`unmatched` 用于搜索匹配这类选取结果，什么也不显示。可选的 `highlight` 在名称中标出其文字的每次出现，不区分大小写；`current` 与 `currentRef` 标记并提供当前文件按钮。`canOpen(entry)` 可以拒绝打开文件而不禁用其附件。`rowTriggerProps(entry, kind)` 为文件夹行和可打开的文件行提供右键菜单处理器。Factory 通过 files locale 拥有加载、空目录、截断与不可用文案；调用方负责数据访问、展开、打开、祖先定位和滚动。
+`FileTreeInput` 携带 `root`、扁平 `entries`、`expanded`、`onToggle(entry, expanded)` 和 `onOpen(entry)`。可选的 `directories` 按键提供加载、本地化失败和截断状态，并通过 `omitted` 决定没有绘制条目的目录显示什么：`hidden` 说明其隐藏条目未显示，`unmatched` 用于搜索匹配这类选取结果，什么也不显示。可选的 `highlight` 在名称中标出其文字的每次出现，不区分大小写；`current` 与 `currentRef` 标记并提供当前行的按钮：文件的，或被定位的目录的。`canOpen(entry)` 可以拒绝打开文件而不禁用其附件。`rowTriggerProps(entry, kind)` 为文件夹行和可打开的文件行提供右键菜单处理器。Factory 通过 files locale 拥有加载、空目录、截断与不可用文案；调用方负责数据访问、展开、打开、祖先定位和滚动。
 
 `TreeEntry` 为 `{ path, name, meta?: { kind?, hidden?, size? } }`。只有 `/` 分隔层级；父级是最后一个 `/` 前的部分，没有 `/` 时为 `root`。名字保持调用方传入的值；重复路径保留首个条目。根键条目被忽略，包括空根。缺少的中间目录只补一次，显式条目优先。省略 kind 时，路径下有条目则为目录，否则为文件。隐藏行用弱化文字颜色显示，不过滤；大小不显示。只有可见层排序，目录优先，再按名字的自然顺序、不区分大小写排列；各层保留排序缓存，直到名字或目录类型变化。
 
@@ -134,8 +138,13 @@ kind: "package-reference"
 ## 已知限制与暂缓事项
 
 <a id="known-limitations-and-deferred-work"></a>
-- **导航。**没有搜索、产物过滤或当前文件高亮。
-- **只有一个根。**树展示一个 Session 作用域的视图，不能浏览到它之上。嵌入共享条目仍限于账户当前文件夹成员关系。
+- **搜索。** 搜索匹配文件名，暂不支持内容搜索或产物筛选。
+- **隐藏条目不显示时，隐藏的当前文件定位不到。**目录树不显示它，因此在睁开眼睛之前无法标出该行或把它滚动到可见区域。
+- **Windows 上搜索比目录树隐藏得更多。**目录树只把 `.` 开头的名称当作隐藏项，而 Windows 上 Host 的搜索还会略去带隐藏文件属性的条目，因此眼睛关闭时，这类条目在树中可见，却搜索不到。
+- **含 `/` 的查询不会跨名称高亮。**每个名称单独高亮，因此跨越 `/` 的查询不会在任何行上标出。
+- **含通配符的名称无法排除。**规则不能包含 `* ? [ ] { } !`，因此无法写出 Next.js `app/[slug]` 这类字面路径。
+- **偏好不会同步到其他浏览器标签页。**每个标签页只在插件加载时读取一次浏览器存储，并把所有根的偏好作为一个整体写回，因此一个标签页写入时，会覆盖其他标签页在它加载之后对任何工作区偏好所做的修改，直到它重新加载。
+- **只有一个根。**树以会话工作区根为根；没有办法浏览到它之上，而 Host 拒绝既不解析到工作区根内、也不是由工作区根逐级向下到达的目录。工作区内解析到工作区外的目录链接与普通目录一样展开；搜索不跟随链接，因此搜不到这类链接之下的条目。文件树不标记链接成环：指回自身某个祖先的链接在每一层都会再次展开，直到 Host 对更深一层的列举失败。
 - **监听比已释放的 Session 存活更久。**face 无法观察到 Session 绑定的结束，因此读者离开 Session 后，tab 的目录监听会持续运行，直到读者返回或 tab 关闭；保留的树及其已加载的列表也在同一期间保留。
 
 <a id="dev-note"></a>

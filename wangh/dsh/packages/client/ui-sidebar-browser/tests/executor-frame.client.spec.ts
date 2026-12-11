@@ -19,6 +19,21 @@ afterEach(() => {
 })
 
 describe('Executor Browser presentation', () => {
+  it('keeps a cached page alive and closes the session once when leaving the document', async () => {
+    vi.stubGlobal('__DSH_BASE_PATH__', root.replace('/_wangh/browser', ''))
+    const fetch = vi.fn().mockResolvedValueOnce(response(1)).mockResolvedValue(new Response('{}'))
+    vi.stubGlobal('fetch', fetch)
+    const presentation = new ExecutorPresentation(events())
+    presentations.push(presentation)
+    presentation.show(navigation(1))
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+    expect(fetch).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }))
+    presentation.dispose()
+    expect(fetch.mock.calls.map(([, options]) => options.method)).toEqual(['POST', 'DELETE'])
+  })
+
   it('reuses a pending session for the newest navigation and keeps the frame isolated', async () => {
     vi.stubGlobal('__DSH_BASE_PATH__', root.replace('/_wangh/browser', ''))
     let finish!: (value: Response) => void
@@ -44,6 +59,33 @@ describe('Executor Browser presentation', () => {
     expect(JSON.parse(fetch.mock.calls[1]![1].body)).toEqual({ url: 'https://example.test/3' })
     expect(host.querySelector('iframe')?.getAttribute('sandbox')).not.toContain('allow-same-origin')
     expect(host.querySelector('iframe')?.getAttribute('sandbox')).toContain('allow-scripts')
+  })
+
+  it.each([
+    [404, 'Browser session expired', true],
+    [404, 'Browser session not found', true],
+    [404, 'Chat not found', false],
+    [403, 'Browser session not found', false],
+  ] as const)('renews only a stale session (%s %s)', async (status, detail, renew) => {
+    vi.stubGlobal('__DSH_BASE_PATH__', root.replace('/_wangh/browser', ''))
+    const fetch = vi.fn().mockResolvedValueOnce(response(1))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ detail }), { status }))
+      .mockResolvedValueOnce(response(2)).mockResolvedValue(new Response('{}'))
+    vi.stubGlobal('fetch', fetch)
+    const callbacks = events()
+    const presentation = new ExecutorPresentation(callbacks)
+    presentations.push(presentation)
+    presentation.show(navigation(1))
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+    presentation.show(navigation(2))
+    if (renew) {
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+      expect(fetch.mock.calls[2]).toEqual([`${root}/sessions`, expect.objectContaining({ method: 'POST' })])
+      expect(callbacks.failed).not.toHaveBeenCalled()
+    } else {
+      await vi.waitFor(() => expect(callbacks.failed).toHaveBeenCalledWith(2))
+      expect(fetch).toHaveBeenCalledTimes(2)
+    }
   })
 
   it('closes a late created session through its original chat after disposal', async () => {

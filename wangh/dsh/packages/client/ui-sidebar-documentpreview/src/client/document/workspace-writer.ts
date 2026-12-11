@@ -1,4 +1,4 @@
-import { rememberWorkspaceEdit, uploadRequest } from '@deepseek-ai/dsh-client-ui-primitives'
+import { rememberWorkspaceEdit, uploadRequest } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /**
  * Bind writes to the current embedded account and workspace.
@@ -8,7 +8,7 @@ import { rememberWorkspaceEdit, uploadRequest } from '@deepseek-ai/dsh-client-ui
 export function workspaceWriter(failed: () => string): {
   saveFile?: (path: string, text: string, previousText: string) => Promise<void>
   readBytes?: (path: string, signal: AbortSignal) => Promise<{ data: Uint8Array<ArrayBuffer>; version: string }>
-  saveBytes?: (path: string, bytes: Uint8Array<ArrayBuffer>, version: string, signal: AbortSignal) => Promise<void>
+  saveBytes?: (path: string, bytes: Uint8Array<ArrayBuffer>, version: string, signal: AbortSignal, mime?: string) => Promise<void>
 } {
   const host = globalThis as { __DSH_EMBEDDED__?: boolean; __DSH_READ_ONLY__?: boolean; __DSH_STORAGE_NAMESPACE__?: string }
   if (host.__DSH_EMBEDDED__ !== true || host.__DSH_READ_ONLY__ === true) return {}
@@ -25,13 +25,13 @@ export function workspaceWriter(failed: () => string): {
     const data = new Uint8Array(await response.arrayBuffer())
     if (document.baseURI !== base.href || host.__DSH_STORAGE_NAMESPACE__ !== namespace) throw new Error(failed())
     return { data, version }
-  }, saveBytes: async (path, bytes, version, signal) => {
+  }, saveBytes: async (path, bytes, version, signal, mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') => {
     if (document.baseURI !== base.href || host.__DSH_STORAGE_NAMESPACE__ !== namespace) throw new Error(failed())
     const split = path.lastIndexOf('/')
     const endpoint = new URL('_wangh/workspace/upload', base)
     endpoint.searchParams.set('directory', split < 0 ? '.' : path.slice(0, split) || '/')
     const response = await uploadRequest(endpoint.href, new File([bytes], path.slice(split + 1), {
-      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      type: mime,
     }), signal, undefined, { 'If-Match': version })
     if (!response.ok) throw new Error(response.status === 412 ? 'conflict' : failed())
   }, saveFile: async (path: string, text: string, previousText: string): Promise<void> => {

@@ -2,8 +2,9 @@
 import { z } from 'zod'
 import { assembleAssistantStream } from '@deepseek-ai/dsh-llm'
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
-import { canonicalHeader, deriveEventMessage, SessionSeq } from '@deepseek-ai/dsh-session'
+import { deriveEventMessage, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { canonicalHeader } from '@deepseek-ai/dsh-session-store'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import { estimateContent, estimateMessage, ROLE_OVERHEAD } from './estimate.ts'
 
@@ -42,6 +43,10 @@ export type MeasurementState = z.infer<typeof measurementStateSchema>
  * @throws the original measurement error for invalid boundaries or payloads.
  */
 export function advanceMeasurement(state: MeasurementState, event: SessionEvent): MeasurementState {
+  // Pi's projected-context estimator discards usage captured before a context edit.
+  if (event.type === 'user/message' && event.surfaceOp !== 'append') {
+    return state.anchor === null ? state : { ...state, anchor: null }
+  }
   switch (event.type) {
     case 'request/header':
       canonicalHeader(event.data.header)
@@ -84,7 +89,7 @@ export function advanceMeasurement(state: MeasurementState, event: SessionEvent)
 /** Host-only measurement facts, independent of session and surface length. */
 export const measurementProjectionDefinition = {
   key: 'tokenMeasurement',
-  stateVersion: 2,
+  stateVersion: 3,
   stateSchema: measurementStateSchema,
   init: (): MeasurementState => ({ headerSeq: null, stepStart: null, anchor: null, invalidSeq: null }),
   apply: (state, event) => {

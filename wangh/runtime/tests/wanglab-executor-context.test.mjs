@@ -75,12 +75,10 @@ async function fixture(t, route = { cwd: FOLDER, native_cwd: NATIVE }, mode = 'w
 	};
 	let call = 0;
 	const write = (agent, path) => ctx.agents.withInitiator(agent, async () => {
-		const signal = new AbortController().signal;
-		const toolSet = await ctx.tools.resolve({ agent, modelSelection: agent.model.current(), signal });
-		try { return await executeToolFixture(ctx, {
-			callId: ToolCallId(`fixture-write-${++call}`), name: 'write', toolSet,
-			arguments: { file_path: path, content: 'fixture contents' }, agent, signal,
-		}); } finally { toolSet.dispose(); }
+		return executeToolFixture(ctx, {
+			callId: ToolCallId(`fixture-write-${++call}`), name: 'write',
+			arguments: { file_path: path, content: 'fixture contents' }, agent, signal: new AbortController().signal,
+		});
 	});
 	const assemble = agent => ctx.agents.withInitiator(agent, () => ctx.systemPrompt.assemble({ agent, scope: agent, modelSelection: agent.model.current() }));
 	return { ctx, agent, routes, requests, files, write, assemble };

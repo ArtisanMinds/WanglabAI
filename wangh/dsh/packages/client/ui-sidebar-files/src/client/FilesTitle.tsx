@@ -5,8 +5,8 @@
  * prepares its root listing even when the dock panel is collapsed.
  */
 import { useEffect, type ReactNode } from 'react'
-import { IconFolderCloseRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
+import { IconFolderCloseRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { FilesInjected } from './face.ts'

@@ -14,6 +14,7 @@ import statistics
 import sys
 
 from open_webui.utils.library.text_spacing import add_cjk_latin_spacing
+from open_webui.utils.library.translation_source import saved_source
 
 RENDER_VERSION = "saved-blocks-mupdf-v3"
 
@@ -128,7 +129,7 @@ def render_saved_translations(source_path: Path, blocks: list[dict], translation
     for translation in translations:
         bid = translation.get("block_id")
         block = by_id.get(bid)
-        if not block or translation.get("source") != block["text"] or bid in selected:
+        if not block or saved_source(translation) != block["text"] or bid in selected:
             raise ValueError("translation_source_mismatch")
         selected[bid] = translation
     regions = {page["page_index"]: page.get("regions", []) for page in (layout or {}).get("pages", [])}

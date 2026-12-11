@@ -43,6 +43,7 @@
 	import { WEBUI_BASE_URL } from '$lib/constants';
 	import { bestMatchingLanguage, removeDetails } from '$lib/utils';
 	import { setTextScale } from '$lib/utils/text-scale';
+	import { dshUserStoragePrefix } from '$lib/utils/dshStorage';
 	import { completionNotificationContent } from '$lib/utils/chatNotification';
 	import { DSH_WIRE_VERSION, recoverDshRuntimeConnection } from '$lib/utils/dshSurface';
 	import {
@@ -66,7 +67,18 @@
 		if ('serviceWorker' in navigator) {
 			try {
 				const registrations = await navigator.serviceWorker.getRegistrations();
-				await Promise.all(registrations.map((r) => r.unregister()));
+				await Promise.all(registrations.map((r) => {
+					// Docs owns this versioned scope and caches full CJK fonts here.
+					// Keep its native cache worker when refreshing the WebUI shell.
+					const scope = new URL(r.scope);
+					const worker = r.active ?? r.waiting ?? r.installing;
+					if (scope.origin === location.origin
+						&& /^\/onlyoffice\/\d+\.\d+\.\d+[.-]\w+\/$/.test(scope.pathname)
+						&& worker?.scriptURL === `${scope.href}document_editor_service_worker.js`) {
+						return;
+					}
+					return r.unregister();
+				}));
 				return true;
 			} catch (error) {
 				console.error('Error unregistering service workers:', error);
@@ -275,6 +287,15 @@
 			'code_interpreter',
 			'tool_calls'
 		]), $i18n.t(failed ? 'Response failed' : 'Response complete'), $i18n.t('Image generated'));
+		let manualDismiss = data.requireInteraction === true;
+		if (!manualDismiss && data.notification_id?.startsWith('dsh:') && $user?.id) {
+			const prefix = dshUserStoragePrefix($user.id);
+			try {
+				const key = prefix + event.chat_id + '.dsh-notification.v4';
+				const residentKey = sessionStorage.getItem(key);
+				manualDismiss = JSON.parse(localStorage.getItem(residentKey?.startsWith(prefix) ? residentKey : key))?.requireInteraction === true;
+			} catch { /* Private browsing may disable local storage. */ }
+		}
 		toast.custom(NotificationToast, {
 			componentProps: {
 				chatId: event.chat_id,
@@ -282,7 +303,7 @@
 				content: displayContent,
 				title: displayTitle
 			},
-			duration: 15000,
+			duration: manualDismiss ? Infinity : 15000,
 			unstyled: true
 		});
 	};

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
-import { readWorkspaceEdits, rememberWorkspaceEdit } from '../src/workspace-edits.ts'
+import { readWorkspaceEdits, rememberWorkspaceEdit } from '../src/client/workspace-edits.ts'
 afterEach(() => localStorage.clear())
 describe('saved workspace comparisons', () => {
   it('keeps successful edits in the owning account and conversation', () => {

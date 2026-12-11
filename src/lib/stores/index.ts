@@ -130,9 +130,11 @@ export interface OpenAIModel extends BaseModel {
 	owned_by: 'openai';
 	external: boolean;
 	source?: string;
+	type?: string;
 }
 
-type Settings = {
+export type Settings = {
+	version?: string;
 	'dsh-context'?: {
 		defaultPlacement?: 'all' | 'tab' | 'sidebar' | 'hide';
 		defaultGranularity?: 'step' | 'turn';
@@ -165,6 +167,7 @@ type Settings = {
 	hapticFeedback?: boolean;
 	responseAutoCopy?: any;
 	richTextInput?: boolean;
+	showFormattingToolbar?: boolean;
 	params?: any;
 	userLocation?: any;
 	splitLargeChunks?(body: any, splitLargeChunks: any): unknown;
@@ -180,6 +183,7 @@ type Settings = {
 	highContrastMode?: boolean;
 	title?: TitleSettings;
 	showChatTitleInTab?: boolean;
+	displayMultiModelResponsesInTabs?: boolean;
 	splitLargeDeltas?: boolean;
 	chatDirection?: 'LTR' | 'RTL' | 'auto';
 	ctrlEnterToSend?: boolean;
@@ -203,8 +207,9 @@ type TitleSettings = {
 	prompt?: string;
 };
 
-type Config = {
+export type Config = {
 	license_metadata: any;
+	onboarding?: boolean;
 	user_count?: number;
 	status: boolean;
 	name: string;
@@ -217,6 +222,7 @@ type Config = {
 		enable_api_keys: boolean;
 		enable_signup: boolean;
 		enable_signup_verify: boolean;
+		enable_signup_password_confirmation?: boolean;
 		enable_login_form: boolean;
 		enable_admin_export: boolean;
 		enable_admin_chat_access: boolean;
@@ -224,6 +230,19 @@ type Config = {
 		enable_library?: boolean;
 		library_visible?: boolean;
 		enable_version_update_check: boolean;
+		enable_easter_eggs: boolean;
+		enable_folders?: boolean;
+		enable_user_status?: boolean;
+		enable_user_webhooks?: boolean;
+	};
+	file?: {
+		max_size?: number | null;
+		max_count?: number | null;
+		image_compression?: { width?: number | null; height?: number | null };
+	};
+	metadata?: {
+		auth_logo_position?: 'center' | 'top-right';
+		login_footer?: string;
 	};
 	oauth: {
 		providers: {
@@ -251,4 +270,5 @@ export type SessionUser = {
 	role: string;
 	profile_image_url: string;
 	credit: number;
+	is_active?: boolean;
 };

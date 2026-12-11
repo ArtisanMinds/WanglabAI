@@ -64,7 +64,6 @@
 	// Escape first closes a dropdown open inside the modal, then the modal.
 	const handleKeyDown = (event: KeyboardEvent) => {
 		if (event.key === 'Escape' && isTopModal() && !modalElement?.querySelector('[role="listbox"], [role="menu"]')) {
-			console.log('Escape');
 			show = false;
 		}
 	};
@@ -85,8 +84,9 @@
 			fallbackFocus: () => modalElement,
 			allowOutsideClick: (e) => {
 				return (
-					e.target.closest('[data-sonner-toast]') !== null ||
-					e.target.closest('.modal-content') === null
+					e.target instanceof Element &&
+					(e.target.closest('[data-sonner-toast]') !== null ||
+						e.target.closest('.modal-content') === null)
 				);
 			}
 		});
@@ -97,11 +97,11 @@
 		focusTrap.deactivate();
 		window.removeEventListener('keydown', handleKeyDown);
 		modalElement.remove();
-		document.body.style.overflow = 'unset';
+		if (!document.querySelector('.modal')) document.body.style.overflow = 'unset';
 	}
 
 	onDestroy(() => {
-		// Teardown must not write through the binding and close a replacement modal.
+		if (!mounted) return;
 		window.removeEventListener('keydown', handleKeyDown);
 		if (focusTrap) {
 			focusTrap.deactivate();

@@ -30,7 +30,7 @@ describe('user settings startup reads', () => {
 	});
 
 	it('does not reuse a read after the settings are updated', async () => {
-		const fetch = vi.fn(async () => settingsResponse({ textScale: 1 }));
+		const fetch = vi.fn(async (_url: string) => settingsResponse({ textScale: 1 }));
 		vi.stubGlobal('fetch', fetch);
 
 		await getUserSettings('token-c');

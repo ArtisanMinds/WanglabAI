@@ -18,7 +18,8 @@
 	const MODEL_LABELS: Record<string, string> = {
 		'gpt-image-2.5-flare': 'image-2.5',
 		'gpt-image-2.6-flare': 'image-2.6',
-		'nano-banana-2.1': 'banana-2.1'
+		'nano-banana-2.1': 'banana-2.1',
+		'nano-banana-3': 'banana-3'
 	};
 	const MODEL_ORDER = Object.keys(MODEL_LABELS);
 	const RESOLUTIONS: ImageResolution[] = ['1K', '2K', '4K'];

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import uuid
 import jwt
@@ -213,17 +214,13 @@ async def get_current_user(
 
     # auth by api key
     if token.startswith("sk-"):
-        user = get_current_user_by_api_key(request, token)
-
-        # Add user info to current span
-        current_span = trace.get_current_span()
-        if current_span:
-            current_span.set_attribute("client.user.id", user.id)
-            current_span.set_attribute("client.user.email", user.email)
-            current_span.set_attribute("client.user.role", user.role)
-            current_span.set_attribute("client.auth.type", "api_key")
-
-        return user
+        try:
+            return await asyncio.to_thread(get_current_user_by_api_key, request, token)
+        except (RedisConnectionError, RedisTimeoutError) as error:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Authentication service is temporarily unavailable. Please try again.",
+            ) from error
 
     # auth by jwt token
     try:
@@ -314,7 +311,7 @@ def get_current_user_by_api_key(request, api_key: str):
             detail=ERROR_MESSAGES.INVALID_TOKEN,
         )
 
-    if not request.state.enable_api_keys or (
+    if not request.app.state.config.ENABLE_API_KEYS or (
         user.role != "admin"
         and not has_permission(
             user.id,

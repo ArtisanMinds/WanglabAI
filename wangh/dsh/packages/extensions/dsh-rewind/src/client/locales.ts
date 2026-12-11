@@ -28,7 +28,7 @@ export const en = {
 /** The rewind namespace key union. */
 export type RewindKey = keyof typeof en
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** The in-place rewind controls' copy. */
     rewind: RewindKey

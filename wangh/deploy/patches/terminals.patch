@@ -7767,10 +7767,10 @@ index 0000000..63b747c
 +        return {"ok": True}
 diff --git a/terminals/routers/proxy.py b/terminals/routers/proxy.py
 new file mode 100644
-index 0000000..4c3b8d1
+index 0000000..696d3b0
 --- /dev/null
 +++ b/terminals/routers/proxy.py
-@@ -0,0 +1,792 @@
+@@ -0,0 +1,793 @@
 +"""Catch-all reverse proxy into terminal instances.
 +
 +Routing is based on the ``X-User-Id`` header — the caller (e.g. Open WebUI
@@ -7958,6 +7958,7 @@ index 0000000..4c3b8d1
 +        or request.headers.get("transfer-encoding") is not None
 +    )
 +    body = None if stream_body else await request.body()
++    can_retry_read = request.method in {"GET", "HEAD"} and not stream_body and not body
 +    if comparison and len(body) > 32 * 1024:
 +        raise HTTPException(status_code=413, detail="Comparison request is too large")
 +
@@ -8028,7 +8029,7 @@ index 0000000..4c3b8d1
 +            request.app.state.backend.invalidate_status(
 +                user_id, policy_id, context_id
 +            )
-+            if attempt < max_retries - 1:
++            if can_retry_read and attempt < max_retries - 1:
 +                logger.debug(
 +                    "Proxy attempt {} to {} hit a stale upstream connection ({}), retrying...",
 +                    attempt + 1,
@@ -8058,7 +8059,7 @@ index 0000000..4c3b8d1
 +                headers["authorization"] = f"Bearer {instance.api_key}"
 +                client = await _get_proxy_client(instance.host, instance.port)
 +            else:
-+                logger.error("Proxy request to {} failed after {} retries: {}", target_url, max_retries, e)
++                logger.error("Proxy request to {} lost its response on attempt {}: {}", target_url, attempt + 1, e)
 +                return Response(
 +                    content='{"error": "Upstream connection failed"}',
 +                    status_code=502,
@@ -8067,11 +8068,11 @@ index 0000000..4c3b8d1
 +
 +    # Strip hop-by-hop from response.
 +    response_headers = dict(upstream_resp.headers)
-+    for h in ("transfer-encoding", "connection", "content-encoding"):
++    for h in ("transfer-encoding", "connection"):
 +        response_headers.pop(h, None)
 +
 +    return StreamingResponse(
-+        content=upstream_resp.aiter_bytes(),
++        content=upstream_resp.aiter_raw(),
 +        status_code=upstream_resp.status_code,
 +        headers=response_headers,
 +        background=BackgroundTask(upstream_resp.aclose),

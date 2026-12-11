@@ -1,7 +1,7 @@
 /** Successful file changes from the loaded native Session journal. */
 import type { SessionEventLikeEntry } from '@deepseek-ai/dsh-api-session-controller/client'
-import type {} from '@deepseek-ai/dsh-tool-executor-ptc/types'
-import type { DiffHunk, WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives'
+import type {} from '@deepseek-ai/dsh-tool-registry-ptc/types'
+import type { DiffHunk, WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /**
  * Read a mutation target from logged tool arguments, including parsed PTC arguments.

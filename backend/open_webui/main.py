@@ -693,7 +693,6 @@ async def check_url(request: Request, call_next):
                 scheme="Bearer", credentials=request.headers.get("x-api-key")
             )
 
-    request.state.enable_api_keys = app.state.config.ENABLE_API_KEYS
     response = await call_next(request)
     process_time = int(time.time()) - start_time
     response.headers["X-Process-Time"] = str(process_time)

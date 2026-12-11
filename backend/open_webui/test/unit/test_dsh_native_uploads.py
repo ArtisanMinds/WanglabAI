@@ -144,6 +144,34 @@ async def test_image_upload_preserves_normalized_receipt_and_commits_owned_origi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("media_type,suffix", [("image/jpeg", ".jpg"), (None, ".pdf")])
+async def test_native_upload_keeps_one_utf8_safe_name_for_stored_original_and_receipt(monkeypatch, uploads, media_type, suffix):
+    name = "图" * 98 + suffix
+    expected_name = "图" * 83 + suffix
+    data = image_bytes(media_type) if media_type else b"%PDF-original"
+    normalized = image_bytes("image/png", (48, 36)) if media_type else None
+
+    async def host(request):
+        assert request.query["name"] == expected_name
+        assert await request.read() == data
+        value = {"receiptId": "long-name-receipt"}
+        if media_type:
+            value["image"] = {**file_reference(expected_name, normalized), "mediaType": "image/png", "width": 48, "height": 36}
+        else:
+            value["file"] = file_reference(expected_name, data)
+        return web.json_response({"ok": True, "value": value})
+
+    async with upload_host(monkeypatch, host):
+        response, _ = await upload(uploads, data, name, media_type)
+    assert response.status_code == 200
+    assert json.loads(response.body)["value"]["image" if media_type else "file"]["name"] == expected_name
+    record, = uploads.records()
+    assert record.filename == expected_name
+    assert Path(record.path).read_bytes() == data
+    assert record.meta["data"]["original_file_ref"] == record.meta["data"]["native_file_ref"] == file_reference(expected_name, data)
+
+
+@pytest.mark.asyncio
 async def test_file_upload_still_forwards_exact_stream_and_verifies_original_identity(monkeypatch, uploads):
     data, name = b"%PDF-fixture\n" * 20_000, "notes & refs.pdf"
     result = {"ok": True, "value": {"receiptId": "file-receipt", "file": file_reference(name, data)}}

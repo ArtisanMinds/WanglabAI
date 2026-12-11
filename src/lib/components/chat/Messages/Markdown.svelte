@@ -52,6 +52,7 @@
 
 	export let onPreview = () => {};
 
+	/** @type {(sourceId: string | number) => void} */
 	export let onSourceClick = () => {};
 	export let onTaskClick = () => {};
 

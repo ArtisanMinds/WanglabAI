@@ -2,11 +2,15 @@
 
 ARG OPEN_TERMINAL_BASE_IMAGE=ghcr.io/open-webui/open-terminal@sha256:ee855702c25308da58d036880e6a33f2be630123c44c58dbd874c20425b012f2
 ARG BUILD_HASH
+ARG PIP_INDEX_URL=https://pypi.org/simple
+ARG TESSERACT_DEBIAN_MIRROR=http://deb.debian.org
+ARG EXECUTOR_DEBIAN_MIRROR
+ARG DSH_NPM_REGISTRY=https://registry.npmjs.org/
 
 FROM node:24.22.3-bookworm-slim AS node-runtime
 
 FROM node-runtime AS tesseract-build
-ARG TESSERACT_DEBIAN_MIRROR=http://deb.debian.org
+ARG TESSERACT_DEBIAN_MIRROR
 RUN sed -i "s|http://deb.debian.org|${TESSERACT_DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
     && apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl \
@@ -16,11 +20,14 @@ RUN sh /tmp/build-tesseract.sh
 
 FROM python:3.12-slim-bookworm AS pdf-ocr-python
 
+FROM scratch AS web-immutable
+
 FROM scratch AS ocr-sources
 
 FROM tesseract-build AS pdf-ocr-build
 COPY --from=pdf-ocr-python /usr/local/ /usr/local/
 COPY wangh/runtime/build-pdf-ocr.sh /tmp/build-pdf-ocr.sh
+ARG PIP_INDEX_URL
 RUN --mount=type=bind,from=ocr-sources,target=/opt/wangh/ocr-sources sh /tmp/build-pdf-ocr.sh
 
 FROM ${OPEN_TERMINAL_BASE_IMAGE} AS open-terminal-source
@@ -29,6 +36,7 @@ USER root
 RUN rm -r /app/open_terminal /usr/local/lib/python3.12/site-packages/open_terminal
 COPY wangh/open-terminal/pyproject.toml wangh/open-terminal/README.md /tmp/wangh-open-terminal/
 COPY wangh/open-terminal/open_terminal /tmp/wangh-open-terminal/open_terminal/
+ARG PIP_INDEX_URL
 RUN python3 -m pip install --no-cache-dir "striprtf>=0.0.26" \
     && python3 -m pip install --no-cache-dir --no-deps /tmp/wangh-open-terminal \
     && rm -r /tmp/wangh-open-terminal
@@ -46,14 +54,17 @@ FROM node-runtime AS dsh-build
 
 USER root
 WORKDIR /opt/deepseek-harness
-RUN apt-get update \
+ARG DSH_NPM_REGISTRY
+ARG TESSERACT_DEBIAN_MIRROR
+RUN sed -i "s|http://deb.debian.org|${TESSERACT_DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential \
         ca-certificates \
         git \
         musl-tools \
         python3 \
-    && npm install --global pnpm@11.28.5 \
+    && npm install --global --registry="$DSH_NPM_REGISTRY" pnpm@11.28.5 \
     && find /var/lib/apt/lists -mindepth 1 -delete
 
 COPY wangh/dsh/package.json \
@@ -70,9 +81,9 @@ COPY wangh/dsh/python/sdk-runtime ./python/sdk-runtime
 COPY wangh/dsh/benchmarks ./benchmarks
 COPY wangh/dsh/patches ./patches
 COPY wangh/dsh/scripts ./scripts
+COPY wangh/dsh/docs ./docs
 COPY wangh/dsh/website ./website
 
-ARG DSH_NPM_REGISTRY=https://registry.npmjs.org/
 RUN --mount=type=cache,id=wanglab-dsh-pnpm,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --registry="$DSH_NPM_REGISTRY"
 RUN pnpm --dir native/system build:native \
@@ -83,8 +94,10 @@ COPY wangh/deploy/upstreams.json /opt/wangh-upstreams.json
 COPY wangh/dsh/snapshots ./snapshots
 RUN DSH_CLIENT_COMMIT_HASH="$(node -p 'require("/opt/wangh-upstreams.json").sources.dsh.commit')" \
     DSH_CLIENT_TITLE=WanglabAI pnpm run build
-RUN pnpm --config.inject-workspace-packages=true \
+RUN --mount=type=cache,id=wanglab-dsh-pnpm,target=/root/.local/share/pnpm/store \
+    pnpm --config.inject-workspace-packages=true \
     --config.dangerously-allow-all-builds=true \
+    --registry="$DSH_NPM_REGISTRY" \
     deploy --filter dsh-python-runtime-closure --prod /opt/dsh-runtime
 RUN test -n "$(find /opt/dsh-runtime/node_modules/.pnpm \
     -path '*/node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html' \
@@ -100,22 +113,25 @@ USER root
 WORKDIR /opt/wangh
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 # Keep Uvicorn's legacy WS drain lock for concurrent send/close under backpressure.
-RUN apt-get update \
+ARG TESSERACT_DEBIAN_MIRROR
+RUN sed -i "s|http://deb.debian.org|${TESSERACT_DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends \
         bash \
         ca-certificates \
         curl \
         libstdc++6 \
         tini \
-    && python3 -m pip install --no-cache-dir \
+    && groupadd --gid 1000 user \
+    && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash user \
+    && find /var/lib/apt/lists -mindepth 1 -delete
+ARG PIP_INDEX_URL
+RUN python3 -m pip install --no-cache-dir \
         fastapi==0.135.1 \
         httpx==0.28.1 \
         python-multipart==0.0.22 \
         'uvicorn[standard]==0.41.0' \
-        'websockets==15.0.1' \
-    && groupadd --gid 1000 user \
-    && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash user \
-    && find /var/lib/apt/lists -mindepth 1 -delete
+        'websockets==15.0.1'
 
 COPY --chown=user:user --from=dsh-build /opt/dsh-runtime /opt/dsh-runtime
 COPY wangh/dsh/packages/client/ui-primitives/MESSAGE_COPY_LICENSE.md /usr/local/share/licenses/dsh-message-copy-enhance/LICENSE
@@ -159,6 +175,7 @@ ENV HOME=/home/user \
     DSH_HOME=/home/user/.wangh \
     AGENT_WORKSPACE=/home/user/workspace \
     DSH_BUNDLED_SKILL_DIR=/opt/wangh/bundled-skills \
+    NARB_DISABLE_NATIVE_CACHE=1 \
     WANGLAB_ROLE=dsh-worker \
     DSH_PERMISSION_MODE=workspace-write \
     DSH_TELEMETRY_DISABLED=1
@@ -168,7 +185,8 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.2
+ARG BUILD_VERSION=0.10.3
+COPY --from=node-runtime /usr/local/LICENSE /usr/local/share/licenses/node/LICENSE
 LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
       org.opencontainers.image.description="Shared native DSH worker and WangH gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -176,16 +194,15 @@ LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/dsh-worker-entrypoint.sh"]
 
 FROM node:24-bookworm-slim AS executor-browser
+ARG DSH_NPM_REGISTRY
 
-RUN npm install --global --ignore-scripts --no-audit --no-fund agent-browser@0.33.2 \
+RUN npm install --global --registry="$DSH_NPM_REGISTRY" --ignore-scripts --no-audit --no-fund agent-browser@0.33.2 \
     && install -m 0755 "/usr/local/lib/node_modules/agent-browser/bin/agent-browser-linux-$(node -p 'process.arch')" /opt/agent-browser \
     && /opt/agent-browser --version
 
 FROM open-terminal-source AS executor
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-runtime /usr/local/LICENSE /usr/local/share/licenses/node/LICENSE
-COPY --from=dsh-build /opt/dsh-runtime/node_modules/@deepseek-ai/dsh-ptc-runtime-node/package.json /opt/dsh-runtime/node_modules/@deepseek-ai/dsh-ptc-runtime-node/package.json
-COPY --from=dsh-build /opt/dsh-runtime/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js /opt/dsh-runtime/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js
 
 USER root
 WORKDIR /opt/wangh
@@ -193,7 +210,10 @@ COPY --from=executor-browser /opt/agent-browser /usr/local/bin/agent-browser
 COPY --from=executor-browser /usr/local/lib/node_modules/agent-browser/LICENSE /usr/local/share/licenses/agent-browser/LICENSE
 COPY --from=executor-browser /usr/local/lib/node_modules/agent-browser/cli/src/native/a11y/LICENSE-* /usr/local/share/licenses/agent-browser/
 COPY --from=tesseract-build /opt/wangh/tesseract/ /opt/wangh/tesseract/
+ARG TESSERACT_DEBIAN_MIRROR
+ARG EXECUTOR_DEBIAN_MIRROR
 RUN cp /app/entrypoint.sh /app/open-terminal-entrypoint.sh \
+    && sed -i "s|http://deb.debian.org|${EXECUTOR_DEBIAN_MIRROR:-$TESSERACT_DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         bubblewrap \
@@ -220,6 +240,8 @@ RUN cp /app/entrypoint.sh /app/open-terminal-entrypoint.sh \
         Pillow==11.3.0 \
     && agent-browser --version \
     && find /var/lib/apt/lists -mindepth 1 -delete
+COPY --from=dsh-build /opt/dsh-runtime/node_modules/@deepseek-ai/dsh-ptc-runtime-node/package.json /opt/dsh-runtime/node_modules/@deepseek-ai/dsh-ptc-runtime-node/package.json
+COPY --from=dsh-build /opt/dsh-runtime/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js /opt/dsh-runtime/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js
 COPY --from=dsh-build /opt/landlock-run /usr/local/bin/landlock-run
 COPY --from=dsh-build /opt/rg /usr/local/bin/rg
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py ./gateway.py
@@ -229,13 +251,14 @@ COPY --chmod=0644 wangh/runtime/chromium-policy.json /etc/chromium/policies/mana
 COPY --chmod=0644 wangh/runtime/chromium-policy.json /etc/opt/chrome/policies/managed/wanglab-egress.json
 COPY --chmod=0755 wangh/runtime/executor-entrypoint.sh /app/executor-entrypoint.sh
 COPY --chown=root:root wangh/runtime/bundled-skills ./bundled-skills
+ARG DSH_NPM_REGISTRY
 RUN python3 -c 'import PIL, watchfiles, websockets' \
     && python3 -m pip install --no-cache-dir -r /opt/wangh/bundled-skills/smart-charts/requirements.txt \
     && python3 -m pip install --no-cache-dir --no-deps \
         mss==10.2.0 PyAutoGUI==0.9.54 pyperclip==1.11.0 dbus-next==0.2.3 \
         MouseInfo==0.1.3 PyGetWindow==0.0.9 PyMsgBox==2.0.1 PyRect==0.2.0 \
         PyScreeze==1.0.1 python3-xlib==0.15 pytweening==1.2.0 websockets==15.0.1 \
-    && npm ci --prefix /opt/wangh/bundled-skills/wechat-article-writer \
+    && npm ci --prefix /opt/wangh/bundled-skills/wechat-article-writer --registry="$DSH_NPM_REGISTRY" \
         --omit=dev --ignore-scripts --no-audit --no-fund \
     && chmod 0755 /app/open-terminal-entrypoint.sh \
     && chmod 0755 /opt/wangh/bundled-skills \
@@ -251,7 +274,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.2
+ARG BUILD_VERSION=0.10.3
 LABEL org.opencontainers.image.title="WanglabAI Executor" \
       org.opencontainers.image.description="Per-user OpenTerminal and WangH execution gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -287,7 +310,9 @@ USER root
 WORKDIR /app/backend
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=tesseract-build /opt/wangh/tesseract/ /opt/wangh/tesseract/
-RUN apt-get update \
+ARG TESSERACT_DEBIAN_MIRROR
+RUN sed -i "s|http://deb.debian.org|${TESSERACT_DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential \
         ca-certificates \
@@ -313,11 +338,21 @@ RUN apt-get update \
     && find /var/lib/apt/lists -mindepth 1 -delete
 
 COPY backend/requirements.txt /tmp/wanglab-requirements.txt
+ARG PIP_INDEX_URL
 RUN --mount=type=bind,from=pdf-ocr-build,source=/opt/wangh/ocr-wheels,target=/opt/wangh/ocr-wheels \
     python3 -m pip install --no-cache-dir --upgrade pip \
     && python3 -m pip install --no-cache-dir /opt/wangh/ocr-wheels/*.whl -r /tmp/wanglab-requirements.txt \
     && rm -f /tmp/wanglab-requirements.txt
 
+COPY wangh/terminals/pyproject.toml wangh/terminals/README.md /opt/terminals/
+COPY wangh/terminals/terminals /opt/terminals/terminals
+COPY wangh/runtime/terminals_backend.py /opt/terminals/terminals/backends/docker.py
+COPY wangh/runtime/terminals_proxy.py /opt/terminals/terminals/routers/proxy.py
+RUN python3 -m pip install --no-cache-dir /opt/terminals \
+    && rm -r /opt/terminals \
+    && mkdir -p /app/data /app/backend/data
+
+COPY --from=web-immutable / /app/build/_app/immutable/
 COPY --from=web-build /src/build /app/build
 COPY wangh/dsh/packages/client/ui-primitives/MESSAGE_COPY_LICENSE.md /usr/local/share/licenses/dsh-message-copy-enhance/LICENSE
 COPY --from=web-build /src/VERSION_NOTES.md /app/VERSION_NOTES.md
@@ -328,14 +363,6 @@ COPY --from=web-build /src/backend/open_webui/static/loader.js /app/backend/open
 # Retain resident browsers' assets through the same authenticated BFF as runtime overlays.
 COPY --chown=root:root --from=dsh-static-archive / /opt/wangh/dsh-static-archive/
 RUN python3 -c 'from open_webui.utils.dsh_static_archive import verify_archive; print("Verified DSH legacy static URLs:", verify_archive("/opt/wangh/dsh-static-archive"))'
-COPY wangh/terminals/pyproject.toml wangh/terminals/README.md /opt/terminals/
-COPY wangh/terminals/terminals /opt/terminals/terminals
-COPY wangh/runtime/terminals_backend.py /opt/terminals/terminals/backends/docker.py
-COPY wangh/runtime/terminals_proxy.py /opt/terminals/terminals/routers/proxy.py
-RUN python3 -m pip install --no-cache-dir /opt/terminals \
-    && rm -r /opt/terminals \
-    && mkdir -p /app/data /app/backend/data
-
 COPY wangh/runtime/unified-entrypoint.sh /app/unified-entrypoint.sh
 COPY wangh/runtime/ensure-provider-config.py /app/ensure-provider-config.py
 COPY wangh/runtime/healthcheck.sh /app/healthcheck.sh
@@ -345,7 +372,7 @@ RUN chmod 0755 /app/unified-entrypoint.sh /app/ensure-provider-config.py /app/he
     && chown -R user:user /app/backend /app/build /app/agent-runtime /app/VERSION_NOTES.md /app/package.json
 
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.2
+ARG BUILD_VERSION=0.10.3
 ENV PYTHONPATH=/app/backend \
     HOME=/home/user \
     PORT=8080 \
@@ -358,6 +385,7 @@ ENV PYTHONPATH=/app/backend \
 EXPOSE 3000 8080
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
     CMD ["/app/healthcheck.sh"]
+COPY --from=node-runtime /usr/local/LICENSE /usr/local/share/licenses/node/LICENSE
 LABEL org.opencontainers.image.title="WanglabAI" \
       org.opencontainers.image.description="WanglabAI WebUI and Terminals control plane" \
       org.opencontainers.image.source="https://github.com/ArtisanMinds/WanglabAI" \

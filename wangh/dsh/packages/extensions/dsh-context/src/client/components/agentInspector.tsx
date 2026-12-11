@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
-import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
+import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { AgentNode } from '../agentTree'
-import { fmtDurationCompact, modelLabelOf } from '../agentTree'
+import { fallbackLabel, fmtDurationCompact, modelLabelOf } from '../agentTree'
 import { type CommsRow } from '../fleetDetail'
 import { CommsParties, commsTextOf } from './commsRow'
 import { SkeletonRows } from './skeleton'
-import { tasksOfOwnerId, teamMemberOf, type FleetTeam } from '../fleetTeam'
+import { tasksOfOwnerId, teammateNameOf, teamMemberOf, type FleetTeam } from '../fleetTeam'
 import { fmtTime } from '../format'
 import type { FleetDetail, FleetMemberInfo } from '../../shared/types'
 import type { ViewKit } from '../viewkit'
@@ -75,7 +75,7 @@ export function AgentInspector(props: AgentInspectorProps): ReactElement {
         {node.running || node.completed
           ? <StateDot state={node.running ? 'ongoing' : 'done'} size={11} className="lc-agent-state" />
           : null}
-        <b className="lc-agents-inspector-name">{node.label}</b>
+        <b className="lc-agents-inspector-name">{teammateNameOf(team, node) ?? fallbackLabel(node, t)}</b>
         {node.isCurrent ? <span className="lc-agents-badge">{t('agents.self')}</span> : null}
         {node.running ? <span className="lc-agents-badge lc-agents-badge-on">{t('agents.running')}</span> : null}
         {node.identity !== null

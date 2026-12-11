@@ -6,14 +6,14 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { MarkdownText } from './markdown-test-components.tsx'
-import { clipboardHtml } from '../src/clipboard-html.ts'
-import { copyMarkdownSelection } from '../src/markdown/copy-selection.ts'
-import { latexPreviewMarkdown } from '../src/markdown/latex-preview.ts'
-import { parseGfmWithMath } from '../src/markdown/parse.ts'
-import { MarkdownDelegateProvider } from '../src/markdown/MarkdownDelegate.tsx'
-import css from '../src/markdown/MarkdownText.module.css'
+import { clipboardHtml } from '../src/client/clipboard-html.ts'
+import { copyMarkdownSelection } from '../src/client/markdown/copy-selection.ts'
+import { latexPreviewMarkdown } from '../src/client/markdown/latex-preview.ts'
+import { parseGfmWithMath } from '../src/client/markdown/parse.ts'
+import { MarkdownDelegateProvider } from '../src/client/markdown/MarkdownDelegate.tsx'
+import css from '../src/client/markdown/MarkdownText.module.css'
 
-const formulaStyles = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../src/markdown/MarkdownText.module.css'), 'utf8')
+const formulaStyles = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../src/client/markdown/MarkdownText.module.css'), 'utf8')
   .replace(/:global\(([^)]+)\)/g, '$1')
   .replace(/\.(markdown|mathBlock|mathSource|compact)\b/g, (_, name: string) => `.${css[name]}`)
 

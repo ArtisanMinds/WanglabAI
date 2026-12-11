@@ -16,6 +16,7 @@ import tempfile
 import time
 import uuid
 from pathlib import PurePosixPath
+from typing import Literal
 from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit
 
 import aiohttp
@@ -29,6 +30,7 @@ from open_webui.models.users import Users
 from open_webui.utils.auth import get_verified_user
 from open_webui.utils.dsh_workspace_wire import file_metadata
 from open_webui.utils.upload_limits import MAX_UPLOAD_BYTES
+from open_webui.routers.onlyoffice_proxy import editor_origin
 
 router = APIRouter(prefix="/chats/{chat_id}/_wangh/workspace/office", tags=["dsh-office"])
 SESSION_SECONDS = 24 * 60 * 60
@@ -148,6 +150,7 @@ class OfficeConfigForm(BaseModel):
     model_config = ConfigDict(extra="forbid")
     path: str = Field(min_length=1, max_length=8192)
     mode: str = "edit"
+    language: Literal["zh", "en"] = "en"
     sessionId: str | None = Field(default=None, min_length=1, max_length=512)
 
 
@@ -172,7 +175,7 @@ async def office_config(request: Request, chat_id: str, form: OfficeConfigForm,
              "harness_session_id": context.harness_session_id, "version": metadata["version"],
              "initial_version": metadata["version"], "editable": editable, "status": "editing",
              "callbacks": [], "public_base": settings["PUBLIC_URL"] if urlsplit(settings["PUBLIC_URL"]).scheme
-             else f"{request.url.scheme}://{request.url.netloc}{settings['PUBLIC_URL']}"}
+             else f"{editor_origin(request)}{settings['PUBLIC_URL']}"}
     await _store(request, state)
     prefix = request.url.path.rsplit("/config", 1)[0]
     service_base = settings["CALLBACK_BASE_URL"] + prefix
@@ -182,12 +185,18 @@ async def office_config(request: Request, chat_id: str, form: OfficeConfigForm,
         "document": {
             "fileType": suffix, "key": key, "title": PurePosixPath(resource.path).name,
             "url": f"{service_base}/file/{key}?" + urlencode({"token": _capability(settings, key, chat_id, "onlyoffice-file")}),
-            "permissions": {"edit": editable, "download": True, "print": True, "comment": False, "review": False},
+            "permissions": {"edit": editable, "download": True, "print": False,
+                            "comment": False, "review": False, "chat": False},
         },
-        "editorConfig": {"mode": "edit" if editable else "view",
+        "editorConfig": {"mode": "edit" if editable else "view", "lang": form.language,
             "callbackUrl": f"{service_base}/callback/{key}?" + urlencode({"token": _capability(settings, key, chat_id, "onlyoffice-callback")}),
             "user": {"id": str(user.id), "name": str(getattr(user, "name", "") or "")},
-            "customization": {"autosave": True, "forcesave": True}},
+            "coEditing": {"mode": "fast", "change": False},
+            "customization": {"autosave": True, "forcesave": True,
+                "plugins": False, "macros": False, "comments": False,
+                "help": False, "feedback": False,
+                "zoom": -2 if suffix == "docx" else -1,
+                "layout": {"toolbar": {"collaboration": False}}}},
     }
     config["token"] = jwt.encode({**config, "exp": int(time.time()) + SESSION_SECONDS}, settings["JWT_SECRET"], algorithm="HS256")
     return {"documentServerUrl": settings["PUBLIC_URL"], "config": config,

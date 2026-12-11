@@ -14,7 +14,8 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
-import type { Session, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 import { REWIND_MARKER_CONTENT, REWIND_MARKER_SOURCE } from './marker.ts'
 import { isHumanUserMessageEvent, planRewind, RewindError, type RewindPlan } from './rewind.ts'
 
@@ -62,10 +63,13 @@ export interface EngineFailure {
 /** Either a successful value or a stable failure code. */
 export type EngineResult<T> = { readonly ok: true; readonly value: T } | EngineFailure
 
-/** The target's `user/message` id, or undefined when the event is not one. */
-export function targetMessageIdOf(session: Session, targetSeq: number): string | undefined {
-  const event = session.snapshotEvents().find(candidate => candidate.seq === targetSeq)
-  return event?.type === 'user/message' ? event.data.id : undefined
+/** Find the durable user-action target in a full log snapshot. */
+export function seqOfUserMessage(events: readonly SessionEvent[], messageId: string): number | undefined {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index]!
+    if (event.type === 'user/message' && event.data.id === messageId) return event.seq
+  }
+  return undefined
 }
 
 /**
@@ -128,9 +132,10 @@ class EngineFailureError extends Error {
 }
 
 /** Read the target message's withdrawable content (text plus non-text blocks). */
-function withdrawOf(session: Session, targetSeq: number): Withdraw {
-  const event = session.snapshotEvents().find(candidate => candidate.seq === targetSeq)
-  if (event?.type !== 'user/message') {
+function withdrawOf(events: readonly SessionEvent[], targetSeq: number): Withdraw {
+  // The full snapshot starts at seq 0, so each seq indexes its event directly.
+  const event = events[targetSeq]
+  if (event?.seq !== targetSeq || event.type !== 'user/message') {
     throw new EngineFailureError('target-missing', `no user message at seq ${targetSeq}`)
   }
   const content = event.data.content
@@ -161,12 +166,17 @@ export class RewindEngine {
     readonly seq: number
   }): Promise<EngineResult<PreviewValue>> {
     try {
-      const plan = this.planOf(input.session, input.seq)
+      const headSeq = input.session.seq - 1
+      const events = await input.session.readEvents()
+      if (input.session.seq - 1 !== headSeq) {
+        throw new EngineFailureError('head-changed', 'session head changed while reading the log')
+      }
+      const plan = this.planOf(events, input.session, input.seq)
       return {
         ok: true,
         value: {
-          headSeq: input.session.seq - 1,
-          withdraw: withdrawOf(input.session, plan.targetSeq),
+          headSeq,
+          withdraw: withdrawOf(events, plan.targetSeq),
         },
       }
     } catch (error) {
@@ -195,7 +205,7 @@ export class RewindEngine {
       // Resolve the target event before reserving the session; surface eligibility
       // is checked after the head so a replayed conversation commit reports the
       // stale binding (I2) rather than a generic missing target.
-      this.targetEventOf(session, input.seq)
+      await this.targetEventOf(session, input.seq)
       if (this.inflight.has(sessionId)) {
         throw new EngineFailureError('commit-in-flight', `a rewind is already running for session ${sessionId}`)
       }
@@ -212,12 +222,17 @@ export class RewindEngine {
             throw new EngineFailureError('turn-running', 'the running turn did not stop in time')
           }
         }
+        // Plan after quiescence: a tool result appended while the turn stopped
+        // belongs to the withdrawn surface and must be inside the marker range.
+        const stoppedHead = session.seq
+        const events = await session.readEvents()
         if (input.signal?.aborted === true) {
           throw new EngineFailureError('turn-running', 'the commit was cancelled')
         }
-        // Plan after quiescence: a tool result appended while the turn stopped
-        // belongs to the withdrawn surface and must be inside the marker range.
-        const plan = this.planOf(session, input.seq)
+        if (session.seq !== stoppedHead) {
+          throw new EngineFailureError('head-changed', 'session head changed while reading the log')
+        }
+        const plan = this.planOf(events, session, input.seq)
         dropPendingSteering(agent)
         session.append('user/message', buildMarker(), {
           surfaceOp: {
@@ -241,17 +256,17 @@ export class RewindEngine {
   }
 
   /** Resolve one seq to its human user message, or `target-missing`. */
-  private targetEventOf(session: Session, seq: number): void {
-    const event = session.snapshotEvents().find(candidate => candidate.seq === seq)
+  private async targetEventOf(session: Session, seq: number): Promise<void> {
+    const [event] = await session.readEvents(SessionLogOffset(seq), SessionLogOffset(seq + 1))
     if (event === undefined || !isHumanUserMessageEvent(event)) {
       throw new EngineFailureError('target-missing', `no human user message at seq ${seq}`)
     }
   }
 
   /** Resolve one seq into a validated plan, or `target-missing`. */
-  private planOf(session: Session, seq: number): RewindPlan {
+  private planOf(events: readonly SessionEvent[], session: Session, seq: number): RewindPlan {
     try {
-      return planRewind(session.snapshotEvents(), session.surface.nodes, seq)
+      return planRewind(events, session.surface.nodes, seq)
     } catch (error) {
       if (error instanceof RewindError) {
         throw new EngineFailureError('target-missing', error.message)

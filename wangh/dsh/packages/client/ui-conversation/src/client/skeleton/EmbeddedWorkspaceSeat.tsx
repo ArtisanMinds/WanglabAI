@@ -3,8 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   IconCheckOutlineRegular, IconCloseOutlineRegular, IconChevronRightOutlineRegular, IconChevronLeftOutlineRegular, IconFolderCloseRegular, IconPlusOutlineRegular, IconSearchOutlineRegular,
   Menu, MenuItemButton, Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsRuntime, PropsLocale, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsRuntime, PropsLocale, InjectFace } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { installEmbeddedWorkspace, Subdirectory } from '../embedded-workspace.ts'
 import { WorkspaceChip } from './EmptyHero.tsx'
 import css from './EmbeddedWorkspaceSeat.module.css'

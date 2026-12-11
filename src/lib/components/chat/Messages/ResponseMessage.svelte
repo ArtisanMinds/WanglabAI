@@ -63,6 +63,7 @@
 			done: boolean;
 			action: string;
 			description: string;
+			hidden?: boolean;
 			urls?: string[];
 			query?: string;
 		}[];
@@ -70,12 +71,15 @@
 			done: boolean;
 			action: string;
 			description: string;
+			hidden?: boolean;
 			urls?: string[];
 			query?: string;
 		};
 		done: boolean;
 		error?: boolean | { content: string };
-		sources?: string[];
+		sources?: import('svelte').ComponentProps<typeof Citations>['sources'];
+		citations?: import('svelte').ComponentProps<typeof Citations>['sources'];
+		embeds?: string[];
 		code_executions?: {
 			uuid: string;
 			name: string;
@@ -173,7 +177,7 @@
 	export let editCodeBlock = true;
 	export let topPadding = false;
 
-	let citationsElement: HTMLDivElement;
+	let citationsElement: Citations;
 
 	let contentContainerElement: HTMLDivElement;
 	let buttonsContainerElement: HTMLDivElement;
@@ -474,7 +478,7 @@
 	<div
 		class=" flex w-full message-{message.id}"
 		id="message-{message.id}"
-		dir={$settings.chatDirection}
+		dir={$settings?.chatDirection === 'RTL' ? 'rtl' : $settings?.chatDirection === 'LTR' ? 'ltr' : 'auto'}
 		style="scroll-margin-top: 3rem;"
 	>
 		<div class={`shrink-0 ltr:mr-3 rtl:ml-3 hidden @lg:flex mt-1 `}>
@@ -521,7 +525,7 @@
 						{#if message?.files && message.files?.filter((f) => f.type === 'image').length > 0}
 							<div
 								class="my-1 w-full flex overflow-x-auto gap-2 flex-wrap"
-								dir={$settings?.chatDirection ?? 'auto'}
+								dir={$settings?.chatDirection === 'RTL' ? 'rtl' : $settings?.chatDirection === 'LTR' ? 'ltr' : 'auto'}
 							>
 								{#each message.files as file}
 									<div>
@@ -590,8 +594,8 @@
 										const messagesContainer = document.getElementById('messages-container');
 										const savedScrollTop = messagesContainer?.scrollTop;
 
-										e.target.style.height = '';
-										e.target.style.height = `${e.target.scrollHeight}px`;
+										e.currentTarget.style.height = '';
+										e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`;
 
 										if (messagesContainer) messagesContainer.scrollTop = savedScrollTop;
 									}}
@@ -688,7 +692,7 @@
 							{/if}
 
 							{#if message?.error}
-								<Error content={message?.error?.content ?? message.content} />
+								<Error content={(typeof message.error === 'object' ? message.error.content : undefined) ?? message.content} />
 							{/if}
 
 							{#if (message?.sources || message?.citations) && (model?.info?.meta?.capabilities?.citations ?? true)}
@@ -751,15 +755,15 @@
 												min="1"
 												max={siblings.length}
 												on:focus={(e) => {
-													e.target.select();
+													e.currentTarget.select();
 												}}
 												on:blur={(e) => {
-													gotoMessage(message, e.target.value - 1);
+													gotoMessage(message, Number(e.currentTarget.value) - 1);
 													messageIndexEdit = false;
 												}}
 												on:keydown={(e) => {
 													if (e.key === 'Enter') {
-														gotoMessage(message, e.target.value - 1);
+														gotoMessage(message, Number(e.currentTarget.value) - 1);
 														messageIndexEdit = false;
 													}
 												}}
@@ -775,7 +779,7 @@
 
 												await tick();
 												const input = document.getElementById(`message-index-input-${message.id}`);
-												if (input) {
+												if (input instanceof HTMLInputElement) {
 													input.focus();
 													input.select();
 												}

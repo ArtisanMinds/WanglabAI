@@ -1,4 +1,5 @@
 /** Shared native-open status for delivery cards, the changed-files card, and closing-message file mentions. */
+import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { changedFileUrl } from '../changes.ts'
@@ -69,7 +70,7 @@ export class PresentedOpenController {
 
   private async openUrl(url: string, action: PresentedAction, application?: string): Promise<PresentedOpenOutcome> {
     const phase = this.state.getSnapshot()[url]
-    if (this.lifetime.signal.aborted || phase === 'opening' || phase === 'revealing') return { kind: 'skipped' }
+    if (dshEmbedded() || this.lifetime.signal.aborted || phase === 'opening' || phase === 'revealing') return { kind: 'skipped' }
     this.state.update((state) => { state[url] = action === 'open' ? 'opening' : 'revealing' })
     const task = this.request(url, action, application)
     this.pending.add(task)
@@ -85,7 +86,7 @@ export class PresentedOpenController {
    * @returns after metadata or a retryable error is published.
    */
   async loadHost(): Promise<void> {
-    if (this.lifetime.signal.aborted) return
+    if (dshEmbedded() || this.lifetime.signal.aborted) return
     if (this.loading !== undefined) return this.loading
     this.host.set(null)
     const task = this.readHost(AbortSignal.any([this.lifetime.signal, this.metadata.signal]))

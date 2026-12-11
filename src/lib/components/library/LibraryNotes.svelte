@@ -107,10 +107,10 @@
 
 <ConfirmDialog bind:show={confirmDelete} title={$i18n.t('Delete note')} message={$i18n.t('Delete this reading note?')} confirmLabel={$i18n.t('Delete')} onConfirm={remove} />
 
-<div class="space-y-3 px-4 pb-4">
+<div class="space-y-3 p-4">
 	<div class="flex flex-wrap items-center gap-1">
-		{#each notes as note (note.id)}<button class="max-w-40 truncate rounded-lg px-2 py-1 text-xs hover:bg-gray-100 dark:hover:bg-gray-850 {selected?.id === note.id ? 'bg-gray-100 dark:bg-gray-850' : ''}" aria-pressed={selected?.id === note.id} on:click={() => choose(note)}>{note.title}</button>{/each}
-		<Tooltip content={$i18n.t('New note')}><button class="note-action" aria-label={$i18n.t('New note')} on:click={() => choose(null)}><Plus className="w-[14px] h-[14px]" /></button></Tooltip>
+		{#each notes as note (note.id)}<button class="h-7 max-w-40 truncate rounded-lg px-2.5 text-xs leading-7 hover:bg-gray-100 dark:hover:bg-gray-850 {selected?.id === note.id ? 'bg-gray-100 dark:bg-gray-850' : ''}" aria-pressed={selected?.id === note.id} on:click={() => choose(note)}>{note.title}</button>{/each}
+		<Tooltip content={$i18n.t('New note')}><button class="note-action" aria-label={$i18n.t('New note')} on:click={() => choose(null)}><Plus className="w-[15px] h-[15px]" /></button></Tooltip>
 		<span class="ml-auto flex items-center gap-1 text-xs text-gray-400" aria-live="polite">{#if saving}<Spinner className="size-3" />{:else if dirty}{$i18n.t('Unsaved')}{:else if selected}{$i18n.t('Saved')}{/if}</span>
 	</div>
 	<input class="w-full bg-transparent text-sm font-medium outline-none" bind:value={title} on:input={() => schedule()} maxlength="1000" aria-label={$i18n.t('Note title')} placeholder={$i18n.t('Note title')} />
@@ -122,14 +122,14 @@
 		{/key}
 	{/await}
 	<div class="flex items-center gap-1">
-		<button class="mr-auto rounded-lg bg-gray-900 px-3 py-1.5 text-xs text-white disabled:opacity-50 dark:bg-white dark:text-gray-900" disabled={saving || deleting || !dirty} on:click={save}>{$i18n.t('Save')}</button>
-		{#if selected}<Tooltip content={$i18n.t('Delete note')}><button class="note-action text-gray-500" disabled={saving || deleting} aria-label={$i18n.t('Delete note')} on:click={() => confirmDelete = true}><Trash2 className="w-[16px] h-[16px]" /></button></Tooltip>{/if}
-		<Tooltip content={$i18n.t('Export notes')}><button class="note-action" aria-label={$i18n.t('Export notes')} on:click={exportNotes}><Download className="w-[16px] h-[16px]" /></button></Tooltip>
+		<button class="mr-auto inline-flex h-7 items-center rounded-lg bg-gray-900 px-3 text-xs text-white disabled:opacity-50 dark:bg-white dark:text-gray-900" disabled={saving || deleting || !dirty} on:click={save}>{$i18n.t('Save')}</button>
+		{#if selected}<Tooltip content={$i18n.t('Delete note')}><button class="note-action text-gray-500" disabled={saving || deleting} aria-label={$i18n.t('Delete note')} on:click={() => confirmDelete = true}><Trash2 className="w-[15px] h-[15px]" /></button></Tooltip>{/if}
+		<Tooltip content={$i18n.t('Export notes')}><button class="note-action" aria-label={$i18n.t('Export notes')} on:click={exportNotes}><Download className="w-[15px] h-[15px]" /></button></Tooltip>
 	</div>
 </div>
 
 <style>
-	.note-action { display: flex; align-items: center; justify-content: center; padding: 6px; border-radius: 8px; }
+	.note-action { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border-radius: 8px; }
 	.note-action:hover:not(:disabled) { background: rgb(128 128 128 / .12); }
 	.note-action:disabled { opacity: .4; }
 	.note-toolbar :global(> div) { box-shadow: none; border-radius: 10px; }

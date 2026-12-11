@@ -49,12 +49,15 @@ export function ConversationContent(props: ConversationContentProps) {
   // scroll body: the seat's height as --dsh-composer-height, so controls clear
   // the composer as it grows, and the scrollport's own height as
   // --dsh-conversation-viewport-height, so a control can sit in the band the
-  // seat leaves visible. The scrollport's width goes on the body as
-  // --dsh-conversation-viewport-width, where the end reserve's lengths derive
-  // from it for the scrollport and the width handles alike; the width counts
-  // the scrollport's padding, so the inset it sizes does not change it.
-  // Callback ref, not an effect; stable identity prevents observer churn
-  // while the first blank session fills the resident body outlet.
+  // seat leaves visible. Both are registered inheriting properties
+  // (ConversationRoot.module.css) written as computed pixels; readers keep
+  // their 100dvh/152px fallbacks. The transcript and the composer seat reset
+  // them, so only the floating chrome is restyled. The scrollport's width goes
+  // on the body as --dsh-conversation-viewport-width, where the end reserve's
+  // lengths derive from it for the scrollport and the width handles alike; the
+  // width counts the scrollport's padding, so the inset it sizes does not
+  // change it. Callback ref, not an effect; stable identity prevents observer
+  // churn while the first blank session fills the resident body outlet.
   const seatObserver = useRef<ResizeObserver | null>(null)
   const seatResizeRef = useCallback((seat: HTMLDivElement | null): void => {
     seatObserver.current?.disconnect()
@@ -67,6 +70,9 @@ export function ConversationContent(props: ConversationContentProps) {
     let height: number | undefined
     let viewport: number | undefined
     let width: number | undefined
+    // Each measurement is written only when its own value changes: the observer
+    // reports both boxes whenever either moves, and repeating a value would
+    // restyle every inheritor of it for nothing.
     seatObserver.current = new ResizeObserver(() => {
       const nextHeight = seat.offsetHeight
       const nextViewport = scroller.clientHeight
@@ -131,13 +137,14 @@ export function ConversationContent(props: ConversationContentProps) {
     ? undefined
     : workspaceDisplayTitle(storedChipTitle, t('workspace.defaultName'))
 
+  const toggleWorkspacePicker = useCallback((): void => { setPickerOpen(open => !open) }, [])
   const heroWorkspaceRow = (
     <div className={css.heroWorkspaceRow}><div className={css.heroWorkspaceControls}>
       <WorkspaceChip
         buttonRef={pickerAnchor}
         label={chipTitle}
         menuOpen={pickerOpen}
-        onClick={() => { setPickerOpen(open => !open) }}
+        onClick={toggleWorkspacePicker}
         t={t}
       />
       {renderSlot('conversation.hero.workspace', {
@@ -228,6 +235,7 @@ export function ConversationContent(props: ConversationContentProps) {
       ref={setBody}
       className={clsx(css.body, (embedded || props.variant === 'embedded') && css.embeddedBody)}
       data-conversation-content=""
+      data-conversation-variant={props.variant}
       data-conversation-session={sessionId}
       data-conversation-region="chat"
       data-content-phase={phase}

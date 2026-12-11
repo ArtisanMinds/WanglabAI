@@ -29,6 +29,9 @@ def _allowed(path: str, *, websocket: bool = False, method: str = "GET") -> bool
     # SockJS uses both HTTP polling and WebSocket beneath this document key.
     if re.fullmatch(r"doc/[A-Za-z0-9_.=-]{1,256}/c(?:/[A-Za-z0-9_./-]*)?", plain):
         return method in {"GET", "HEAD", "POST", "OPTIONS"}
+    # The standard Download As action posts its signed payload to this document key.
+    if re.fullmatch(r"downloadas/[A-Za-z0-9_.=-]{1,256}", plain):
+        return not websocket and method == "POST"
     if websocket or method not in {"GET", "HEAD"}:
         return False
     return (plain.split("/", 1)[0] in _ASSETS and "/" in plain
@@ -45,6 +48,32 @@ def _base() -> str:
     return base
 
 
+def editor_origin(request) -> str:
+    """Recover the browser origin when a reverse proxy removed Host's port.
+
+    Browser Origin/Referer may supply the port only for the same hostname.
+    Forwarded-host is not an authority and an HTTPS request cannot downgrade.
+    The result is used for editor URLs, never to select the upstream service.
+    """
+    scheme = "https" if request.url.scheme in {"https", "wss"} else "http"
+    current = urlsplit(f"{scheme}://{request.url.netloc}")
+    for header in ("origin", "referer"):
+        raw = request.headers.get(header, "")
+        try:
+            candidate = urlsplit(raw)
+            if (candidate.scheme not in {"http", "https"} or not candidate.hostname
+                    or candidate.hostname.lower() != (current.hostname or "").lower()
+                    or candidate.username or candidate.password
+                    or candidate.fragment or candidate.port is not None and not 1 <= candidate.port <= 65535
+                    or scheme == "https" and candidate.scheme != "https"
+                    or header == "origin" and (candidate.path not in {"", "/"} or candidate.query)):
+                continue
+        except ValueError:
+            continue
+        return f"{candidate.scheme}://{candidate.netloc}"
+    return f"{scheme}://{request.url.netloc}"
+
+
 def _headers(request) -> dict[str, str]:
     # Match the DS nginx reverse-proxy contract, including the subpath used by
     # redirects and editor-created socket/resource URLs. Never copy identity.
@@ -52,8 +81,9 @@ def _headers(request) -> dict[str, str]:
         "accept", "accept-language", "content-type", "range", "if-range",
         "if-none-match", "if-modified-since", "cache-control",
     }}
-    headers.update({"Accept-Encoding": "identity", "X-Forwarded-Host": request.url.netloc,
-                    "X-Forwarded-Proto": "https" if request.url.scheme in {"https", "wss"} else "http",
+    public = urlsplit(editor_origin(request))
+    headers.update({"Accept-Encoding": "identity", "X-Forwarded-Host": public.netloc,
+                    "X-Forwarded-Proto": public.scheme,
                     "X-Forwarded-Prefix": "/onlyoffice"})
     return headers
 
@@ -72,10 +102,13 @@ async def resource(request: Request, path: str) -> Response:
     if not _allowed(path, method=request.method):
         raise HTTPException(404, "Editor resource not found")
     session = await _session()
+    headers = _headers(request)
+    if request.method in {"GET", "HEAD"}:
+        headers["Accept-Encoding"] = request.headers.get("accept-encoding", "identity")
     try:
         upstream = await session.request(request.method, _url(path, str(request.query_params)),
-            headers=_headers(request), data=request.stream() if request.method == "POST" else None,
-            allow_redirects=False)
+            headers=headers, data=request.stream() if request.method == "POST" else None,
+            allow_redirects=False, auto_decompress=False)
     except (aiohttp.ClientError, asyncio.TimeoutError) as error:
         raise HTTPException(503, "Document editor is temporarily unavailable") from error
     from open_webui.routers.dsh_web import _response_headers
@@ -84,7 +117,7 @@ async def resource(request: Request, path: str) -> Response:
     if location := upstream.headers.get("location"):
         parsed = urlsplit(location)
         target = parsed.path.removeprefix("/onlyoffice/").lstrip("/")
-        if (parsed.netloc and parsed.netloc not in {request.url.netloc, urlsplit(_base()).netloc}
+        if (parsed.netloc and parsed.netloc not in {urlsplit(editor_origin(request)).netloc, request.url.netloc, urlsplit(_base()).netloc}
                 or not _allowed(target)):
             upstream.release()
             raise HTTPException(502, "Invalid editor redirect")

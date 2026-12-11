@@ -236,8 +236,9 @@
   color: var(--dsw-alias-label-caption);
 }
 
-.groups {
+.groups:not([hidden]) {
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
@@ -258,6 +259,10 @@
   text-align: left;
   cursor: pointer;
 }
+.modelOption {
+  max-width: 100%;
+}
+
 .option:focus-visible,
 .optionActive:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
@@ -298,6 +303,13 @@
   white-space: nowrap;
 }
 
+.description {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .check {
   display: grid;
   place-items: center;
@@ -308,6 +320,25 @@
 .check svg {
   width: 14px;
   height: 14px;
+}
+
+.badgedName {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  gap: 4px;
+  vertical-align: baseline;
+  white-space: nowrap;
+}
+
+.badgedNameText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.badge {
+  flex: none;
 }
 
 /* Two-level root cells use the same compact rhythm as the model rows. */

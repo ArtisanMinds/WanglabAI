@@ -7,10 +7,10 @@ import { toolCostRows } from './tool-costs.ts'
 
 import { Fragment, memo, useMemo, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { IconDatabaseOutlineRegular, IconGaugeOutlineRegular, IconReceiptOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconDatabaseOutlineRegular, IconGaugeOutlineRegular, IconReceiptOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { dshEmbeddedLibraryConversation } from '@deepseek-ai/dsh-client-connection/embed'
 import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { InjectFace, SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots/client'
 // Type-only: merges the sessionStats key into SessionProjectionMap for useProjection.
 import type {} from '@deepseek-ai/dsh-session-stats/client'
 import type { TokenUsageProjection } from '@deepseek-ai/dsh-token-meter/client'
@@ -215,9 +215,9 @@ function DialogPill({ stat, icon, label, text, title, titleValue, tooltip, child
   tooltip?: string
   children: ReactNode
 }) {
-  const { open, setOpen, rootRef, panelRef, anchorName } = useStatDialog()
+  const { open, setOpen, rootRef, panelRef, panelStyle } = useStatDialog()
   return (
-    <span ref={rootRef} style={{ anchorName }} className={css.anchor} data-composer-stat={stat}>
+    <span ref={rootRef} className={css.anchor} data-composer-stat={stat}>
       {/* The open dialog already shows every figure; a tooltip would cover it. */}
       <Tooltip label={tooltip ?? text} {...FULL_READING_TOOLTIP} onlyWhenClipped={tooltip === undefined} disabled={open}>
         <button
@@ -238,7 +238,7 @@ function DialogPill({ stat, icon, label, text, title, titleValue, tooltip, child
           className={dialogCss.panel}
           role="dialog"
           aria-label={title}
-          style={{ positionAnchor: anchorName }}
+          style={panelStyle}
         >
           <div className={dialogCss.title}>
             <span className={dialogCss.titleLabel}>

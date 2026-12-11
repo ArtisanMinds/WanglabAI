@@ -2,23 +2,27 @@
 
 import asyncio
 import hashlib
+import logging
 import math
 import os
+import re
 import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
-from itertools import groupby
+from itertools import groupby, islice
 from operator import itemgetter
 
 import httpx
 import numpy as np
 from pydantic_core import from_json
-from sqlalchemy import Text, cast, func, tuple_
+from sqlalchemy import Text, case, cast, func, tuple_
 
 from open_webui.internal.db import get_db
 from open_webui.models.library import LibraryBlock, LibraryDocument, LibraryEmbedding, LibraryGroupShare, LibraryJob, LibraryPaper
-from open_webui.utils.library.embedding_profiles import EMBEDDING_PROFILES, is_valid_vector, validate_vector
+from open_webui.utils.library.embedding_profiles import EMBEDDING_PROFILES, binary_rows, validate_vector
+
+log = logging.getLogger(__name__)
 
 EMBED_MODEL, EMBED_REVISION, DIMENSION, QUERY_INSTRUCTION = EMBEDDING_PROFILES[
     os.environ.get("LIBRARY_EMBED_PROFILE", "bge-m3")]
@@ -28,6 +32,7 @@ _SOURCE_WHITESPACE = " \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000\u2001\u200
 _INDEX_BATCH_BLOCKS = 32
 _INDEX_TEXT_LIMIT = 16_000
 _INDEX_REQUEST_CHARACTERS = 24_000
+_SERVER_TIMING = re.compile(r'([A-Za-z][\w-]*);dur=([0-9.]+)(?:;desc="([^"]*)")?')
 
 
 def has_source_text():
@@ -105,9 +110,21 @@ def _request(path: str, body: dict, *, timeout=45, scope=None):
         headers["X-Library-Scope"] = scope
     with httpx.Client(timeout=httpx.Timeout(max(timeout, 310) if QUERY_INSTRUCTION else timeout, connect=3),
                       trust_env=False) as client:
+        started = time.monotonic()
         response = client.post(f"{url}/{path}", headers=headers, json=body)
+        _log_timing(path, body, scope, response, (time.monotonic() - started) * 1000)
         response.raise_for_status()
         return response.json()
+
+
+def _log_timing(path, body, scope, response, elapsed_ms):
+    """Record the services' queue and inference phases; no text, query, or owner identity."""
+    phases = " ".join(f"{name}={duration}ms" + (f"({desc})" if desc else "")
+                      for name, duration, desc in _SERVER_TIMING.findall(response.headers.get("Server-Timing", "")))
+    texts = body.get("texts")
+    log.info("Library retrieval %s status=%s texts=%d scope=%s total=%.1fms %s", path, response.status_code,
+             len(texts) if isinstance(texts, list) else 0, str(scope or "none").split(":", 1)[0], elapsed_ms,
+             phases or "server_timing=none")
 
 
 def _vectors(value, count):
@@ -147,13 +164,13 @@ async def _index_document(user_id: str, paper_id: str, *, source, document_id, s
 
     selected = {identity for identity, _ in blocks}
     with get_db() as db:
-        rows = db.query(LibraryEmbedding.block_id, LibraryEmbedding.vector).filter_by(
+        rows = db.query(LibraryEmbedding.block_id, *_VECTOR_COLUMNS).filter_by(
             user_id=user_id, document_id=document_id, source_version=source,
             model_id=EMBED_MODEL, model_revision=EMBED_REVISION, dimension=DIMENSION)
         if block_ids is not None:
             rows = rows.filter(LibraryEmbedding.block_id.in_(selected))
-        existing = {identity for identity, vector in rows.yield_per(128)
-                    if identity in selected and is_valid_vector(vector, DIMENSION)}
+        rows = [row for row in rows.all() if row[0] in selected]
+        existing = {row[0] for row, usable in zip(rows, _usable([row[1:] for row in rows])) if usable}
     pending = [(identity, text) for identity, text in blocks if identity not in existing]
     completed = len(existing)
     try:
@@ -363,9 +380,32 @@ def _cache_coverage(key, signature, count):
         _coverage_cache.popitem(last=False)
 
 
+# Recall reads the float32 row; the JSON text is detoasted only for rows written before it existed.
+_VECTOR_COLUMNS = (LibraryEmbedding.vector_f32.label("vector_f32"), case(
+    (LibraryEmbedding.vector_f32.is_(None), cast(LibraryEmbedding.vector, Text)), else_=None).label("vector"))
+
+
 def _decode_vector(encoded):
     vector = from_json(encoded)
     return vector, validate_vector(vector, DIMENSION)
+
+
+def _decoded(rows):
+    """For (float32 bytes, legacy JSON text) rows: the stored matrix mask, its rows and decoded JSON vectors."""
+    stored, matrix = binary_rows([blob for blob, _ in rows], DIMENSION)
+    legacy = {}
+    for position, (blob, encoded) in enumerate(rows):
+        if blob is None and encoded is not None:
+            try:
+                legacy[position] = _decode_vector(encoded)
+            except ValueError:
+                continue
+    return stored, matrix, legacy
+
+
+def _usable(rows):
+    stored, _, legacy = _decoded(rows)
+    return [bool(ok) or position in legacy for position, ok in enumerate(stored)]
 
 
 def _embedding_counts(query, *, check_legacy=True):
@@ -387,13 +427,11 @@ def _embedding_counts(query, *, check_legacy=True):
                 counts[scope] = signature[0]
     for offset in range(0, len(missing), 200):
         rows = query.filter(_SCOPE.in_(missing[offset:offset + 200])).with_entities(
-            *_SCOPE_COLUMNS, cast(LibraryEmbedding.vector, Text)).yield_per(64)
-        for user, document, source, encoded in rows:
-            try:
-                _decode_vector(encoded)
-            except ValueError:
-                continue
-            counts[(user, document, source)] += 1
+            *_SCOPE_COLUMNS, *_VECTOR_COLUMNS).yield_per(64)
+        rows = iter(rows)
+        while chunk := list(islice(rows, 512)):
+            for row, usable in zip(chunk, _usable([row[3:] for row in chunk])):
+                counts[tuple(row[:3])] += usable
     with _vector_cache_lock:
         for scope in missing:
             _cache_coverage(_cache_key(scope), signatures[scope][0], counts[scope])
@@ -401,24 +439,25 @@ def _embedding_counts(query, *, check_legacy=True):
 
 
 def _matrix(rows):
-    ids, vectors, norms = [], [], []
-    for block_id, encoded in rows:
-        try:
-            vector, norm = _decode_vector(encoded)
-        except ValueError:
-            continue
-        ids.append(block_id)
-        vectors.append(vector)
-        norms.append(norm)
-    matrix = np.asarray(vectors, dtype=np.float64).reshape(len(vectors), DIMENSION)
-    matrix /= np.asarray(norms, dtype=np.float64)[:, None]
-    return ids, matrix.astype(np.float32)
+    """(block_id, float32 bytes, legacy JSON text) rows in their original order, unusable rows omitted."""
+    stored, binary, legacy = _decoded([row[1:] for row in rows])
+    kept = [position for position, ok in enumerate(stored) if ok or position in legacy]
+    matrix = np.empty((len(kept), DIMENSION), dtype=np.float32)
+    slot = {position: index for index, position in enumerate(kept)}
+    matrix[[slot[position] for position in np.flatnonzero(stored)]] = binary
+    if legacy:
+        vectors = np.asarray([vector for vector, _ in legacy.values()], dtype=np.float64)
+        vectors /= np.asarray([norm for _, norm in legacy.values()], dtype=np.float64)[:, None]
+        matrix[[slot[position] for position in legacy]] = vectors.astype(np.float32)
+    return [rows[position][0] for position in kept], matrix
 
 
-def _document_matrices(db, user_id: str, paper_ids):
+def _document_matrices(db, user_id: str, paper_ids, *, before_load=None):
     query = _current_embeddings(db, user_id, paper_ids)
     found, pending, loading = [], [], {}
     signatures = _embedding_signatures(query)
+    if signatures and before_load is not None:
+        before_load()
     with _vector_cache_lock:
         for scope, signature in signatures.items():
             key = _cache_key(scope)
@@ -453,10 +492,10 @@ def _document_matrices(db, user_id: str, paper_ids):
         for offset in range(0, len(scopes), 200):
             batch = scopes[offset:offset + 200]
             rows = query.filter(_SCOPE.in_(batch)).with_entities(
-                *_SCOPE_COLUMNS, LibraryEmbedding.block_id, cast(LibraryEmbedding.vector, Text).label("vector")
-            ).order_by(*_SCOPE_COLUMNS).yield_per(64)
+                *_SCOPE_COLUMNS, LibraryEmbedding.block_id, *_VECTOR_COLUMNS
+            ).order_by(*_SCOPE_COLUMNS).yield_per(256)
             for scope, items in groupby(rows, key=itemgetter(0, 1, 2)):
-                publish(scope, [(row.block_id, row.vector) for row in items])
+                publish(scope, [(row.block_id, row.vector_f32, row.vector) for row in items])
             for scope in batch:
                 if scope in loading:
                     publish(scope, [])
@@ -486,14 +525,16 @@ def start_recall(db, user_id: str, query: str, *, paper_ids=None):
     The returned function waits for the embedding and ranks the vectors."""
     if not configured():
         return lambda: [], readiness(db, user_id, paper_ids=paper_ids)
-    matrices = _document_matrices(db, user_id, paper_ids)
+    # A scope with stored vectors sends the query to the encoder before reading them, so the two overlap.
+    embedding = []
+    matrices = _document_matrices(db, user_id, paper_ids, before_load=lambda: embedding.append(
+        _query_embedding(db, user_id, query, paper_ids)))
     indexed = sum(len(ids) for _, ids, _ in matrices)
     state = readiness(db, user_id, paper_ids=paper_ids, indexed_blocks=indexed)
     matrices = [(ids, matrix) for _, ids, matrix in matrices if ids]
     if not matrices:
         return lambda: [], state
-    embedding = _query_embedding(db, user_id, query, paper_ids)
-    return (lambda: _rank(matrices, embedding, 40)), state
+    return (lambda: _rank(matrices, embedding[0], 40)), state
 
 
 _query_embeddings = ThreadPoolExecutor(thread_name_prefix="library-query-embed")

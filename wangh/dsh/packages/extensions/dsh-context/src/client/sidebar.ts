@@ -1,4 +1,4 @@
-import { ContextIcon, makeContextTabTitle } from './icon'
+import { ContextGuideIcon, makeContextTabTitle } from './icon'
 import type { ClientCtx, ContextViewProps, SidebarTabsFace } from './services'
 import type { Translate } from './i18n'
 
@@ -32,7 +32,7 @@ export function watchSidebarContextTab(
           order: GUIDE_ORDER,
           title: () => t('tab.context'),
           description: () => t('sidebar.guideDescription'),
-          icon: ContextIcon,
+          icon: ContextGuideIcon,
         }],
       }))
       own(injected.slots.inject('sidebar.right.pane.tab', () => injected.slots.register(

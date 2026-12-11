@@ -1,4 +1,4 @@
-import { clipboardHtml, copyMarkdownSelection } from '@deepseek-ai/dsh-client-ui-primitives'
+import { clipboardHtml, copyMarkdownSelection } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /**
  * Read only the selected reply's mounted text blocks when its copy button is pressed.

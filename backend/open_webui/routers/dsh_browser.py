@@ -17,6 +17,7 @@ from urllib.parse import quote, urlsplit
 import aiohttp
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
 from fastapi.responses import Response, StreamingResponse
+from open_webui.utils.agent_terminal import _WorkspaceExecutorIdle
 
 from typing import TYPE_CHECKING
 
@@ -42,18 +43,29 @@ async def _context(request: Request, user, chat_id: str) -> DshChatContext:
 
 async def _session_request(request: Request, user, context: DshChatContext,
                            method: str, path: str, *, payload: dict | None = None):
-    target = await _dsh()._resolve_terminal_target(
-        request, user, context_id=context.terminal_context_id,
-    )
     terminal_id = _terminal_id(user, context)
+    closing = method == "DELETE"
     try:
-        code, body = await _dsh()._terminal_http(target, method, path, terminal_id, payload=payload)
-        # A rejected credential cannot have mutated the Browser session. Reuse
-        # the workspace route refresh, retaining this chat, session and body.
-        if target.direct and code in {401, 403}:
-            target = await _dsh()._refresh_workspace_read_route(request, user, context, target)
+        target = await _dsh()._resolve_terminal_target(
+            request, user, context_id=context.terminal_context_id, existing_only=closing,
+        )
+        try:
             code, body = await _dsh()._terminal_http(target, method, path, terminal_id, payload=payload)
-        return code, body
+        except aiohttp.ClientConnectorError:
+            if not target.direct:
+                raise
+        else:
+            if not target.direct or code not in {401, 403}:
+                return code, body
+        if closing:
+            target = await _dsh()._resolve_terminal_target(
+                request, user, context_id=context.terminal_context_id, existing_only=True, force_refresh=True,
+            )
+        else:
+            target = await _dsh()._refresh_workspace_read_route(request, user, context, target)
+        return await _dsh()._terminal_http(target, method, path, terminal_id, payload=payload)
+    except _WorkspaceExecutorIdle:
+        return 200, b'{"status":"closed"}'
     except (aiohttp.ClientError, asyncio.TimeoutError) as error:
         raise HTTPException(503, "Browser session is temporarily unavailable") from error
 
@@ -61,22 +73,33 @@ async def _session_request(request: Request, user, context: DshChatContext,
 async def _view_response(request: Request, user, context: DshChatContext,
                          sid: str, token: str, suffix: str) -> Response:
     _capability, executor_token = _split_view_token(token)
-    target = _dsh()._terminal_target(await _dsh()._resolve_terminal_target(
-        request, user, context_id=context.terminal_context_id,
-    ))
     path = f"browser/view/{sid}/{executor_token}"
     if suffix:
         path += f"/{suffix.lstrip('/')}"
-    session = await _dsh()._get_proxy_session()
-    headers = {**_dsh()._request_headers(request, target), "X-Session-Id": _terminal_id(user, context)}
+    session = await _dsh()._get_proxy_session(browser=True)
+    length = request.headers.get("content-length")
+    chunked = "transfer-encoding" in request.headers
     try:
-        upstream = await session.request(
-            request.method,
-            _dsh()._upstream_url(target, path, str(request.query_params)),
-            headers=headers,
-            data=request.stream() if request.method not in {"GET", "HEAD"} else None,
-            allow_redirects=False,
-        )
+        for refresh in (False, True):
+            target = _dsh()._terminal_target(await _dsh()._resolve_terminal_target(
+                request, user, context_id=context.terminal_context_id, existing_only=True, force_refresh=refresh,
+            ))
+            headers = {**_dsh()._request_headers(request, target), "X-Session-Id": _terminal_id(user, context)}
+            if length is not None and not chunked:
+                headers["Content-Length"] = length
+            try:
+                upstream = await session.request(
+                    request.method, _dsh()._upstream_url(target, path, str(request.query_params)),
+                    headers=headers,
+                    data=request.stream() if chunked or (length is not None and int(length) > 0) else None,
+                    allow_redirects=False,
+                )
+                break
+            except aiohttp.ClientConnectorError:
+                if refresh or not target.direct:
+                    raise
+    except _WorkspaceExecutorIdle as error:
+        raise HTTPException(404, "Browser session expired") from error
     except (aiohttp.ClientError, asyncio.TimeoutError) as error:
         raise HTTPException(503, "Browser resource is temporarily unavailable") from error
     output = _dsh()._response_headers(upstream.headers)
@@ -157,7 +180,7 @@ async def _view_identity(request: Request, chat_id: str, sid: str, token: str):
     if not await is_valid_token(decoded, getattr(getattr(app, "state", None), "redis", None)):
         raise HTTPException(404, "Browser session expired")
     from open_webui.models.users import Users
-    user = Users.get_user_by_id(decoded["user"])
+    user = await asyncio.to_thread(Users.get_user_by_id, decoded["user"])
     if user is None or user.role not in {"user", "admin"}:
         raise HTTPException(404, "Browser session expired")
     return user
@@ -239,9 +262,9 @@ async def websocket_view(websocket: WebSocket, chat_id: str, sid: str, token: st
     try:
         context = await _context(websocket, user, chat_id)
         target = _dsh()._terminal_target(await _dsh()._resolve_terminal_target(
-            websocket, user, context_id=context.terminal_context_id,
+            websocket, user, context_id=context.terminal_context_id, existing_only=True,
         ))
-        session = await _dsh()._get_proxy_session()
+        session = await _dsh()._get_proxy_session(browser=True)
         _capability, executor_token = _split_view_token(token)
         url = _dsh()._upstream_url(target, f"browser/view/{sid}/{executor_token}/ws", "")
         url = re.sub(r"^http://", "ws://", url)
@@ -251,8 +274,8 @@ async def websocket_view(websocket: WebSocket, chat_id: str, sid: str, token: st
             headers={**_dsh()._request_headers(websocket, target), "X-Session-Id": _terminal_id(user, context)},
             max_msg_size=16 * 1024 * 1024,
         )
-    except (HTTPException, aiohttp.ClientError, asyncio.TimeoutError) as error:
-        await websocket.close(code=4404 if isinstance(error, HTTPException) else 1013)
+    except (_WorkspaceExecutorIdle, HTTPException, aiohttp.ClientError, asyncio.TimeoutError) as error:
+        await websocket.close(code=4404 if isinstance(error, (_WorkspaceExecutorIdle, HTTPException)) else 1013)
         return
     await websocket.accept()
     try:

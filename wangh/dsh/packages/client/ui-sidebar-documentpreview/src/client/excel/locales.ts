@@ -9,6 +9,7 @@ export const zh = {
   conflict: "工作区中的同一单元格已更改。你的修改仍保留，请复制后取消编辑并重新打开。",
   groupedFormula: "此单元格属于共享或数组公式，请使用系统应用编辑。",
   protectedCell: "此工作表受保护，无法修改。",
+  refreshUnsavedConfirm: '刷新将丢弃未保存的编辑。继续吗？',
 
   title: '表格', language: 'zh', loading: '文档渲染中...',
   invalid: '无法打开此表格。请检查文件格式、内容或密码保护。',
@@ -34,6 +35,7 @@ export const en = {
   conflict: "The same cell changed in the workspace. Your changes are kept. Copy them, then cancel and reopen the file.",
   groupedFormula: "This cell belongs to a shared or array formula. Edit it in a desktop application.",
   protectedCell: "This worksheet is protected and cannot be edited.",
+  refreshUnsavedConfirm: 'Refreshing will discard unsaved edits. Continue?',
 
   title: 'Spreadsheet', language: 'en', loading: 'Rendering document...',
   invalid: 'This spreadsheet could not be opened. Check its format, contents, or password protection.',
@@ -45,7 +47,7 @@ export const en = {
   retry: 'Retry',
 } satisfies Record<ExcelPreviewKey, string>
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Excel preview status and third-party locale selection. */
     sidebarExcel: ExcelPreviewKey
@@ -63,6 +65,7 @@ export const ja = {
   conflict: "同じセルがワークスペースで変更されました。変更をコピーして編集をキャンセルし、ファイルを開き直してください。",
   groupedFormula: "このセルは共有数式または配列数式に属しています。デスクトップアプリで編集してください。",
   protectedCell: "このワークシートは保護されているため編集できません。",
+  refreshUnsavedConfirm: '更新すると未保存の編集が失われます。続行しますか？',
 
   'title': 'スプレッドシート',
   'language': 'ja-JP',
@@ -92,6 +95,7 @@ export const es = {
   conflict: "La misma celda cambió en el espacio de trabajo. Copia tus cambios, cancela y vuelve a abrir el archivo.",
   groupedFormula: "Esta celda pertenece a una fórmula compartida o matricial. Edítala en una aplicación de escritorio.",
   protectedCell: "Esta hoja está protegida y no se puede editar.",
+  refreshUnsavedConfirm: 'Actualizar descartará los cambios sin guardar. ¿Continuar?',
 
   title: 'Hoja de cálculo', language: 'en', loading: 'Representando documento...',
   invalid: 'Esta hoja de cálculo no se pudo abrir. Comprueba su formato, contenidos o protección con contraseña.',
@@ -114,6 +118,7 @@ export const fr = {
   conflict: "La même cellule a changé dans l’espace de travail. Copiez vos modifications, annulez puis rouvrez le fichier.",
   groupedFormula: "Cette cellule appartient à une formule partagée ou matricielle. Modifiez-la dans une application de bureau.",
   protectedCell: "Cette feuille est protégée et ne peut pas être modifiée.",
+  refreshUnsavedConfirm: 'Actualiser supprimera les modifications non enregistrées. Continuer ?',
 
   title: 'Feuille de calcul', language: 'en', loading: 'Rendu du document...',
   invalid: "Cette feuille de calcul n'a pas pu être ouverte. Vérifiez son format, son contenu ou sa protection par mot de passe.",
@@ -136,6 +141,7 @@ export const de = {
   conflict: "Dieselbe Zelle wurde im Arbeitsbereich geändert. Kopieren Sie Ihre Änderungen, brechen Sie ab und öffnen Sie die Datei erneut.",
   groupedFormula: "Diese Zelle gehört zu einer gemeinsamen oder Matrixformel. Bearbeiten Sie sie in einer Desktop-Anwendung.",
   protectedCell: "Dieses Arbeitsblatt ist geschützt und kann nicht bearbeitet werden.",
+  refreshUnsavedConfirm: 'Beim Aktualisieren gehen ungespeicherte Änderungen verloren. Fortfahren?',
 
   title: 'Tabellenkalkulation', language: 'en', loading: 'Dokument wird gerendert...',
   invalid: 'Diese Tabelle konnte nicht geöffnet werden. Überprüfen Sie Format, Inhalt oder Passwortschutz.',
@@ -158,6 +164,7 @@ export const ru = {
   conflict: "Эта же ячейка изменена в рабочем пространстве. Скопируйте свои изменения, отмените редактирование и откройте файл снова.",
   groupedFormula: "Эта ячейка относится к общей формуле или формуле массива. Используйте настольное приложение.",
   protectedCell: "Этот лист защищён от изменений.",
+  refreshUnsavedConfirm: 'Обновление отбросит несохранённые изменения. Продолжить?',
 
   title: 'электронная таблица', language: 'en', loading: 'Оформление документа...',
   invalid: 'Эту таблицу невозможно открыть. Проверьте его формат, содержимое или защиту паролем.',
@@ -180,6 +187,7 @@ export const pt = {
   conflict: "A mesma célula mudou no espaço de trabalho. Copie suas alterações, cancele e abra o arquivo novamente.",
   groupedFormula: "Esta célula pertence a uma fórmula compartilhada ou matricial. Edite-a em um aplicativo de desktop.",
   protectedCell: "Esta planilha está protegida e não pode ser editada.",
+  refreshUnsavedConfirm: 'Atualizar descartará edições não salvas. Continuar?',
 
   title: 'Planilha', language: 'en', loading: 'Renderizando documento...',
   invalid: 'Não foi possível abrir esta planilha. Verifique seu formato, conteúdo ou proteção por senha.',

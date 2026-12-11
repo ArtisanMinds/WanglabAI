@@ -135,7 +135,11 @@ def json_request(path, payload):
     ('api/dsh-context/heads', {'ids': ['mine', 'child']}),
     ('api/dsh-rewind/candidates', {'sessionId': 'mine'}),
     ('api/dsh-rewind/v1/preview', {'sessionId': 'mine', 'seq': 3}),
+    ('api/dsh-rewind/v1/preview', {'sessionId': 'mine', 'messageId': 'message-3'}),
+    ('api/dsh-rewind/v1/preview', {'sessionId': 'child', 'messageId': 'child-message-3'}),
     ('api/dsh-rewind/v1/commit', {'sessionId': 'mine', 'seq': 3, 'headSeq': 5, 'mode': 'conversation'}),
+    ('api/dsh-rewind/v1/commit', {'sessionId': 'mine', 'messageId': 'message-3', 'headSeq': 5, 'mode': 'conversation'}),
+    ('api/dsh-rewind/v1/commit', {'sessionId': 'child', 'messageId': 'child-message-3', 'headSeq': 5, 'mode': 'conversation'}),
 ])
 async def test_owned_plugin_routes_proxy_actual_payloads(monkeypatch, path, payload):
     context = dsh_web.DshChatContext('chat', {}, {
@@ -198,7 +202,19 @@ async def test_context_routes_reject_foreign_session_before_upstream(monkeypatch
     ('api/dsh-context/heads', {'ids': ['mine'], 'sessionId': 'other'}, 400),
     ('api/dsh-context/detail', {'sessionId': 'mine', 'ids': ['other']}, 400),
     ('api/dsh-rewind/candidates', {'sessionId': 'other'}, 403),
+    ('api/dsh-rewind/candidates', {'sessionId': 'mine', 'messageId': 'message-3'}, 400),
+    ('api/dsh-rewind/v1/preview', {'sessionId': 'other', 'messageId': 'message-3'}, 403),
+    ('api/dsh-rewind/v1/preview', {'sessionId': 'mine'}, 400),
+    ('api/dsh-rewind/v1/preview', {'sessionId': 'mine', 'seq': 3, 'messageId': 'message-3'}, 400),
+    ('api/dsh-rewind/v1/preview', {'sessionId': 'mine', 'messageId': ''}, 400),
+    ('api/dsh-rewind/v1/preview', {'sessionId': 'mine', 'messageId': 3}, 400),
+    ('api/dsh-rewind/v1/preview', {'sessionId': 'mine', 'seq': -1}, 400),
     ('api/dsh-rewind/v1/preview', {'sessionId': 'mine', 'seq': True}, 400),
+    ('api/dsh-rewind/v1/commit', {'sessionId': 'other', 'messageId': 'message-3', 'headSeq': 5, 'mode': 'conversation'}, 403),
+    ('api/dsh-rewind/v1/commit', {'sessionId': 'mine', 'messageId': 'message-3', 'mode': 'conversation'}, 400),
+    ('api/dsh-rewind/v1/commit', {'sessionId': 'mine', 'messageId': 'message-3', 'headSeq': True, 'mode': 'conversation'}, 400),
+    ('api/dsh-rewind/v1/commit', {'sessionId': 'mine', 'messageId': 'message-3', 'headSeq': -1, 'mode': 'conversation'}, 400),
+    ('api/dsh-rewind/v1/commit', {'sessionId': 'mine', 'messageId': 'message-3', 'headSeq': 5, 'mode': 'workspace'}, 400),
     ('api/dsh-rewind/v1/commit', {'sessionId': 'mine', 'seq': 3, 'headSeq': 5, 'mode': 'workspace'}, 400),
 ])
 async def test_owned_plugin_routes_reject_mixed_scope_and_invalid_mutations(monkeypatch, path, payload, expected):

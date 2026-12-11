@@ -75,6 +75,11 @@ describe.skipIf(webSnapshotMode() === 'record')('web e2e: PTC answered question'
     await input.fill('Ask me which color to retain.')
     await input.press('Enter')
     const composer = page.locator('[data-question-key]')
+    await composer.waitFor({ state: 'visible' })
+    // The program call stays collapsed while it waits for the answer, so the question surface is the
+    // only thing the sub-call adds to the conversation.
+    const program = page.locator('[data-program-call="run_code"]')
+    expect(await program.locator('[data-disclosure-row]').first().getAttribute('aria-expanded')).toBe('false')
     await composer.getByRole('radio', { name: 'Blue', exact: true }).click()
     await composer.getByRole('button', { name: 'Submit', exact: true }).click()
     await settled

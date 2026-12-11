@@ -1,9 +1,9 @@
 /** File changes share the Files pane, diff primitive, and comparison panel. */
 import { useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Button, DiffBlock, FileTypeIcon, PathLabel, classifyFileType } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, DiffBlock, FileTypeIcon, PathLabel, classifyFileType } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { pathPartsOf, resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
-import type { TranslateNS, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS, InjectFace } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { createFileChangesSource } from './file-changes-source.ts'
 import type { CompareWorkspaceFiles } from './file-comparison.ts'
 import type { FilesTreeState } from './store.ts'

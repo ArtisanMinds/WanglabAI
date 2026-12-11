@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from open_webui.routers import agent_files, agent_runtime, dsh_web
 from open_webui.utils import agent_workspace
@@ -76,6 +79,30 @@ def execution_scope(tmp_path, monkeypatch):
                            foreign=foreign, run=run, session=session, user=user, folder=folder,
                            membership=membership, validations=validations, direct=direct,
                            route=route, claims=claims, request=request)
+
+
+@pytest.mark.parametrize("redis_error", [RedisConnectionError, RedisTimeoutError])
+def test_executor_route_recovers_after_an_off_thread_config_read_fails(execution_scope, monkeypatch, redis_error):
+    scope = execution_scope
+    request_thread = threading.get_ident()
+    reads = []
+
+    def connection(request, user, run):
+        assert (request, user, run) == (scope.request, scope.user, scope.run)
+        assert threading.get_ident() != request_thread
+        reads.append(run.id)
+        if len(reads) == 1:
+            raise redis_error("config unavailable")
+        return {"config": {}}
+
+    monkeypatch.setattr(agent_runtime, "connection_for_run", connection)
+    with pytest.raises(HTTPException) as result:
+        asyncio.run(scope.route())
+    assert result.value.status_code == 503
+    scope.direct.assert_not_awaited()
+    value = asyncio.run(scope.route())
+    assert value["url"] == "http://executor.test"
+    assert scope.claims(value)["cwd"] == str(scope.original)
 
 
 @pytest.mark.parametrize("root_name", ["shared", "member"])

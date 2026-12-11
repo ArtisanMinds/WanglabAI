@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
 import { AgentModel, installModelSelectionOverride, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent';
-import { Session, SessionId } from '@deepseek-ai/dsh-session';
+import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit';
+import { SessionId } from '@deepseek-ai/dsh-session';
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted';
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection';
+import SessionStore from '@deepseek-ai/dsh-session-store';
 import { WanglabExecutorFileSystem } from '../wanglab-executor-fs.mjs';
 import WanglabExecutorSubprocessRuntime from '../wanglab-executor-subprocess.mjs';
 
@@ -27,13 +31,19 @@ for (const historical of [undefined, 'wanglab-run-retired']) {
 			return Response.json({ stdout: { data: '', next_offset: 0 }, stderr: { data: '', next_offset: 0 }, outcome: { exit_code: 0, signal: null } });
 		});
 		const ctx = new Context();
-		const selection = { current: { provider: 'wanglab-run-current', model: 'fixture' }, assembled: undefined };
-		const dispose = installModelSelectionOverride(ctx, () => selection.current);
-		const session = Session.create(SessionId('binding-session'));
+		t.after(() => ctx.fiber.dispose());
+		await ctx.plugin(SessionStore);
+		await ctx.plugin(PersistedSessionDataService);
+		await ctx.plugin(SessionProjectionRegistry);
+		const projection = await ctx.sessionProjections.register(modelSelectionProjectionDefinition);
+		const session = await createLiveSession(ctx, { id: SessionId('binding-session') });
 		if (historical) session.append('request/header', { header: { config: { provider: historical, model: 'fixture' } }, reason: 'initial' });
 		const options = { provider: 'wanglab-run-original', model: 'fixture' };
-		const model = new AgentModel(() => session.snapshotEvents().reduce(modelSelectionProjectionDefinition.apply, modelSelectionProjectionDefinition.init()), session, options, ctx);
-		t.after(async () => { dispose(); await ctx.fiber.dispose(); });
+		const model = new AgentModel(() => projection.stateOf(session), session, options, ctx);
+		assert.equal(model.current()?.provider, historical ?? options.provider);
+		const selection = { current: { provider: 'wanglab-run-current', model: 'fixture' } };
+		const dispose = installModelSelectionOverride(ctx, () => selection.current);
+		t.after(dispose);
 		ctx.provide('agents', { currentInitiator: () => legacyContext
 			? { ctx, session: { requestContext: () => selection.current }, options }
 			: { ctx, session, model, options }

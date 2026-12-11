@@ -52,7 +52,7 @@
 
 	const formatContextTooltip = (maxTokens: number) => {
 		if (!Number.isFinite(maxTokens) || maxTokens <= 0) return '';
-		return $i18n.t('{{count}} context', { count: formatTokenCount(maxTokens) });
+		return $i18n.t('{{count}} context', { replace: { count: formatTokenCount(maxTokens) } });
 	};
 
 	const loadContextLimit = async () => {
@@ -172,6 +172,9 @@
 <button
 	role="option"
 	aria-selected={value === item.value}
+	aria-describedby={contextTooltip ? `model-description-${index}` : undefined}
+	on:mouseenter={loadContextLimit}
+	on:focus={loadContextLimit}
 	aria-label={$i18n.t('Select {{modelName}} model', { modelName: item.label })}
 	class="flex group/item w-full text-left font-medium line-clamp-1 select-none items-center rounded-button py-2 pl-3 pr-1.5 text-sm text-gray-700 dark:text-gray-100 outline-hidden transition-all duration-75 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-xl cursor-pointer data-highlighted:bg-muted {index ===
 	selectedModelIdx
@@ -203,9 +206,12 @@
 		<div class="flex items-center gap-2">
 			<div class="flex min-w-0 items-center">
 				<Tooltip content={contextTooltip} placement="top-start">
-					<div class="truncate" on:mouseenter={loadContextLimit}>
+					<div class="truncate">
 						{item.label}
 					</div>
+					{#if contextTooltip}
+						<span id={`model-description-${index}`} class="sr-only">{contextTooltip}</span>
+					{/if}
 				</Tooltip>
 			</div>
 

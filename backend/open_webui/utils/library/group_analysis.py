@@ -15,7 +15,6 @@ import uuid
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from itertools import combinations
-from pathlib import Path
 
 from fastapi import HTTPException
 
@@ -24,7 +23,7 @@ from open_webui.models.library import LibraryGroupSetting, LibraryGroupShare
 from open_webui.utils.library import groups, metadata
 from open_webui.utils.library.bibliography import CAS_YEAR, IMPACT_FACTOR_YEAR, clean_doi
 from open_webui.utils.library.graph_analysis import _communities, _concepts, _group_scope
-from open_webui.utils.library.guide import cost_of
+from open_webui.utils.library.guide import cost_of, skill
 from open_webui.utils.library.model_gateway import OutputTruncated, json_response, openwebui_complete
 from open_webui.utils.library.references import normalize_title
 from open_webui.utils.library.usage import add_receipt
@@ -835,17 +834,8 @@ def empty(pack: dict, name: str) -> bool:
 
 # ---------------------------------------------------------------- model
 
-def skill() -> dict[str, str]:
-    text = (Path(__file__).with_name("skills") / "group_analysis.md").read_text(encoding="utf-8")
-    sections = {}
-    for part in re.split(r"^## ", text, flags=re.M)[1:]:
-        name, _, body = part.partition("\n")
-        sections[name.strip()] = body.strip()
-    return sections
-
-
 def prompt(name: str, language: str) -> str:
-    sections = skill()
+    sections = skill("group_analysis.md")
     return (sections["model"] + "\n\n" + sections[name]).replace("{target_language}", language)
 
 
@@ -972,7 +962,7 @@ async def run(request, payer, group_id: str, analysis_id: str, pack: dict, *, mo
         except ValueError as error:
             if str(error) != "invalid_model_result":
                 raise
-        return json_response((await complete(system + "\n\n" + skill()["repair"], content))["text"])
+        return json_response((await complete(system + "\n\n" + skill("group_analysis.md")["repair"], content))["text"])
 
     slots = asyncio.Semaphore(SECTION_CONCURRENCY)
 

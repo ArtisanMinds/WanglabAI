@@ -1,15 +1,15 @@
 import Sortable from 'sortablejs'
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import type { Context } from '@deepseek-ai/cordis'
-import { useEffect, useId, useMemo, useState, useRef } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import type { PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import {
   IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconCloseOutlineRegular,
   FileTypeIcon, fileSizeText, IconEditOutlineRegular, InlineEditor, IconQueueOutlineRegular, IconSendOutlineRegular,
   IconTrashOutlineRegular, IconDragHandleOutlineRegular, Tooltip, HoverCard,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { QueueAction } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { MessageId } from '@deepseek-ai/dsh-llm/types'
@@ -95,6 +95,19 @@ function QueueThumb({ attachment, loadImage, label }: {
     : <img className={css.thumb} src={url} alt={label} />
 }
 
+/** The inline editor of the row being edited; its change handler binds that row's id. */
+function QueueRowEditor({ rowId, value, label, setEditing, onSave, onCancel }: {
+  readonly rowId: MessageId
+  readonly value: string
+  readonly label: string
+  readonly setEditing: (update: { id: MessageId; text: string } | null) => void
+  readonly onSave: () => void
+  readonly onCancel: () => void
+}) {
+  const change = useCallback((text: string): void => { setEditing({ id: rowId, text }) }, [rowId, setEditing])
+  return <InlineEditor value={value} label={label} onChange={change} onSave={onSave} onCancel={onCancel} />
+}
+
 /** Full props of a dock entry: InputZone owner share + session standard kit + global seat + the locale seat. */
 export type QueueDockProps = PropsRuntime<'conversation.input.dock'> & QueueDockInjected & PropsLocale<'conversation'>
   & PropsRenderFactories
@@ -171,15 +184,14 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
   useEffect(() => {
     sortableRef.current?.option('disabled', busy !== null || editing !== null || queue.length < 2)
   }, [busy, editing, queue.length, listVisible])
+  const cancelEdit = useCallback((): void => { setEditing(null) }, [])
 
   useEffect(() => {
     if (rowCount === 0 && !collapsed) setCollapsed(true)
     if (editing !== null && (!queueMutable || !queue.some(row => row.id === editing.id))) setEditing(null)
   }, [collapsed, editing, queue, queueMutable, rowCount])
 
-  if (rowCount === 0) return null
-
-  const applyAction = async (
+  const applyAction = useCallback(async (
     itemId: MessageId,
     action: QueueAction,
     failure: string,
@@ -194,7 +206,7 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
     } finally {
       setBusy(current => current === itemId ? null : current)
     }
-  }
+  }, [notify, updateQueue])
 
   reorderRef.current = (id, before) => {
     if (!queueMutable || busy !== null || editing !== null) return
@@ -207,14 +219,18 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
     void applyAction(id, { kind: 'move', before }, t('queue.reorderFailed')).then(success => { if (!success) setReorderPreview(null) })
   }
 
-  const saveEdit = async (): Promise<void> => {
+  const saveEdit = useCallback(async (): Promise<void> => {
     if (editing === null || editing.text.trim() === '') return
     if (await applyAction(
       editing.id,
       { kind: 'edit', content: [{ type: 'text', text: editing.text }] },
       t('queue.editFailed'),
     )) setEditing(null)
-  }
+  }, [applyAction, editing, t])
+  // Control clicks discard the reply, so the click handler itself returns nothing.
+  const commitEdit = useCallback((): void => { void saveEdit() }, [saveEdit])
+
+  if (rowCount === 0) return null
 
   return (
     <div className={css.dock} data-queue-dock="">
@@ -263,12 +279,13 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
                 {rowCount === 1 && <span className={css.lead} aria-hidden><IconQueueOutlineRegular /></span>}
                 {editing?.id === row.id
                   ? (
-                    <InlineEditor
+                    <QueueRowEditor
+                      rowId={row.id}
                       value={editing.text}
                       label={t('queue.edit')}
-                      onChange={(text) => { setEditing({ id: row.id, text }) }}
-                      onSave={() => { void saveEdit() }}
-                      onCancel={() => { setEditing(null) }}
+                      setEditing={setEditing}
+                      onSave={commitEdit}
+                      onCancel={cancelEdit}
                     />
                   )
                   : (

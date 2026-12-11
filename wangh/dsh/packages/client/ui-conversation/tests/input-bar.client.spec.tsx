@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
+import { contextMenuHook, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
 // InputBar behavior over the editor + submit-machine wiring: Enter-send
 // semantics (IME guard, Shift newline, busy Enter policy, Ctrl/Meta steering,
 // repeat suppression), running semantics (input stays free; continuable
-// children keep Send beside Stop), the machine pending lock, chip decorators,
+// children use the ordinary Stop/Send seat), the machine pending lock, chip decorators,
 // error banners, status strips, and the focus-keeping mousedown. Keyboard
 // gestures dispatch real KeyboardEvents at the contenteditable (the Lexical
 // root listener routes them through the keymap commands); draft writes drive
@@ -11,7 +11,7 @@ import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 
 import './control-row-dom.ts'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
-import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
+import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { createPortal } from 'react-dom'
@@ -119,6 +119,8 @@ interface BenchOptions {
   compact?: () => Promise<boolean>
   busyEnter?: 'queue' | 'steer'
   toggleCommandMenu?: (selection: { start: number; end: number }) => void
+  /** The page's `useMobile` answer (absent = a desktop device). */
+  mobile?: boolean
 }
 
 /** One pending queue row (the runtime snapshot shape, as the dock tests build it). */
@@ -200,6 +202,7 @@ function bench(over?: BenchOptions) {
     useWorkspaces: bindSnapshotSelector(createSnapshotStore({
       items: [], archivedSessionIds: [], pinnedSessionIds: [], state: 'idle', phase: 'ready', error: null,
     })),
+    ...responsiveHooks({ mobile: over?.mobile ?? false }), ...themeHooks(),
     useAccess: endpoint => !(over?.deniedEndpoints ?? []).includes(endpoint),
     useProjection: ((key: string, selector: (v: unknown) => unknown = v => v) =>
       selector(key === 'plan'
@@ -247,16 +250,18 @@ function bench(over?: BenchOptions) {
   const view = render(<InputBar {...props} />)
   const textarea = view.container.querySelector<HTMLDivElement>('[data-composer-input]')!
   const sendableDraft = (over?.draft?.trim() ?? '') !== '' || (over?.attachments?.length ?? 0) > 0
-  const primaryStops = over?.running === true && over.subagent === undefined
-    && (!sendableDraft || over.blocked !== undefined)
-  // A running steer-capable composer (ordinary session or continuable child
-  // with its parent online) labels Send by the delivery mode it performs over
-  // a plain message draft; idle sessions, one-shot children, locked
-  // composers, a child's empty draft, drafts with a pending upload, and `/`
-  // command lines keep plain Send (an ordinary running session's empty draft
-  // is the Stop seat). The mirror models plain-phase drafts only: cases
-  // that claim a command or freeze the machine query the DOM directly.
+  // Ordinary Sessions and continuable children share one primary seat: Stop
+  // on an empty or blocked running draft, Send on actionable input.
   const steeringAvailable = over?.subagent === undefined || over.subagent.address.mode === 'continuable'
+  const primaryStops = over?.running === true && steeringAvailable
+    && !(Reflect.get(globalThis, '__DSH_EMBEDDED__') === true && over.subagent !== undefined)
+    && (!sendableDraft || over.blocked !== undefined)
+  // A running steer-capable composer (ordinary session or continuable child)
+  // labels Send by the delivery mode it performs over a plain message draft;
+  // idle sessions, one-shot children, locked composers, drafts with a pending
+  // upload, and `/` command lines keep plain Send. The mirror models
+  // plain-phase drafts only: cases that claim a command or freeze the machine
+  // query the DOM directly.
   const composerLocked = over?.disabled === true || over?.inert === true || over?.blocked !== undefined
   const uploadsPending = (over?.attachments ?? []).some(attachment => attachment.kind === 'file'
     ? over?.fileUploads?.[attachment.id]?.status !== 'ready'
@@ -345,8 +350,35 @@ describe('composer focus handoff', () => {
   })
 })
 
+describe('composer submission focus handoff', () => {
+  it.each<[string, SubmitOutcome, boolean]>([
+    ['desktop acceptance', { kind: 'success' }, false],
+    ['desktop failure', { kind: 'error', text: 'send failed' }, false],
+    ['mobile acceptance', { kind: 'success' }, true],
+    ['mobile failure', { kind: 'error', text: 'send failed' }, true],
+  ])('returns focus within the composer after %s', async (_label, outcome, mobile) => {
+    const { view, shell, textarea, sink } = bench({ mobile })
+    writeDraft(shell, 'draft text')
+    act(() => { shell.focus() })
+    let settle!: (outcome: SubmitOutcome) => void
+    sink.mockImplementationOnce(() => new Promise<SubmitOutcome>((resolve) => { settle = resolve }))
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+    expect(textarea.getAttribute('contenteditable')).toBe('false')
+    // A browser moves the keyboard to the body once the focused box stops being editable; jsdom does not.
+    act(() => { textarea.blur() })
+    expect(document.activeElement).toBe(document.body)
+
+    await act(async () => { settle(outcome) })
+
+    expect(textarea.getAttribute('contenteditable')).toBe('true')
+    expect(document.activeElement).toBe(mobile ? view.container.querySelector('[data-composer-card]') : textarea)
+  })
+})
+
 describe('continuable child attachments', () => {
   it.each([false, true])('accepts pasted and dropped images for a continuable child (running=%s)', async (running) => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    onTestFinished(() => { vi.unstubAllGlobals() })
     const addFiles = vi.fn(() => null)
     const { textarea, shell, slotCalls } = bench({ subagent: CONTINUABLE_CHILD, running, addFiles })
     const image = new File([Uint8Array.of(1, 2, 3)], 'pixel.png', { type: 'image/png' })
@@ -361,7 +393,7 @@ describe('continuable child attachments', () => {
     expect(attachmentOwner(slotCalls).canAcceptDrop).toBe(true)
     act(() => { attachmentOwner(slotCalls).onAddFiles([image]) })
     expect(addFiles).toHaveBeenCalledTimes(2)
-    // This fix restores paste/drop independently of the menu's picker policy.
+    // The embedded child receives image paste and drop with its picker closed.
     expect(shell.canPickFiles()).toBe(false)
   })
 
@@ -476,6 +508,8 @@ describe('composer placeholder visibility', () => {
 
 describe('image draft rail', () => {
   it.each([false, true])('accepts pasted and dropped images for a continuable child (running=%s)', async (running) => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    onTestFinished(() => { vi.unstubAllGlobals() })
     const addFiles = vi.fn(() => null)
     const { textarea, shell, slotCalls } = bench({ subagent: CONTINUABLE_CHILD, running, addFiles })
     const image = new File([Uint8Array.of(1, 2, 3)], 'pixel.png', { type: 'image/png' })
@@ -490,8 +524,6 @@ describe('image draft rail', () => {
     expect(attachmentOwner(slotCalls).canAcceptDrop).toBe(true)
     act(() => { attachmentOwner(slotCalls).onAddFiles([image]) })
     expect(addFiles).toHaveBeenCalledTimes(2)
-    // This fix restores paste/drop independently of the menu's picker policy.
-    expect(shell.canPickFiles()).toBe(false)
   })
 
   it.each([
@@ -723,6 +755,18 @@ describe('image draft rail', () => {
   it('marks the attachment slot unavailable while the composer is locked', () => {
     const result = bench({ addFiles: vi.fn(() => null), inert: true })
     expect(attachmentOwner(result.slotCalls).canAcceptDrop).toBe(false)
+  })
+
+  it.each([false, true])('restores editor focus after removing an attachment only on desktop (mobile=%s)', mobile => {
+    const id = 'draft-file' as DraftAttachmentId
+    const file = new File([Uint8Array.of(1)], 'notes.txt', { type: 'text/plain' })
+    const { slotCalls, textarea, removeAttachment } = bench({ mobile, attachments: [{ kind: 'file', id, file }] })
+    textarea.blur()
+
+    act(() => { attachmentOwner(slotCalls).onRemoveAttachment(id) })
+
+    expect(removeAttachment).toHaveBeenCalledWith(id)
+    expect(document.activeElement === textarea).toBe(!mobile)
   })
 
   it('keeps an image-only draft until Host acceptance and exposes removal through the attachment slot', async () => {
@@ -1209,6 +1253,37 @@ describe('running and lock semantics', () => {
     expect(stop).toHaveBeenCalledTimes(1)
   })
 
+  it('running keeps Stop beside the sending control until the Host accepts the message', async () => {
+    const { view, textarea, stop, sink } = bench({ running: true, draft: '排队消息' })
+    let settle!: (outcome: SubmitOutcome) => void
+    sink.mockImplementationOnce(() => new Promise<SubmitOutcome>((resolve) => { settle = resolve }))
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+    const sending = view.getByRole('button', { name: '正在发送消息' }) as HTMLButtonElement
+    expect(sending.disabled).toBe(true)
+    fireEvent.click(view.getByRole('button', { name: '停止生成' }))
+    expect(stop).toHaveBeenCalledTimes(1)
+
+    await act(async () => { settle({ kind: 'success' }) })
+
+    expect(view.queryByRole('button', { name: '正在发送消息' })).toBeNull()
+    expect(view.getAllByRole('button', { name: '停止生成' })).toHaveLength(1)
+  })
+
+  it('running continuable subagent keeps Stop beside the sending control until the Host accepts', async () => {
+    const { view, textarea, stop, sink } = bench({ running: true, draft: '排队消息', subagent: CONTINUABLE_CHILD })
+    let settle!: (outcome: SubmitOutcome) => void
+    sink.mockImplementationOnce(() => new Promise<SubmitOutcome>((resolve) => { settle = resolve }))
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+    const sending = view.getByRole('button', { name: '正在发送消息' }) as HTMLButtonElement
+    expect(sending.disabled).toBe(true)
+    fireEvent.click(view.getByRole('button', { name: '停止生成' }))
+    expect(stop).toHaveBeenCalledTimes(1)
+
+    await act(async () => { settle({ kind: 'success' }) })
+    expect(view.queryByRole('button', { name: '正在发送消息' })).toBeNull()
+    expect(view.getAllByRole('button', { name: '停止生成' })).toHaveLength(1)
+  })
+
   it('running Send follows the busy-state Steer preference and labels the delivery', () => {
     const { button, sink } = bench({ running: true, busyEnter: 'steer', draft: '按钮插话' })
     expect(button.getAttribute('aria-label')).toBe('插话发送')
@@ -1324,33 +1399,27 @@ describe('running and lock semantics', () => {
     expect(ctrl.sink).toHaveBeenCalledWith('also queue', [], 'queue', expect.any(AbortSignal), expect.any(Function))
   })
 
-  it('running continuable subagent keeps Send beside an independent Stop', () => {
-    const { button, interruptButton, textarea, sink, stop, view, slotCalls, shell } = bench({
-      running: true,
-      draft: '后续消息',
-      subagent: {
-        address: {
-          parentSessionId: 'parent' as SessionId,
-          childSessionId: SID,
-          mode: 'continuable',
-        },
+  it('running continuable subagent uses the ordinary Stop/Send primary seat', async () => {
+    const subagent = {
+      address: {
+        parentSessionId: 'parent' as SessionId,
+        childSessionId: SID,
+        mode: 'continuable' as const,
       },
-    })
-    expect(button.getAttribute('aria-label')).toBe('排队发送')
-    expect(interruptButton).not.toBeNull()
+    }
+    const { button, textarea, sink, stop, view, shell } = bench({ running: true, subagent })
     expect(textarea.getAttribute('aria-disabled')).not.toBe('true')
-    expect(view.container.querySelector<HTMLInputElement>('input[type="file"]')?.disabled).toBe(true)
-    expect(attachmentOwner(slotCalls).canAcceptDrop).toBe(true)
-    const click = vi.spyOn(HTMLInputElement.prototype, 'click')
-    onTestFinished(() => { click.mockRestore() })
-    expect(shell.canPickFiles()).toBe(false)
-    expect(shell.pickFiles()).toBe(false)
-    expect(click).not.toHaveBeenCalled()
-    click.mockRestore()
+    expect(button.getAttribute('aria-label')).toBe('停止生成')
+    expect(view.queryByRole('button', { name: '发送消息' })).toBeNull()
+    fireEvent.click(button)
+    expect(stop).toHaveBeenCalledTimes(1)
+
+    writeDraft(shell, '后续消息')
+    expect(button.getAttribute('aria-label')).toBe('排队发送')
+    expect(view.queryByRole('button', { name: '停止生成' })).toBeNull()
     fireEvent.click(button)
     expect(sink).toHaveBeenCalledWith('后续消息', [], 'queue', expect.any(AbortSignal), expect.any(Function))
-    fireEvent.click(interruptButton!)
-    expect(stop).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => { expect(button.getAttribute('aria-label')).toBe('停止生成') })
   })
 
   it('running continuable subagent Send follows the Steer preference like an ordinary session', () => {
@@ -1366,11 +1435,11 @@ describe('running and lock semantics', () => {
     fireEvent.click(button)
     expect(sink).toHaveBeenCalledWith('子代理插话', [], 'steer', expect.any(AbortSignal), expect.any(Function))
 
-    // No draft: the child has no Stop seat to fall back to, so its disabled
-    // Send keeps the plain label instead of naming a delivery it cannot make.
+    // Empty: the shared primary seat becomes the enabled Stop action.
     const empty = bench({ running: true, busyEnter: 'steer', subagent })
-    expect(empty.button.getAttribute('aria-label')).toBe('发送消息')
-    expect(empty.button.disabled).toBe(true)
+    expect(empty.button.getAttribute('aria-label')).toBe('停止生成')
+    expect(empty.button.disabled).toBe(false)
+    expect(empty.view.queryByRole('button', { name: '发送消息' })).toBeNull()
   })
 
   it.each([
@@ -1392,6 +1461,19 @@ describe('running and lock semantics', () => {
 
   it('keeps File intake available while a removed Agent can be resumed', () => {
     const { shell } = bench({ removed: true, addFiles: () => null })
+    const click = vi.spyOn(HTMLInputElement.prototype, 'click')
+    onTestFinished(() => { click.mockRestore() })
+    expect(shell.canPickFiles()).toBe(true)
+    expect(shell.pickFiles()).toBe(true)
+    expect(click).toHaveBeenCalledOnce()
+  })
+
+  it('offers a continuable child an image-only File picker', () => {
+    const { view, shell, slotCalls } = bench({ subagent: CONTINUABLE_CHILD, addFiles: () => null })
+    const file = view.container.querySelector<HTMLInputElement>('input[type="file"][accept]')!
+    expect(file.disabled).toBe(false)
+    expect(file.accept).toBe('image/png,image/jpeg,image/webp,image/gif')
+    expect(attachmentOwner(slotCalls).canAcceptDrop).toBe(true)
     const click = vi.spyOn(HTMLInputElement.prototype, 'click')
     onTestFinished(() => { click.mockRestore() })
     expect(shell.canPickFiles()).toBe(true)
@@ -1423,17 +1505,20 @@ describe('running and lock semantics', () => {
     expect(shell.pickFiles()).toBe(false)
   })
 
-  it('keeps input and Stop available for a continuable child without parent availability', () => {
-    const { button, interruptButton, textarea, stop } = bench({
-      running: true,
-      draft: 'continue',
-      subagent: CONTINUABLE_CHILD,
-    })
-    expect(textarea.getAttribute('aria-disabled')).not.toBe('true')
-    expect(button.disabled).toBe(false)
-    expect(interruptButton?.disabled).toBe(false)
-    fireEvent.click(interruptButton!)
-    expect(stop).toHaveBeenCalledTimes(1)
+  it('keeps input available for a continuable child without parent availability', () => {
+    const drafted = bench({ running: true, draft: 'continue', subagent: CONTINUABLE_CHILD })
+    expect(drafted.textarea.getAttribute('aria-disabled')).not.toBe('true')
+    expect(drafted.button.getAttribute('aria-label')).toBe('排队发送')
+    expect(drafted.button.disabled).toBe(false)
+    expect(drafted.view.queryByRole('button', { name: '停止生成' })).toBeNull()
+    fireEvent.click(drafted.button)
+    expect(drafted.sink).toHaveBeenCalledWith('continue', [], 'queue', expect.any(AbortSignal), expect.any(Function))
+
+    const empty = bench({ running: true, subagent: CONTINUABLE_CHILD })
+    expect(empty.button.getAttribute('aria-label')).toBe('停止生成')
+    expect(empty.button.disabled).toBe(false)
+    fireEvent.click(empty.button)
+    expect(empty.stop).toHaveBeenCalledTimes(1)
   })
 
   it('running one-shot subagent never exposes Stop', () => {
@@ -1587,7 +1672,7 @@ describe('running and lock semantics', () => {
     { name: 'desktop-mode iPad', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.6 Safari/605.1.15', platform: 'MacIntel', maxTouchPoints: 5, automatic: false },
     { name: 'Mac', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.6 Safari/605.1.15', platform: 'MacIntel', maxTouchPoints: 0, automatic: true },
     { name: 'Windows touchscreen', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/119.0.0.0 Safari/537.36', platform: 'Win32', maxTouchPoints: 5, automatic: true },
-  ])('automatic composer focus respects device classification: $name', ({ userAgent, platform, maxTouchPoints, automatic }) => {
+  ])('automatic composer focus respects device classification: $name', async ({ userAgent, platform, maxTouchPoints, automatic }) => {
     for (const [name, value] of Object.entries({ userAgent, platform, maxTouchPoints })) {
       const descriptor = Object.getOwnPropertyDescriptor(navigator, name)
       Object.defineProperty(navigator, name, { configurable: true, value })
@@ -1596,12 +1681,14 @@ describe('running and lock semantics', () => {
         else Object.defineProperty(navigator, name, descriptor)
       })
     }
+    vi.resetModules()
+    const detection = await import('@deepseek-ai/dsh-client-ui-primitives/src/client/focus.ts')
     const outside = document.createElement('input')
     document.body.append(outside)
     onTestFinished(() => { outside.remove() })
     outside.focus()
 
-    const { view, textarea, props } = bench({ draft: 'draft' })
+    const { view, textarea, props } = bench({ draft: 'draft', mobile: detection.isMobileDevice() })
     expect(document.activeElement).toBe(automatic ? textarea : outside)
     act(() => { outside.focus() })
     act(() => { view.rerender(<InputBar {...props} sessionId={'s2' as SessionId} />) })
@@ -1615,7 +1702,7 @@ describe('running and lock semantics', () => {
       if (descriptor === undefined) Reflect.deleteProperty(navigator, 'userAgent')
       else Object.defineProperty(navigator, 'userAgent', descriptor)
     })
-    const { shell, sink, textarea } = bench({ draft: 'hello' })
+    const { shell, sink, textarea } = bench({ draft: 'hello', mobile: true })
     act(() => { textarea.focus() })
     expect(document.activeElement).toBe(textarea)
     await act(async () => { shell.submit(); await Promise.resolve() })
@@ -2097,7 +2184,9 @@ describe('attachment chrome and control seats', () => {
     expect(view.queryByLabelText('Model')).toBeNull()
   })
 
-  it('keeps the upload launcher disabled when a continuable child cannot upload', () => {
+  it('keeps the upload launcher disabled for an embedded continuable child', () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    onTestFinished(() => { vi.unstubAllGlobals() })
     const toggleCommandMenu = vi.fn()
     const { view, shell } = bench({
       draft: 'keep this draft', toggleCommandMenu,
@@ -2263,37 +2352,6 @@ it('keeps metered compaction feedback visible when a toolbar activity expands', 
     }
     expect(lexicalFocus).not.toHaveBeenCalled()
   })
-
-
-  it.each<[string, SubmitOutcome, boolean]>([
-    ['desktop acceptance', { kind: 'success' }, false],
-    ['desktop failure', { kind: 'error', text: 'send failed' }, false],
-    ['mobile acceptance', { kind: 'success' }, true],
-    ['mobile failure', { kind: 'error', text: 'send failed' }, true],
-  ])('returns focus within the composer after %s', async (_label, outcome, mobile) => {
-    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
-    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: mobile ? 'Mozilla/5.0 (iPhone) Mobile' : 'Mozilla/5.0 (X11; Linux x86_64)' })
-    onTestFinished(() => {
-      if (descriptor === undefined) Reflect.deleteProperty(navigator, 'userAgent')
-      else Object.defineProperty(navigator, 'userAgent', descriptor)
-    })
-    const { view, shell, textarea, sink } = bench()
-    writeDraft(shell, 'draft text')
-    act(() => { shell.focus() })
-    let settle!: (outcome: SubmitOutcome) => void
-    sink.mockImplementationOnce(() => new Promise<SubmitOutcome>((resolve) => { settle = resolve }))
-    fireEvent.keyDown(textarea, { key: 'Enter' })
-    expect(textarea.getAttribute('contenteditable')).toBe('false')
-    // A browser moves the keyboard to the body once the focused box stops being editable; jsdom does not.
-    act(() => { textarea.blur() })
-    expect(document.activeElement).toBe(document.body)
-
-    await act(async () => { settle(outcome) })
-
-    expect(textarea.getAttribute('contenteditable')).toBe('true')
-    expect(document.activeElement).toBe(mobile ? view.container.querySelector('[data-composer-card]') : textarea)
-  })
-
 
   it('leaves the keyboard with a control the user moved to while a message was sending', async () => {
     const { shell, textarea, sink } = bench()

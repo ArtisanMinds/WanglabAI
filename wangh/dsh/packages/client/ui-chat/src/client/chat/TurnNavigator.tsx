@@ -9,7 +9,7 @@ import type { TurnRailItem } from './turn-rail-items.ts'
 import css from './TurnNavigator.module.css'
 import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
 import { createPortal } from 'react-dom'
-import { extractMarkdownPlainText, useAnchoredPosition } from '@deepseek-ai/dsh-client-ui-primitives'
+import { extractMarkdownPlainText, useAnchoredPosition } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 interface TurnNavigatorProps {
   readonly items: readonly TurnRailItem[]
@@ -45,6 +45,7 @@ interface TurnMarkProps extends Pick<TurnNavigatorProps, 'onNavigate' | 't'> {
   readonly item: TurnRailItem
   readonly index: number
   readonly active: boolean
+  readonly current: boolean
   readonly busy: boolean
   readonly distance: number
   readonly previewId: string | undefined
@@ -54,7 +55,7 @@ interface TurnMarkProps extends Pick<TurnNavigatorProps, 'onNavigate' | 't'> {
 }
 
 const TurnMark = memo(function TurnMark({
-  item, index, active, busy, distance, previewId, registerElement, onNavigate, onPreview, onFocusChange, t,
+  item, index, active, current, busy, distance, previewId, registerElement, onNavigate, onPreview, onFocusChange, t,
 }: TurnMarkProps) {
   const classes = [css.mark]
   if (item.anchor.kind === 'unloaded') classes.push(css.markUnloaded)
@@ -72,7 +73,7 @@ const TurnMark = memo(function TurnMark({
         item.anchor.kind === 'loaded' ? 'chat.turnNavigation.jump' : 'chat.turnNavigation.jumpLoad',
         { turn: item.turn },
       )}
-      aria-current={active ? 'true' : undefined}
+      aria-current={current ? 'true' : undefined}
       aria-busy={busy ? 'true' : undefined}
       aria-describedby={previewId}
       onPointerMove={() => { onPreview(item.turn) }}
@@ -321,7 +322,8 @@ function TurnNavigatorRail(
                   key={key}
                   item={item}
                   index={index}
-                  active={item.turn === (dshEmbedded() ? previewTurn ?? activeTurn : activeTurn)}
+                  current={item.turn === activeTurn}
+                  active={item.turn === (embedded ? previewTurn ?? activeTurn : activeTurn)}
                   busy={item.turn === busyTurn}
                   distance={previewIndex === undefined ? Infinity : Math.abs(index - previewIndex)}
                   previewId={item.turn === previewTurn ? previewId : undefined}

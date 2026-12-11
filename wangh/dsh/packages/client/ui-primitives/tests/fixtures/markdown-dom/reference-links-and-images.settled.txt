@@ -1,22 +1,22 @@
-<div class="_markdown_404681">
+<div class="_markdown_a633fb">
   <p>
     #text "A "
     <a href="https://example.com/ref" rel="noopener noreferrer" target="_blank">
-      <svg aria-hidden="true" class="_linkIcon_404681" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
+      <svg aria-hidden="true" class="_linkIcon_a633fb" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
         <use href="#dsw-icon-globe-outline-medium">
       #text "full"
     #text " reference, a "
     <a href="https://example.com/collapsed" rel="noopener noreferrer" target="_blank">
-      <svg aria-hidden="true" class="_linkIcon_404681" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
+      <svg aria-hidden="true" class="_linkIcon_a633fb" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
         <use href="#dsw-icon-globe-outline-medium">
       #text "collapsed"
     #text " one, and a "
     <a href="https://example.com/shortcut" rel="noopener noreferrer" target="_blank">
-      <svg aria-hidden="true" class="_linkIcon_404681" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
+      <svg aria-hidden="true" class="_linkIcon_a633fb" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
         <use href="#dsw-icon-globe-outline-medium">
       #text "shortcut"
     #text " one."
   <p>
     #text "[missing full][nope], [missing collapsed][], ![missing image][gone]."
   <p>
-    <img alt="ref image" class="_image_404681" decoding="async" loading="lazy" referrerpolicy="no-referrer" src="https://example.com/ref.png">
+    <img alt="ref image" class="_image_a633fb" decoding="async" loading="lazy" referrerpolicy="no-referrer" src="https://example.com/ref.png">

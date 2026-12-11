@@ -8,7 +8,10 @@ import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import LlmRuntime, { LlmAdapter, createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { agentEvents, installModelSelectionOverride } from '@deepseek-ai/dsh-agent'
 import { modelAgent } from './model-agent-fixture.ts'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -20,8 +23,10 @@ import { checkpoint } from './checkpoint-fixture.ts'
 
 let root: string | undefined
 let context: Context | undefined
+let fixture!: Context
 
 afterEach(async () => {
+  await fixture?.fiber.dispose()
   await context?.fiber.dispose()
   context = undefined
   if (root !== undefined) await rm(root, { recursive: true, force: true })
@@ -36,10 +41,13 @@ async function loadYaml(lines: readonly string[]): Promise<Context> {
   context = new Context()
   context.baseUrl = pathToFileURL(root).href + '/'
   await context.plugin(Loader)
+  fixture = new Context()
+  await fixture.plugin(MemorySessionDataService)
   context.loader.builtins.include = Include
   const modules = new Map<string, unknown>([
     ['@deepseek-ai/dsh-llm', LlmRuntime],
-    ['@deepseek-ai/dsh-session', SessionStore],
+    ['@deepseek-ai/dsh-session-store', SessionStore],
+    ['@deepseek-ai/dsh-session-data-persisted', PersistedSessionDataService],
     ['@deepseek-ai/dsh-session-projection', SessionProjectionRegistry],
     ['@deepseek-ai/dsh-token-meter', TokenMeter],
     ['@deepseek-ai/dsh-compaction-tool-result-pruner', ToolResultPruner],
@@ -61,9 +69,89 @@ async function loadYaml(lines: readonly string[]): Promise<Context> {
 }
 
 describe('real Loader composition', () => {
+  it.each(['text', 'native'] as const)('compresses a usage-inflated %s context once and recalibrates the next request', async (mode) => {
+    const loaded = await loadYaml([
+      "- name: '@deepseek-ai/dsh-llm'", "- name: '@deepseek-ai/dsh-session-store'",
+      "- name: '@deepseek-ai/dsh-session-data-persisted'",
+      "- name: '@deepseek-ai/dsh-session-projection'", "- name: '@deepseek-ai/dsh-token-meter'",
+      "- name: '@deepseek-ai/dsh-compaction-basic'", '  config:',
+      '    headroomTokens: 16384', '    maxTokens: 16384', '    retainTokens: 20000', '    pressureConfirmations: 1',
+    ])
+    const calls: GenerateOptions[] = []
+    class SummaryProvider extends LlmAdapter {
+      override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+        return Promise.resolve({ provider, id: model, name: model,
+          ...mode === 'native' ? { nativeCompaction: 'openai-responses' as const } : {},
+          context: { contextWindow: 256000, compactionThresholdTokens: 220000 }, maxOutputTokens: 16384 })
+      }
+      override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+        calls.push(options)
+        if (mode === 'native') {
+          yield { type: 'block-start', index: 0, blockType: 'native-context' }
+          yield { type: 'block-end', index: 0, block: { type: 'native-context', protocol: 'openai-responses',
+            provider: options.provider, model: options.model, tokens: 100,
+            output: [{ type: 'context_compaction', encrypted_content: 'fixture' }] } }
+        } else {
+          yield { type: 'block-start', index: 0, blockType: 'text' }
+          yield { type: 'block-end', index: 0, block: { type: 'text', text: checkpoint } }
+        }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      }
+    }
+    const route = { provider: 'same-route', model: 'same-model' }
+    loaded.llm.registerAdapter([route.provider], new SummaryProvider())
+    const session = await createUnpublishedSession(fixture, { id: SessionId(`loader-reprice-${mode}`) })
+    session.append('turn/start', { turn: 1 })
+    const original = session.append('user/message', createUserMessage({ source: { kind: 'user' },
+      content: [{ type: 'text', text: 'historical task detail '.repeat(1000) }] }), { surfaceOp: 'append' })
+    session.append('user/message', createUserMessage({ source: { kind: 'user' },
+      content: [{ type: 'text', text: 'recent task detail '.repeat(300) }] }), { surfaceOp: 'append' })
+    session.append('step/start', { turn: 1, step: 1 })
+    session.append('request/header', { header: { config: route }, reason: 'initial' })
+    session.append('request/context', { ...route, contextWindow: 256000 })
+    session.append('assistant/message', { turn: 1, step: 1, stream: [], usage: { inputTokens: 232944, outputTokens: 0 },
+      message: createAssistantMessage({ content: [], source: route }) }, { surfaceOp: 'append' })
+    session.append('step/end', { turn: 1, step: 1 })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    session.append('turn/start', { turn: 2 })
+    const owner = modelAgent(session, route, loaded)
+    installModelSelectionOverride(loaded, () => route)
+    for (const step of [1, 2]) {
+      await agentEvents(loaded, owner).waterfall('agent/pre-step', {
+        turn: 2, step, messages: [], signal: new AbortController().signal, modelSelection: route,
+      }, () => Promise.resolve({ kind: 'enter' as const, messages: [] }))
+    }
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({ ...route, purpose: 'compaction' })
+    expect(loaded.tokenMeter.measure(session).totalTokens).toBeLessThan(20000)
+    const projections = loaded.sessionProjections.snapshot(session).values
+    expect({ requests: calls.length, before: projections.contextPressure?.lastCompaction?.beforeTokens,
+      reestimated: loaded.tokenMeter.measure(session).baseline.kind,
+      belowRetainedBudget: loaded.tokenMeter.measure(session).totalTokens < 20000,
+    }).toMatchInlineSnapshot(`
+      {
+        "before": 232944,
+        "belowRetainedBudget": true,
+        "reestimated": "estimated",
+        "requests": 1,
+      }
+    `)
+    expect(projections.contextPressure?.lastCompaction?.beforeTokens).toBe(232944)
+    expect(projections.contextPressure?.projectedTokens).toBe(loaded.tokenMeter.measure(session).totalTokens)
+    expect(session.eventAt(original.seq)).toEqual(original)
+    expect(projections.tokenUsage?.uncachedInputTokens).toBe(232944)
+    session.append('step/start', { turn: 2, step: 2 })
+    session.append('assistant/message', { turn: 2, step: 2, stream: [], usage: { inputTokens: 12000, outputTokens: 0 },
+      message: createAssistantMessage({ content: [], source: route }) }, { surfaceOp: 'append' })
+    session.append('step/end', { turn: 2, step: 2 })
+    expect(loaded.tokenMeter.measure(session).totalTokens).toBe(12000)
+    expect(loaded.sessionProjections.snapshot(session).values.contextPressure?.projectedTokens).toBe(12000)
+  })
+
   it('records the last answering route when a restored session has a later unanswered header', async () => {
     const loaded = await loadYaml([
-      "- name: '@deepseek-ai/dsh-llm'", "- name: '@deepseek-ai/dsh-session'",
+      "- name: '@deepseek-ai/dsh-llm'", "- name: '@deepseek-ai/dsh-session-store'",
+      "- name: '@deepseek-ai/dsh-session-data-persisted'",
       "- name: '@deepseek-ai/dsh-session-projection'", "- name: '@deepseek-ai/dsh-token-meter'",
       "- name: '@deepseek-ai/dsh-compaction-basic'", '  config:', '    auto: false', '    maxTokens: 1024',
     ])
@@ -77,7 +165,7 @@ describe('real Loader composition', () => {
       }
     }
     loaded.llm.registerAdapter(['big', 'small'], new SummaryProvider())
-    const recorded = Session.create(SessionId('loader-answered-recording'))
+    const recorded = await createUnpublishedSession(fixture, { id: SessionId('loader-answered-recording') })
     recorded.append('turn/start', { turn: 1 })
     recorded.append('user/message', createUserMessage({ source: { kind: 'user' },
       content: [{ type: 'text', text: 'synthetic historical detail '.repeat(500) }] }), { surfaceOp: 'append' })
@@ -90,7 +178,7 @@ describe('real Loader composition', () => {
     recorded.append('step/end', { turn: 1, step: 1 })
     recorded.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     recorded.append('request/header', { header: { config: { provider: 'small', model: 'small' } }, reason: 'change' })
-    const restored = Session.create(SessionId('loader-answered-restored'), recorded.snapshotEvents())
+    const restored = await createUnpublishedSession(fixture, { id: SessionId('loader-answered-restored'), seed: recorded.snapshotEvents() })
     restored.append('turn/start', { turn: 2 })
     const owner = modelAgent(restored, { provider: 'small', model: 'small' }, loaded)
     const nodes = [...restored.surface.nodes]
@@ -129,7 +217,8 @@ describe('real Loader composition', () => {
 
   it.each([1, 3])('summarizes restored native history after %s routed pressure confirmations', async (confirmations) => {
     const loaded = await loadYaml([
-      "- name: '@deepseek-ai/dsh-llm'", "- name: '@deepseek-ai/dsh-session'",
+      "- name: '@deepseek-ai/dsh-llm'", "- name: '@deepseek-ai/dsh-session-store'",
+      "- name: '@deepseek-ai/dsh-session-data-persisted'",
       "- name: '@deepseek-ai/dsh-session-projection'", "- name: '@deepseek-ai/dsh-token-meter'",
       "- name: '@deepseek-ai/dsh-compaction-basic'", '  config:',
       '    headroomTokens: 16384', '    maxTokens: 16384', '    retainTokens: 20000',
@@ -149,7 +238,7 @@ describe('real Loader composition', () => {
       }
     }
     loaded.llm.registerAdapter(['current-run'], new SummaryProvider())
-    const session = Session.create(SessionId('loader-restored-history'))
+    const session = await createUnpublishedSession(fixture, { id: SessionId('loader-restored-history') })
     session.append('turn/start', { turn: 1 })
     const original = session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'recorded detail '.repeat(2700) }], source: { kind: 'user' },
@@ -189,14 +278,15 @@ describe('real Loader composition', () => {
   })
   it('settles a native checkpoint once after replacing a retired run route', async () => {
     const loaded = await loadYaml([
-      "- name: '@deepseek-ai/dsh-llm'", "- name: '@deepseek-ai/dsh-session'",
+      "- name: '@deepseek-ai/dsh-llm'", "- name: '@deepseek-ai/dsh-session-store'",
+      "- name: '@deepseek-ai/dsh-session-data-persisted'",
       "- name: '@deepseek-ai/dsh-session-projection'", "- name: '@deepseek-ai/dsh-token-meter'",
       "- name: '@deepseek-ai/dsh-compaction-basic'", '  config:',
       '    headroomTokens: 16384', '    maxTokens: 16384', '    retainTokens: 20000',
       '    pressureConfirmations: 1',
     ])
     const calls: GenerateOptions[] = []
-    const session = Session.create(SessionId('loader-native-current-route'))
+    const session = await createUnpublishedSession(fixture, { id: SessionId('loader-native-current-route') })
     class NativeProvider extends LlmAdapter {
       override nativeReplayIdentity(): string { return 'stable-route' }
       override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
@@ -251,7 +341,8 @@ describe('real Loader composition', () => {
       .map(line => line.startsWith('              ') ? line.slice(14) : line)
     const loaded = await loadYaml([
       "- name: '@deepseek-ai/dsh-llm'",
-      "- name: '@deepseek-ai/dsh-session'",
+      "- name: '@deepseek-ai/dsh-session-store'",
+      "- name: '@deepseek-ai/dsh-session-data-persisted'",
       "- name: '@deepseek-ai/dsh-session-projection'",
       "- name: '@deepseek-ai/dsh-token-meter'",
       ...stanza,
@@ -268,7 +359,8 @@ describe('real Loader composition', () => {
   it('loads the shipped token-meter, pruning, and compaction-basic YAML order', async () => {
     const loaded = await loadYaml([
       "- name: '@deepseek-ai/dsh-llm'",
-      "- name: '@deepseek-ai/dsh-session'",
+      "- name: '@deepseek-ai/dsh-session-store'",
+      "- name: '@deepseek-ai/dsh-session-data-persisted'",
       "- name: '@deepseek-ai/dsh-session-projection'",
       "- name: '@deepseek-ai/dsh-token-meter'",
       "- name: '@deepseek-ai/dsh-compaction-tool-result-pruner'",
@@ -308,6 +400,7 @@ describe('real Loader composition', () => {
 
   it('rejects stale token-meter config after Schemastery normalization', async () => {
     context = new Context()
+    await context.plugin(PersistedSessionDataService)
     await context.plugin(SessionProjectionRegistry)
     await expect(context.plugin(TokenMeter, {
       contextWindow: 4096,
@@ -318,6 +411,7 @@ describe('real Loader composition', () => {
     context = new Context()
     await context.plugin(LlmRuntime)
     await context.plugin(SessionStore)
+    await context.plugin(PersistedSessionDataService)
     await context.plugin(SessionProjectionRegistry)
     await context.plugin(TokenMeter)
     await expect(context.plugin(BasicCompactionEngine, {
@@ -329,6 +423,7 @@ describe('real Loader composition', () => {
     context = new Context()
     await context.plugin(LlmRuntime)
     await context.plugin(SessionStore)
+    await context.plugin(PersistedSessionDataService)
     await context.plugin(SessionProjectionRegistry)
     await context.plugin(TokenMeter)
     await expect(context.plugin(BasicCompactionEngine, {
@@ -345,6 +440,7 @@ describe('real Loader composition', () => {
     context = new Context()
     await context.plugin(LlmRuntime)
     await context.plugin(SessionStore)
+    await context.plugin(PersistedSessionDataService)
     await context.plugin(SessionProjectionRegistry)
     await context.plugin(TokenMeter)
     await expect(context.plugin(BasicCompactionEngine, {

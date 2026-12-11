@@ -1,0 +1,93 @@
+diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
+--- a/dist/api/anthropic-messages.js
++++ b/dist/api/anthropic-messages.js
+@@ -652,6 +652,7 @@
+                         openBlocks.set(event.index, {
+                             contentIndex: output.content.length - 1,
+                             arguments: new ToolCallArgumentsStream(),
++                            initialArguments: event.content_block.input ?? {},
+                         });
+                         stream.push({ type: "toolcall_start", contentIndex: output.content.length - 1, partial: output });
+                     }
+@@ -720,7 +721,14 @@
+                             });
+                         }
+                         else if (block.type === "toolCall" && open.arguments !== undefined) {
+-                            Object.assign(block, open.arguments.finish());
++                            const parsed = open.arguments.finish();
++                            // Some relays send complete input in the opening block.
++                            block.arguments = parsed.argumentsError !== undefined || Object.keys(parsed.arguments).length > 0
++                                ? parsed.arguments
++                                : open.initialArguments;
++                            if (parsed.argumentsError !== undefined) {
++                                block.argumentsError = parsed.argumentsError;
++                            }
+                             stream.push({
+                                 type: "toolcall_end",
+                                 contentIndex: index,
+diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
+index 433aa30..f79885f 100644
+--- a/dist/api/openai-completions.js
++++ b/dist/api/openai-completions.js
+@@ -387,6 +387,11 @@ export const stream = (model, context, options) => {
+                             if (!block.name && name) {
+                                 block.name = name;
+                             }
++                            // Gemini OpenAI-compatible endpoints require this signature on replay.
++                            const geminiThoughtSignature = toolCall.extra_content?.google?.thought_signature;
++                            if (typeof geminiThoughtSignature === "string" && geminiThoughtSignature.length > 0) {
++                                block.thoughtSignature = geminiThoughtSignature;
++                            }
+                             let delta = "";
+                             const input = state.input;
+                             if (toolCall.function?.arguments && input.kind === "json") {
+@@ -966,6 +971,9 @@ export function convertMessages(model, context, compat, options) {
+                             },
+                         };
+                     }
++                    const geminiThoughtSignature = tc.thoughtSignature && !decodeLegacyToolCallReasoningDetail(tc.thoughtSignature)
++                        ? tc.thoughtSignature
++                        : undefined;
+                     return {
+                         id: tc.id,
+                         type: "function",
+@@ -973,6 +981,7 @@ export function convertMessages(model, context, compat, options) {
+                             name: tc.name,
+                             arguments: JSON.stringify(tc.arguments),
+                         },
++                        ...(geminiThoughtSignature && { extra_content: { google: { thought_signature: geminiThoughtSignature } } }),
+                     };
+                 });
+             }
+diff --git a/dist/api/openai-responses-shared.js b/dist/api/openai-responses-shared.js
+--- a/dist/api/openai-responses-shared.js
++++ b/dist/api/openai-responses-shared.js
+@@ -487,6 +487,19 @@
+         return undefined;
+     };
+     const getOrCreateSlot = (outputIndex, item) => {
++        if (item.type === "function_call" || item.type === "custom_tool_call") {
++            const id = `${item.call_id}|${item.id}`;
++            for (const [previousIndex, slot] of outputSlots) {
++                if (slot.type !== "toolCall" || slot.block.id !== id)
++                    continue;
++                // Some Responses gateways renumber the final output item.
++                if (previousIndex !== outputIndex) {
++                    outputSlots.delete(previousIndex);
++                    outputSlots.set(outputIndex, slot);
++                }
++                return slot;
++            }
++        }
+         return outputSlots.get(outputIndex) ?? createSlot(outputIndex, item);
+     };
+     // Azure OpenAI can omit reasoning.encrypted_content from response.output_item.done
+@@ -710,6 +723,8 @@
+         }
+         else if (event.type === "response.completed" || event.type === "response.incomplete") {
+             finalizeResponse(event.response);
++            // Terminal events include final usage even when the HTTP body remains open.
++            break;
+         }
+         else if (event.type === "error") {
+             throw new Error(`Error Code ${event.code}: ${event.message}` || "Unknown error");

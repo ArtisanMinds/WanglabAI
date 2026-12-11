@@ -60,7 +60,7 @@
 	$: if (active && !notes && changedInReader) {
 		changedInReader = false;
 		if (groupId) void groupView?.refreshPapers();
-		else { void load(); void loadTags(); }
+		else if (catalogLoaded) { void Promise.all([refreshVisible(), loadTags()]).catch((reason) => { error = message(reason); }); }
 	}
 	let papers: LibraryPaper[] = [];
 	let supplementPaper: LibraryPaper | null = null;
@@ -75,7 +75,7 @@
 	let uploading = false;
 	let selectedUploads: File[] = [];
 	let uploadArticleType = '';
-	let articleType = '';
+	let articleType: LibraryArticleType | '' = '';
 	let articleTypes: LibraryArticleType[] = [];
 	let confirmUploadSelection = false;
 	let uploadAutoGuide = false;
@@ -167,18 +167,19 @@
 	let activeTasks = 0;
 	async function updateActivity(jobs: LibraryWork, changed: boolean, tasks: number) {
 		activeTasks = tasks;
+		if (notes) { if (changed) changedInReader = true; return; }
 		papers = papers.map(paper => paper.translation ? { ...paper, translation: { ...paper.translation, active_job: jobs[paper.id] ?? null } } : paper);
-		if (!changed || busy || groupId || disposed) return;
+		if (changed && !busy && !groupId && !disposed) await refreshVisible();
+	}
+	async function refreshVisible() {
+		if (view !== 'timeline') { await load(); return; }
 		const previous = controller;
-		const timeline = view === 'timeline';
-		const first = timeline ? firstTimelinePage : page;
-		const last = timeline ? lastTimelinePage : page;
 		const pages = [];
-		for (let current = first; current <= last; current++) {
-			if (controller !== previous || groupId || disposed) return;
+		for (let current = firstTimelinePage; current <= lastTimelinePage; current++) {
+			if (controller !== previous || notes || groupId || disposed) return;
 			const response = await listPapers(localStorage.token, query, current, previous?.signal, folderId,
-				{tags:selectedTags, ...(articleType ? {article_type:articleType} : {}), ...(favoriteOnly ? {favorite:true} : {}), timeline, sort:timeline && !sort.startsWith('added') ? 'added' : sort});
-			if (controller !== previous || groupId || disposed) return;
+				{tags:selectedTags, ...(articleType ? {article_type:articleType} : {}), ...(favoriteOnly ? {favorite:true} : {}), timeline:true, sort:sort.startsWith('added') ? sort : 'added'});
+			if (controller !== previous || notes || groupId || disposed) return;
 			pages.push(...response.items);
 			total = response.total; articleTypes = response.article_types ?? []; days = response.days ?? [];
 		}
@@ -193,9 +194,6 @@
 			: paper);
 		void loadGroups();
 	}
-	function groupChanged() {
-		void loadGroups();
-	}
 	let showTasks = false;
 	let tagging: LibraryPaper | null = null;
 	let showTags = false;
@@ -204,6 +202,7 @@
 	function applyLocation(url: URL) {
 		const next = url.searchParams.get('group');
 		if (next !== groupId) {
+			if (groupId && !next && catalogLoaded) changedInReader = true;
 			groupTags = []; groupSharers = []; groupTagOptions = []; groupPeople = [];
 			groupId = next;
 		}
@@ -235,7 +234,6 @@
 		catch (reason) { toast.error(message(reason)); }
 		finally { savingTags = false; }
 	}
-	// The dispatcher admits guide requests after submission.
 	let guideIds: string[] = [];
 	let showGuideStart = false;
 	function startGuide(ids: string[]) { guideIds = ids; showGuideStart = true; }
@@ -263,13 +261,21 @@
 		if (!disposed && generation === tagRequest) tags = response.items;
 	}
 	function selectFolder(id: string | null) {
-		folderId = id; favoriteOnly = false; if (notes || groupId) selectGroup(null);
+		if (catalogLoaded && !error && !notes && !groupId && !favoriteOnly && id === folderId) return;
+		folderId = id; favoriteOnly = false;
+		if (notes || groupId) { catalogLoaded = false; changedInReader = false; page = 1; selected = new Set(); selectGroup(null); return; }
 		void load(true); void loadTags().catch((reason) => toast.error(message(reason)));
 	}
-	function selectTag(tag: string) { selectedTags = selectedTags.includes(tag) ? selectedTags.filter((name) => name !== tag) : [...selectedTags, tag]; if (groupId) selectGroup(null); void load(true); }
-	function selectTags(next: string[]) { selectedTags = next; if (notes || groupId) selectGroup(null); void load(true); }
+	function selectTag(tag: string) { selectTags(selectedTags.includes(tag) ? selectedTags.filter((name) => name !== tag) : [...selectedTags, tag]); }
+	function selectTags(next: string[]) {
+		selectedTags = next;
+		if (notes || groupId) { catalogLoaded = false; changedInReader = false; page = 1; selected = new Set(); selectGroup(null); return; }
+		void load(true);
+	}
 	function showFavorites() {
-		favoriteOnly = true; folderId = null; if (notes || groupId) selectGroup(null);
+		if (catalogLoaded && !error && !notes && !groupId && favoriteOnly) return;
+		favoriteOnly = true; folderId = null;
+		if (notes || groupId) { catalogLoaded = false; changedInReader = false; page = 1; selected = new Set(); selectGroup(null); return; }
 		void load(true); void loadTags().catch((reason) => toast.error(message(reason)));
 	}
 	function setSort(value: string) { sort = value; localStorage.setItem(`librarySort:${$user?.id ?? ''}`, value); void load(true); }
@@ -368,7 +374,10 @@
 			const timeline = view === 'timeline';
 			const response = await listPapers(localStorage.token, query, page, request.signal, folderId, { ...scope, timeline, sort: timeline && !sort.startsWith('added') ? 'added' : sort });
 			if (controller === request && !disposed) {
-				papers = append ? [...papers, ...response.items.filter(paper => !papers.some(old => old.id === paper.id))] : response.items;
+				if (append) {
+					const existing = new Set(papers.map(paper => paper.id));
+					papers = [...papers, ...response.items.filter(paper => !existing.has(paper.id))];
+				} else papers = response.items;
 				if (!append) firstTimelinePage = page;
 				total = response.total; articleTypes = response.article_types ?? []; days = response.days ?? []; lastTimelinePage = page;
 			}
@@ -443,10 +452,15 @@
 	$: if (!active) { showSupplements = false; showGraph = false; showInfo = false; showTasks = false; showShare = false; }
 	let mounted = false;
 	let personalLoaded = false;
+	let catalogLoaded = false;
 	$: if (groupId) personalLoaded = false;
 	$: if (mounted && active && !groupId && !personalLoaded) {
 		personalLoaded = true;
-		void Promise.all([loadFolders(), load(), loadTags()]).catch((reason) => { error = message(reason); });
+		void loadFolders().catch((reason) => { error = message(reason); });
+	}
+	$: if (mounted && active && !notes && !groupId && !catalogLoaded) {
+		catalogLoaded = true;
+		void Promise.all([load(), loadTags()]).catch((reason) => { error = message(reason); });
 	}
 	onMount(() => {
 		view = localStorage.getItem(`libraryView:${$user?.id ?? ''}`) === 'timeline' ? 'timeline' : 'list';
@@ -524,7 +538,7 @@
 	{#if notes}
 		{#key groupId}<LibraryNoteOverview group={groupId ?? ''} groupName={researchGroups.find((group) => group.id === groupId)?.name} />{/key}
 	{:else if groupId}
-	<div class="flex min-h-0 min-w-0 flex-1 flex-col">{#key groupId}{#await import('./LibraryGroup.svelte')}<div class="flex justify-center py-12"><Spinner /></div>{:then groupModule}<svelte:component this={groupModule.default} bind:this={groupView} {groupId} {active} groups={researchGroups} currentUserId={$user?.id ?? ''} onChanged={groupChanged} {onPaperOpened} sidebar
+	<div class="flex min-h-0 min-w-0 flex-1 flex-col">{#key groupId}{#await import('./LibraryGroup.svelte')}<div class="flex justify-center py-12"><Spinner /></div>{:then groupModule}<svelte:component this={groupModule.default} bind:this={groupView} {groupId} {active} groups={researchGroups} currentUserId={$user?.id ?? ''} onChanged={loadGroups} {onPaperOpened} sidebar
 			bind:tab={groupTab} bind:selectedTags={groupTags} bind:sharers={groupSharers} bind:tagOptions={groupTagOptions} bind:sharerOptions={groupPeople} />{:catch reason}<p role="alert">{message(reason)}</p>{/await}{/key}</div>
 	{:else}
 	<div class="catalog-main flex min-h-0 min-w-0 flex-1 flex-col">

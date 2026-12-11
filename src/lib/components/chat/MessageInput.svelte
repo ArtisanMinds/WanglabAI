@@ -191,7 +191,7 @@
 		try {
 			// Request screen media
 			const mediaStream = await navigator.mediaDevices.getDisplayMedia({
-				video: { cursor: 'never' },
+				video: { cursor: 'never' } as MediaTrackConstraints & { cursor: 'never' },
 				audio: false
 			});
 			// Once the user selects a screen, temporarily create a video element
@@ -349,7 +349,11 @@
 			}
 
 			if (file['type'].startsWith('image/') && isImageModel) {
-				const compressImageHandler = async (imageUrl, settings = {}, config = {}) => {
+				const compressImageHandler = async (
+					imageUrl: string,
+					settings: Pick<import('$lib/stores').Settings, 'imageCompression' | 'imageCompressionSize'>,
+					config: Pick<NonNullable<typeof $config>, 'file'>
+				) => {
 					// Quick shortcut so we don’t do unnecessary work.
 					const settingsCompression = settings?.imageCompression ?? false;
 					const configWidth = config?.file?.image_compression?.width ?? null;
@@ -388,7 +392,7 @@
 				let reader = new FileReader();
 
 				reader.onload = async (event) => {
-					let imageUrl = event.target.result;
+					let imageUrl = reader.result as string;
 
 					// Compress the image if settings or config require it
 					imageUrl = await compressImageHandler(imageUrl, $settings, $config);
@@ -608,7 +612,7 @@
 						<div
 							id="message-input-container"
 								class="chat-composer-surface relative flex w-full flex-1 flex-col px-1"
-							dir={$settings?.chatDirection ?? 'auto'}
+							dir={$settings?.chatDirection === 'RTL' ? 'rtl' : $settings?.chatDirection === 'LTR' ? 'ltr' : 'auto'}
 						>
 							{#if !inputExpanded}
 								<!-- Collapsed: expand icon at top-right corner of input box -->
@@ -694,7 +698,7 @@
 									class="mx-2 mt-2.5 pb-1.5 flex items-center flex-wrap gap-2 {!inputExpanded
 										? 'pr-12'
 										: ''}"
-									dir={$settings?.chatDirection ?? 'auto'}
+									dir={$settings?.chatDirection === 'RTL' ? 'rtl' : $settings?.chatDirection === 'LTR' ? 'ltr' : 'auto'}
 								>
 									{#each files as file, fileIdx}
 										{#if isImageModel && (file.type === 'image' || (file?.content_type ?? '').startsWith('image/'))}
@@ -793,7 +797,7 @@
 														!(
 															'ontouchstart' in window ||
 															navigator.maxTouchPoints > 0 ||
-															navigator.msMaxTouchPoints > 0
+															(navigator as Navigator & { msMaxTouchPoints?: number }).msMaxTouchPoints > 0
 														)}
 													placeholder={placeholder ? placeholder : $i18n.t('Send a Message')}
 													largeTextAsFile={($settings?.largeTextAsFile ?? true) && !shiftKey}
@@ -806,8 +810,8 @@
 														compositionEndedAt = e.timeStamp;
 														isComposing = false;
 													}}
-													on:keydown={async (e) => {
-														e = e.detail.event;
+													on:keydown={async (event: CustomEvent<{ event: KeyboardEvent }>) => {
+														const e = event.detail.event;
 
 														const isCtrlPressed = e.ctrlKey || e.metaKey; // metaKey is for Cmd key on Mac
 														if (e.key === 'Escape') {
@@ -827,7 +831,7 @@
 																	...document.getElementsByClassName('edit-user-message-button')
 																]?.at(-1);
 
-																editButton?.click();
+																(editButton as HTMLButtonElement | undefined)?.click();
 															}
 														}
 
@@ -836,7 +840,7 @@
 															!(
 																'ontouchstart' in window ||
 																navigator.maxTouchPoints > 0 ||
-																navigator.msMaxTouchPoints > 0
+																(navigator as Navigator & { msMaxTouchPoints?: number }).msMaxTouchPoints > 0
 															)
 														) {
 															if (inOrNearComposition(e)) {
@@ -858,10 +862,10 @@
 															}
 														}
 													}}
-													on:paste={async (e) => {
-														e = e.detail.event;
+													on:paste={async (event: CustomEvent<{ event: ClipboardEvent }>) => {
+														const e = event.detail.event;
 
-														const clipboardData = e.clipboardData || window.clipboardData;
+														const clipboardData = e.clipboardData || (window as Window & { clipboardData?: DataTransfer }).clipboardData;
 
 														if (clipboardData && clipboardData.items) {
 															for (const item of clipboardData.items) {

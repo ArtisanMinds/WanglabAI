@@ -12,7 +12,7 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { insertWorkspaceReference } from './reference.ts'
 import type { TokenSpan } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
-import { readWorkspaceEdits } from '@deepseek-ai/dsh-client-ui-primitives'
+import { readWorkspaceEdits } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { createFileChangesSource } from './file-changes-source.ts'
 import { createWorkspaceOperations } from './workspace-ops.ts'
 import { installWorkspaceLabels } from './workspace-labels.ts'
@@ -21,10 +21,11 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import { createSnapshotStore, type BoundActions } from '@deepseek-ai/dsh-client-store'
-import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
+import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { FILES_ID, FILES_KIND, filesDefinition } from './definition.tsx'
-import { canOpenOf, createList, createWatch, filesFace, type FilesInjected } from './face.ts'
+import { canOpenOf, createList, createWatch, filesFace, type FilesInjected, type ListWorkspaceDirectory } from './face.ts'
+import type { WorkspaceDirectoryEntry } from '@deepseek-ai/dsh-api-workspace-files/types'
 import { createSearch } from './search-workspace.ts'
 import { FileTree } from './FileTree.tsx'
 import { FileNavigator } from './FileNavigator.tsx'
@@ -47,7 +48,20 @@ export type { TreeEntry, TreeEntryMeta, TreeEntryKind, TreeDirectoryState, FileT
 export type { FileNavigatorInput } from './FileNavigator.tsx'
 export type { NavigatorToggleInput } from './NavigatorToggle.tsx'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /**
+     * A workspace directory listing for the Files tree succeeded; consumers may prepare to open its entries.
+     * @param sessionId - Session whose workspace was listed.
+     * @param path - Absolute directory path.
+     * @param entries - The directory's entries, in the endpoint's order.
+     * @mode emit
+     */
+    'sidebar-files/listed'(sessionId: SessionId, path: string, entries: readonly WorkspaceDirectoryEntry[]): void
+  }
+}
+
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
     /** Workspace directory actions after the `files` page's reload control. */
     'sidebar.right.tab.files.actions': {
@@ -57,6 +71,20 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
         /** Absolute directory path displayed by the file tree. */
         readonly absolutePath: string
       }
+    }
+  }
+}
+
+declare module '@deepseek-ai/dsh-client-ui-sidebar-right/client' {
+  interface SidebarRightTabParamsMap {
+    /**
+     * Where the `files` page opens: the directory its tree expands to, marks,
+     * and scrolls into view, so a link to a folder lands on that folder.
+     * Omitted, the page shows its tree as the pane left it.
+     */
+    files: {
+      /** Absolute path of the directory to reveal, or one resolved against the Session's working directory. */
+      readonly path?: string
     }
   }
 }
@@ -83,7 +111,13 @@ export function apply(ctx: ClientContext): void {
   const handle = createFilesStore()
   // One book for the plugin, not per Session: Sessions rooted at the same workspace share its preferences.
   const preferences = createSearchPreferenceBook(createSnapshotStore<unknown>({}, { persist: { name: SEARCH_PREFERENCES_KEY } }))
-  const face = filesFace(createList(ctx.remote), createWatch(ctx.remote), canOpenOf(ctx.sidebarRightTabs), (sessionId, tabId) => {
+  const listDirectory = createList(ctx.remote)
+  const list: ListWorkspaceDirectory = async (sessionId, path, signal) => {
+    const result = await listDirectory(sessionId, path, signal)
+    if (result.ok && !signal.aborted) ctx.emit('sidebar-files/listed', sessionId, path, result.value.entries)
+    return result
+  }
+  const face = filesFace(list, createWatch(ctx.remote), canOpenOf(ctx.sidebarRightTabs), (sessionId, tabId) => {
     const source = ctx.sidebarRight.tabDomain.occurrence(sessionId, { id: tabId }).navigation
     return {
       getSnapshot: () => source.getSnapshot(),

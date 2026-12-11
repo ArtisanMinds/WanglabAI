@@ -26,6 +26,7 @@ import { TextPreview } from './TextPreview.tsx'
 import type { TextPreviewInjected } from './TextPreview.tsx'
 import { TextTitle } from './TextTitle.tsx'
 import { TEXTPREVIEW_ID, textDefinition } from './definition.ts'
+import { FILES_PAGE_KIND } from './directory-handoff.ts'
 import { textFace } from './face.ts'
 import { createReadPage } from './rpc.ts'
 import { createTextStore } from './store.ts'
@@ -78,7 +79,7 @@ declare module '@deepseek-ai/dsh-client-ui-sidebar-right/client' {
   }
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Text-preview progress, paging, change, control, and failure lines. */
     sidebarDocumentPreview: import('./locales.ts').SidebarDocumentPreviewKey
@@ -110,6 +111,11 @@ export function apply(ctx: ClientContext, config: SyncedConfig<DocumentPreviewCo
     ctx.resources,
   )
   const source = { getSnapshot: previews.getSnapshot, subscribe: previews.subscribe }
+  const directorySource = {
+    getSnapshot: () => ctx.sidebarRightTabs.get(FILES_PAGE_KIND) !== undefined,
+    subscribe: (listener: () => void) => ctx.sidebarRightTabs.subscribe(listener),
+  }
+  const hooks = { documentPreviews: source, directoryPreviews: directorySource }
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register(
     {
       name: 'sidebar.right.pane.tab', key: TEXTPREVIEW_ID, locale: NS, store,
@@ -121,7 +127,7 @@ export function apply(ctx: ClientContext, config: SyncedConfig<DocumentPreviewCo
       },
       inject: (sessionId, actions): TextPreviewInjected => ({
         ...face(sessionId, actions),
-        hooks: { documentPreviews: source },
+        hooks,
       }),
     },
     TextPreview,
@@ -152,3 +158,5 @@ export function apply(ctx: ClientContext, config: SyncedConfig<DocumentPreviewCo
     name: 'sidebar.right.pane.tab.title', key: summaryId, locale: 'documentMarkdown',
   }, SummaryTitle)), 'ui-sidebar-documentpreview: summary title')
 }
+
+export type { OfficeBodyProps } from './office/OfficeBody.tsx'

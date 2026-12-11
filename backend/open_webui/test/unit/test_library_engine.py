@@ -139,7 +139,8 @@ def test_no_evidence_does_not_charge_and_fabricated_citations_are_rejected():
         asyncio.run(evidence.answer_with_evidence("test", [{"page": 1, "text": "Evidence"}], model_id="text", complete=completion))
 
 
-def test_saved_translation_export_retains_page_mapping_and_original_file(tmp_path):
+@pytest.mark.parametrize("corrected_source", [False, True])
+def test_saved_translation_export_retains_page_mapping_and_original_file(tmp_path, corrected_source):
     import pymupdf
     from open_webui.utils.library.render import render_saved_translations
 
@@ -154,7 +155,9 @@ def test_saved_translation_export_retains_page_mapping_and_original_file(tmp_pat
     parsed = parse.parse_pdf(source, document_id="doc", user_id="owner")
     first = parsed["blocks"][0]
     result = render_saved_translations(source, parsed["blocks"], [{"block_id": first["id"],
-        "source": first["text"], "translation": "Translated research [3]."}], mono, dual)
+        "source": first["text"].replace("[3]", "<sup>3</sup>") if corrected_source else first["text"],
+        **({"source_block_text": first["text"]} if corrected_source else {}),
+        "translation": "Translated research [3]."}], mono, dual)
     assert result["status"] == "ready"
     assert source.read_bytes() == original
     assert result["page_map"][1] == {"source_page_index": 1, "mono_page_index": 1,

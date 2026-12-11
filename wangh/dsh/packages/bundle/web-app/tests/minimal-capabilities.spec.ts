@@ -184,7 +184,7 @@ it('loads native Chat schemas and guidance, filters optional search, and keeps o
   expect(restored.tools.map(tool => tool.name)).not.toEqual(expect.arrayContaining(['web_search', 'web_fetch']))
   expect(restored.sections.find(section => section.name === 'tool:web_search')?.text ?? '').toBe('')
   expect(restored.sections.find(section => section.name === 'tool:web_fetch')?.text ?? '').toBe('')
-  expect(ctx.tools.schemas()).toEqual([])
+  expect(ctx.tools.getAll()).toEqual([])
   expect({
     disabled: disabled.sections,
     enabled: enabled.sections,

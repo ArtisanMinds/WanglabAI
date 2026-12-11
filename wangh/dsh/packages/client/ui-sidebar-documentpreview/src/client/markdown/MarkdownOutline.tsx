@@ -1,8 +1,8 @@
 /** On-demand navigation over headings already rendered in the current document. */
 import { useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Button, IconListPenOutlineRegular, Menu, MenuItemButton, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import { Button, IconListPenOutlineRegular, Menu, MenuItemButton, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from './locales.ts'
 import css from './MarkdownOutline.module.css'
 

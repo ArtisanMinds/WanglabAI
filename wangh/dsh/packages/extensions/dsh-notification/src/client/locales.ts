@@ -148,7 +148,7 @@ export function fmt(template: string, params?: Record<string, string>): string {
   return template.replace(/\{(\w+)\}/g, (whole, key: string) => params[key] ?? whole)
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** The notification settings copy and titles. */
     [NS]: NotificationKey

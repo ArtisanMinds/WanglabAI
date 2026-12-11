@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
 	import { settings } from '$lib/stores';
+	import type { EditorContentGetter } from './RichTextInput/Collaboration';
 
 	import Drawer from './Drawer.svelte';
 	import RichTextInput from './RichTextInput.svelte';
@@ -11,9 +12,9 @@
 
 	export let show = false;
 	export let value = null;
-	export let inputContent = null;
+	export let inputContent: ReturnType<EditorContentGetter> | null = null;
 
-	export let onChange = () => {};
+	export let onChange: (content: ReturnType<EditorContentGetter>) => void = () => {};
 	export let onClose = () => {};
 
 	let inputElement;

@@ -12,16 +12,16 @@
  */
 
 import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { RewindTarget } from './host-api.ts'
 import type { RewindKey } from './locales.ts'
-import { guardPlacement } from './placement-guard.ts'
 import { CLASS } from './styles.ts'
 
 type Translate = (key: RewindKey, params?: Record<string, unknown>) => string
 
 export interface PopoverOptions {
   readonly session: SessionFace
-  /** The target message seq. */
-  readonly seq?: number
+  /** The target message: its log seq, or its durable message id. */
+  readonly target?: RewindTarget
   readonly preview: string
   /** The element the popover is positioned against (outside-click ignore target). */
   readonly anchor: HTMLElement
@@ -61,12 +61,6 @@ let liveSessionId: string | null = null
 
 /** The live popover's composer focus callback; cleared with the popover. */
 let liveComposerFocus: ((sessionId: string) => void) | null = null
-
-/**
- * Monotonic identity for one popover's CSS anchor name. Deliberately not reset
- * on unload: a remount must not recycle a name an old anchor may still carry.
- */
-let anchorSequence = 0
 
 /** Announce that `anchor` now owns the popover. */
 function markOpen(anchor: HTMLElement): void {
@@ -144,7 +138,7 @@ function moveFocusByKey(root: HTMLElement, event: KeyboardEvent): boolean {
  * so the mode flow keeps its step-aware back/cancel behavior).
  */
 interface PopoverShell {
-  /** Re-check the anchor after a content render; CSS owns placement. */
+  /** Re-run the script placement after a content render. */
   readonly recheck: () => void
   /** Remove the popover and its listeners (closePopover also does this). */
   readonly dispose: () => void
@@ -153,30 +147,58 @@ interface PopoverShell {
 /**
  * Mount the popover chrome around `root`.
  *
- * Placement belongs to CSS Anchor Positioning: the trigger carries this
- * open's `anchor-name` and the panel names it in `position-anchor`, so the
- * browser keeps the panel tied to the trigger through scrolling, zooming,
- * resizing and content reflow. The shell only owns dismissal and the
- * anchor-name lifecycle.
+ * Placement is a script measurement of the trigger and the panel: the shell
+ * picks the preferred side once and follows the trigger on scroll and resize,
+ * keeping the panel's horizontal edge inside the window. The shell also owns
+ * dismissal.
  */
 function mountShell(root: HTMLElement, anchor: HTMLElement, onKeyDown: (event: KeyboardEvent) => void, placement: 'above' | 'below' = 'above'): PopoverShell {
-  if (placement === 'below') root.classList.add(CLASS.popoverBelow)
-  const anchorName = `--dsh-rewind-popover-${++anchorSequence}`
-  const previousAnchorName = anchor.style.getPropertyValue('anchor-name')
-  const previousPriority = anchor.style.getPropertyPriority('anchor-name')
-  const previousList = previousAnchorName.trim()
-  const ownAnchorName = previousList === '' || previousList === 'none'
-    ? anchorName
-    : `${previousList} ${anchorName}`
-  anchor.style.setProperty('anchor-name', ownAnchorName)
-  root.style.setProperty('position-anchor', anchorName)
-  const recheckPlacement = guardPlacement(root, anchor, placement)
+  const margin = 12
+  const gap = 4
+  const preferBelow = placement === 'below'
+  /** The side picked on open; scrolling must not flip the panel across the trigger. */
+  let side: 'above' | 'below' | null = null
 
-  /** Re-check the anchor after a content render; CSS owns placement. */
-  const recheck = (): void => {
+  /** Place the panel on the chosen side, keeping its horizontal edge in the window. */
+  const position = (): void => {
     if (!root.isConnected) return
-    if (!anchor.isConnected && popoverEl === root) closePopover()
-    recheckPlacement()
+    if (!anchor.isConnected) {
+      if (popoverEl === root) closePopover()
+      return
+    }
+    const trigger = anchor.getBoundingClientRect()
+    const height = root.offsetHeight
+    const width = root.offsetWidth
+    if (side === null) {
+      const fitsBelow = trigger.bottom + gap + height <= window.innerHeight
+      const fitsAbove = trigger.top - gap - height >= 0
+      side = preferBelow
+        ? (fitsBelow || !fitsAbove ? 'below' : 'above')
+        : (fitsAbove || !fitsBelow ? 'above' : 'below')
+    }
+    const top = side === 'below' ? trigger.bottom + gap : trigger.top - gap - height
+    const maxLeft = Math.max(margin, window.innerWidth - margin - width)
+    root.style.top = `${Math.round(top)}px`
+    root.style.left = `${Math.round(Math.min(Math.max(trigger.left, margin), maxLeft))}px`
+  }
+
+  let frame = 0
+  /** Coalesce scroll/resize/observer bursts into one position write per frame. */
+  const schedule = (): void => {
+    if (typeof requestAnimationFrame !== 'function') {
+      position()
+      return
+    }
+    if (frame !== 0) return
+    frame = requestAnimationFrame(() => {
+      frame = 0
+      position()
+    })
+  }
+  /** The panel's own list scrolls on its own; only page movement moves the trigger. */
+  const onScroll = (event: Event): void => {
+    if (event.target instanceof Node && root.contains(event.target)) return
+    schedule()
   }
 
   const onPointerDown = (event: PointerEvent): void => {
@@ -194,17 +216,22 @@ function mountShell(root: HTMLElement, anchor: HTMLElement, onKeyDown: (event: K
   }, 0)
 
   document.body.append(root)
-  recheck()
+  position()
+  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => { schedule() })
+  observer?.observe(root)
+  window.addEventListener('scroll', onScroll, true)
+  window.addEventListener('resize', schedule)
 
   const dispose = (): void => {
     clearTimeout(deferred)
     document.removeEventListener('pointerdown', onPointerDown)
     document.removeEventListener('keydown', onKeyDown, true)
-    if (anchor.style.getPropertyValue('anchor-name') === ownAnchorName) {
-      anchor.style.setProperty('anchor-name', previousAnchorName, previousPriority)
-    }
+    window.removeEventListener('scroll', onScroll, true)
+    window.removeEventListener('resize', schedule)
+    observer?.disconnect()
+    if (frame !== 0) cancelAnimationFrame(frame)
   }
-  return { recheck, dispose }
+  return { recheck: position, dispose }
 }
 
 /**
@@ -271,9 +298,10 @@ export function openPopover(opts: PopoverOptions): void {
     openRetractPopover(opts)
     return
   }
-  const { session, seq, preview, anchor, t, onRewind } = opts
-  if (seq === undefined || onRewind === undefined) return
-  liveSessionId = session.sessionId
+  const { target, preview, anchor, t } = opts
+  const onRewind = opts.onRewind
+  if (target === undefined || onRewind === undefined) return
+  liveSessionId = opts.session.sessionId
   liveComposerFocus = opts.focusComposer ?? null
   markOpen(anchor)
   const root = el('div', CLASS.popover)
@@ -290,8 +318,13 @@ export function openPopover(opts: PopoverOptions): void {
   cancel.textContent = t('popover.cancel')
   cancel.addEventListener('click', closePopover)
   const actions = el('div', CLASS.popoverActions)
-  actions.append(rewind, cancel)
-  root.replaceChildren(el('div', CLASS.popoverTitle, t('popover.title')), el('div', CLASS.popoverTarget, previewText), actions)
+  actions.append(cancel)
+  root.replaceChildren(
+    el('div', CLASS.popoverTitle, t('popover.title')),
+    el('div', CLASS.popoverTarget, previewText),
+    rewind,
+    actions,
+  )
   const onKeyDown = (event: KeyboardEvent): void => {
     if (moveFocusByKey(root, event)) return
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePopover() }

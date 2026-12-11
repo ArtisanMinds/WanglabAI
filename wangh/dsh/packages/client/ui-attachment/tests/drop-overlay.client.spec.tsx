@@ -6,6 +6,7 @@ import { DropOverlay } from '../src/DropOverlay.tsx'
 
 afterEach(cleanup)
 
+
 describe('DropOverlay', () => {
   it('contains the invitation within its upload region', () => {
     const view = render(

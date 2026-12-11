@@ -14,22 +14,22 @@ import clsx from 'clsx'
 import type { RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
 import type {
   PropsLocale, PropsRenderFactories, PropsRenderSlots, PropsRuntime, PropsStore, TranslateNS, InjectFace,
-} from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-slots/client'
 import {
   Checkbox, FileTypeIcon, IconFolderCloseRegular, IconFolderOpenRegular, IconRefreshOutlineRegular, Tooltip, Toast, classifyFileType,
   StateDot, IconEllipsisOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconDiffOutlineRegular, PathLabel,
   Button, IconTrashOutlineRegular, IconCloseOutlineRegular, IconDownloadOutlineRegular,
   IconChevronUpOutlineRegular, IconChevronDownOutlineRegular, IconSearchOutlineRegular,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { fileAddressFor, relativeDirectoryUnder, resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
 import type { WorkspaceDirectoryEntry } from '@deepseek-ai/dsh-api-workspace-files/types'
 import { entryPath } from './entry-path.ts'
-import { parentOf, treeRootOf } from './workspace-tree.ts'
+import { failureLine, parentOf, treeRootOf } from './workspace-tree.ts'
 import { orderEntries, entryTimestamp, nextFileTreeSort } from './file-tree-sort.ts'
 import type { installWorkspaceLabels } from './workspace-labels.ts'
 import type { FilesInjected } from './face.ts'
 import type {} from './locales.ts'
-import type { FilesTreeState, createFilesStore } from './store.ts'
+import { locateFile, type FilesTreeState, type createFilesStore } from './store.ts'
 import { FileChangesMenu } from './FileChangesMenu.tsx'
 import type { FileChangesInjected } from './FileChangesMenu.tsx'
 import { WorkspaceActions } from './WorkspaceActions.tsx'
@@ -50,23 +50,6 @@ export type FilesBodyProps =
   & InjectFace<{ hooks: { workspaceLabels: ReturnType<typeof installWorkspaceLabels> } }>
   & PropsLocale<'sidebarFiles'>
 
-/**
- * Say why a directory could not be listed, in terms of the directory.
- * @param t - namespace-bound translate.
- * @param failure - the settled Remote failure.
- * @returns the line to show under the directory.
- */
-export function failureLine(t: TranslateNS<'sidebarFiles'>, failure: RemoteFailure): string {
-  switch (failure.code) {
-    case 'workspace-file/not-found': return t('error.notFound')
-    case 'workspace-file/outside-workspace': return t('error.outsideWorkspace')
-    case 'workspace-file/not-directory': return t('error.notDirectory')
-    // Carrier and unclassified host failures reach the reader as themselves:
-    // this tree knows nothing useful to add to a transport-level message.
-    default: return t('error.unavailable', { message: failure.message })
-  }
-}
-
 /** Selection retains both the tree address for management and the original reference target. */
 interface SelectableEntry extends WorkspaceTrashEntry {
   referencePath: string
@@ -85,6 +68,8 @@ interface TreeContext {
   readonly selection: ReadonlyMap<string, SelectableEntry>
   readonly selectionEnabled: boolean
   readonly selectionBusy: boolean
+  readonly current: string | undefined
+  readonly currentRef: (row: HTMLButtonElement | null) => void
   readonly dropTarget: string | undefined
   readonly state: FilesTreeState
   readonly onToggle: (parent: string, path: string) => void
@@ -128,6 +113,7 @@ function Entry({ parent, entry, tree }: { parent: string; entry: WorkspaceDirect
   const manager = tree.onManage === undefined ? null : <Tooltip label={tree.t('file.actions')} side="top">
     <button type="button" className={css.entryTool} aria-label={`${tree.t('file.actions')}: ${entry.name}`}
       onClick={(event) => {
+        event.currentTarget.focus({ preventScroll: true })
         const rect = event.currentTarget.getBoundingClientRect()
         tree.onManage?.({ path, name: entry.name, shared: entry.shared === true, directory: entry.type === 'directory', rect: {
           left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height,
@@ -136,11 +122,13 @@ function Entry({ parent, entry, tree }: { parent: string; entry: WorkspaceDirect
   </Tooltip>
   if (entry.type === 'directory') {
     const expanded = tree.state.expanded.includes(path)
+    const current = tree.current === path
     return (
       <li className={clsx(css.item, selected && css.selectedItem)} data-files-entry="directory" data-files-path={path}
         data-files-name={entry.name} data-files-drop-target={tree.dropTarget === path || undefined}>
         {selection}
-        <button type="button" className={css.row} draggable={tree.selectionEnabled && !selectable.shared && !tree.selectionBusy}
+        <button type="button" className={css.row} ref={current ? tree.currentRef : undefined}
+          aria-current={current || undefined} draggable={tree.selectionEnabled && !selectable.shared && !tree.selectionBusy}
           onDragStart={(event) => { tree.onDragStart(event, selectable) }} aria-expanded={expanded} onClick={(event) => {
           if (tree.selectionEnabled && !selectable.shared && (event.ctrlKey || event.metaKey)) { tree.onSelect(selectable, 'toggle'); return }
           if (tree.selectionEnabled && !selectable.shared && event.shiftKey) { tree.onSelect(selectable, 'range'); return }
@@ -215,7 +203,7 @@ function Level({ path, tree }: { path: string; tree: TreeContext }): ReactNode {
 /** The file tree's body: the workspace root and whatever the reader has opened under it. */
 export function FilesBody({
   useTabInfo, sessionId, useSessions, useStore, actions,
-  attach, hold, bodyDrawn, focus, placeBeside, scrolled, refresh, setAutoRefresh, toggle, t, renderSlot, renderFactorySlot, management, useWorkspaceLabels, useFileChanges, insertReference, inputActions,
+  attach, hold, bodyDrawn, currentDrawn, focus, placeBeside, reveal, scrolled, refresh, setAutoRefresh, toggle, t, renderSlot, renderFactorySlot, management, useWorkspaceLabels, useFileChanges, insertReference, inputActions,
 }: FilesBodyProps): ReactNode {
   const timeLocale = t('file.timeLocale')
   const timeFormats = useMemo(() => ({
@@ -286,6 +274,14 @@ export function FilesBody({
   const sessionCwd = useSessions(sessions => sessions.byId[sessionId]?.cwd)
   const cwd = sessionCwd ?? workspaceLabel?.root
   const state = useStore(store => store.byPane[paneId]?.tree)
+  const target = tab.navigation.params?.path
+  const revealPath = target === undefined || cwd === undefined ? undefined : resolveWorkspacePath(cwd, target)
+  const current = useMemo(() => {
+    if (state === undefined || revealPath === undefined) return undefined
+    const path = relativeDirectoryUnder(state.root, revealPath)
+    return path === undefined ? undefined : locateFile(state, path, 'any').current
+  }, [state, revealPath])
+  const currentRef = useCallback((row: HTMLButtonElement | null) => { currentDrawn(paneId, row) }, [currentDrawn, paneId])
   const currentSelection = useMemo(() => {
     if (state === undefined || selectedEntries.size === 0) return selectedEntries
     const retained = new Map(selectedEntries)
@@ -336,6 +332,7 @@ export function FilesBody({
   useEffect(() => cwd === undefined ? undefined : placeBeside(tab.id), [cwd, placeBeside, tab.id])
   useEffect(() => cwd === undefined || signal.aborted ? undefined : hold(paneId, cwd, scope),
     [cwd, scope, paneId, signal, hold])
+  useEffect(() => { reveal(paneId, tab.contentId, revealPath) }, [reveal, paneId, tab.contentId, revealPath])
 
   if (cwd === undefined) {
     return (
@@ -363,6 +360,8 @@ export function FilesBody({
     selection: selectedEntries,
     selectionEnabled: management !== undefined,
     selectionBusy,
+    current,
+    currentRef,
     dropTarget: dropTarget?.path,
     onSelect: (entry, mode) => {
       if (entry.shared || management === undefined || selectionBusy) return

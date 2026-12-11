@@ -1,4 +1,4 @@
-<div class="_markdown_404681">
+<div class="_markdown_a633fb">
   <p>
     #text "First use"
     <sup>
@@ -18,7 +18,7 @@
         <p>
           #text "Footnote a body with "
           <a href="https://example.com" rel="noopener noreferrer" target="_blank">
-            <svg aria-hidden="true" class="_linkIcon_404681" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
+            <svg aria-hidden="true" class="_linkIcon_a633fb" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
               <use href="#dsw-icon-globe-outline-medium">
             #text "link"
           #text ". ↩ ↩"

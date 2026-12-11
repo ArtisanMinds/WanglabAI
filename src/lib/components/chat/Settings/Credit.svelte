@@ -28,11 +28,6 @@
 
 	const i18n = getContext<any>('i18n');
 
-	const isZhLang = (): boolean =>
-		String($i18n.language || '')
-			.toLowerCase()
-			.startsWith('zh');
-
 	let subscriptionStatus: any = null;
 	let cycleCreditUsageProgress = 0;
 	let animatedProgress = 0;

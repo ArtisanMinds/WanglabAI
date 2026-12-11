@@ -1,12 +1,10 @@
-import { clientShell, staticLinked } from '../tsdown.client.ts'
+import { clientBundle, clientShell } from '../tsdown.client.ts'
 
-const primitives = staticLinked(import.meta.dirname, ['lib/types/index.js'])
-const previewWorker = clientShell(import.meta.dirname, ['lib/types/markdown/document-preview-worker.js'])
+// The Host entry is hand-written JavaScript and emits no TypeScript output.
+const primitives = clientBundle(import.meta.dirname, ['src/index.js'])
+const previewWorker = clientShell(import.meta.dirname, ['lib/types/client/markdown/document-preview-worker.js'])
 
 export default (options: Parameters<typeof primitives>[0]) => [
-  ...primitives(options).map(config => ({
-    ...config,
-    outputOptions: { ...config.outputOptions, inlineDynamicImports: true },
-  })),
+  ...primitives(options),
   ...previewWorker(options),
 ]

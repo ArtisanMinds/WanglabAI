@@ -53,7 +53,7 @@
 	import Users from '$lib/components/icons/Users.svelte';
 	import UsersSolid from '$lib/components/icons/UsersSolid.svelte';
 	import { user } from '$lib/stores';
-	import { libraryJobMilestones, libraryTaskError } from '$lib/utils/library';
+	import { libraryJobMilestones, libraryTaskError, paperBib } from '$lib/utils/library';
 	import { activeLibraryGuideEmbedding, libraryGuideGraphBatches, libraryGuideRetry, libraryGuideStageLabel, libraryReaderSourceKey } from '$lib/utils/libraryGuide';
 	import { confirmedMaterialRegion, imageDataUrl, materialPassage, materialRegionId } from '$lib/utils/libraryMaterials';
 	import type { PdfHighlight, PdfReadingProgress, PdfViewState, PdfReadingPosition, PdfSourceRegion, PdfMaterialRegion } from '$lib/utils/pdfReader';
@@ -759,7 +759,7 @@
 					</PDFViewer>
 				</div>
 				<div inert={Boolean(activeSupplement)} class="min-h-0 min-w-0 {view === 'original' ? 'hidden' : view === 'bilingual' && mobilePane !== 'translation' ? 'hidden lg:block' : ''}">
-					{#if translationOpened}<LibraryTranslationPane targetLanguage={settings?.target_language ?? ''} sourceLanguage={paper.bib?.language ?? ''} onReferencesResolved={updateReferences} {references} {citationStyles} onLocate={locateSource} {readingMode} pages={pageCache} {sourcePosition} figures={materials} {pageAspects} onAskMaterial={askMaterial} {askingMaterial} materialAskDisabled={openingConversation} onAskText={askTranslation} onNoteText={addToNotes} onPositionChange={translationMoved} {paperId} page={currentPage} pageCount={paper.page_count ?? 1} {blocks} translations={pageTranslations} loading={blocksLoading} bind:dirty={translationDirty} onPageChange={jump} onSaved={translationSaved} />{/if}
+					{#if translationOpened}<LibraryTranslationPane targetLanguage={settings?.target_language ?? ''} sourceLanguage={paperBib(paper).language ?? ''} onReferencesResolved={updateReferences} {references} {citationStyles} onLocate={locateSource} {readingMode} pages={pageCache} {sourcePosition} figures={materials} {pageAspects} onAskMaterial={askMaterial} {askingMaterial} materialAskDisabled={openingConversation} onAskText={askTranslation} onNoteText={addToNotes} onPositionChange={translationMoved} {paperId} page={currentPage} pageCount={paper.page_count ?? 1} {blocks} translations={pageTranslations} loading={blocksLoading} bind:dirty={translationDirty} onPageChange={jump} onSaved={translationSaved} />{/if}
 				</div>
 				{#if view === 'bilingual' && !activeSupplement}<PanelResizeHandle className="hidden lg:block" label={$i18n.t('Resize reading panes')} position="var(--reader-divider-start)" value={pagesWidth * sourceShare / 100} min={pagesWidth * .25} max={pagesWidth * .75} defaultValue={pagesWidth / 2} deferResize onResize={width => sourceShare = width / pagesWidth * 100} onCommit={rememberWidths} />{/if}
 				{#if activeSupplement}
@@ -819,7 +819,7 @@
 								{#if paper.parse_version && Array.isArray(paper.metadata?.pages) && paper.metadata.pages.some((page) => page.extraction === 'text_layer')}
 									<div class="space-y-2 border-t border-gray-100 p-4 dark:border-gray-850"><p class="text-xs leading-relaxed text-gray-500">{$i18n.t('Refresh paragraph and table layout from the original PDF. Annotations and edited translations are kept; an edit whose paragraph text changes is listed for you to reapply.')}</p><button class="reader-primary bg-gray-100 text-xs dark:bg-gray-850" disabled={starting || activeJobs.length > 0 || translationDirty} on:click={refreshExtraction}>{$i18n.t('Refresh text extraction')}</button></div>
 								{/if}
-						{:else if panel === 'exports'}<LibraryPdfExports {paperId} title={paper.title} {settings} jobs={jobs.filter(job => job.kind === 'render')} onTranslate={() => panel = 'guide'} busy={activeJobs.some((job) => job.kind === 'render')} revision={`${jobRevision}:${translationRevision}`} onStarted={refresh} />
+						{:else if panel === 'exports'}<LibraryPdfExports {paperId} title={paper.title} filename={paper.filename} jobs={jobs.filter(job => job.kind === 'render')} onTranslate={() => panel = 'guide'} busy={activeJobs.some((job) => job.kind === 'render')} revision={`${jobRevision}:${translationRevision}`} onStarted={refresh} />
 						{:else if panel === 'notes'}
 							{#if notesLoading}<div class="flex justify-center py-6"><Spinner className="size-4" /></div>{:else}<LibraryNotes {paperId} {initialNoteId} paperTitle={paper.title} bind:notes {annotations} bind:queue={noteQueue} bind:dirty={noteDirty} onSaved={(note) => { notes = [note, ...notes.filter((item) => item.id !== note.id)]; if (panel !== 'notes') noteDirty = false; }} />{/if}
 							<section bind:this={annotationsSection} class="border-t border-gray-100 pt-3 dark:border-gray-850" aria-label={$i18n.t('Annotations')}>

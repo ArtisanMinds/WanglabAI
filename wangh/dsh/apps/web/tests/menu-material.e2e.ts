@@ -13,6 +13,7 @@ const seed = new URL('../../../snapshots/web/seeded-history/session.v3.jsonl', i
 it('keeps the view options menu anchored and dismissible through WebKit window resizing', async () => {
   const scaffold = await launchWebScaffold({})
   onTestFinished(() => scaffold.close())
+  await seedSession(scaffold, await readFile(seed, 'utf8'), 'webkit-context-menu-session')
   const browser = await webkit.launch()
   onTestFinished(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, locale: 'en-US' })
@@ -20,33 +21,109 @@ it('keeps the view options menu anchored and dismissible through WebKit window r
   const anchor = page.getByRole('button', { name: 'View options', exact: true })
   await anchor.click()
   const menu = page.getByRole('menu').filter({ has: page.getByRole('menuitem', { name: 'Workspace Tree', exact: true }) })
-  await menu.waitFor()
-  for (const viewport of [{ width: 1440, height: 1000 }, { width: 1200, height: 700 }]) {
-    await page.setViewportSize(viewport)
-    await expect.poll(async () => {
-      const trigger = await anchor.boundingBox()
-      const panel = await menu.boundingBox()
-      if (trigger === null || panel === null) return null
-      return {
-        // The menu can be wider than the sidebar, so its left margin takes precedence over end alignment.
-        horizontalOffset: Math.round(panel.x - Math.max(12, trigger.x + trigger.width - panel.width)),
-        topGap: Math.round(panel.y - trigger.y - trigger.height),
-        insideViewport: panel.x >= 12 && panel.y >= 12
-          && panel.x + panel.width <= viewport.width - 12
-          && panel.y + panel.height <= viewport.height - 12,
-      }
-    }).toEqual({ horizontalOffset: 0, topGap: 4, insideViewport: true })
+  const spacing = async () => {
+    const trigger = await anchor.boundingBox({ timeout: 1_000 })
+    const panel = await menu.boundingBox({ timeout: 1_000 })
+    if (trigger === null || panel === null) return null
+    const viewport = page.viewportSize()!
+    return {
+      // The menu can be wider than the sidebar, so its left margin takes precedence over end alignment.
+      horizontalOffset: Math.round(panel.x - Math.max(12, trigger.x + trigger.width - panel.width)),
+      topGap: Math.round(panel.y - trigger.y - trigger.height),
+      insideViewport: panel.x >= 12 && panel.y >= 12
+        && panel.x + panel.width <= viewport.width - 12
+        && panel.y + panel.height <= viewport.height - 12,
+    }
   }
+  const aligned = { horizontalOffset: 0, topGap: 4, insideViewport: true }
+  await expect.poll(spacing).toEqual(aligned)
+  await page.setViewportSize({ width: 1120, height: 700 })
+  await expect.poll(spacing).toEqual(aligned)
   await page.keyboard.press('Escape')
   await menu.waitFor({ state: 'hidden' })
+
+  await page.setViewportSize({ width: 740, height: 640 })
+  await page.locator('[data-sidebar-opener]').click()
   await anchor.click()
-  await menu.waitFor()
-  await page.mouse.click(800, 500)
-  await menu.waitFor({ state: 'hidden' })
-  await anchor.click()
+  await expect.poll(spacing).toEqual(aligned)
   await page.getByRole('menuitem', { name: 'In one list', exact: true }).click()
   await menu.waitFor({ state: 'hidden' })
+  await anchor.click()
+  await menu.waitFor()
+  await page.locator('[data-sidebar-mask]').click({ position: { x: 700, y: 500 } })
+  await menu.waitFor({ state: 'hidden' })
+
+  await page.setViewportSize({ width: 1200, height: 700 })
+  const row = page.locator('[data-row-key="session:webkit-context-menu-session"]')
+  await row.click({ button: 'right' })
+  const contextMenu = page.locator('[data-context-menu][role="menu"]')
+  await contextMenu.waitFor()
+  await expect.poll(() => contextMenu.evaluate(node => node.contains(document.activeElement))).toBe(true)
+  await page.keyboard.press('Escape')
+  await contextMenu.waitFor({ state: 'hidden' })
 })
+
+it.each([{ name: 'Chromium', engine: chromium }, { name: 'WebKit', engine: webkit }])(
+  'keeps a $name session hover card attached through sidebar scrolling and window resizing', async ({ engine }) => {
+    const scaffold = await launchWebScaffold({})
+    onTestFinished(() => scaffold.close())
+    const fixture = await readFile(seed, 'utf8')
+    for (let index = 0; index < 20; index += 1) {
+      await seedSession(scaffold, fixture, `hover-card-${index}`)
+    }
+    const browser = await engine.launch()
+    onTestFinished(() => browser.close())
+    const page = await browser.newPage({ viewport: { width: 1440, height: 640 }, locale: 'en-US' })
+    await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
+    await page.getByRole('button', { name: 'View options', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'In one list', exact: true }).click()
+    const row = page.locator('[data-row-key^="session:hover-card-"]').nth(4)
+    await row.hover()
+    const card = page.getByText('Idle', { exact: true }).locator('xpath=ancestor::div[parent::span[parent::body]][1]')
+    await card.waitFor({ timeout: 5_000 })
+    const spacing = async () => {
+      const trigger = await row.boundingBox({ timeout: 1_000 })
+      const panel = await card.boundingBox({ timeout: 1_000 })
+      if (trigger === null || panel === null) return null
+      const viewport = page.viewportSize()!
+      return {
+        gap: Math.round(panel.x - trigger.x - trigger.width),
+        top: Math.round(panel.y - trigger.y),
+        insideViewport: panel.x >= 8 && panel.y >= 8
+          && panel.x + panel.width <= viewport.width - 8 && panel.y + panel.height <= viewport.height - 8,
+      }
+    }
+    await expect.poll(spacing).toEqual({ gap: 8, top: 0, insideViewport: true })
+    const scrollDistance = await row.evaluate((node) => {
+      for (let parent = node.parentElement; parent !== null; parent = parent.parentElement) {
+        if (parent.scrollHeight - parent.clientHeight < 10 || getComputedStyle(parent).overflowY !== 'auto') continue
+        const previous = node.getBoundingClientRect().top
+        parent.scrollTop += 10
+        return previous - node.getBoundingClientRect().top
+      }
+      return 0
+    })
+    expect(scrollDistance).toBe(10)
+    await expect.poll(spacing).toEqual({ gap: 8, top: 0, insideViewport: true })
+    await card.hover()
+    await page.waitForTimeout(300)
+    expect(await card.isVisible()).toBe(true)
+    await page.setViewportSize({ width: 1120, height: 640 })
+    await expect.poll(spacing).toEqual({ gap: 8, top: 0, insideViewport: true })
+    await page.mouse.move(1100, 550)
+    await card.waitFor({ state: 'hidden' })
+
+    await page.setViewportSize({ width: 740, height: 640 })
+    await page.locator('[data-sidebar-opener]').click()
+    await row.hover()
+    await expect.poll(spacing).toEqual({ gap: 8, top: 0, insideViewport: true })
+    await card.hover()
+    await page.waitForTimeout(300)
+    expect(await card.isVisible()).toBe(true)
+    await page.mouse.move(720, 550)
+    await card.waitFor({ state: 'hidden' })
+  },
+)
 
 async function material(menu: Locator) {
   return menu.evaluate((node) => {
@@ -87,13 +164,13 @@ it('shares menu transparency and blur across palettes and follows native menu bo
       })
       expect(overlayFill).toBe(platform === 'darwin'
         ? dark ? 'rgba(48, 49, 54, 0.94)' : 'rgba(248, 249, 250, 0.94)'
-        : dark ? 'rgba(48, 49, 54, 0.64)' : 'rgba(252, 253, 254, 0.7)')
+        : dark ? 'rgba(67, 69, 74, 0.45)' : 'rgba(248, 249, 250, 0.58)')
       await account.click()
       const menu = page.getByRole('menu').filter({ has: page.getByRole('menuitem', { name: 'Settings', exact: true }) })
       await menu.waitFor()
       const appearance = await material(menu)
       expect(appearance).toMatchObject({
-        fill: dark ? 'rgba(48, 49, 54, 0.64)' : 'rgba(252, 253, 254, 0.7)',
+        fill: dark ? 'rgba(67, 69, 74, 0.45)' : 'rgba(248, 249, 250, 0.58)',
         blur: 'blur(40px) saturate(1.5)',
       })
       expect(appearance.shadow).toContain(`${dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.04)'} 0px 0px 0px 0.5px`)

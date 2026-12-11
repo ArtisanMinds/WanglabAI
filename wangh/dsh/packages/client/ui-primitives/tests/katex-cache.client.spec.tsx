@@ -2,8 +2,8 @@
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import katex from 'katex'
-import { renderTexToReact } from '../src/markdown/katex.tsx'
-import { clipboardHtml } from '../src/clipboard-html.ts'
+import { renderTexToReact } from '../src/client/markdown/katex.tsx'
+import { clipboardHtml } from '../src/client/clipboard-html.ts'
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 

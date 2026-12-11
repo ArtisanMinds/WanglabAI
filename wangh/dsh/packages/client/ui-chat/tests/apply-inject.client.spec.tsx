@@ -85,7 +85,7 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
   }
   if (withBrowserRegistry) runtime.ctx.provide('sidebarRightTabs', sidebarRightTabs as never)
   runtime.ctx.provide('resources', { register: vi.fn(() => () => {}) } as never)
-  const openWorkspacePath = vi.fn<ClientRemote['session']['openWorkspacePath']>(
+  const open = vi.fn<ClientRemote['desktopFiles']['open']>(
     () => Promise.resolve({ ok: true, value: { opened: true } }),
   )
   const events = vi.fn<ClientRemote['session']['events']>(async ({ throughSeq }) => ({
@@ -93,7 +93,7 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
       type: 'compaction/summary', seq: throughSeq ?? 42, time: 0, data: { summary: [{ type: 'text', text: '# Summary' }] },
     } }] },
   }))
-  runtime.remote.provideNamespaces({ session: { openWorkspacePath, events } })
+  runtime.remote.provideNamespaces({ desktopFiles: { open }, session: { events } })
   const openSession = vi.fn<(id: SessionId) => void>()
   runtime.ctx.provide('uiWorkspace', {
     mainRendered: vi.fn(),
@@ -102,6 +102,8 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
       openSession(ROOT)
     }),
     openSession,
+    forkSession: (sessionId: SessionId, onCreated: (childId: SessionId) => void, options: { atSeq: number }) =>
+      runtime.sessions.fork({ sessionId, atSeq: options.atSeq, increaseTitle: true, onCreated }),
   } as never)
   const session = sessionFakeFor()
   await runtime.sessions.add({
@@ -118,7 +120,8 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
   await runtime.mount({ inject: [...injectMenus], apply: applyMenus }, syncedConfig({ resolutionTimeoutMs: 1000 }))
   await runtime.root.declare({
     'main': { kind: 'keyed', scope: 'root' },
-    'settings.general.item': { kind: 'list', scope: 'root' },
+    'settings.general.group.interaction.item': { kind: 'list', scope: 'root' },
+    'settings.general.group.display.item': { kind: 'list', scope: 'root' },
   }, (_props: { renderSlot?: unknown }) => null)
   await runtime.mount({ inject: [...injectConversation], apply: applyConversation }, syncedConfig({ busyEnter: 'queue', maxConcurrentFileUploads: 2 }))
   const registerGroups = withProcessGroups ? undefined
@@ -150,12 +153,12 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
       return inject(ROOT)
     },
     get linkPreference() {
-      const row = runtime.slots.entries('settings.general.item').find(entry => entry.options.id === 'link-opening')!
+      const row = runtime.slots.entries('settings.general.group.interaction.item').find(entry => entry.options.id === 'link-opening')!
       const preference: object = row.inject!()
       return preference as LinkOpeningRowInjected
     },
     events, runtime, chat, chatSettings, browserAvailable,
-    layout, openWorkspacePath, sidebarRight, sidebarRightTabs, session, chatViewApi, chatFlowApi, rootReference, openSession,
+    layout, open, sidebarRight, sidebarRightTabs, session, chatViewApi, chatFlowApi, rootReference, openSession,
   }
 }
 
@@ -261,7 +264,7 @@ describe('Chat inject API', () => {
     }
   })
 
-  it('loads older history and forks through the Session Controller', async () => {
+  it('loads older history and forks through Workspace navigation', async () => {
     const b = await bench()
     const { injected } = b.chatViewApi(b.rootReference)
     injected.loadOlder()
@@ -315,7 +318,7 @@ describe('Chat inject API', () => {
     // address under this session's scope, not to a desktop opener. The address
     // carries the path joined to the Session's directory.
     expect(b.sidebarRight.openResource).toHaveBeenCalledWith('dsh-resource://file/session/root-1//proj/src/a.ts')
-    expect(b.openWorkspacePath).not.toHaveBeenCalled()
+    expect(b.open).not.toHaveBeenCalled()
 
     // The absolute spelling of the same file is the same address, so the Sidebar reuses its tab.
     await injected.openFile('/proj/src/a.ts')
@@ -439,7 +442,7 @@ describe('Chat inject API', () => {
       expect(open).toHaveBeenLastCalledWith('http://example.test/selected', '_blank', 'noopener,noreferrer')
 
       await b.chat.dispose()
-      expect(b.runtime.slots.entries('settings.general.item').some(row => row.options.id === 'link-opening')).toBe(false)
+      expect(b.runtime.slots.entries('settings.general.group.interaction.item').some(row => row.options.id === 'link-opening')).toBe(false)
       b.chatSettings.publish({ value: { ...settings, linkOpening: 'sidebar' } })
       expect(source.getSnapshot()).toBe('new-tab')
     } finally {
@@ -477,15 +480,15 @@ describe('Chat inject API', () => {
     const b = await bench(undefined, false)
     try {
       expect(b.runtime.slots.entries('conversation.view')).toHaveLength(1)
-      expect(b.runtime.slots.entries('settings.general.item').some(row => row.options.id === 'link-opening')).toBe(false)
+      expect(b.runtime.slots.entries('settings.general.group.interaction.item').some(row => row.options.id === 'link-opening')).toBe(false)
       const registry = await b.runtime.mount({
         apply(ctx) { ctx.provide('sidebarRightTabs', b.sidebarRightTabs as never) },
       })
       await vi.waitFor(() => {
-        expect(b.runtime.slots.entries('settings.general.item').some(row => row.options.id === 'link-opening')).toBe(true)
+        expect(b.runtime.slots.entries('settings.general.group.interaction.item').some(row => row.options.id === 'link-opening')).toBe(true)
       })
       await registry.dispose()
-      expect(b.runtime.slots.entries('settings.general.item').some(row => row.options.id === 'link-opening')).toBe(false)
+      expect(b.runtime.slots.entries('settings.general.group.interaction.item').some(row => row.options.id === 'link-opening')).toBe(false)
       expect(b.runtime.slots.entries('conversation.view')).toHaveLength(1)
     } finally {
       await b.runtime.dispose()
@@ -713,7 +716,7 @@ it('routes text gestures from each Chat view to the registered consumer with its
 it('projects independent Settings choices and saves timing to Host settings', async () => {
     const b = await bench()
     try {
-      const row = b.runtime.slots.entries('settings.general.item')
+      const row = b.runtime.slots.entries('settings.general.group.display.item')
         .find(entry => entry.options.id === 'transcript-view')!
       const preference = row.inject!()
       const setCollapseTiming = preference.setCollapseTiming as TranscriptViewRowInjected['setCollapseTiming']

@@ -1,6 +1,6 @@
 import { createElement as h, useSyncExternalStore } from 'react'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { MenuItemButton, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { MenuItemButton, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { DICTS } from './i18n'
 import { registerContextCommand } from './command'
 import { makeContextModal } from './components/contextModal'

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { responsiveHooks, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
 /**
  * The guide tab's body: the chain seam, and the shipped guide behind it.
  *
@@ -9,13 +10,13 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
-import type { GlobalStandardProps, RenderOpts, SessionStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
+import type { GlobalStandardProps, RenderOpts, SessionStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
+import type { PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit/client'
 import type { ReactNode } from 'react'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { IconProps } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { IconProps } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { GuideBody } from '../src/client/tabs/guide/GuideBody.tsx'
 import type { GuideBodyProps } from '../src/client/tabs/guide/GuideBody.tsx'
 import type { SidebarRightGuideBox } from '../src/client/tab-registry.ts'
@@ -32,7 +33,9 @@ const standard: GlobalStandardProps & SessionStandardProps = {
   useInput: unused, useBilling: selector => selector(undefined), useChat: unused, useTrajectory: unused,
   usePanelInfo: unused, useSessions: unused, useSessionStatus: unused,
   useSessionRetainInfo: unused, useResource: unused, useWorkspaces: unused,
-  ...allowAllAccess, useContextMenu: contextMenuHook(),
+  ...allowAllAccess,
+  useContextMenu: contextMenuHook(),
+  ...responsiveHooks(), ...themeHooks(),
   inputActions: { insertQuote: () => false, captureInsertion: unused, insertText: unused, setDraft: unused, persistDraft: unused,
     addAttachments: unused, removeAttachment: unused, pruneAttachments: unused, submit: unused },
 }
@@ -117,11 +120,11 @@ describe('GuideBody', () => {
     expect(boxes()).toEqual(['files', 'terminal'])
     const [files, terminal] = [...view.container.querySelectorAll('[data-sidebar-right-guide-entry]')]
     expect(files?.textContent).toBe('files title')
-    expect(files?.querySelector('[data-guide-glyph]')?.getAttribute('data-guide-glyph')).toBe('22')
+    expect(files?.querySelector('[data-guide-glyph]')?.getAttribute('data-guide-glyph')).toBe('26')
     expect(terminal?.querySelector('[data-guide-glyph]')).toBeNull()
     // The entry without a glyph falls back to the shipped cube, at the same size, on the quieter ink.
     const placeholder = terminal?.querySelector('svg')
-    expect(placeholder?.getAttribute('width')).toBe('22')
+    expect(placeholder?.getAttribute('width')).toBe('26')
     expect(placeholder?.getAttribute('class')).toBe(css.placeholderInk)
     expect(files?.querySelector('svg')).toBeNull()
     cleanup()
@@ -150,16 +153,16 @@ describe('GuideBody', () => {
     const four = [box('a', 10, Glyph, 'a desc'), box('b', 20), box('c', 30, undefined, 'c desc'), box('d', 40)]
     const { view, guideEntries } = mountGuide(four)
     const capsule = (kind: string) => view.container.querySelector(`[data-sidebar-right-guide-entry="${kind}"]`)
-    // At four: a capsule with a description carries it under the title at the larger glyph; one without stays title-only.
+    // Entries with descriptions carry them below the title.
     expect(capsule('a')?.textContent).toBe('a titlea desc')
     expect(capsule('a')?.querySelector('[data-guide-glyph]')?.getAttribute('data-guide-glyph')).toBe('26')
     expect(capsule('b')?.textContent).toBe('b title')
     // The placeholder follows the described size exactly as a registered glyph does.
     expect(capsule('c')?.querySelector('svg')?.getAttribute('width')).toBe('26')
-    // A fifth entry tips the whole guide back to titles alone, at the title-only glyph size.
+    // A fifth entry hides descriptions while preserving the icon size.
     act(() => { guideEntries.set([...four, box('e', 50)]) })
     expect(capsule('a')?.textContent).toBe('a title')
-    expect(capsule('a')?.querySelector('[data-guide-glyph]')?.getAttribute('data-guide-glyph')).toBe('22')
+    expect(capsule('a')?.querySelector('[data-guide-glyph]')?.getAttribute('data-guide-glyph')).toBe('26')
     expect(capsule('c')?.textContent).toBe('c title')
     cleanup()
   })

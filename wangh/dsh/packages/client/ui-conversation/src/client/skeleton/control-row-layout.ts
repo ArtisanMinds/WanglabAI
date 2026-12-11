@@ -4,6 +4,10 @@
  * Collapse the model text only when the expanded controls cannot share a line.
  * If model compaction is insufficient, collapse the other labeled controls
  * through the same inherited variables. Each measurement uses unshrunk groups.
+ * available when even the icon cannot fit. Mutations and font loads are measured
+ * synchronously; a size notification is measured in the next animation frame, because
+ * the toggle resizes the observed row and the browser reports a loop when that happens
+ * inside the notification.
  * @param row - Composer control row with its leading and trailing groups.
  * @returns Disconnect the layout observers and font listener.
  */
@@ -24,7 +28,13 @@ export function observeControlRow(row: HTMLElement): () => void {
     row.toggleAttribute('data-model-compact', demand() > available)
     row.toggleAttribute('data-tools-compact', demand() > available)
   }
-  const resize = new ResizeObserver(measure)
+  let frame: number | undefined
+  const resize = new ResizeObserver(() => {
+    frame ??= requestAnimationFrame(() => {
+      frame = undefined
+      measure()
+    })
+  })
   resize.observe(row)
   for (const child of row.children) resize.observe(child)
   const mutation = new MutationObserver(measure)
@@ -36,6 +46,7 @@ export function observeControlRow(row: HTMLElement): () => void {
   fonts.addEventListener('loadingdone', measure)
   measure()
   return () => {
+    if (frame !== undefined) cancelAnimationFrame(frame)
     resize.disconnect()
     mutation.disconnect()
     fonts.removeEventListener('loadingdone', measure)

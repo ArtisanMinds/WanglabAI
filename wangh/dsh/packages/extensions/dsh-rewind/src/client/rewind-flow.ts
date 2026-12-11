@@ -16,7 +16,8 @@
  */
 
 import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
-import { commitOverApi, previewOverApi } from './host-api.ts'
+import { isMobileDevice } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { commitOverApi, previewOverApi, type RewindTarget } from './host-api.ts'
 import { imageRefsOf, type ImageBlockLike, type MessageImageRef } from './hidden.ts'
 import { rewindLog } from './log.ts'
 import { CLASS } from './styles.ts'
@@ -52,28 +53,28 @@ interface ComposerDraftWriter {
  * (`[data-composer-input]`) through the native editing pipeline: set a
  * full-content selection, then `insertText`. That fires `beforeinput`, which
  * the harness's plain-text Lexical editor adopts into its model, exactly like
- * a user typing. Falls back to a direct text-node write when `execCommand` is
- * unavailable (non-Chromium only); best-effort. This is the DOM fallback of
+ * a user typing. Mobile devices use the direct text-node write without taking
+ * focus. The same write is used when `execCommand` is unavailable. This is the DOM fallback of
  * the composer write (the primary channel is the `setDraft` facade).
  */
 function fillComposerEditable(text: string, sessionId: string): boolean {
   const editable = composerSurface(sessionId)
   if (editable === null) return false
-  editable.focus()
-  const selection = document.getSelection()
-  if (selection !== null) {
-    const range = document.createRange()
-    range.selectNodeContents(editable)
-    selection.removeAllRanges()
-    selection.addRange(range)
+  if (!isMobileDevice()) {
+    editable.focus()
+    const selection = document.getSelection()
+    if (selection !== null) {
+      const range = document.createRange()
+      range.selectNodeContents(editable)
+      selection.removeAllRanges()
+      selection.addRange(range)
+    }
+    try {
+      if (document.execCommand('insertText', false, text)) return true
+    } catch {
+      // Use the direct write when the browser does not handle insertText.
+    }
   }
-  let ok = false
-  try {
-    ok = document.execCommand('insertText', false, text)
-  } catch {
-    ok = false
-  }
-  if (ok) return true
   editable.textContent = text
   editable.dispatchEvent(new Event('input', { bubbles: true }))
   return true
@@ -131,7 +132,7 @@ function imageRefsOfWithdraw(attachments: readonly unknown[]): readonly MessageI
  * composer so the user can edit and re-send.
  *
  * @param session - the live session face the rewind targets.
- * @param seq - the target user message seq.
+ * @param target - the target user message: its seq, or its durable message id.
  * @param mode - `conversation` (context only) or `both` (context + files).
  * @param isMainViewSession - fill only the session the main view retains.
  * @param setComposerText - writes one session's composer draft.
@@ -140,7 +141,7 @@ function imageRefsOfWithdraw(attachments: readonly unknown[]): readonly MessageI
  */
 export async function runRewindAndFill(
   session: SessionFace,
-  seq: number,
+  target: RewindTarget,
   mode: 'conversation',
   isMainViewSession: (sessionId: string) => boolean,
   setComposerText: (sessionId: string, text: string) => boolean,
@@ -148,26 +149,26 @@ export async function runRewindAndFill(
   failureText?: (code: string) => string,
 ): Promise<void> {
   const textOfFailure = (code: string): string => failureText?.(code) ?? code
-  const preview = await previewOverApi(session.sessionId, seq)
+  const preview = await previewOverApi(session.sessionId, target)
   if (preview === null) {
-    rewindLog.warn('refill', `preview request timed out for @${seq}; no rewind`)
+    rewindLog.warn('refill', `preview request timed out for ${target}; no rewind`)
     showHint(session.sessionId, textOfFailure('internal'))
     return
   }
   if (preview.kind === 'error') {
-    rewindLog.warn('refill', `preview rejected @${seq}: ${preview.code}`, preview.message)
+    rewindLog.warn('refill', `preview rejected ${target}: ${preview.code}`, preview.message)
     showHint(session.sessionId, textOfFailure(preview.code))
     return
   }
   const withdraw = preview.value.withdraw
-  const result = await commitOverApi(session.sessionId, seq, preview.value.headSeq, mode)
+  const result = await commitOverApi(session.sessionId, target, preview.value.headSeq, mode)
   if (result === null) {
-    rewindLog.warn('refill', `commit request timed out for @${seq}`)
+    rewindLog.warn('refill', `commit request timed out for ${target}`)
     showHint(session.sessionId, textOfFailure('internal'))
     return
   }
   if (result.kind === 'error') {
-    rewindLog.warn('refill', `commit rejected @${seq}: ${result.code}`, result.message)
+    rewindLog.warn('refill', `commit rejected ${target}: ${result.code}`, result.message)
     showHint(session.sessionId, textOfFailure(result.code))
     return
   }
@@ -183,7 +184,7 @@ export async function runRewindAndFill(
     try {
       await restoreImages(session.sessionId, images)
     } catch (error) {
-      rewindLog.warn('refill', `image restore for @${seq} threw`, error)
+      rewindLog.warn('refill', `image restore for ${target} threw`, error)
     }
   }
   if (withdraw.text === '') return
@@ -193,7 +194,7 @@ export async function runRewindAndFill(
   try {
     setComposerText(session.sessionId, withdraw.text)
   } catch (error) {
-    rewindLog.warn('refill', `composer refill @${seq} threw`, error)
+    rewindLog.warn('refill', `composer refill ${target} threw`, error)
   }
 }
 

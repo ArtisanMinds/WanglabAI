@@ -1,6 +1,7 @@
 <script lang="ts">
 	const i18n = getContext('i18n');
 	import { getContext } from 'svelte';
+	import type { HTMLInputAttributes } from 'svelte/elements';
 	import { settings } from '$lib/stores';
 	export let id = 'password-input';
 	export let value: string = '';
@@ -12,7 +13,10 @@
 	export let inputClassName = 'w-full text-sm py-0.5 bg-transparent';
 	export let showButtonClassName = 'pl-1.5  transition bg-transparent';
 	export let screenReader = true;
-	export let autocomplete = 'off';
+	export let autocomplete: HTMLInputAttributes['autocomplete'] = 'off';
+	export let name: string | undefined = undefined;
+	let className = '';
+	export { className as class };
 
 	let show = false;
 </script>
@@ -23,10 +27,11 @@
 	{/if}
 	<input
 		{id}
-		class={`${inputClassName} ${show ? '' : 'password'} ${($settings?.highContrastMode ?? false) ? 'placeholder:text-gray-700 dark:placeholder:text-gray-100' : ' outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-600'}`}
+		class={`${className} ${inputClassName} ${show ? '' : 'password'} ${($settings?.highContrastMode ?? false) ? 'placeholder:text-gray-700 dark:placeholder:text-gray-100' : ' outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-600'}`}
 		{placeholder}
 		type={type === 'password' && !show ? 'password' : 'text'}
 		bind:value
+		{name}
 		required={required && !readOnly}
 		disabled={readOnly}
 		{autocomplete}

@@ -14,12 +14,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
 import {
   Button, IconFolderCloseRegular, IconPlusOutlineRegular, Menu, Modal, type MenuEntry,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
   WorkspaceId, WorkspaceSnapshot, WorkspaceView,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace'
-import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import type { DirectoryFlowOwnerProps, WorkspacePickerFactoryProps, WorkspacePickerProps } from './contract/slots.ts'
 import { distinguishingPathSuffixes } from './path-suffix.ts'
@@ -155,10 +155,10 @@ export function WorkspacePickFlow({
   // choice that does not exist, so the anchor gesture shows nothing at all.
   const menuIsEmpty = !pinAdd && addEntries.length === 0
 
-  const closeModal = (): void => {
+  const closeModal = useCallback((): void => {
     setErrorOpen(false)
     setModalError(null)
-  }
+  }, [])
 
   /** Adopt a picked directory; failures land in the folder-error dialog (Choose again reopens the flow). */
   const adoptDirectory = (path: string): Promise<void> =>
@@ -210,13 +210,13 @@ export function WorkspacePickFlow({
     },
   }
 
-  const handleSelect = (id: string): void => {
+  const handleSelect = useCallback((id: string): void => {
     if (id === ADD_WORKSPACE) {
       openDirectoryFlow()
       return
     }
     onPick(id as WorkspaceId)
-  }
+  }, [onPick, openDirectoryFlow])
 
   return (
     <>

@@ -24,11 +24,15 @@ export class ExecutorPresentation implements BrowserPresentation {
   private rendered = false
   private pending = Promise.resolve()
   private readonly apiRoot: string
+  private readonly onPageHide = (event: PageTransitionEvent) => {
+    if (!event.persisted) this.dispose()
+  }
 
   constructor(private readonly events: { readonly loaded: (revision: number) => void; readonly failed: (revision: number) => void; readonly remounted: () => void }) {
     const value = (globalThis as { __DSH_BASE_PATH__?: unknown }).__DSH_BASE_PATH__
     if (typeof value !== 'string' || value.length === 0) throw new Error('Executor Browser is unavailable')
     this.apiRoot = `${value.replace(/\/$/, '')}/_wangh/browser`
+    window.addEventListener('pagehide', this.onPageHide)
   }
 
   mount(viewportId: string): () => void {
@@ -49,6 +53,7 @@ export class ExecutorPresentation implements BrowserPresentation {
   }
 
   dispose(): void {
+    window.removeEventListener('pagehide', this.onPageHide)
     this.disposed = true
     this.iframe?.remove()
     this.iframe = undefined
@@ -66,13 +71,26 @@ export class ExecutorPresentation implements BrowserPresentation {
 
   private async prepare(request: DocumentRequest, generation: number): Promise<void> {
     if (this.disposed || generation !== this.generation) return
-    let response: Response
+    let response: Response | undefined
     try {
-      const old = this.current
-      response = old === undefined
-        ? await fetch(`${this.apiRoot}/sessions`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ url: request.target.url }) })
-        : await fetch(`${this.apiRoot}/sessions/${encodeURIComponent(old.id)}`, { method: 'PATCH', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ url: request.target.url }) })
-      if (!response.ok) throw new Error(`Browser session request failed (${response.status})`)
+      let old = this.current
+      const options: RequestInit = {
+        credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ url: request.target.url }),
+      }
+      if (old !== undefined) {
+        response = await fetch(`${this.apiRoot}/sessions/${encodeURIComponent(old.id)}`, { ...options, method: 'PATCH' })
+        if (response.status === 404) {
+          const { detail } = await response.json()
+          if (detail !== 'Browser session not found' && detail !== 'Browser session expired') throw new Error('Browser unavailable')
+          this.current = old = undefined
+          if (this.disposed || generation !== this.generation) return
+        }
+      }
+      if (old === undefined) {
+        response = await fetch(`${this.apiRoot}/sessions`, { ...options, method: 'POST' })
+      }
+      if (!response?.ok) throw new Error(`Browser session request failed (${response?.status})`)
       const value = await response.json() as Partial<ExecutorSession>
       if (typeof value.id !== 'string' || typeof value.viewPath !== 'string') throw new Error('Invalid Executor Browser session response')
       if (this.disposed) {

@@ -43,7 +43,7 @@
 			lastShow = true;
 			modalShow = true;
 		} else {
-			modalShow = show;
+			modalShow = Boolean(show);
 			if (!show) {
 				selectedTab = 'general';
 			}

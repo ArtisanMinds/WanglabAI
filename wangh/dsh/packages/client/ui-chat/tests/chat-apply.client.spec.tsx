@@ -3,9 +3,7 @@
 import { UserContent } from '../src/client/chat/UserContent.tsx'
 import { useRef } from 'react'
 import { createFlowMotion, type InputFoldDriver } from '../src/client/chat/flow-motion.ts'
-import { CHAT_FLOW_INJECT } from '../src/client/apply.ts'
 import { createEmbeddedPreferences } from '../../ui-settings/src/client/embedded-preferences.ts'
-import { useSearchableHidden } from '../src/client/chat/searchable-hidden.ts'
 import { syncedConfig } from '@deepseek-ai/dsh-client-test-runtime'
 import { apply as applyMenus, inject as injectMenus } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -13,20 +11,31 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, render } from '@testing-library/react'
 import { SlotTestRuntime, stubConfigForm, usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
-import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
+import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
-import { apply as applyConversation, inject as injectConversation } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { ConversationLocationDataSource, ConversationLocationDataStore, ConversationTurnDataMap } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import { apply as applyChat, EMPTY_CHAT_SNAPSHOT, inject as injectChat } from '@deepseek-ai/dsh-client-ui-chat/client'
-import type { ChatFlowInjected, ChatNodeInjected, ChatSnapshot, TranscriptViewRowInjected, UseChatNodeTurnData, UseDisclosure } from '@deepseek-ai/dsh-client-ui-chat/client'
+import {
+  apply as applyConversation, inject as injectConversation,
+} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type {
+  ConversationLocationDataSource, ConversationLocationDataStore, ConversationTurnDataMap,
+} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import {
+  apply as applyChat, EMPTY_CHAT_SNAPSHOT, inject as injectChat,
+} from '@deepseek-ai/dsh-client-ui-chat/client'
+import type {
+  ChatFlowInjected, ChatNodeHookContext, ChatNodeInjected, ChatSnapshot, TranscriptViewRowInjected, UseChatNodeTurnData,
+  UseDisclosure, UsePresentation,
+} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { QuotaNoticeInjected } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { PerformanceUsageRowInjected } from '../src/client/settings/PerformanceUsageRow.tsx'
 import { CHAT_SETTINGS_NAMESPACE, type ChatSettings } from '../src/chat-settings.ts'
 import { ActivityPill, UsagePill, CostPill } from '../src/client/chat/StatsPills.tsx'
 import { TurnUsageMetric } from '../src/client/chat/TurnUsageMetric.tsx'
+import { CHAT_FLOW_INJECT } from '../src/client/apply.ts'
+import { presentationPolicyFor } from '../src/client/presentation-policy.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
   interface ConversationTurnDataMap {
@@ -37,6 +46,12 @@ declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
 usePinnedBrowserLanguages('zh-CN')
 
 const SID = 'session-1' as SessionId
+
+/** Node hook-context capabilities that a hook factory under test must not call. */
+const UNUSED_NODE_HOOKS: Pick<ChatNodeHookContext, 'useGroupAction' | 'usePresentation'> = {
+  useGroupAction: () => { throw new Error('unused group action') },
+  usePresentation: () => { throw new Error('unused presentation') },
+}
 
 async function bench() {
   const runtime = await SlotTestRuntime.create()
@@ -67,7 +82,7 @@ async function bench() {
     openSession,
   } as never)
   runtime.remote.provideNamespaces({
-    session: { openWorkspacePath: vi.fn(async () => ({ ok: true, value: { opened: true } })) },
+    session: {},
   })
   const locale = new LocaleRuntime(runtime.ctx)
   runtime.ctx.provide('locale', locale)
@@ -78,7 +93,8 @@ async function bench() {
     'main': { kind: 'keyed', scope: 'root' },
     'shell.overlay': { kind: 'list', scope: 'root' },
     'conversation.approval.detail': { kind: 'single', scope: 'session' },
-    'settings.general.item': { kind: 'list', scope: 'root' },
+    'settings.general.group.display.item': { kind: 'list', scope: 'root' },
+    'settings.general.group.interaction.item': { kind: 'list', scope: 'root' },
   }, (_props: { renderSlot?: unknown }) => null)
   const conversation = await runtime.mount({
     inject: [...injectConversation],
@@ -137,8 +153,10 @@ describe('Chat apply wiring', () => {
     expect(b.runtime.slots.entries('conversation.chat.turnUsage')[0]?.component).toBe(TurnUsageMetric)
     expect(b.runtime.slots.entries('conversation.composer.dock').map(row => row.options.id))
       .toEqual(['activity', 'usage', 'cost'])
-    expect(b.runtime.slots.entries('settings.general.item').map(row => row.options.id))
-      .toEqual(['transcript-view', 'link-opening', 'composer-enter', 'performance-usage'])
+    expect(b.runtime.slots.entries('settings.general.group.display.item').map(row => row.options.id))
+      .toEqual(['transcript-view', 'performance-usage'])
+    expect(b.runtime.slots.entries('settings.general.group.interaction.item').map(row => row.options.id))
+      .toEqual(['composer-enter', 'link-opening'])
     expect(b.runtime.slots.spec('conversation.chat.markdown.fence')).toMatchObject({ kind: 'hoc', scope: 'session' })
     expect(b.runtime.slots.entries('conversation.chat.markdown.fence').map(row => [row.options.key, row.options.id]))
       .toEqual([
@@ -175,7 +193,7 @@ describe('Chat apply wiring', () => {
     }
     const b = await bench()
     onTestFinished(() => b.runtime.dispose())
-    const row = b.runtime.slots.entries('settings.general.item')
+    const row = b.runtime.slots.entries('settings.general.group.display.item')
       .find(entry => entry.options.id === 'transcript-view')!
     const face = (row.inject as unknown as () => TranscriptViewRowInjected)()
 
@@ -192,7 +210,7 @@ describe('Chat apply wiring', () => {
 
   it('shares the accepted performance preference with settings, composer, and turn tails', async () => {
     const b = await bench()
-    const row = b.runtime.slots.entries('settings.general.item').find(entry => entry.options.id === 'performance-usage')!
+    const row = b.runtime.slots.entries('settings.general.group.display.item').find(entry => entry.options.id === 'performance-usage')!
     const face = (row.inject as unknown as () => PerformanceUsageRowInjected)()
     expect(face.hooks.performanceUsage.getSnapshot()).toBe('detailed')
     face.setPerformanceUsage('compact')
@@ -279,7 +297,7 @@ describe('Chat apply wiring', () => {
     const useChat = vi.fn(() => { throw new Error('Turn data must not read the Chat snapshot') })
     const useTurnData = spec.inject.hooks.turnData(
       { useChat } as unknown as Parameters<typeof spec.inject.hooks.turnData>[0],
-      { turnData: data, disclosureReset: createSnapshotStore(0), useGroupAction: useSearchableHidden },
+      { ...UNUSED_NODE_HOOKS, turnData: data, disclosureReset: createSnapshotStore(0) },
     )
     const Probe = ({ useData }: { useData: UseChatNodeTurnData }) => (
       <output>{useData('metric') ?? 'missing'}</output>
@@ -297,7 +315,7 @@ describe('Chat apply wiring', () => {
 
     view.rerender(<Probe useData={spec.inject.hooks.turnData(
       { useChat } as unknown as Parameters<typeof spec.inject.hooks.turnData>[0],
-      { turnData: undefined, disclosureReset: createSnapshotStore(0), useGroupAction: useSearchableHidden },
+      { ...UNUSED_NODE_HOOKS, turnData: undefined, disclosureReset: createSnapshotStore(0) },
     )} />)
     expect(view.getByText('missing')).toBeTruthy()
     expect(useChat).not.toHaveBeenCalled()
@@ -313,7 +331,7 @@ describe('Chat apply wiring', () => {
       const reset = createSnapshotStore(0)
       const useDisclosure = spec.inject.hooks.disclosure(
         {} as Parameters<typeof spec.inject.hooks.disclosure>[0],
-        { turnData: undefined, disclosureReset: reset, useGroupAction: useSearchableHidden },
+        { ...UNUSED_NODE_HOOKS, turnData: undefined, disclosureReset: reset },
       )
       function Probe({ useDisclosure }: { useDisclosure: UseDisclosure }) {
         const { expanded, toggle } = useDisclosure()
@@ -380,7 +398,7 @@ it('owns node dispatch in the shared flow and image Slots in their domain render
 it('restores saved collapse timing when the Chat plugin remounts', async () => {
     const b = await bench()
     try {
-      const row = b.runtime.slots.entries('settings.general.item')
+      const row = b.runtime.slots.entries('settings.general.group.display.item')
         .find(entry => entry.options.id === 'transcript-view')!
       const face = row.inject!()
       const hooks = face.hooks as TranscriptViewRowInjected['hooks']
@@ -392,13 +410,13 @@ it('restores saved collapse timing when the Chat plugin remounts', async () => {
       b.chatSettings.publish({ status: 'ready', value: { linkOpening: 'sidebar', transcriptView: 'standard', performanceUsage: 'detailed', collapseTiming: 'next-input' }, revision: 1, writable: true })
       expect(hooks.transcriptView.getSnapshot()).toBe('standard')
       expect(hooks.collapseTiming.getSnapshot()).toBe('next-input')
-      expect(b.runtime.slots.entries('settings.general.item').map(entry => entry.options.id))
-        .toEqual(['transcript-view', 'link-opening', 'composer-enter', 'performance-usage'])
+      expect(b.runtime.slots.entries('settings.general.group.display.item').map(entry => entry.options.id))
+        .toEqual(['transcript-view', 'performance-usage'])
 
       await b.chat.dispose()
-      expect(b.runtime.slots.entries('settings.general.item').some(entry => entry.options.id === 'transcript-view')).toBe(false)
+      expect(b.runtime.slots.entries('settings.general.group.display.item').some(entry => entry.options.id === 'transcript-view')).toBe(false)
       await b.runtime.mount({ inject: [...injectChat], apply: applyChat })
-      const remountedRow = b.runtime.slots.entries('settings.general.item')
+      const remountedRow = b.runtime.slots.entries('settings.general.group.display.item')
         .find(entry => entry.options.id === 'transcript-view')!
       const remounted = remountedRow.inject!()
       const remountedHooks = remounted.hooks as TranscriptViewRowInjected['hooks']
@@ -406,8 +424,8 @@ it('restores saved collapse timing when the Chat plugin remounts', async () => {
       expect(remountedHooks.collapseTiming.getSnapshot()).toBe('next-input')
       expect(remountedHooks.transcriptView.getSnapshot()).toBe('standard')
       expect(b.chatSettings.set).toHaveBeenCalledExactlyOnceWith('collapseTiming', 'next-input')
-      expect(b.runtime.slots.entries('settings.general.item').map(entry => entry.options.id))
-        .toEqual(['transcript-view', 'link-opening', 'composer-enter', 'performance-usage'])
+      expect(b.runtime.slots.entries('settings.general.group.display.item').map(entry => entry.options.id))
+        .toEqual(['transcript-view', 'performance-usage'])
     } finally {
       await b.runtime.dispose()
     }
@@ -432,8 +450,12 @@ it('binds process hiding to each render context without sharing viewport motion'
     const useFirstHeader = spec.inject.hooks.groupHeaderAction(standard, { motion: first })
     const useSecondHeader = spec.inject.hooks.groupHeaderAction(standard, { motion: second })
     expect(nodeSpec.inject.hooks.groupAction(standard, {
-      turnData: undefined, disclosureReset: createSnapshotStore(0), useGroupAction: useFirst,
+      ...UNUSED_NODE_HOOKS, turnData: undefined, disclosureReset: createSnapshotStore(0), useGroupAction: useFirst,
     })).toBe(useFirst)
+    const usePresentation: UsePresentation = selector => selector(presentationPolicyFor('verbose'))
+    expect(nodeSpec.inject.hooks.presentation(standard, {
+      ...UNUSED_NODE_HOOKS, turnData: undefined, disclosureReset: createSnapshotStore(0), usePresentation,
+    })).toBe(usePresentation)
     const reveal = vi.fn()
     function Probe({ useHidden, hidden, label }: { useHidden: UseGroupAction; hidden: boolean; label: string }) {
       const ref = useHidden(hidden, reveal)

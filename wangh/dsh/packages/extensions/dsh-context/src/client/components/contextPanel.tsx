@@ -1,4 +1,5 @@
 import { createElement as h, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type TransitionEvent } from 'react'
+import { isBehindModal, observeComposition } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { headlineOf } from '../headline'
 import {
   panelFlagsOf,
@@ -10,19 +11,22 @@ import {
   type PanelHeadRows,
 } from '../panelSeries'
 import { activateViewTab, openContextSidebar, requestContextFocus, requestContextView, type ContextViewTarget } from '../viewFocus'
-import { contextBreakdownOf, contextPressureOf, projectionOf, timelineOf, type ClientCtx, type SessionStandardProps } from '../services'
-import { sessionsFaceOf, subagentCountOf } from '../agentTree'
-import { useSessionsSnapshot } from '../agentHeads'
+import {
+  contextBreakdownOf, contextPressureOf, conversationBySeqOf, conversationNodesOf, projectionOf, timelineOf, type ClientCtx,
+  type SessionStandardProps,
+} from '../services'
 import type { ViewKit } from '../viewkit'
 import { QuietBoundary } from './quietBoundary'
 import { makeStackedBar } from './stackedBar'
-import { TipBubble, tipShiftStyle, useTipShift } from './tip'
+import { PanelTip, type TipContent } from './tip'
+import { briefTipRowsOf, usePanelBrief } from './panelBrief'
 import { IconChevronUp } from '../primitives'
 import { reducedMotion } from '../revealScroll'
 import { MILESTONE_COLOR, MilestoneIcon } from './milestoneIcons'
 import type { MilestoneGroup } from './timelineMilestones'
 import { milestoneEntryRows } from './timelineMilestoneText'
 import type { RecentFacts } from '../../shared/types'
+import { makeContextPanelStat, panelTallyOf } from './contextPanelStats'
 
 const RETRIES = 2
 
@@ -31,6 +35,8 @@ const RETRY_MS = 300
 const SNAPSHOT_COALESCE_MS = 250
 
 const FOLD_SETTLE_MS = 600
+
+const STAT_TIP_CLOSE_MS = 120
 
 const EMPTY_RECENT: RecentFacts = { requests: [], events: [] }
 
@@ -108,19 +114,12 @@ function usePanelRecent(sessionId: string, series: PanelHeadRows): RecentFacts |
   return state.seq <= seq ? state.recent : null
 }
 
-function useSubagentCount(ctx: ClientCtx, sessionId: string): number | null {
-  const face = useMemo(() => sessionsFaceOf(ctx), [ctx])
-  const snapshot = useSessionsSnapshot(face, SNAPSHOT_COALESCE_MS)
-  return useMemo(
-    () => (face === null ? null : subagentCountOf(snapshot, sessionId)),
-    [face, sessionId, snapshot],
-  )
-}
-
 export function makeContextSection(ctx: ClientCtx, kit: ViewKit): (props: ContextSectionProps) => ReactElement | null {
   const { t, fmt, catLabel } = kit
   const signed = (value: number): string => value > 0 ? '+' + fmt(value) : fmt(value)
+  const stepHead = (turn?: number, step?: number): string => t('tip.stepAt', { t: turn ?? 0, s: step ?? 0 })
   const StackedBar = makeStackedBar(kit)
+  const ContextPanelStat = makeContextPanelStat(kit)
   function ContextSectionBody(props: ContextSectionProps): ReactElement | null {
     kit.useLocaleTick()
     const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
@@ -130,20 +129,52 @@ export function makeContextSection(ctx: ClientCtx, kit: ViewKit): (props: Contex
     const [hoverKey, setHoverKey] = useState<string | null>(null)
     const [hoverStep, setHoverStep] = useState<number | null>(null)
     const [hoverFlag, setHoverFlag] = useState<string | null>(null)
+    const [hoveredStat, setHoveredStat] = useState<string | null>(null)
+    const [focusedStat, setFocusedStat] = useState<string | null>(null)
     const [folded, setFolded] = useState(readFolded)
     const [settling, setSettling] = useState(false)
+    const convNodes = conversationNodesOf(props)
     useEffect(() => {
       if (!settling) return undefined
       const timer = setTimeout(() => { setSettling(false) }, FOLD_SETTLE_MS)
       return () => { clearTimeout(timer) }
     }, [settling, folded])
     const wrapRef = useRef<HTMLDivElement | null>(null)
+    const sectionRef = useRef<HTMLDivElement | null>(null)
     const tipRef = useRef<HTMLDivElement | null>(null)
+    const statCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+    useEffect(() => () => {
+      if (statCloseTimer.current !== null) clearTimeout(statCloseTimer.current)
+    }, [])
     const series = useMemo(() => panelHeadRows(data), [data])
     const recent = usePanelRecent(sessionId, series)
     const rows = recent === null ? null : recent.requests
     const events = recent === null ? EMPTY_RECENT.events : recent.events
-    const subagents = useSubagentCount(ctx, sessionId)
+    const tools = useMemo(() => panelTallyOf(data?.toolTally), [data?.toolTally])
+    const commands = useMemo(() => panelTallyOf(data?.programTally), [data?.programTally])
+    const toolCallTotal = data?.toolTally === undefined ? data?.toolCalls ?? 0 : tools.total
+    const activeStat = hoveredStat ?? focusedStat
+    useEffect(() => {
+      if (activeStat === null) return undefined
+      const composition = observeComposition(document)
+      const onKeyDown = (event: KeyboardEvent): void => {
+        if (event.key !== 'Escape' || event.defaultPrevented || composition.guards(event)
+          || isBehindModal(sectionRef.current?.closest('[data-session-panel]') ?? null)) return
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        document.removeEventListener('keydown', onKeyDown, true)
+        composition.dispose()
+        if (statCloseTimer.current !== null) clearTimeout(statCloseTimer.current)
+        statCloseTimer.current = null
+        setHoveredStat(null)
+        setFocusedStat(null)
+      }
+      document.addEventListener('keydown', onKeyDown, true)
+      return () => {
+        document.removeEventListener('keydown', onKeyDown, true)
+        composition.dispose()
+      }
+    }, [activeStat])
     const steps = useMemo(() => (rows === null ? [] : panelStepsOf(rows)), [rows])
     const flags = useMemo(() => (rows === null ? [] : panelFlagsOf(rows, events)), [rows, events])
     const shownRows = useMemo(() => (rows === null ? [] : panelShownRowsOf(rows)), [rows])
@@ -153,8 +184,11 @@ export function makeContextSection(ctx: ClientCtx, kit: ViewKit): (props: Contex
     const hoverIndex = hoverStep !== null && hoverStep < steps.length ? hoverStep : null
     const hovered = flagHit === null && hoverIndex !== null ? steps[hoverIndex] : undefined
     const anchorIndex = flagHit === null ? hoverIndex : flagHit.targetIdx
-    const anchor = anchorIndex === null ? null : { unit: 'pct' as const, value: (anchorIndex + 0.5) / PANEL_STEP_COUNT * 100 }
-    const tipShift = useTipShift(wrapRef, tipRef, anchor)
+    const panelBrief = usePanelBrief(sessionId, series.seq, hovered?.seq ?? null)
+    const convBySeq = useMemo(
+      () => (panelBrief.row === null || convNodes === undefined ? null : conversationBySeqOf(convNodes)),
+      [convNodes, panelBrief.row],
+    )
     if (data === null || data.unsupported !== undefined) return null
     const line = headlineOf(data, pressure, breakdown)
     if (line.tokens <= 0 && data.last === undefined) return null
@@ -179,6 +213,8 @@ export function makeContextSection(ctx: ClientCtx, kit: ViewKit): (props: Contex
       })
     }
     const toggleFold = (): void => {
+      setHoveredStat(null)
+      setFocusedStat(null)
       const next = !folded
       setFolded(next)
       writeFolded(next)
@@ -188,6 +224,27 @@ export function makeContextSection(ctx: ClientCtx, kit: ViewKit): (props: Contex
       if (event.target === event.currentTarget) setSettling(false)
     }
     const foldLabel = t(folded ? 'fleet.expand' : 'fleet.collapse')
+    const previewStat = (key: string): void => {
+      if (statCloseTimer.current !== null) clearTimeout(statCloseTimer.current)
+      statCloseTimer.current = null
+      setHoveredStat(key)
+    }
+    const hideStat = (key: string): void => {
+      if (statCloseTimer.current !== null) clearTimeout(statCloseTimer.current)
+      statCloseTimer.current = setTimeout(() => {
+        statCloseTimer.current = null
+        setHoveredStat(current => current === key ? null : current)
+      }, STAT_TIP_CLOSE_MS)
+    }
+    const focusStat = (key: string): void => {
+      if (statCloseTimer.current !== null) clearTimeout(statCloseTimer.current)
+      statCloseTimer.current = null
+      setHoveredStat(null)
+      setFocusedStat(key)
+    }
+    const blurStat = (key: string): void => {
+      setFocusedStat(current => current === key ? null : current)
+    }
     const flagRowsOf = (group: MilestoneGroup): { head: string; rows: string[] } => {
       const target = shownRows[group.targetIdx]
       return {
@@ -195,30 +252,37 @@ export function makeContextSection(ctx: ClientCtx, kit: ViewKit): (props: Contex
         rows: group.entries.flatMap(entry => milestoneEntryRows(kit, 'step', entry)),
       }
     }
-    const flagTip = flagHit === null
+    const flagTip: TipContent | null = flagHit === null
       ? null
       : (() => {
-        const { head, rows: entryRows } = flagRowsOf(flagHit)
+        const { rows: entryRows } = flagRowsOf(flagHit)
+        const target = shownRows[flagHit.targetIdx]
         return {
-          head,
+          head: stepHead(target.turn, target.step),
+          headColor: MILESTONE_COLOR[flagHit.entries[0].kind],
           figure: entryRows[0],
           note: [...entryRows.slice(1), t('timeline.ms.open')].join('\n'),
         }
       })()
-    const tip = flagTip ?? (hovered === undefined
+    const briefTips = panelBrief.row === null ? undefined : briefTipRowsOf(panelBrief.row, seq => convBySeq?.get(seq), t)
+    const tip: TipContent | null = flagTip ?? (hovered === undefined
       ? null
       : {
-        head: t('browser.stepAt', { t: hovered.turn ?? 0, s: hovered.step ?? 0 }),
+        head: stepHead(hovered.turn, hovered.step),
         figure: t('tip.delta', { n: signed(hovered.net) }),
-        note: hovered.up.map(part => `${catLabel(part.key)} +${fmt(part.value)}`).join('\n'),
+        layout: 'delta',
+        tone: hovered.net === 0 ? undefined : hovered.net < 0 ? 'down' : 'up',
+        rows: hovered.up.map(part => ({ color: part.color, label: catLabel(part.key), value: `+${fmt(part.value)}` })),
+        ...(briefTips === undefined ? {} : { brief: briefTips }),
+        ...(panelBrief.loading ? { briefLoading: true } : {}),
       })
-    const tipStyle = anchorIndex === null ? { left: '50%' } : { left: `${(anchorIndex + 0.5) / PANEL_STEP_COUNT * 100}%`, ...tipShiftStyle(tipShift) }
+    const tipLeftPct = anchorIndex === null ? 0 : (anchorIndex + 0.5) / PANEL_STEP_COUNT * 100
     const flagLabel = (group: MilestoneGroup): string => {
       const { head, rows: entryRows } = flagRowsOf(group)
       return [head, ...entryRows, t('timeline.ms.open')].join('. ')
     }
     return (
-      <div className={'lc-psec' + (folded ? ' lc-psec-folded' : '')} data-lc-panel-context="">
+      <div ref={sectionRef} className={'lc-psec' + (folded ? ' lc-psec-folded' : '')} data-lc-panel-context="">
         <button type="button" className="lc-psec-current" onClick={openView('current')} aria-label={t('overview.title')}>
           <span className="lc-psec-figure">
             <b>{fmt(line.tokens)}</b>
@@ -245,6 +309,7 @@ export function makeContextSection(ctx: ClientCtx, kit: ViewKit): (props: Contex
               hoverKey={hoverKey}
               onHoverKey={setHoverKey}
               reserve={line.reserve}
+              floatTip
             />
             <button type="button" className="lc-psec-steps" title={t('timeline.title')} onClick={openView('timeline')}>
               <span className="lc-psec-steps-label">{t('gran.delta')}</span>
@@ -333,15 +398,14 @@ export function makeContextSection(ctx: ClientCtx, kit: ViewKit): (props: Contex
                         </button>
                       ))}
                     </div>
-                    <TipBubble
+                    <PanelTip
+                      content={tip ?? {}}
+                      wrapRef={wrapRef}
                       tipRef={tipRef}
                       className="lc-tip lc-bar-tip lc-psec-tip"
-                      onClass="lc-bar-tip-on"
                       shown={tip !== null}
-                      style={tipStyle}
-                      head={tip?.head}
-                      figure={tip?.figure}
-                      note={tip?.note}
+                      leftPct={tipLeftPct}
+                      align={tip?.layout === 'delta' ? 'start' : 'center'}
                     />
                   </div>
                 )
@@ -349,26 +413,42 @@ export function makeContextSection(ctx: ClientCtx, kit: ViewKit): (props: Contex
           </div>
         </div>
         <div className="lc-psec-foot">
-          <span className="lc-psec-unit">
-            <button type="button" className="lc-psec-stat lc-psec-link" title={t('stats.toolsMoreTip')} onClick={openView('tools')}>
-              <b>{fmt(data.toolCalls ?? 0)}</b> {t('panel.tools')}
-            </button>
-            <span className="lc-psec-sep" aria-hidden="true">·</span>
-          </span>
-          <span className="lc-psec-unit">
-            <button type="button" className="lc-psec-stat lc-psec-link" title={t('stats.commandsMoreTip')} onClick={openView('commands')}>
-              <b>{fmt(data.commandStats?.runs ?? 0)}</b> {t('panel.commands')}
-            </button>
-            <span className="lc-psec-sep" aria-hidden="true">·</span>
-          </span>
-          <span className="lc-psec-unit">
-            <button type="button" className="lc-psec-stat lc-psec-link" title={t('stats.skillsJump')} onClick={openView('skills')}>
-              <b>{fmt(data.counts?.skills ?? 0)}</b> {t('panel.skills')}
-            </button>
-            <span className="lc-psec-sep" aria-hidden="true">·</span>
-          </span>
-          <span className="lc-psec-unit">
-          </span>
+          <ContextPanelStat
+            label={t('panel.tools')}
+            value={fmt(data.toolCalls ?? 0)}
+            separator
+            onOpen={openView('tools')}
+            shown={activeStat === 'tools'}
+            onPreview={() => { previewStat('tools') }}
+            onHide={() => { hideStat('tools') }}
+            onFocus={() => { focusStat('tools') }}
+            onBlur={() => { blurStat('tools') }}
+            tip={{ kind: 'tally', title: t('stats.toolCalls'), items: data.toolTally === undefined ? '—' : fmt(tools.rows.length + tools.rest), total: fmt(toolCallTotal), empty: toolCallTotal > 0 ? t('stats.toolsMoreTip') : t('stats.laneEmpty'), rows: tools.rows, rest: tools.rest }}
+          />
+          <ContextPanelStat
+            label={t('panel.commands')}
+            value={fmt(data.commandStats?.runs ?? 0)}
+            separator
+            onOpen={openView('commands')}
+            shown={activeStat === 'commands'}
+            onPreview={() => { previewStat('commands') }}
+            onHide={() => { hideStat('commands') }}
+            onFocus={() => { focusStat('commands') }}
+            onBlur={() => { blurStat('commands') }}
+            tip={{ kind: 'tally', title: t('stats.commands'), items: data.programTally === undefined ? '—' : fmt(commands.rows.length + commands.rest), total: fmt(data.commandStats?.runs ?? 0), empty: (data.commandStats?.runs ?? 0) > 0 ? t('stats.commandsMoreTip') : t('stats.laneEmpty'), rows: commands.rows, rest: commands.rest }}
+          />
+          <ContextPanelStat
+            label={t('panel.skills')}
+            value={fmt(data.counts?.skills ?? 0)}
+            separator={false}
+            onOpen={openView('skills')}
+            shown={activeStat === 'skills'}
+            onPreview={() => { previewStat('skills') }}
+            onHide={() => { hideStat('skills') }}
+            onFocus={() => { focusStat('skills') }}
+            onBlur={() => { blurStat('skills') }}
+            tip={{ kind: 'skills', title: t('stats.skills'), total: fmt(data.counts?.skills ?? 0), empty: (data.counts?.skills ?? 0) > 0 ? t('stats.skillsJump') : t('stats.laneEmpty'), names: data.skillNames ?? [] }}
+          />
           <button
             type="button"
             className="lc-psec-fold"

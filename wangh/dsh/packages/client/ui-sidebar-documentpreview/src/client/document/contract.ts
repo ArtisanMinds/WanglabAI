@@ -1,5 +1,5 @@
 /** Document renderer slot: the owner supplies shared file state, renderers own their presentation. */
-import type { PropsRuntime, SlotHookFactory } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRuntime, SlotHookFactory } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { UseSidebarRightTabInfo } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type { RefCallback } from 'react'
 
@@ -16,7 +16,12 @@ export interface DocumentTextPage {
  */
 export type DocumentContent =
   | { readonly kind: 'text'; readonly text: string; readonly pages: readonly DocumentTextPage[]; readonly eof: boolean }
-  | { readonly kind: 'bytes'; readonly data: Uint8Array<ArrayBuffer> }
+  | {
+    readonly kind: 'bytes'
+    readonly data: Uint8Array<ArrayBuffer>
+    /** Install the editor's close and refresh commands for its lifetime. */
+    readonly beforeClose?: (close: () => boolean | Promise<boolean>, signal: AbortSignal, beforeRefresh: () => boolean) => void
+  }
   | {
     readonly kind: 'renderer'
     /** Changes on reload or implementation replacement; retained contents belong to one revision. */
@@ -27,6 +32,8 @@ export type DocumentContent =
     readonly failed: () => void
     /** Cancel the current load and start a new revision. */
     readonly reload: () => void
+    /** Install the editor's close and refresh commands for its lifetime. */
+    readonly beforeClose?: (close: () => boolean | Promise<boolean>, signal: AbortSignal, beforeRefresh: () => boolean) => void
   }
 
 /** Content and viewing inputs shared by document bodies and nested PDF presentation. */
@@ -47,7 +54,7 @@ export interface DocumentBodyOwner {
   readonly scrollportRef: RefCallback<HTMLElement>
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
     /** Document body selected by a registered implementation id. */
     'sidebar.right.tab.document': {

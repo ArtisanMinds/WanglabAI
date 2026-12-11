@@ -3711,16 +3711,17 @@ async def proxy_http(request: Request, path: str) -> StreamingResponse:
     url = httpx.URL(f"{origin}/{relative}").copy_with(
         query=request.url.query.encode("utf-8")
     )
+    stream_body = "transfer-encoding" in request.headers or request.headers.get("content-length", "0") != "0"
     upstream_request = request.app.state.client.build_request(
         request.method,
         url,
         headers=_request_headers(request, harness),
-        content=request.stream(),
+        content=request.stream() if stream_body else None,
     )
     try:
         response = await request.app.state.client.send(upstream_request, stream=True)
     except (httpx.ReadError, httpx.RemoteProtocolError) as error:
-        if request.method not in {"GET", "HEAD"}:
+        if request.method not in {"GET", "HEAD"} or stream_body:
             raise HTTPException(status_code=502, detail="Execution service connection interrupted") from error
         # OpenTerminal can close an idle pooled connection before response headers.
         retry = request.app.state.client.build_request(request.method, url, headers=_request_headers(request, harness))

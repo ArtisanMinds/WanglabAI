@@ -114,8 +114,7 @@
 			{#if !i || months[i-1].key.slice(0,4) !== month.key.slice(0,4)}
 				<div class="px-2 pb-1 pt-3 text-xs font-semibold">{yearFormat.format(monthDate)}</div>
 			{/if}
-			<button type="button" aria-expanded={isExpanded} aria-controls={datesId} aria-label={monthLabelFormat.format(monthDate)}
-				aria-description={$i18n.t('{{count}} papers',{count:month.count})}
+			<button type="button" aria-expanded={isExpanded} aria-controls={datesId} aria-label={`${monthLabelFormat.format(monthDate)} · ${$i18n.t('{{count}} papers',{count:month.count})}`}
 				class="month flex w-full items-center gap-1 rounded-md px-1.5 py-1 text-left text-xs font-medium hover:bg-gray-50 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 dark:hover:bg-gray-850"
 				on:click={() => { monthExpanded = { ...monthExpanded, [month.key]: !isExpanded }; }}>
 				<span class="min-w-0 flex-1 truncate">{monthFormat.format(monthDate)}</span>

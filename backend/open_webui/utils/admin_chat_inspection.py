@@ -12,7 +12,7 @@ from open_webui.models.agents import Agents
 from open_webui.models.chats import Chats
 from open_webui.models.users import Users
 from open_webui.routers import dsh_web
-from open_webui.utils.dsh_scope_wire import ScopedStreams, internal_request, session_address_allowed
+from open_webui.utils.dsh_scope_wire import ScopedStreams, internal_request, scoped_access_baseline, session_address_allowed
 
 
 _READ_METHODS = frozenset({
@@ -28,6 +28,7 @@ _REMOTE_READ_METHODS = frozenset({
     "workspaceFiles/list", "workspaceFiles/read", "workspaceFiles/readBytes", "workspaceFiles/stat",
     "officeToPdf/generation", "officeToPdf/render",
 })
+_REMOTE_READ_STREAMS = frozenset({"session/follow", "session/control", "workspace/follow", "remoteAccess/follow", "$events"})
 _LOCAL_BOOTSTRAP = {
     "credentials.describe": {"credentials": {}},
     "dynamicCordisRunner/inventory": [],
@@ -312,22 +313,36 @@ class InspectionStreams(ScopedStreams):
     """Use the live Remote carrier, without claiming its interactive decisions."""
 
     def __init__(self, session_id: str, workspace_root: str):
-        super().__init__(lambda item: item == session_id, workspace_root)
+        def access_snapshot():
+            baseline = scoped_access_baseline([session_id], read_only=True)
+            for grant in baseline["grants"]:
+                grant["actions"] = [action for action in grant["actions"]
+                                    if action in _REMOTE_READ_METHODS or action in _REMOTE_READ_STREAMS]
+            return baseline
+
+        super().__init__(lambda item: item == session_id, workspace_root, access_snapshot=access_snapshot)
 
     def admit(self, frame: object) -> bool:
         if not isinstance(frame, dict):
             return False
-        if frame.get("type") == "open":
-            if frame.get("endpoint") not in {"session/follow", "session/control", "workspace/follow", "$events"}:
-                return False
-            payload = frame.get("payload")
-            args = payload.get("args") if isinstance(payload, dict) else None
-            request = args.get("request") if isinstance(args, dict) else None
-            if frame.get("endpoint") == "session/follow" and isinstance(request, dict):
-                limit = request.get("maxMessages", 50)
-                if type(limit) is not int or not 1 <= limit <= 500:
-                    return False
-        return super().admit(frame)
+        if frame.get("type") != "open":
+            return super().admit(frame)
+        endpoint = frame.get("endpoint")
+        if endpoint not in _REMOTE_READ_STREAMS:
+            return False
+        if endpoint != "session/follow":
+            return super().admit(frame)
+        payload = frame.get("payload")
+        args = payload.get("args") if isinstance(payload, dict) else None
+        request = args.get("request") if isinstance(args, dict) else None
+        if not isinstance(request, dict):
+            return False
+        limit = request.get("maxMessages", 50)
+        if type(limit) is not int or not 1 <= limit <= 500 or not super().admit(frame):
+            return False
+        # The proxy forwards this frame. Read the journal without promoting a saved Session to live.
+        request.pop("activate", None)
+        return True
 
     def bypassed_waterfall(self, frame: object) -> dict | None:
         if (not isinstance(frame, dict) or frame.get("type") != "item"

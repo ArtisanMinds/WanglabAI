@@ -123,7 +123,6 @@
 						<UserMenu
 							className="max-w-[240px]"
 							role={$user?.role}
-							help={true}
 							on:show={(e) => {
 								if (e.detail === 'archived-chat') {
 									showArchivedChats.set(true);
@@ -229,7 +228,7 @@
 
 	.dsh-overlay .dsh-navbar-actions,
 	.dsh-overlay .dsh-navbar-leading {
-		/* The native strip and host share 32px controls centered at y=24px. */
+		/* The embedded tab strip follows the measured center of these controls. */
 		transform: translateY(2px);
 		--wangh-sidebar-control-hover: var(--color-gray-100);
 	}

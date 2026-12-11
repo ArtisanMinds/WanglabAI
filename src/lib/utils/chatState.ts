@@ -40,18 +40,22 @@ export function withChatRecency<T extends { id: string; updated_at?: number; tim
 	list: T[],
 	times: Record<string, number>,
 	now = Date.now()
-): T[] {
+): (T & { updated_at: number; time_range: string })[] {
 	let changed = false;
 	let recencyChanged = false;
 	const updated = list.map((chat) => {
 		const updatedAt = Math.max(chatTimestampSeconds(times[chat.id]), chatTimestampSeconds(chat.updated_at));
 		const timeRange = getTimeRange(updatedAt, now);
-		if (updatedAt === chat.updated_at && timeRange === chat.time_range) return chat;
+		if (updatedAt === chat.updated_at && timeRange === chat.time_range) {
+			return chat as T & { updated_at: number; time_range: string };
+		}
 		changed = true;
 		if (updatedAt !== chat.updated_at) recencyChanged = true;
 		return { ...chat, updated_at: updatedAt, time_range: timeRange };
 	});
-	return recencyChanged ? updated.sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0)) : changed ? updated : list;
+	if (recencyChanged) return updated.sort((a, b) => b.updated_at - a.updated_at);
+	// The original rows already have both computed fields when no row changed.
+	return changed ? updated : (list as typeof updated);
 }
 
 /** Include the located entry without changing loaded-page counts or duplicating rows. */

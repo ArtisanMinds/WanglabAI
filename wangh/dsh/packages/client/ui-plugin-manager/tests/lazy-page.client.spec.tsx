@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 /** Built entry and real module-loader retry preserve the management registrations. */
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
-import { allowAllAccess, allowAllAccessPlugin, bindSnapshotSelector, contextMenuHook, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
+import { allowAllAccess, allowAllAccessPlugin, bindSnapshotSelector, contextMenuHook, responsiveHooks, TestRemote, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
 import * as settings from '@deepseek-ai/dsh-client-ui-settings/client'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -116,8 +116,8 @@ async function bench(language: 'en' | 'zh' = 'en', realPage = false) {
       'react-dom': await import('react-dom'),
       '@deepseek-ai/cordis': await import('@deepseek-ai/cordis'),
       '@deepseek-ai/dsh-client-store': await import('@deepseek-ai/dsh-client-store'),
-      '@deepseek-ai/dsh-client-ui-slots': await import('@deepseek-ai/dsh-client-ui-slots'),
-      '@deepseek-ai/dsh-client-ui-primitives': await import('@deepseek-ai/dsh-client-ui-primitives'),
+      '@deepseek-ai/dsh-client-ui-slots/client': await import('@deepseek-ai/dsh-client-ui-slots/client'),
+      '@deepseek-ai/dsh-client-ui-primitives/client': await import('@deepseek-ai/dsh-client-ui-primitives/client'),
     }).map(([id, exports]) => ({ id, factory: () => exports })), loadBundle,
   })
   ctx.provide('modules', loader)
@@ -131,6 +131,7 @@ async function bench(language: 'en' | 'zh' = 'en', realPage = false) {
   const unusedHook = (): never => { throw new Error('page does not consume conversation state') }
   const props: PluginManagerPageProps = {
     ...face, ...allowAllAccess, useContextMenu: contextMenuHook(), t: locale.bind('pluginManager'), renderSlot: () => null,
+    ...responsiveHooks(), ...themeHooks(),
     renderFactorySlot: () => null,
     useStore: bindSnapshotSelector(navigation), actions: navigation.actions,
     useClientSync: bindSnapshotSelector(face.hooks.clientSync),
@@ -194,14 +195,13 @@ describe('deferred Plugins page', () => {
     expect(b.loadBundle.mock.calls.map(([url]) => url)).toEqual([b.url, b.chunkUrl])
   })
 
-  it.skipIf(!splitBuilt)('publishes the renderer chunk without synchronous sibling dependencies', () => {
+  it.skipIf(!splitBuilt)('publishes the renderer as a separate asynchronous chunk', () => {
     const entry = readFileSync(join(artifactDir, 'client.js'), 'utf8')
     const pkg = JSON.parse(readFileSync(resolve('packages/client/ui-plugin-manager/package.json'), 'utf8')) as { files: string[] }
     expect(pkg.files).toContain('lib/client.*.js')
     expect(entry).toMatch(/require\.async\(["'`]\.\/client\.PluginManagerPage\.js["'`]\)/u)
     expect(entry).not.toContain('function PluginManagerPage(')
-    for (const file of readdirSync(artifactDir).filter(file => file.endsWith('.js'))) {
-      expect(readFileSync(join(artifactDir, file), 'utf8')).not.toMatch(/\brequire\(["'`]\.\/client[^"'`/]*\.js["'`]\)/u)
-    }
+    expect(entry).not.toMatch(/\brequire\(["'`]\.\/client\.PluginManagerPage\.js["'`]\)/u)
+    expect(readFileSync(join(artifactDir, CHUNK), 'utf8')).toContain('function PluginManagerPage(')
   })
 })

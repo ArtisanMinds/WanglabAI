@@ -82,12 +82,13 @@ describe('connection model registration', () => {
 		'saves models without adding web-tool settings (%o)',
 		async (webCapabilities: Record<string, boolean>) => {
 			const { instance } = editor();
-			const submit = vi.fn(async () => {});
+			const submit = vi.fn(async (_model: { meta: { capabilities: Record<string, boolean> } }) => {});
 			await instance.load({
 				...catalogModel,
 				meta: { capabilities: webCapabilities }
 			}, true, submit);
 			await instance.submit();
+			expect(submit).toHaveBeenCalledOnce();
 			const saved = submit.mock.calls[0][0].meta.capabilities;
 			for (const key of ['web_fetch', 'web_search']) {
 				if (key in webCapabilities) expect(saved[key]).toBe(webCapabilities[key]);

@@ -240,7 +240,7 @@
 		<div class="ml-auto flex items-center gap-1 text-xs text-gray-500">
 			<Tooltip content={$i18n.t('Decrease font size')}><button class="pane-action font-size-btn" disabled={fontStep <= fontSteps[0]} aria-label={$i18n.t('Decrease font size')} on:click={() => changeFont(-1)}>A−</button></Tooltip>
 			<Tooltip content={$i18n.t('Increase font size')}><button class="pane-action font-size-btn font-size-large" disabled={fontStep >= fontSteps[fontSteps.length - 1]} aria-label={$i18n.t('Increase font size')} on:click={() => changeFont(1)}>A+</button></Tooltip>
-			<span class="mx-0.5 text-gray-300 dark:text-gray-700" aria-hidden>|</span>
+			<span class="mx-0.5 text-gray-300 dark:text-gray-700" aria-hidden="true">|</span>
 			<Tooltip content={$i18n.t('Previous page')}><button class="pane-action" disabled={page <= 1} aria-label={$i18n.t('Previous page')} on:click={() => onPageChange(page - 1)}><ChevronLeft className="w-[16px] h-[16px]" /></button></Tooltip>
 			<span class="min-w-14 text-center tabular-nums">{page} / {pageCount}</span>
 			<Tooltip content={$i18n.t('Next page')}><button class="pane-action" disabled={page >= pageCount} aria-label={$i18n.t('Next page')} on:click={() => onPageChange(page + 1)}><ChevronRight className="w-[16px] h-[16px]" /></button></Tooltip>

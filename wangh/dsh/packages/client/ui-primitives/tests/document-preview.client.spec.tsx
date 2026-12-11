@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { CodePreview } from '../src/markdown/CodePreview.tsx'
-import { latexPreviewMarkdown } from '../src/markdown/latex-preview.ts'
+import { CodePreview } from '../src/client/markdown/CodePreview.tsx'
+import { latexPreviewMarkdown } from '../src/client/markdown/latex-preview.ts'
 import { markdownLabels } from './labels.client.ts'
 
 afterEach(cleanup)

@@ -32,10 +32,10 @@
 	export let role = '';
 
 	export let profile = false;
-	export let help = true;
 
 	export let className = 'max-w-[240px]';
-	export let align = 'end';
+	export let align: 'start' | 'center' | 'end' = 'end';
+	export let triggerClassName = '';
 
 	export let showActiveUsers = true;
 
@@ -57,8 +57,7 @@
 	const handleDropdownChange = (state: boolean) => {
 		dispatch('change', state);
 
-		// Fetch usage info when dropdown opens, if user has permission
-		if (state && role === 'admin') {
+		if (state && showActiveUsers && role === 'admin') {
 			getUsageInfo();
 		}
 	};
@@ -66,7 +65,7 @@
 
 <!-- svelte-ignore a11y-no-static-element-interactions -->
 <DropdownMenu.Root bind:open={show} onOpenChange={handleDropdownChange}>
-	<DropdownMenu.Trigger>
+	<DropdownMenu.Trigger class={triggerClassName}>
 		<slot />
 	</DropdownMenu.Trigger>
 
@@ -171,7 +170,6 @@
 
 			{#if role === 'admin'}
 				<DropdownMenu.Item
-					as="a"
 					href="/admin"
 					draggable="false"
 					class="flex rounded-xl py-1.5 px-3 w-full hover:bg-gray-50 dark:hover:bg-gray-800 transition cursor-pointer select-none"

@@ -173,8 +173,36 @@ def test_repeatedly_truncated_crop_stops_at_depth_limit(monkeypatch, failure):
     monkeypatch.setattr(guide, "pdf_two_columns", lambda _path, _index: False)
     with pytest.raises(type(failure)):
         asyncio.run(guide.read_page("x.pdf", page, model_id="test", system="test", complete=complete))
-    assert len(requests) == 4
-    assert [bounds[3] for bounds in requests] == [1, .53, .2809, .148877]
+    # Halves run together and each finishes its own paid call; the split never goes deeper.
+    heights = {round(bounds[3] - bounds[1], 6) for bounds in requests}
+    assert heights == {1, .53, .2809, .148877} and len(requests) == 15
+    assert [bounds[3] for bounds in requests[:2]] == [1, .53]
+
+
+def test_split_crop_halves_run_together_and_keep_their_order(monkeypatch):
+    page = {"page_index": 0, "width": 612, "height": 792}
+    started, release = [], asyncio.Event()
+
+    async def complete(_model, _system, _payload, *, images):
+        bounds = json.loads(images[0])
+        if bounds == [0, 0, 1, 1]:
+            raise OutputTruncated({})
+        started.append(bounds)
+        if len(started) == 2:
+            release.set()
+        await asyncio.wait_for(release.wait(), 1)
+        if bounds[1] == 0:
+            # The first half answers last; its regions still come first for the overlap merge.
+            await asyncio.sleep(.01)
+        text = "Upper passage" if bounds[1] == 0 else "Lower passage"
+        return {"text": json.dumps({"regions": [region("paragraph", text, [100, 100, 900, 900])]})}
+
+    monkeypatch.setattr(layout, "vision_crop", lambda _path, _index, bounds: {"image": json.dumps(bounds)})
+    monkeypatch.setattr(guide, "pdf_two_columns", lambda _path, _index: False)
+    monkeypatch.setattr(guide, "calibrate_page_regions", lambda _path, _page, regions: regions)
+    read = asyncio.run(guide.read_page("x.pdf", page, model_id="test", system="test", complete=complete))
+    assert started == [[0, 0, 1, .53], [0, .47, 1, 1]]
+    assert [item["text"] for item in read["regions"]] == ["Upper passage", "Lower passage"]
 
 
 def test_overlap_merge_never_drops_the_second_translation_or_merges_different_figure_labels():

@@ -70,7 +70,7 @@
 
 <div
 	class="mx-auto w-full min-w-0 max-w-5xl space-y-8 px-5 py-6"
-	dir={$settings?.chatDirection ?? 'auto'}
+	dir={$settings?.chatDirection === 'RTL' ? 'rtl' : $settings?.chatDirection === 'LTR' ? 'ltr' : 'auto'}
 >
 	{#each paginateLocally ? messages.slice(0, visibleCount) : messages as message (message.id)}
 		{@const sources = message.sources ?? message.citations ?? []}

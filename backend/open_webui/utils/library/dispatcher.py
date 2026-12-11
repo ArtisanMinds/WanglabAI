@@ -51,7 +51,8 @@ def pending_jobs(limit=3, active_ids=(), *, include_retry_at=False, available=No
         head_buckets = [heads.c.scope, heads.c.resource]
         history = db.query(*buckets,
             func.count().filter(or_(
-                and_(scoped.c.status == "running", scoped.c.lease_until >= now),
+                and_(scoped.c.status == "running", scoped.c.lease_until >= now,
+                     or_(scoped.c.resource != "guide", scoped.c.stage == "pages")),
                 and_(scoped.c.status == "queued", scoped.c.id.in_(active_ids)),
             )).label("running"),
             func.max(scoped.c.updated_at).filter(scoped.c.status.in_(("completed", "failed"))).label("finished"),

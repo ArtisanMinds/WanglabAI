@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { createEmbeddedPreferences } from '../../ui-settings/src/client/embedded-preferences.ts'
+import { responsiveHooks, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
 /**
  * ui-deliverables browser half: the derivation contract of produced paths,
  * recorded changes, and deliveries over engine-published Turn data, the
@@ -22,7 +23,7 @@ import type {
   ConversationViewNode, TurnLocation,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
-import type { GlobalStandardProps, SessionStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
+import type { GlobalStandardProps, SessionStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { apply as applyLocale, inject as localeInject } from '@deepseek-ai/dsh-client-locale/client'
 import type { ChatFileMentions, TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import { contextMenuHook, makeTranslate, stubConfigForm } from '@deepseek-ai/dsh-client-test-runtime'
@@ -62,6 +63,7 @@ const standardProps: GlobalStandardProps & Omit<SessionStandardProps, 'sessionId
   useResource: unusedStandardHook,
   useWorkspaces: unusedStandardHook,
   useContextMenu: contextMenuHook(),
+  ...responsiveHooks(), ...themeHooks(),
   inputActions: {
     insertQuote: () => false,
     captureInsertion: unusedStandardHook,
@@ -80,6 +82,7 @@ function openProps(controller = new PresentedOpenController(), summaries = new C
   const diffs = new ChangesDiffStore()
   const sessions: SessionListState = { ids: [], byId: {}, phase: 'ready', projectionsBySession: {} }
   return {
+    ...responsiveHooks(), ...themeHooks(),
     SessionProvider: ({ children }: { children?: import('react').ReactNode }) => <>{children}</>,
     renderSlot: renderFileActions,
     useContextMenu: contextMenuHook(),
@@ -878,9 +881,7 @@ describe('plugin registration', () => {
     const openResource = vi.fn()
     ctx.provide('sidebarRight', { openResource } as never)
     // ui-theme's Appearance row binds a durable scope through these two.
-    const session = {
-      canOpenWorkspacePath: () => Promise.resolve({ ok: true as const, value: true }),
-    }
+    const session = {}
     ctx.provide('remote', {
       $on: () => () => {},
       $host: { home: undefined, isLoopback: false },
@@ -1117,6 +1118,28 @@ it('lets one delivered file span the complete row without an expansion control',
   ] }} openFile={() => {}} sessionId={brandString<SessionId>('session')} t={makeTranslate(en)} />)
   expect(view.container.querySelector('[data-presented-files-row]')?.getAttribute('data-single')).toBe('true')
   expect(view.queryByRole('button', { name: /delivered files/ })).toBeNull()
+})
+
+it('keeps embedded file preview available without contacting the desktop Host', async () => {
+  vi.stubGlobal('__DSH_EMBEDDED__', true)
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  const controller = new PresentedOpenController()
+  const props = openProps(controller)
+  controller.host.set(null)
+  const openFile = vi.fn()
+  const sessionId = brandString<SessionId>('session')
+  const view = render(<Deliverables {...props} matched={{ changes: null, presented: [
+    { path: 'report.pdf', seq: 2, index: 0 },
+  ] }} openFile={openFile} sessionId={sessionId} t={makeTranslate(en)} />)
+  expect(props.reloadPresentedHost).toHaveBeenCalledOnce()
+  fireEvent.click(view.getByRole('button', { name: makeTranslate(en)('presented.previewCard', { name: 'report.pdf' }) }))
+  expect(openFile).toHaveBeenCalledWith('report.pdf')
+  await expect(controller.open(sessionId, 2, 0)).resolves.toEqual({ kind: 'skipped' })
+  await expect(controller.openChanged(sessionId, 2, 0, 'reveal')).resolves.toEqual({ kind: 'skipped' })
+  expect(fetcher).not.toHaveBeenCalled()
+  expect(view.queryByRole('button', { name: 'Retry' })).toBeNull()
+  expect(view.queryByRole('button', { name: 'Native file action' })).toBeNull()
 })
 
 

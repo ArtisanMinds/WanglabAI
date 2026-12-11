@@ -21,6 +21,7 @@
 	import type { SkillDraftRequest } from '$lib/utils/skill-market';
 	import type { LibraryPassage } from '$lib/utils/libraryConversation';
 	import { saveUISettings } from '$lib/utils/uiSettings';
+	import { dshUserStoragePrefix } from '$lib/utils/dshStorage';
 	import { freezeDuringSidebarResize } from '$lib/utils/iframeResize';
 	import { resolveDshFileAttachment } from '$lib/apis/files';
 	import { reserveDshHostControls } from '$lib/utils/iframeHostControls';
@@ -610,7 +611,7 @@
 			folderId,
 			locale
 		});
-		const surfaceUrl = location.url;
+		const surfaceUrl = `${location.url}&${new URLSearchParams({ v: WEBUI_BUILD_HASH })}`;
 		if (!force && frameSource === surfaceUrl) {
 			frameLocation = location;
 			return;
@@ -855,6 +856,17 @@
 			return;
 		void rebind(pending, undefined, pending.replacesSessionId);
 	};
+
+	$: if (boundChatId && frame?.contentWindow && phase === 'ready' && $user?.id) {
+		const prefix = dshUserStoragePrefix($user.id);
+		const key = prefix + boundChatId + '.dsh-notification.v4';
+		const owner = frame.contentWindow as Window & { __DSH_STORAGE_NAMESPACE__?: string };
+		try {
+			const source = 'dsh.' + owner.__DSH_STORAGE_NAMESPACE__;
+			if (source === prefix + boundChatId) sessionStorage.removeItem(key);
+			else if (source.startsWith(prefix)) sessionStorage.setItem(key, source + '.dsh-notification.v4');
+		} catch { /* Storage may be disabled. */ }
+	}
 
 	const handleMessage = async (event: MessageEvent) => {
 		if ($user?.id && !transitioning && phase === 'ready' && boundChatId === chatId) {
@@ -1341,7 +1353,7 @@
 					use:reserveDshHostControls={$theme}
 					src={frameSource}
 					title={surfaceLabel}
-					data-dsh-conversation
+					data-dsh-conversation={chatId}
 					class:invisible={view.hidden || startupRetrying}
 					inert={view.inert}
 					bind:this={frame}

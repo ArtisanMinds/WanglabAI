@@ -1178,6 +1178,9 @@ def list_artifacts(paper_id: str, kind: str | None = Query(None, max_length=40),
                 LibraryArtifact.data["translation_version" if kind == "pdf_export" else "version"].as_string() == TRANSLATION_VERSION,
             )
         order = [LibraryArtifact.created_at.desc(), LibraryArtifact.id]
+        if reading and kind == "pdf_export" and not current_translation:
+            settings = service.settings_dict(db, str(user.id))
+            rows = rows.filter(LibraryArtifact.data["target_language"].as_string() == settings["target_language"])
         if reading and kind == "translation" and not current_translation:
             # Readers see every saved translation in their language, including copies
             # shared by a group; the current model and terms are listed first per block.

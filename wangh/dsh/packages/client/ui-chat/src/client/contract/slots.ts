@@ -14,10 +14,10 @@ import type {
 import type {
   HostObservable, InjectFace, KeyedSnapshotSelectorHook, PropsLocale, PropsRenderSlots, PropsRuntime,
   PropsRenderFactories, PropsStore, SlotHookFactory, SnapshotSelectorHook,
-} from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { ConnectionStateSource } from '@deepseek-ai/dsh-client-connection/client'
-import type { FileDragActions, MarkdownDelegateFenceInfo, MarkdownFileMentions, MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { FileDragActions, MarkdownDelegateFenceInfo, MarkdownFileMentions, MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ContextMenuTriggerProps } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type { ChatKey } from '../locale.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -74,6 +74,12 @@ export interface TurnUsageOwnerProps {
 
 /** Owner currency of finalized-assistant actions. */
 export interface AssistantActionOwnerProps {
+  messageId: MessageId
+}
+
+/** Owner currency of durable user-message actions. */
+export interface UserActionOwnerProps {
+  /** Durable identity of the message; a synthetic projection without one offers no actions. */
   messageId: MessageId
 }
 
@@ -191,7 +197,7 @@ export type UseDisclosure = (useConfiguredDefault?: boolean) => {
  * @param reveal - browser-find and focus-protection callback.
  * @returns the stable process-container ref.
  */
-export type UseGroupAction = (hidden: boolean, reveal: () => void) => RefObject<HTMLDivElement>
+export type UseGroupAction = (hidden: boolean, reveal: () => void) => RefObject<HTMLDivElement | null>
 
 /**
  * Plain header visibility bound to the flow's viewport, including growth on reveal.
@@ -218,6 +224,7 @@ export interface ChatNodeHookContext {
   readonly turnData: ConversationLocationDataStore<ConversationTurnDataMap> | undefined
   readonly disclosureReset: ObservableSnapshot<number>
   readonly useGroupAction: UseGroupAction
+  readonly usePresentation: UsePresentation
 }
 
 /** Slot-level Hook factories for keyed Chat renderers. */
@@ -226,6 +233,8 @@ export interface ChatNodeInjected {
     turnData: SlotHookFactory<'conversation.chat.node', UseChatNodeTurnData>
     disclosure: SlotHookFactory<'conversation.chat.node', UseDisclosure>
     groupAction: SlotHookFactory<'conversation.chat.node', UseGroupAction>
+    /** Live work-details policy, for renderers whose presentation depends on the mode. */
+    presentation: SlotHookFactory<'conversation.chat.node', UsePresentation>
   }
 }
 
@@ -252,6 +261,8 @@ export interface ChatNodeOwnerProps {
   /** Preview a retained upload by immutable attachment identity. */
   openAttachment?: ((attachment: FileAttachmentRef) => void) | undefined
   inspectCall: ((callId: ToolCallId) => void) | undefined
+  /** Open one model request's inspector record; absent without an inspection target. */
+  inspectRequest: ((turn: number, step: number) => void) | undefined
   forkAt: (seq: number) => void
   /** Replace the latest user message through the host edit admission route. */
   editMessage?: ((message: ChatNode<'user'>['data']) => Promise<void>) | undefined
@@ -264,6 +275,12 @@ export interface ChatNodeOwnerProps {
   loadImage: MessageImageLoader
   /** Turn-process state when this Node belongs to a projected Turn. */
   turnProcess?: TurnProcessOwnerProps | undefined
+  /**
+   * Whether this Node's Turn shows its step runs behind group headers.
+   * Process-level rows beside them match the header type size when true and the step-row size otherwise.
+   * The Chat Node seat supplies it; other owners of this type omit it.
+   */
+  stepRunsGrouped?: boolean | undefined
 }
 
 /** One attachment in the original user-message display order. */
@@ -302,14 +319,6 @@ export interface TurnProcessOwnerProps {
   readonly foldable: boolean
   readonly open: boolean
   setOpen(open: boolean): void
-}
-
-/** Shared presentation policy source for renderers that depend on the work-details mode. */
-export interface PresentationInjected {
-  hooks: {
-    /** Live presentation policy derived from the accepted work-details mode. */
-    presentation: ObservableSnapshot<ChatPresentationPolicy>
-  }
 }
 
 /** Full props of one keyed Chat renderer. */
@@ -405,7 +414,7 @@ export type ChatFlowDataInjected = Pick<ChatViewInjected, 'keyedHooks'> & {
 
 /** Ordered rows and reconciled local echoes rendered inside one Chat viewport. */
 export interface ChatFlowOwnerProps extends Pick<ChatNodeOwnerProps,
-  'cwd' | 'openFile' | 'openAttachment' | 'inspectCall' | 'forkAt' | 'loadImage' | 'editMessage'> {
+  'cwd' | 'openFile' | 'openAttachment' | 'inspectCall' | 'inspectRequest' | 'forkAt' | 'loadImage' | 'editMessage'> {
   readonly entries: readonly RenderEntry[]
   readonly pendingInputs: readonly (PendingSubmission | InboxState['next-step'][number])[]
   readonly lastInputTurn: number | undefined
@@ -433,7 +442,7 @@ export type ChatViewSlotProps =
 export type MessageImagesProps =
   PropsRuntime<'conversation.chat.user.images' | 'conversation.chat.message.images'> & PropsRenderFactories
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SessionStandardProps {
     /** Selector hook over the current Conversation binding's Chat target. */
     useChat: UseChat
@@ -546,8 +555,16 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      * Ordered actions for one finalized assistant message. Each entry receives
      * the durable message id; a fresh `id` adds an action and reusing one replaces
      * that entry. With no entries, the standard action row remains unchanged.
+     * A control carrying `data-action-ongoing` keeps a row that is otherwise
+     * shown only on hover or focus visible while its action runs.
      */
     'conversation.chat.assistant-actions': { kind: 'list'; scope: 'session'; owner: AssistantActionOwnerProps }
+    /**
+     * Ordered actions for one durable user message. Each entry receives the
+     * message id; a fresh `id` adds an action and reusing one replaces that
+     * entry. With no entries, the standard action row remains unchanged.
+     */
+    'conversation.chat.user-actions': { kind: 'list'; scope: 'session'; owner: UserActionOwnerProps }
     /**
      * Frame-wide quota notice chain. The Chat-owned host in `shell.overlay`
      * offers the one live notice; the first entry whose selector claims its

@@ -165,10 +165,27 @@
 					{userIds.length}
 					{$i18n.t('users')}
 				</div>
-				<div class="flex gap-1 flex-wrap">
+				<div class={$$slots.selectedUserAction ? 'space-y-1.5' : 'flex gap-1 flex-wrap'}>
 					{#each userIds as id (id)}
 						{#if selectedUsers[id]}
-							<div class={$$slots.selectedUserAction ? 'inline-flex min-w-0 items-center gap-1' : 'contents'}>
+							{#if $$slots.selectedUserAction}
+								<div class="flex w-full items-center justify-between gap-2 border-b border-gray-100 pb-1.5 text-sm last:border-0 dark:border-gray-850">
+									<div class="min-w-0 flex-1">
+										<div class="truncate" title={selectedUsers[id].name}>{selectedUsers[id].name}</div>
+										{#if selectedUsers[id].detail}
+											<div class="text-xs text-gray-500">{selectedUsers[id].detail}</div>
+										{/if}
+									</div>
+									<div class="flex shrink-0 items-center justify-end gap-1.5">
+										<slot name="selectedUserAction" user={selectedUsers[id]} />
+										<button type="button" aria-label={$i18n.t('Remove {{name}}', { name: selectedUsers[id].name })}
+											class="rounded-full py-1 text-gray-500 transition hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
+											on:click={() => userIds = userIds.filter((uid) => uid !== id)}>
+											<XMark className="size-4" />
+										</button>
+									</div>
+								</div>
+							{:else}
 								<button
 									type="button"
 									class="inline-flex items-center space-x-1 px-2 py-1 bg-gray-100/50 dark:bg-gray-850 rounded-lg text-xs"
@@ -187,8 +204,7 @@
 										<XMark className="size-3" />
 									</div>
 								</button>
-								<slot name="selectedUserAction" user={selectedUsers[id]} />
-							</div>
+							{/if}
 						{/if}
 					{/each}
 				</div>

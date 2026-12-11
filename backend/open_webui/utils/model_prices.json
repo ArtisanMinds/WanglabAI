@@ -41,13 +41,13 @@
   },
   "gemini-4-neon": {
     "mode": "tokens",
-    "input": 3,
-    "output": 15
+    "input": 6,
+    "output": 30
   },
   "gemini-4-hydrogen": {
     "mode": "tokens",
-    "input": 1.5,
-    "output": 7.5
+    "input": 3,
+    "output": 15
   },
   "deepseek-flash": {
     "mode": "tokens",
@@ -95,7 +95,11 @@
   },
   "nano-banana-2.1": {
     "mode": "request",
-    "request": 0.6
+    "request": 0.55
+  },
+  "nano-banana-3": {
+    "mode": "request",
+    "request": 0.75
   },
   "gpt-image-2.5-flare": {
     "mode": "request",
@@ -140,7 +144,16 @@
     "mode": "request",
     "request": 0.5
   },
+  "doubao-seedream-5.5": {
+    "mode": "request",
+    "request": 0.5
+  },
   "gpt-6.2-astra": {
+    "mode": "tokens",
+    "input": 8,
+    "output": 40
+  },
+  "gpt-6.3-astra": {
     "mode": "tokens",
     "input": 8,
     "output": 40

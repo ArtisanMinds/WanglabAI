@@ -57,7 +57,7 @@
 	};
 
 	const detectMobile = () => {
-		const userAgent = navigator.userAgent || navigator.vendor || window.opera;
+		const userAgent = navigator.userAgent || navigator.vendor || (window as Window & { opera?: string }).opera;
 		return /android|iphone|ipad|ipod|windows phone/i.test(userAgent);
 	};
 

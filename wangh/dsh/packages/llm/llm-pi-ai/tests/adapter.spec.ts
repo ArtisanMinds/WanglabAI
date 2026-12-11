@@ -587,7 +587,90 @@ describe('PiAiAdapter provider routing', () => {
       },
     })
     const result = await assemble(ctx, { provider: 'gateway', model: 'gateway-model', messages: [] })
-    expect(result.finish).toEqual({ kind: 'error', failure: { message: `500 ${body}`, code: 'SERVER' } })
+    expect(result.finish).toEqual({ kind: 'error', failure: { message: `500 ${body}`, code: 'SERVER', status: 500 } })
+  })
+
+  it.each([
+    ['openai-completions', (error: string) => `500: ${error}`],
+    ['openai-responses', (error: string) => `gateway API error (500): ${error}`],
+    ['google-generative-ai', (error: string) => `{"error":${error}}`],
+  ] as const)('classifies a gateway 500 that relays an upstream 401 as SERVER on %s', async (api, rendered) => {
+    vi.stubEnv('PI_TEST_KEY', 'test-key')
+    const error = JSON.stringify({ message: 'upstream returned an error response: status 401', upstream: { status: 401 } })
+    const server = await mockServer([{ status: 500, body: `{"error":${error}}` }])
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmPiAi, {
+      providers: { gateway: { apiKeyEnv: 'PI_TEST_KEY', api, baseURL: server.url, models: [{ id: 'gateway-model' }] } },
+    })
+    // The Gemini implementation refuses an empty conversation before any request.
+    const result = await assemble(ctx, { provider: 'gateway', model: 'gateway-model', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] })
+    expect(result.finish).toEqual({ kind: 'error', failure: { message: rendered(error), code: 'SERVER', status: 500 } })
+  })
+
+  it('reports the retry delay and request identifier of a rate-limited response', async () => {
+    const server = await mockServer([{
+      status: 429,
+      headers: { 'retry-after': '7', 'x-request-id': 'req_limited' },
+      body: JSON.stringify({ error: { message: 'slow down' } }),
+    }])
+    const ctx = await harness(server.url)
+    const result = await assemble(ctx, { model: 'deepseek-flash', messages: [] })
+    expect(result.finish).toMatchObject({
+      kind: 'error',
+      failure: { code: 'RATE_LIMIT', status: 429, providerRetryAfterMs: 7000, requestId: 'req_limited' },
+    })
+    expect(server.paths).toEqual(['/chat/completions'])
+  })
+
+  it.each([
+    { id: 'claude-fable-5-2', catalogProvider: undefined },
+    { id: 'claude-opus-5-5', catalogProvider: 'anthropic' },
+  ])('uses strict search arguments for $id on the Anthropic Messages relay', async ({ id, catalogProvider }) => {
+    const server = await mockServer([{ events: anthropicTextEvents }])
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmPiAi, {
+      providers: {
+        'managed-anthropic': {
+          apiKeyEnv: 'PI_TEST_KEY',
+          api: 'anthropic-messages',
+          baseURL: `${server.url}/api/v1/wanglab/agents/relay`,
+          ...catalogProvider === undefined ? {} : { catalogProvider },
+          models: [{ id }],
+        },
+      },
+    })
+
+    await assemble(ctx, {
+      provider: 'managed-anthropic',
+      model: id,
+      messages: [],
+      tools: [{
+        name: 'web_search',
+        description: 'Search the web.',
+        parameters: {
+          type: 'object',
+          properties: {
+            queries: { type: 'array', items: { type: 'string' } },
+            count: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
+          },
+        },
+      }],
+    })
+
+    const tools = (server.requests[0] as { tools: Record<string, unknown>[] }).tools
+    expect(tools.find(tool => tool.name === 'web_search')).toMatchObject({
+      strict: true,
+      input_schema: {
+        required: ['queries', 'count'],
+        additionalProperties: false,
+        properties: {
+          queries: { type: 'array', items: { type: 'string' }, minItems: 1 },
+          count: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+        },
+      },
+    })
   })
 
   it.each([
@@ -698,7 +781,7 @@ describe('provider profile lifecycle', () => {
     expect(typeof info.context?.contextWindow).toBe('number')
   })
 
-  it('exposes pi-ai model thinking levels verbatim without inventing a provider default', async () => {
+  it('exposes pi-ai model thinking levels verbatim', async () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(LlmPiAi, {
@@ -730,6 +813,94 @@ describe('provider profile lifecycle', () => {
     // the reasoning option — exactly what naming no effort already does. The
     // capability is reported unavailable rather than offering that control.
     expect((await ctx.llm.resolveModelInfo('openai', 'gpt-4.1')).reasoning).toBeUndefined()
+  })
+
+  it('reports the lowest active reasoning effort by default', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmPiAi, {
+      providers: {
+        'deepseek': {},
+        'acme-gateway': {
+          api: 'openai-responses',
+          baseURL: 'https://acme.test/v1',
+          models: [
+            { id: 'can-stop', reasoningEfforts: { off: null, high: 'high' } },
+            { id: 'always-thinks', reasoningEfforts: { low: 'low', high: 'high' } },
+          ],
+        },
+      },
+    })
+    expect((await ctx.llm.resolveModelInfo('deepseek', 'deepseek-flash')).reasoning?.defaultEffort).toBe('low')
+    expect((await ctx.llm.resolveModelInfo('acme-gateway', 'can-stop')).reasoning?.defaultEffort).toBe('high')
+    expect((await ctx.llm.resolveModelInfo('acme-gateway', 'always-thinks')).reasoning?.defaultEffort).toBe('low')
+  })
+
+  it.each([
+    ['openai-responses', 'reasoning', { effort: 'none' }],
+    ['anthropic-messages', 'thinking', { type: 'disabled' }],
+    // Chat Completions has no instruction of its own; `compat.thinkingFormat` selects a vendor form.
+    ['openai-completions', 'reasoning_effort', undefined],
+  ] as const)('turns reasoning off on %s only for a model that declares off', async (api, field, instruction) => {
+    vi.stubEnv('PI_TEST_KEY', 'test-key')
+    const rejected = { status: 401, body: JSON.stringify({ error: { message: 'expected mock failure' } }) }
+    const server = await mockServer([rejected, rejected, rejected])
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmPiAi, {
+      providers: {
+        'acme-gateway': {
+          apiKeyEnv: 'PI_TEST_KEY',
+          api,
+          baseURL: server.url,
+          models: [
+            { id: 'can-stop', reasoningEfforts: { off: null, high: 'high' } },
+            { id: 'always-thinks', reasoningEfforts: { low: 'low', high: 'high' } },
+          ],
+        },
+      },
+    })
+    const request = { provider: 'acme-gateway', messages: [{ role: 'user' as const, content: [{ type: 'text' as const, text: 'hi' }] }] }
+    await assemble(ctx, { ...request, model: 'can-stop' })
+    await assemble(ctx, { ...request, model: 'can-stop', reasoningEffort: brandString<ReasoningEffortId>('off') })
+    await assemble(ctx, { ...request, model: 'always-thinks' })
+
+    const [unnamed, selectedOff, alwaysThinks] = server.requests
+    expect(unnamed).toHaveProperty(field)
+    expect(alwaysThinks).toHaveProperty(field)
+    if (instruction === undefined) expect(selectedOff).not.toHaveProperty(field)
+    else expect(selectedOff).toHaveProperty(field, instruction)
+  })
+
+  it('sends the Qwen thinking toggle for the default and explicit off', async () => {
+    vi.stubEnv('PI_TEST_KEY', 'test-key')
+    const rejected = { status: 401, body: JSON.stringify({ error: { message: 'expected mock failure' } }) }
+    const server = await mockServer([rejected, rejected, rejected])
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmPiAi, {
+      providers: {
+        'acme-gateway': {
+          apiKeyEnv: 'PI_TEST_KEY',
+          api: 'openai-completions',
+          baseURL: server.url,
+          compat: { thinkingFormat: 'qwen' },
+          models: [
+            { id: 'can-stop', reasoningEfforts: { off: null, high: 'high' } },
+            { id: 'always-thinks', reasoningEfforts: { low: 'low', high: 'high' } },
+          ],
+        },
+      },
+    })
+    const request = { provider: 'acme-gateway', messages: [{ role: 'user' as const, content: [{ type: 'text' as const, text: 'hi' }] }] }
+    await assemble(ctx, { ...request, model: 'can-stop' })
+    await assemble(ctx, { ...request, model: 'can-stop', reasoningEffort: brandString<ReasoningEffortId>('off') })
+    await assemble(ctx, { ...request, model: 'always-thinks' })
+
+    const [unnamed, selectedOff, alwaysThinks] = server.requests
+    expect(unnamed).toHaveProperty('enable_thinking', true)
+    expect(selectedOff).toHaveProperty('enable_thinking', false)
+    expect(alwaysThinks).toHaveProperty('enable_thinking', true)
   })
 
   it('uses a supported profile reasoning value as the model default and rejects an unsupported one', async () => {
@@ -889,7 +1060,7 @@ describe('provider profile lifecycle', () => {
     expect(server.requests.at(-1)).not.toHaveProperty('reasoning_effort')
   })
 
-  it('keeps the system role on a declared route whose gateway rejects the developer one', async () => {
+  it('sends the developer role on a declared route only when its switch asks for it', async () => {
     vi.stubEnv('PI_TEST_KEY', 'test-key')
     const server = await mockServer([{ events: textEvents }, { events: textEvents }])
     const ctx = new Context()
@@ -901,11 +1072,10 @@ describe('provider profile lifecycle', () => {
           api: 'openai-completions',
           baseURL: `${server.url}/v1`,
           models: [
-            // pi-ai sends the system prompt as `developer` to a reasoning
-            // model whenever its URL detection says the endpoint is OpenAI —
-            // which is what an unrecognized private URL resolves to. Most
-            // OpenAI-compatible gateways reject that role.
-            { id: 'acme-think', reasoningEfforts: { off: null, high: 'high' }, compat: { supportsDeveloperRole: false } },
+            // pi-ai sends a reasoning model's system prompt as `developer`
+            // only to api.openai.com, because most OpenAI-compatible gateways
+            // reject that role.
+            { id: 'acme-think', reasoningEfforts: { off: null, high: 'high' }, compat: { supportsDeveloperRole: true } },
             { id: 'acme-guess', reasoningEfforts: { off: null, high: 'high' } },
           ],
         },
@@ -923,10 +1093,55 @@ describe('provider profile lifecycle', () => {
       return request.messages.map(message => message.role)
     }
 
-    expect(await roles('acme-think')).toEqual(['system'])
+    expect(await roles('acme-think')).toEqual(['developer'])
     // The switch is the only thing that changes it: the same route, same
     // endpoint, same reasoning declaration still gets pi-ai's guess.
-    expect(await roles('acme-guess')).toEqual(['developer'])
+    expect(await roles('acme-guess')).toEqual(['system'])
+  })
+
+  it('omits the tool list from a request without tools after tool history unless the route requires it', async () => {
+    vi.stubEnv('PI_TEST_KEY', 'test-key')
+    const server = await mockServer([
+      { events: [
+        JSON.stringify({ choices: [{
+          delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+          index: 0, finish_reason: null,
+        }] }),
+        '{"choices":[{"delta":{},"index":0,"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}',
+        '[DONE]',
+      ] },
+      { events: textEvents },
+      { events: textEvents },
+    ])
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmPiAi, {
+      providers: {
+        'acme-gateway': {
+          apiKeyEnv: 'PI_TEST_KEY',
+          api: 'openai-completions',
+          baseURL: `${server.url}/v1`,
+          models: [{ id: 'acme' }, { id: 'acme-proxy', compat: { requiresToolsWithToolHistory: true } }],
+        },
+      },
+    })
+    const ask = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'read it' }] })
+    const call = await assemble(ctx, {
+      provider: 'acme-gateway',
+      model: 'acme',
+      tools: [{ name: 'read', description: 'Read', parameters: { type: 'object', properties: {} } }],
+      messages: [ask],
+    })
+    const [block] = call.message.content
+    if (block?.type !== 'tool-call') throw new Error('expected a tool call')
+    const history = [ask, call.message, createToolResultMessage({ callId: block.id, content: [{ type: 'text', text: 'done' }], isError: false })]
+
+    // A summarization request is the common case: tool calls in history, no tools declared.
+    await assemble(ctx, { provider: 'acme-gateway', model: 'acme', messages: history })
+    await assemble(ctx, { provider: 'acme-gateway', model: 'acme-proxy', messages: history })
+
+    expect(server.requests[1]).not.toHaveProperty('tools')
+    expect(server.requests[2]).toHaveProperty('tools', [])
   })
 
   it('sends a declared off value as the effort parameter instead of omitting it', async () => {
@@ -1384,15 +1599,15 @@ it.each([
     resolveApiKey: () => Promise.resolve('test-key'), resolveAttachments: () => store, auth: memoryAuth(),
   })
   const ref = { ...IMAGE_REF, width: 1146, height: 3657 }
-  expect(adapter.imageRequestTarget('anthropic', 'claude-sonnet-4-5', ref)).toEqual(expected)
-  const prepared = await adapter.prepareCall('anthropic', 'claude-sonnet-4-5')
+  expect(adapter.imageRequestTarget('anthropic', 'claude-sonnet-4-6', ref)).toEqual(expected)
+  const prepared = await adapter.prepareCall('anthropic', 'claude-sonnet-4-6')
   providers = { anthropic: { ...providers['anthropic'], requestImageMaxDimension: 777, requestImageMaxBytes: 333 } }
-  expect(adapter.imageRequestTarget('anthropic', 'claude-sonnet-4-5', ref)).toMatchObject({
+  expect(adapter.imageRequestTarget('anthropic', 'claude-sonnet-4-6', ref)).toMatchObject({
     height: 777, maxImageBytes: 333, imageTargetBytes: 333,
   })
   const messages = Array.from({ length: 22 }, () => createUserMessage({ content: [{ type: 'image', attachment: ref }], source: { kind: 'user' } }))
   const chunks: unknown[] = []
-  for await (const chunk of prepared.stream({ provider: 'anthropic', model: 'claude-sonnet-4-5', messages })) chunks.push(chunk)
+  for await (const chunk of prepared.stream({ provider: 'anthropic', model: 'claude-sonnet-4-6', messages })) chunks.push(chunk)
   expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
   expect(read).toHaveBeenCalledTimes(1)
   expect(read.mock.calls[0]?.[1]).toEqual(expected)

@@ -4,17 +4,17 @@
 
 	import Switch from '$lib/components/common/Switch.svelte';
 
-	import { DEFAULT_PERMISSIONS } from '$lib/constants/permissions';
+	import { DEFAULT_PERMISSIONS, type PartialPermissions, type Permissions } from '$lib/constants/permissions';
 
-	export let permissions = {};
-	export let defaultPermissions = {};
+	export let permissions: Permissions = DEFAULT_PERMISSIONS;
+	export let defaultPermissions: PartialPermissions = {};
 
 	// Reactive statement to ensure all fields are present in `permissions`
 	$: {
 		permissions = fillMissingProperties(permissions, DEFAULT_PERMISSIONS);
 	}
 
-	function fillMissingProperties(obj: any, defaults: any) {
+	function fillMissingProperties(obj: PartialPermissions, defaults: Permissions): Permissions {
 		return {
 			...defaults,
 			...obj,

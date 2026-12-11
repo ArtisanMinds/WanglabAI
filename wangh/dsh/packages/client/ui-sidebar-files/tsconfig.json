@@ -63,7 +63,7 @@
       "path": "../ui-context-menu"
     },
     {
-      "path": "../../core/tool-executor-ptc"
+      "path": "../../core/tool-registry-ptc"
     },
     {
       "path": "../../util/crypto"

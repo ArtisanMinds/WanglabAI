@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
 import pytest
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
@@ -68,6 +68,27 @@ def test_revocation_store_recovers_on_the_next_request_without_signing_in():
     assert response.headers.getlist("set-cookie") == []
     assert redis.get.await_count == 2
     lookup.assert_called_once_with("user-1")
+
+
+def test_key_policy_timeout_recovers_and_disabled_keys_are_still_forbidden():
+    request = _request(None)
+    config = Mock(ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS=False)
+    type(config).ENABLE_API_KEYS = PropertyMock(side_effect=[RedisTimeoutError(), False, True])
+    request.app.state.config = config
+    response = Response()
+    token = auth.HTTPAuthorizationCredentials(scheme="Bearer", credentials="sk-test")
+    user = SimpleNamespace(id="user-1", email="user@example.test", role="admin")
+    with (
+        patch.object(auth.Users, "get_user_by_api_key", return_value=user),
+        patch.object(auth.Users, "update_last_active_by_id") as activity,
+    ):
+        for expected in (503, 403):
+            with pytest.raises(HTTPException) as failed:
+                asyncio.run(auth.get_current_user(request, response, None, token))
+            assert failed.value.status_code == expected
+        assert asyncio.run(auth.get_current_user(request, response, None, token)) is user
+    activity.assert_called_once_with(user.id)
+    assert response.headers.getlist("set-cookie") == []
 
 
 def test_revoked_token_still_rejects_and_clears_session_cookies():

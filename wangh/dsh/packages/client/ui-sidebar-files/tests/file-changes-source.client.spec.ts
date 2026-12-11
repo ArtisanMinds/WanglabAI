@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import type { SessionEventLikeEntry, SessionEventWindow } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { createFileChangesSource } from '../src/client/file-changes-source.ts'
 
 it('reads only on opening, settled file changes and reload, and releases journal and storage observers on close', () => {

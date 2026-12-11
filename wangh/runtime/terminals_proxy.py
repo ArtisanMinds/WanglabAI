@@ -272,6 +272,7 @@ async def _proxy_request(
         or request.headers.get("transfer-encoding") is not None
     )
     body = None if stream_body else await request.body()
+    can_retry_read = request.method in {"GET", "HEAD"} and not stream_body and not body
     if comparison and len(body) > 32 * 1024:
         raise HTTPException(status_code=413, detail="Comparison request is too large")
 
@@ -349,7 +350,7 @@ async def _proxy_request(
             request.app.state.backend.invalidate_status(
                 user_id, policy_id, context_id
             )
-            if attempt < max_retries - 1:
+            if can_retry_read and attempt < max_retries - 1:
                 logger.debug(
                     "Proxy attempt {} to {} hit a stale upstream connection ({}), retrying...",
                     attempt + 1,
@@ -381,7 +382,7 @@ async def _proxy_request(
                 headers["authorization"] = f"Bearer {instance.api_key}"
                 client = await _get_proxy_client(instance.host, instance.port)
             else:
-                logger.error("Proxy request to {} failed after {} retries: {}", target_url, max_retries, e)
+                logger.error("Proxy request to {} lost its response on attempt {}: {}", target_url, attempt + 1, e)
                 await _stop_activity_heartbeat(heartbeat_task)
                 return Response(
                     content='{"error": "Upstream connection failed"}',
@@ -394,12 +395,12 @@ async def _proxy_request(
 
     # Strip hop-by-hop from response.
     response_headers = dict(upstream_resp.headers)
-    for h in ("transfer-encoding", "connection", "content-encoding"):
+    for h in ("transfer-encoding", "connection"):
         response_headers.pop(h, None)
 
     async def response_body():
         try:
-            async for chunk in upstream_resp.aiter_bytes():
+            async for chunk in upstream_resp.aiter_raw():
                 yield chunk
         finally:
             await upstream_resp.aclose()

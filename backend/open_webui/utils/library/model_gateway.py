@@ -40,7 +40,7 @@ _OPENAI_GUIDE_LEVELS = {
     **dict.fromkeys(("gpt-5.2-pro", "gpt-5.4-pro", "gpt-5.5-pro"), ("medium", "high", "xhigh")),
     **dict.fromkeys(("gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-luna", "gpt-6-sol"),
                     ("off", *_EXTENDED_EFFORTS)),
-    **dict.fromkeys(("gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"), _EXTENDED_EFFORTS),
+    **dict.fromkeys(("gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"), _EXTENDED_EFFORTS),
 }
 
 
@@ -373,14 +373,26 @@ def openwebui_complete(request, user, *, job_id: str, purpose: str,
         apply_output_limits(payload, {"max_output_tokens": max_output_tokens})
         if purpose in {"guide", "translate"}:
             task_request.state.library_output_limit = payload["max_tokens"]
+        stream = _deepseek_model_id(model, model_id) is not None
         response = await _wait_for_completion(generate_chat_completion(
             task_request,
-            {"model": model_id, "stream": False, "response_format": {"type": "json_object"},
+            {"model": model_id, "stream": stream, "response_format": {"type": "json_object"},
              **payload,
              "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
              "metadata": {"task": f"library_{purpose}", "library_job_id": job_id}},
             user, bypass_system_prompt=True, bypass_model_params=True,
         ), timeout_seconds, settle_late=purpose == "guide")
+        if stream:
+            from starlette.responses import StreamingResponse
+
+            if isinstance(response, StreamingResponse):
+                from open_webui.routers.agents import _collect_image_completion
+
+                response = await _wait_for_completion(
+                    _collect_image_completion(response, {}),
+                    timeout_seconds,
+                    settle_late=purpose == "guide",
+                )
         data = response_data(response)
         require_complete_response(data)
         if purpose == "guide" and (status := getattr(response, "status_code", 200)) >= 400:

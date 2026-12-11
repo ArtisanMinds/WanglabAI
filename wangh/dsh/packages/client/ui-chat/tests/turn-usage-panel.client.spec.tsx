@@ -2,8 +2,8 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
-import { allowAllAccess, contextMenuHook, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
-import type { StandardPropsOf } from '@deepseek-ai/dsh-client-ui-slots'
+import { allowAllAccess, contextMenuHook, makeTranslate, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
+import type { StandardPropsOf } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
@@ -16,7 +16,7 @@ import { en, zh } from '../src/client/locale.ts'
 const t = makeTranslate(en, commonEn)
 const unused = (): never => { throw new Error('Turn usage does not consume this framework hook') }
 const standard: StandardPropsOf<'conversation.chat.turnUsage'> = {
-  ...allowAllAccess, useContextMenu: contextMenuHook(),
+  ...allowAllAccess, ...responsiveHooks(), ...themeHooks(), useContextMenu: contextMenuHook(),
   sessionId: 'turn-usage-session' as SessionId, useSession: unused, useProjection: unused,
   useConversation: unused, useInput: unused, useBilling: selector => selector(undefined),
   useChat: unused, useTrajectory: unused, usePanelInfo: unused, useSessions: unused,

@@ -91,8 +91,14 @@ async def test_session_credential_rejection_refreshes_once_without_changing_scop
     dsh._refresh_workspace_read_route.return_value = refreshed
     dsh._terminal_http.side_effect = [(code, b"credential expired"), (200, b"ok")]
     req = request()
+    if method == "DELETE":
+        dsh._resolve_terminal_target.side_effect = [old, refreshed]
     assert await dsh_browser._session_request(req, user, context, method, path, payload=payload) == (200, b"ok")
-    dsh._refresh_workspace_read_route.assert_awaited_once_with(req, user, context, old)
+    if method == "DELETE":
+        dsh._resolve_terminal_target.assert_awaited_with(req, user, context_id="default", existing_only=True, force_refresh=True)
+        dsh._refresh_workspace_read_route.assert_not_awaited()
+    else:
+        dsh._refresh_workspace_read_route.assert_awaited_once_with(req, user, context, old)
     assert dsh._terminal_http.await_args_list == [
         ((old, method, path, "terminal-id"), {"payload": payload}),
         ((refreshed, method, path, "terminal-id"), {"payload": payload}),
@@ -147,6 +153,20 @@ def test_view_path_rejects_non_http_url():
     assert error.value.status_code == 400
 
 
+@pytest.mark.asyncio
+async def test_website_streams_and_conversation_calls_have_separate_connection_pools(monkeypatch):
+    from open_webui.routers import dsh_web
+    monkeypatch.setattr(dsh_web, "_proxy_sessions", {})
+    monkeypatch.setattr(dsh_web, "_proxy_session_locks", {})
+    site, chat = await asyncio.gather(dsh_web._get_proxy_session(browser=True), dsh_web._get_proxy_session())
+    try:
+        assert site.connector is not chat.connector
+        assert await dsh_web._get_proxy_session(browser=True) is site
+        assert isinstance(site.cookie_jar, aiohttp.DummyCookieJar)
+    finally:
+        await asyncio.gather(site.close(), chat.close())
+
+
 def test_view_rejects_malformed_capability_token():
     import asyncio
     with pytest.raises(HTTPException) as error:
@@ -159,6 +179,43 @@ def test_view_token_separator_cannot_conflict_with_base64url():
     assert dsh_browser._split_view_token(capability + "~" + "t" * 20) == (capability, "t" * 20)
     with pytest.raises(HTTPException):
         dsh_browser._split_view_token(capability + "~" + "t" * 20 + "~extra")
+
+
+@pytest.mark.asyncio
+async def test_closing_or_loading_an_expired_tab_never_starts_an_executor(setup):
+    user, context = setup
+    dsh = dsh_browser._dsh()
+    dsh._resolve_terminal_target.side_effect = dsh_browser._WorkspaceExecutorIdle()
+    req = request(method="DELETE")
+    assert (await dsh_browser.close_session(req, "chat", "s" * 20, user)).status_code == 200
+    dsh._resolve_terminal_target.assert_awaited_with(req, user, context_id="default", existing_only=True)
+    req = request(method="GET")
+    with pytest.raises(HTTPException) as error:
+        await dsh_browser._view_response(req, user, context, "s" * 20, "a" * 20 + "~" + "b" * 20, "runtime.js")
+    assert error.value.status_code == 404
+    dsh._resolve_terminal_target.assert_awaited_with(req, user, context_id="default", existing_only=True, force_refresh=False)
+    dsh._terminal_http.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("headers, body", [
+    ([], b""), ([(b"content-length", b"0")], b""),
+    ([(b"content-length", b"3")], b"abc"),
+    ([(b"transfer-encoding", b"chunked")], b"abc"),
+])
+async def test_frame_preserves_form_body_and_framing(setup, headers, body):
+    user, context = setup
+    req = request(method="POST", body=body)
+    req.scope["headers"] = headers
+    async def send(method, url, **options):
+        stream = options["data"]
+        assert (b"".join([chunk async for chunk in stream]) if stream is not None else b"") == body
+        assert bool(stream) == bool(body)
+        assert options["headers"].get("Content-Length") == req.headers.get("content-length")
+        return SimpleNamespace(status=200, headers={"content-type": "text/html"}, charset="utf-8",
+                               read=AsyncMock(return_value=b"done"), release=Mock())
+    dsh_browser._dsh()._get_proxy_session.return_value = SimpleNamespace(request=send)
+    assert (await dsh_browser._view_response(req, user, context, "s" * 20, "a" * 20 + "~" + "b" * 20, "frame/https/example.test/")).body == b"done"
 
 
 @pytest.mark.asyncio

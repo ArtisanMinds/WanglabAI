@@ -4,11 +4,12 @@ Group publication will reference explicit revisions separately. None of these
 records grant access through a shared content hash or a site administrator role.
 """
 
-from sqlalchemy import BigInteger, Boolean, Column, Index, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, Column, Index, Integer, JSON, LargeBinary, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import deferred
+from sqlalchemy.orm import deferred, validates
 
 from open_webui.internal.db import Base
+from open_webui.utils.library.embedding_profiles import encode_vector
 
 WRITING_DICTIONARY_KEY = "writing_dictionary"
 
@@ -267,9 +268,16 @@ class LibraryEmbedding(Base):
     model_revision = Column(String, nullable=False)
     dimension = Column(Integer, nullable=False)
     vector = Column(JSON, nullable=False)
+    # Normalized little-endian float32 row read by recall; the JSON vector is kept for older images.
+    vector_f32 = Column(LargeBinary, nullable=True)
     created_at = Column(BigInteger, nullable=False)
     __table_args__ = (
         UniqueConstraint("user_id", "document_id", "block_id", "source_version", "model_id", "model_revision",
                          name="uq_library_embedding_revision"),
         Index("ix_library_embedding_owner_source", "user_id", "document_id", "source_version", "model_revision"),
     )
+
+    @validates("vector")
+    def _encode_vector(self, _key, vector):
+        self.vector_f32 = encode_vector(vector)
+        return vector

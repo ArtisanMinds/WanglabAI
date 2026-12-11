@@ -32,7 +32,7 @@ const generateUserColor = () => {
 export type EditorContentGetter = () => {
 	md: string;
 	html: string;
-	json: string;
+	json: ReturnType<Editor['getJSON']> | '';
 };
 
 // Custom Yjs Socket.IO provider

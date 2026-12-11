@@ -15,7 +15,7 @@
  */
 import type { RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
 import type { TreeDirectoryState, TreeEntry } from './FileTree.tsx'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from './locales.ts'
 import { entryPath } from './entry-path.ts'
 import { isHiddenEntry } from './search-rules.ts'
@@ -76,18 +76,31 @@ function drawnEntries(level: DirLevel, showHidden: boolean): DirLevel['entries']
  * as its listing spells it. Unless hidden entries are drawn, the kept levels
  * below a hidden directory are left out with it, so a directory listed while
  * hidden entries were shown is not drawn again through its descendants.
- * @param levels - the pane's level states.
+ * @param tree - the pane's root and level states.
  * @param showHidden - whether hidden entries are drawn.
+ * @param asked - the tree keys of the directory a link opened the page at and
+ *   its ancestors, whose rows are drawn with it even while hidden entries stay
+ *   hidden; `locateFile` supplies the keys, so they match the ones drawn here.
  * @returns the entries keyed as the tree draws them.
  */
-export function workspaceEntries(tree: Pick<FilesTreeState, 'root' | 'levels'>, showHidden = true): TreeEntry[] {
+export function workspaceEntries(
+  tree: Pick<FilesTreeState, 'root' | 'levels'>,
+  showHidden = true,
+  asked?: readonly string[],
+): TreeEntry[] {
   const { levels } = tree
   const ready = Object.entries(levels).flatMap(([path, level]) => level.kind === 'ready' ? [{ path, level: level.level }] : [])
-  const hiddenPrefixes = showHidden ? [] : ready.flatMap(({ path, level }) => level.entries
-    .filter(entry => entry.type === 'directory' && isHiddenEntry(entry)).map(entry => childPath(entryPath(tree.root, path, entry), '')))
+  // The reader asked for this folder by name, so the tree shows the way to it.
+  const revealed = new Set(showHidden || asked === undefined ? [] : asked)
+  const drawsEntry = (parent: string, entry: DirLevel['entries'][number]): boolean =>
+    showHidden || !isHiddenEntry(entry) || revealed.has(entryPath(tree.root, parent, entry))
+  const hiddenPrefixes = ready.flatMap(({ path, level }) => level.entries
+    .filter(entry => entry.type === 'directory' && !drawsEntry(path, entry))
+    .map(entry => childPath(entryPath(tree.root, path, entry), '')))
   return ready
     .filter(({ path }) => !hiddenPrefixes.some(prefix => `${path}/`.startsWith(prefix)))
-    .flatMap(({ path, level }) => drawnEntries(level, showHidden)
+    .flatMap(({ path, level }) => level.entries
+      .filter(entry => drawsEntry(path, entry))
       .map(entry => {
         const key = entryPath(tree.root, path, entry)
         const parent = path === tree.root ? treeRootOf(tree.root) : path

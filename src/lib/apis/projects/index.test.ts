@@ -67,7 +67,7 @@ describe('standalone shared folder preparation', () => {
 
 	it('an aborted directory view does not cancel another view preparing the same folder', async () => {
 		let complete!: (value: ReturnType<typeof response>) => void;
-		const fetchMock = vi.fn((url: string) => url.includes('/prepare?')
+		const fetchMock = vi.fn((url: string, _init?: RequestInit) => url.includes('/prepare?')
 			? new Promise<ReturnType<typeof response>>((resolve) => { complete = resolve; })
 			: Promise.resolve(response({ entries: [] })));
 		vi.stubGlobal('fetch', fetchMock);

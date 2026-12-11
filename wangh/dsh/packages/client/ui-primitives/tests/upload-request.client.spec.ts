@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** Preconditions must survive each established upload carrier. */
 import { afterEach, expect, it, vi } from 'vitest'
-import { uploadRequest } from '../src/upload-request.ts'
+import { uploadRequest } from '../src/client/upload-request.ts'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 

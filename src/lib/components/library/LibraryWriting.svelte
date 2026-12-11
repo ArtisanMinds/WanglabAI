@@ -1553,7 +1553,7 @@
 					</div>
 					{#if annotationsOpen && current && selected}
 						{#key JSON.stringify([current.id, path])}
-							<LibraryWritingAnnotations projectId={current.id} {path} revision={selected.revision} {editable}
+							<LibraryWritingAnnotations projectId={current.id} {path} {editable}
 								active={activeAnnotation} line={annotationLine}
 								onItems={(file, items) => { annotationItems = items; if (current.annotation_counts?.[file] !== items.length) current = {...current, annotation_counts: {...current.annotation_counts, [file]: items.length}}; }}
 								quote={draft.slice(selection.start, selection.end)} create={createAnnotation} locate={locateAnnotation} close={() => annotationsOpen = false} />
@@ -1723,12 +1723,13 @@
 					selected: sharing.selected.map(sharedUser)
 				}}>
 				<svelte:fragment slot="selectedUserAction" let:user>
-					<select class="control" aria-label={tr('Permissions') + ' · ' + user.name}
+					<Selector ariaLabel={tr('Permissions') + ' · ' + user.name}
 						value={viewers.includes(user.id) ? 'read' : 'edit'}
-						on:change={(event) => setPermission(user.id, event.currentTarget.value === 'read' ? 'read' : 'edit')}>
-						<option value="edit">{tr('Can edit')}</option>
-						<option value="read">{tr('Can view')}</option>
-					</select>
+						items={[{ value: 'edit', label: tr('Can edit') }, { value: 'read', label: tr('Can view') }]}
+						searchEnabled={false}
+						triggerClassName="!w-24 !h-7 !rounded-lg !px-2 !py-0 !bg-transparent hover:!bg-gray-100 dark:hover:!bg-gray-850 [&>*]:!text-xs"
+						contentClassName="!min-w-36 [&_[role=option]]:py-1.5 [&_[role=option]]:text-xs"
+						onSelect={(permission) => setPermission(user.id, permission === 'read' ? 'read' : 'edit')} />
 				</svelte:fragment>
 			</MemberSelector>
 		{:else if modal === 'move'}

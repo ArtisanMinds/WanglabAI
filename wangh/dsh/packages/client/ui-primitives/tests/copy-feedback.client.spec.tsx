@@ -3,10 +3,10 @@
 import { StrictMode } from 'react'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { useCopyFeedback } from '../src/use-copy-feedback.ts'
-import { writeClipboard } from '../src/clipboard.ts'
+import { useCopyFeedback } from '../src/client/use-copy-feedback.ts'
+import { writeClipboard } from '../src/client/clipboard.ts'
 
-vi.mock('../src/clipboard.ts', () => ({ writeClipboard: vi.fn() }))
+vi.mock('../src/client/clipboard.ts', () => ({ writeClipboard: vi.fn() }))
 
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { cleanup(); vi.clearAllTimers(); vi.useRealTimers(); vi.resetAllMocks() })

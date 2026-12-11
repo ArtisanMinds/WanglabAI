@@ -4,8 +4,8 @@
     "dsh": {
       "upstream_url": "https://github.com/deepseek-ai/deepseek-harness.git",
       "tracking_ref": "refs/heads/master",
-      "commit": "4b399c39a6d1479cd84ca591b4d7c88e24d38a96",
-      "version": "0.2.3-alpha.2",
+      "commit": "da0d9842537f4ce472691d53ad9467eaa5a0b0a8",
+      "version": "0.2.3-alpha.4",
       "version_file": "apps/cli/package.json",
       "version_format": "json",
       "destination": "wangh/dsh",
@@ -15,6 +15,7 @@
       "compatibility_manifest": "wangh/runtime/dsh-source.json",
       "exclude": [
         "node_modules/",
+        ".svelte-kit/",
         ".pnpm-store/",
         "__pycache__/",
         ".sessions/",
@@ -60,8 +61,8 @@
     "open-terminal": {
       "upstream_url": "https://github.com/open-webui/open-terminal.git",
       "tracking_ref": "refs/heads/main",
-      "commit": "a23c902f9e078da2c5792b059ece097eb6ff2856",
-      "version": "0.18.9",
+      "commit": "44e733fd51fd161863c1253f5f5d8b8487f0bcf2",
+      "version": "0.19.0",
       "version_file": "pyproject.toml",
       "version_format": "toml",
       "destination": "wangh/open-terminal",

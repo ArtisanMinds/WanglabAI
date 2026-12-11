@@ -2,22 +2,24 @@
 // (TurnUsagePanel) and the composer-dock session stats pills (StatsPills);
 // the matching dialog surface skin lives in stat-dialog.module.css.
 
-import { useEffect, useId, useRef, useState, type MutableRefObject } from 'react'
-import { useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import { useAnchoredPosition, useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
-/** Open state, refs, and CSS anchor identity for one stat dialog. */
+const FALLBACK_SIDES = ['bottom'] as const
+
+/** Open state, refs, and placement for one stat dialog. */
 export interface StatDialogSeat {
   open: boolean
   setOpen: (open: boolean) => void
-  rootRef: MutableRefObject<HTMLSpanElement | null>
-  panelRef: MutableRefObject<HTMLDivElement | null>
-  anchorName: string
+  rootRef: RefObject<HTMLSpanElement | null>
+  panelRef: RefObject<HTMLDivElement | null>
+  panelStyle: CSSProperties
 }
 
 /**
- * One trigger-anchored dialog seat: open state, CSS anchor placement, outside-close.
+ * One trigger-anchored dialog seat: open state, shared anchor placement, outside-close.
  * @param controlled - Optional shared open state for mutually exclusive dialogs.
- * @returns the seat; assign the anchor name to the trigger and the portaled panel.
+ * @returns the seat; assign the refs and panel style to the trigger and portaled panel.
  */
 export function useStatDialog(controlled?: Pick<StatDialogSeat, 'open' | 'setOpen'>): StatDialogSeat {
   const [ownOpen, setOwnOpen] = useState(false)
@@ -26,7 +28,10 @@ export function useStatDialog(controlled?: Pick<StatDialogSeat, 'open' | 'setOpe
   const rootRef = useRef<HTMLSpanElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
 
-  const anchorName = `--dsh-stat-${useId().replaceAll(':', '')}`
+  const position = useAnchoredPosition({
+    open, anchorRef: rootRef, panelRef,
+    side: 'top', fallbackSides: FALLBACK_SIDES, gap: 8, margin: 12,
+  })
 
   // Outside pointerdown closes through the shared primitive; the portaled
   // panel counts as inside. Escape close stays local, one listener while open.
@@ -40,5 +45,5 @@ export function useStatDialog(controlled?: Pick<StatDialogSeat, 'open' | 'setOpe
     return () => { document.removeEventListener('keydown', onKeyDown) }
   }, [open, setOpen])
 
-  return { open, setOpen, rootRef, panelRef, anchorName }
+  return { open, setOpen, rootRef, panelRef, panelStyle: position ?? { visibility: 'hidden' } }
 }

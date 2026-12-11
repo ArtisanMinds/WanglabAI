@@ -38,6 +38,7 @@ from starlette.requests import ClientDisconnect
 
 from open_terminal.agents import discovery as agent_discovery, sessions as agent_sessions
 from open_terminal.agents.router import router as agent_router
+from open_terminal import tunnel
 from open_terminal.dependencies import get_filesystem, matches_api_key, verify_api_key
 from open_terminal.env import API_KEY, BINARY_FILE_MIME_PREFIXES, CORS_ALLOWED_ORIGINS, ENABLE_BROWSER, ENABLE_DESKTOP, ENABLE_NOTEBOOKS, ENABLE_SYSTEM_PROMPT, ENABLE_TERMINAL, EXECUTE_DESCRIPTION, EXECUTE_TIMEOUT, FILE_BROWSER_ROOT, LOG_DIR, MAX_PROCESSES, MAX_TERMINAL_SESSIONS, MULTI_USER, OPEN_TERMINAL_INFO, PROCESS_LOG_RETENTION, SESSION_CWD_TTL, SYSTEM_PROMPT, TERMINAL_TERM
 from open_terminal.env import sanitized_environ
@@ -226,6 +227,7 @@ app = FastAPI(
     version=_pkg_version("open-terminal"),
 )
 app.include_router(agent_router)
+app.include_router(tunnel.router)
 app.add_middleware(NormalizeNullQueryMiddleware)
 app.add_middleware(
     BrowserCORSMiddleware,
@@ -2140,13 +2142,24 @@ async def execute(
     )
 
     env = request.env
+    # Commands from Open WebUI reach it through the caller's tunnel, with `owui`.
+    open_webui_env = tunnel.environ(
+        http_request.headers.get("x-user-id") or "single", http_request.headers
+    )
+    if open_webui_env:
+        tunnel.install_skill(fs.home, fs.username)
+        env = {
+            **open_webui_env,
+            "PATH": tunnel.scripts_path(sanitized_environ().get("PATH")),
+            **(env or {}),
+        }
     if ENABLE_DESKTOP:
         from open_terminal.desktop.router import desktops
 
         desktop = desktops.get((http_request.headers.get("x-user-id", ""), fs.home))
         if desktop is not None and hasattr(desktop, "command_env"):
             # Lets windows opened by commands appear on the user's running desktop.
-            env = {**desktop.command_env, **(request.env or {})}
+            env = {**desktop.command_env, **(env or {})}
 
     subprocess_env = {**subprocess_environment(), **(env or {})}
     _process_starts_pending += 1
@@ -2576,6 +2589,15 @@ if ENABLE_TERMINAL:
                     )
                 spawn_env = subprocess_environment()
                 spawn_env.setdefault("TERM", TERMINAL_TERM)
+                # The shell reaches Open WebUI through the caller's tunnel, with `owui`. `sudo -i` for another
+                # OS user starts a clean login environment, so these don't reach that user's shell.
+                open_webui_env = tunnel.environ(
+                    request.headers.get("x-user-id") or "single", request.headers
+                )
+                if open_webui_env:
+                    tunnel.install_skill(fs.home, fs.username)
+                    spawn_env.update(open_webui_env)
+                    spawn_env["PATH"] = tunnel.scripts_path(spawn_env.get("PATH"))
                 process = subprocess.Popen(
                     shell_cmd,
                     stdin=slave_fd,

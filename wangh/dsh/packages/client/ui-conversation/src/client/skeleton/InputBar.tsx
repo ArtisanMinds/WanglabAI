@@ -20,7 +20,9 @@ import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
 import {
   IconTriangleRightFillRegular, pastedFileText, IconWarningOutlineRegular, IconPaperclipOutlineRegular, IconFolderCloseRegular,
   Button, Modal, Menu, Toast, Tooltip, focusWithoutRing,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+// Type-only: the `useMobile` standard prop merge.
+import type {} from '@deepseek-ai/dsh-client-ui-responsive/client'
 // Type-only: the `plan` projection key merge (the TodoDock posture — the
 // composer reads a host-computed value; the domain owns the key).
 import type {} from '@deepseek-ai/dsh-plan-mode/client'
@@ -29,17 +31,16 @@ import type {} from '@deepseek-ai/dsh-goal/client'
 // The `imageLimits` projection key merge (intake pre-check) arrives with the
 // wire types: apiproxy's sessions contract declares it, and client-runtime's
 // api-remotes import already places it in every client program.
-import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
+import type { Translate } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ComposerBarProps, inputBarChildren } from '../contract/slots.ts'
 import { DraftEditor } from '../input/editor/DraftEditor.tsx'
 import {
   focusDraftEditor, installDraftFilePicker, installDraftKeyboardDismissal, installDraftKeymap, installDraftWheel,
-  isMobileComposerDevice,
   keepDraftFocus, revealDraftSelection,
 } from '../input/editor/view-binding.ts'
 import { resolveSubmitMode } from '../input/submission-policy.ts'
 import { attachmentErrorText, imageSizeText } from '../image-labels.ts'
-import { isImageMediaType } from '../service.ts'
+import { IMAGE_MEDIA_TYPES, isImageMediaType } from '../service.ts'
 import { ContextMeter } from './ContextMeter.tsx'
 import { observeControlRow } from './control-row-layout.ts'
 import css from './InputBar.module.css'
@@ -51,6 +52,7 @@ export const InputBar = memo(function InputBar({
   retryFileUpload, registerFileIntake, preferences, useAccess,
   stop, retry, compact, t,
   renderSlot, renderSlotChain, useBusyEnter, useFileUploads, useNotices, useLexicon, useMenuLauncher, useStopShortcut,
+  useMobile, useDocumentPortal,
   useProjection, useNewlinePreferences, sessionId, variant, occurrence, disabled: inert = false, blocked,
   workspacePickerOpen = false, onRequestWorkspace,
   placeholder, accessory,
@@ -59,6 +61,8 @@ export const InputBar = memo(function InputBar({
   const notice = useNotices(s => s)
   const busyEnter = useBusyEnter(s => s)
   const stopKeys = useStopShortcut(keys => keys)
+  const mobile = useMobile()
+  const Portal = useDocumentPortal()
   const promptDenied = useAccess('session/prompt') === false
   const cancelDenied = useAccess('session/cancel') === false
   const uploadDenied = useAccess('fileUploads/upload') === false
@@ -204,9 +208,9 @@ export const InputBar = memo(function InputBar({
   // is ours to perform — switching to a longer draft otherwise leaves the
   // caret (restored at the draft's end) off screen.
   useEffect(() => {
-    if (locked || editor === null || isMobileComposerDevice()) return
+    if (locked || editor === null || mobile) return
     focusDraftEditor(editor, revealSelection)
-  }, [locked, sessionId, editor])
+  }, [locked, sessionId, editor, mobile])
 
   // A read-only phase can move focus to the body. Restore the composer's
   // keyboard position without reopening the mobile keyboard or taking focus
@@ -221,7 +225,7 @@ export const InputBar = memo(function InputBar({
     busyPhaseSeen.current = false
     if (locked || editor === null) return
     if (document.activeElement !== null && document.activeElement !== document.body) return
-    if (isMobileComposerDevice()) {
+    if (mobile) {
       if (cardRef.current !== null) focusWithoutRing(cardRef.current, { preventScroll: true })
     } else {
       focusDraftEditor(editor, revealSelection)
@@ -285,8 +289,8 @@ export const InputBar = memo(function InputBar({
   }, [uploadDenied, locked, machineBusy, subagent, continuable, addFiles, attachments, imageLimits, embedded, showToast, t])
 
   const canAcceptDrop = !uploadDenied && (subagent === null || continuable) && !locked && !machineBusy && addFiles !== undefined
-  // A continuable child accepts pasted and dropped images; its file and folder
-  // pickers stay closed because child prompts cannot carry file receipts.
+  const canPickFiles = canAcceptDrop && (!embedded || subagent === null)
+  const canPickFolder = canPickFiles && subagent === null
 
   const [uploadMenuOpen, setUploadMenuOpen] = useState(false)
   const folderInputRef = useRef<HTMLInputElement>(null)
@@ -350,9 +354,10 @@ export const InputBar = memo(function InputBar({
   // own scrollport, and slot overlays keep their native focus behavior.
   const onCardMouseDown = (e: MouseEvent<HTMLDivElement>): void => {
     if (!editable || editor === null || e.button !== 0 || e.defaultPrevented) return
-    const target = e.target
-    if (!(target instanceof Element) || !e.currentTarget.contains(target)) return
-    if (target.closest('[data-composer-overlay]') !== null) return
+    const target = e.target as Element
+    if (!e.currentTarget.contains(target)) return
+    // Only an element outside the composer overlays moves the caret; a text target has no `closest` and keeps the browser default.
+    if ((target as Partial<Element>).closest?.('[data-composer-overlay]') !== null) return
     if (scrollRef.current?.contains(target)) return
     const control = target.closest('button, a, input, select, textarea, [role="button"], [contenteditable], [tabindex]')
     if (control !== null && control !== e.currentTarget && e.currentTarget.contains(control)) return
@@ -364,13 +369,13 @@ export const InputBar = memo(function InputBar({
 
   // The no-session Workspace trigger: the resident editable div acts as the
   // picker trigger for keyboard users (no editor is bound in this state).
-  const onWorkspaceKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+  const onWorkspaceKeyDown = useCallback((e: KeyboardEvent<HTMLDivElement>): void => {
     if (!workspaceTrigger) return
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
       onRequestWorkspace()
     }
-  }
+  }, [onRequestWorkspace, workspaceTrigger])
 
   // An ordinary running session keeps Stop while the composer is empty or
   // owner-blocked; an actionable draft gets the busy Send action, delivered
@@ -379,16 +384,16 @@ export const InputBar = memo(function InputBar({
   // button (no pending upload) over a non-empty draft that is neither a
   // claimed command nor a `/` line headed for adjudication — so it never
   // describes a delivery the click cannot or does not perform; every other
-  // state keeps plain Send. A continuable child keeps Send primary and
-  // exposes Stop independently.
-  const primaryStops = running && subagent === null && !sending && (empty || blocked !== undefined)
+  // state keeps plain Send. Embedded child views keep Send and Stop separate.
+  const singlePrimary = steeringAvailable && (!embedded || subagent === null)
+  const primaryStops = running && singlePrimary && !sending && (empty || blocked !== undefined)
   const primaryRetries = !running && subagent === null && empty && retryableFailure !== undefined
     && !pendingHumanInput && historyOpen && !submissionPending && !disabled && input.queue.length === 0
     && input.phase === 'plain' && retry !== undefined
   // Disabled native buttons may omit mouseleave; their tooltip must close from state.
   const primaryDisabled = primaryStops ? stopAction === undefined
     : (!primaryRetries && empty) || disabled || promptDenied || machineBusy || uploadsPending
-  const interruptible = running && !cancelDenied && (continuable || (sending && subagent === null))
+  const interruptible = running && !cancelDenied && (singlePrimary ? sending : continuable)
   const primarySubmitMode = resolveSubmitMode(busyEnter, running, 'enter', steeringAvailable)
   const plainMessageDraft = !empty && input?.phase === 'plain' && !draft.trimStart().startsWith('/')
   const primaryLabel = primaryStops
@@ -516,7 +521,10 @@ export const InputBar = memo(function InputBar({
           canAcceptDrop,
           onAddFiles: intakeFiles,
           onDropError: showToast,
-          onRemoveAttachment: (id) => { removeAttachment?.(id) },
+          onRemoveAttachment: (id) => {
+            removeAttachment?.(id)
+            if (editable && !mobile) editor?.getRootElement()?.focus({ preventScroll: true })
+          },
           uploads,
           onRetryFile: (id) => { retryFileUpload?.(id) },
           uploadFailureText: reason => attachmentErrorText(t, reason, imageLimits),
@@ -563,27 +571,26 @@ export const InputBar = memo(function InputBar({
             {!uploadDenied && <Menu open={uploadMenuOpen} onClose={() => { setUploadMenuOpen(false) }} side="top" portal anchor={
             <Tooltip label={t('input.attachments')} side="top" delayMs={500} portal>
               <button type="button" className={css.add} aria-label={t('input.attachments')}
-                disabled={!canAcceptDrop || subagent !== null} aria-expanded={uploadMenuOpen} aria-haspopup="menu"
+                disabled={!canPickFiles} aria-expanded={uploadMenuOpen} aria-haspopup="menu"
                 onMouseDown={keepFocus} onClick={() => { setUploadMenuOpen(value => !value) }}>
                 <IconPaperclipOutlineRegular />
               </button>
             </Tooltip>}
               items={[
-                { id: 'files', label: t('file.upload'), icon: <IconPaperclipOutlineRegular />, disabled: !canAcceptDrop },
-                { id: 'folder', label: t('file.uploadFolder'), icon: <IconFolderCloseRegular />, disabled: !canAcceptDrop },
+                { id: 'files', label: t('file.upload'), icon: <IconPaperclipOutlineRegular />, disabled: !canPickFiles },
+                { id: 'folder', label: t('file.uploadFolder'), icon: <IconFolderCloseRegular />, disabled: !canPickFolder },
               ]} onSelect={id => {
                 setUploadMenuOpen(false)
-                if (canAcceptDrop) {
-                  if (id === 'folder') folderInputRef.current?.click()
-                  else fileInputRef.current?.click()
-                }
+                if (id === 'folder' && canPickFolder) folderInputRef.current?.click()
+                if (id === 'files' && canPickFiles) fileInputRef.current?.click()
               }} />}
-            <input ref={folderInputRef} type="file" multiple hidden {...{ webkitdirectory: '' }} disabled={!canAcceptDrop || subagent !== null} onChange={onPickFiles} />
+            <input ref={folderInputRef} type="file" multiple hidden {...{ webkitdirectory: '' }} disabled={!canPickFolder} onChange={onPickFiles} />
             <input
               ref={fileInputRef}
               type="file"
               multiple
-              disabled={subagent !== null}
+              accept={continuable ? IMAGE_MEDIA_TYPES.join(',') : undefined}
+              disabled={!canPickFiles}
               hidden
               onChange={onPickFiles}
             />
@@ -603,7 +610,7 @@ export const InputBar = memo(function InputBar({
               {sessionId === undefined ? null : renderSlot('conversation.input.model', { locked: modelSeatLocked })}
             </div>
             {(activity && !compactBusy) || sessionId === undefined ? null : (
-              <ContextMeter key={sessionId} useProjection={useProjection} t={t}
+              <ContextMeter key={sessionId} useProjection={useProjection} t={t} Portal={Portal}
                 onCompact={compact === undefined ? undefined : () => { setCompactConfirm(true) }}
                 compactDisabled={locked || machineBusy || running || compactBusy} compacting={compactBusy} />
             )}

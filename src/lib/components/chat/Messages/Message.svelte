@@ -14,7 +14,10 @@
 	export let chatId;
 	export let idx = 0;
 
-	export let history;
+	export let history: {
+		currentId?: string | null;
+		messages?: Record<string, { id: string; role?: string; parentId?: string | null; childrenIds?: string[]; models?: string[] }>;
+	};
 	export let messageId;
 
 	export let user;

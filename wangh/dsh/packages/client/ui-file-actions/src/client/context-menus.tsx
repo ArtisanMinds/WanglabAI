@@ -2,11 +2,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type {} from '@deepseek-ai/dsh-api-workspace-files/remote'
-import type {} from '@deepseek-ai/dsh-api-session-controller/remote'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { FileActions, FileActionSource } from '../types.ts'
 import { fileMediaUrl } from '@deepseek-ai/dsh-util-workspace-path'
-import { downloadFile } from '@deepseek-ai/dsh-client-ui-primitives'
+import { downloadFile } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import mime from 'mime'
 import type { FileActionKey } from './locales.ts'
 
@@ -50,7 +49,7 @@ export function registerFileMenus(ctx: Context, actions: FileActions, t: (key: F
         failureLabel: t('path.revealError'),
         run: async () => {
           lifetime.signal.throwIfAborted()
-          const opened = await ctx.remote.session.openWorkspacePath({ path: result.path, action: 'reveal' }, lifetime.signal)
+          const opened = await ctx.remote.desktopFiles.open({ path: result.path, action: 'reveal' }, lifetime.signal)
           if (!opened.ok) throw new Error('File location unavailable')
         },
       },

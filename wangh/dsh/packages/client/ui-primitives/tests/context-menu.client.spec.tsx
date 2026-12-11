@@ -3,8 +3,8 @@
 import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { Menu, MenuItemButton } from '../src/Menu.tsx'
-import { ReferenceChip } from '../src/user-text.tsx'
+import { Menu, MenuItemButton } from '../src/client/Menu.tsx'
+import { ReferenceChip } from '../src/client/user-text.tsx'
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); cleanup(); document.documentElement.style.removeProperty('--dsh-frame-top-clearance') })
 
@@ -30,7 +30,7 @@ it.each([false, true])('captures the point in layout coordinates once with visua
   const viewport = Object.assign(new EventTarget(), { offsetLeft: 40, offsetTop: 60 })
   const subscribe = vi.spyOn(viewport, 'addEventListener')
   vi.stubGlobal('visualViewport', viewport)
-  vi.stubGlobal('CSS', { supports: (property: string) => visualOrigin && property === '-webkit-backdrop-filter' })
+  vi.stubGlobal('CSS', { supports: (property: string) => property === '-webkit-backdrop-filter' ? visualOrigin : true })
   const props = { portal: true, contextual: true, anchor: null, onClose: vi.fn(),
     items: [{ id: 'copy', label: 'Copy' }] }
   const view = render(<Menu {...props} open anchorPoint={{ x: 200, y: 100 }} />)

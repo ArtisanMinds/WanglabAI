@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
-import type { OwnerOf } from '@deepseek-ai/dsh-client-ui-slots'
+import type { OwnerOf } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { VideoBody, type VideoBodyProps } from '../src/client/video/VideoBody.tsx'
 import { videoBodyDefinition } from '../src/client/video/index.ts'
 import type { LoadVideoSource, VideoSource } from '../src/client/video/source.ts'

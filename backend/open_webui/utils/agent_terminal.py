@@ -26,6 +26,11 @@ from open_webui.utils.agent_workspace import AGENT_WORKSPACE_ROOT, workspace_key
 
 log = logging.getLogger(__name__)
 
+
+class _WorkspaceExecutorIdle(Exception):
+    """A passive observer has no running executor."""
+
+
 _POLICY_CACHE_TTL = 300.0
 _policy_cache: dict[tuple[str, str], float] = {}
 _policy_locks: dict[tuple[str, str], asyncio.Lock] = {}
@@ -233,6 +238,7 @@ async def resolve_agent_runtime_route(
     context_id: str = "default",
     force_refresh: bool = False,
     provision: bool = True,
+    require_running: bool = False,
 ) -> Optional[tuple[str, str]]:
     """Return a direct per-user Agent URL and key when the backend supports it.
 
@@ -255,13 +261,10 @@ async def resolve_agent_runtime_route(
         if cached[1] is not None and (cached[0] > now or not provision):
             return cached[1], cached[2]
         if not provision and cached[0] > now:
+            if require_running:
+                raise _WorkspaceExecutorIdle()
             return None
 
-    # Route discovery used to open a new HTTP connection for every agent run.
-    # Keep the short-lived per-user route (including its container credential)
-    # in memory.  The terminal API can rotate it at any time, so the TTL is
-    # deliberately short and callers can force a refresh after a transport
-    # failure.
     lock = _route_locks.setdefault(cache_key, asyncio.Lock())
     async with lock:
         now = time.monotonic()
@@ -270,6 +273,8 @@ async def resolve_agent_runtime_route(
             if cached[1] is not None and (cached[0] > now or not provision):
                 return cached[1], cached[2]
             if not provision and cached[0] > now:
+                if require_running:
+                    raise _WorkspaceExecutorIdle()
                 return None
 
         endpoint = f"{base_url}/api/v1/agent-runtime/route"
@@ -291,13 +296,23 @@ async def resolve_agent_runtime_route(
                 timeout=timeout,
             ) as response:
                 if response.status == 404 and not provision:
+                    try:
+                        payload = await response.json(content_type=None)
+                    except ValueError:
+                        return None
+                    if not isinstance(payload, dict) or payload.get("detail") != "Executor is idle":
+                        return None
                     # File watchers share the idle result; active requests still
                     # provision immediately and replace it with a live route.
                     _route_cache[cache_key] = (
                         time.monotonic() + AGENT_ACTIVITY_TOUCH_INTERVAL_SECONDS, None, None,
                     )
+                    if require_running:
+                        raise _WorkspaceExecutorIdle()
                     return None
                 if response.status != 200:
+                    if require_running and response.status not in {405, 501}:
+                        response.raise_for_status()
                     log.debug(
                         "Direct Agent route discovery returned HTTP %s for %s",
                         response.status,
@@ -305,8 +320,14 @@ async def resolve_agent_runtime_route(
                     )
                     return None
                 payload = await response.json(content_type=None)
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
+        except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+            if require_running:
+                raise
             log.debug("Direct Agent route discovery failed: %s", error)
+            return None
+        except ValueError as error:
+            if require_running:
+                raise aiohttp.ClientPayloadError("Invalid Agent route discovery response") from error
             return None
 
         if not isinstance(payload, dict) or payload.get("direct") is not True:
@@ -324,10 +345,11 @@ async def resolve_agent_runtime_route(
 
 
 async def existing_agent_runtime_route(connection: dict, *, user_id: str, policy_id: str,
-                                       context_id: str = "default") -> Optional[tuple[str, str]]:
+                                       context_id: str = "default", require_running: bool = False,
+                                       force_refresh: bool = False) -> Optional[tuple[str, str]]:
     """Discover only an already tracked executor, without resetting its idle clock."""
     return await resolve_agent_runtime_route(connection, user_id=user_id, policy_id=policy_id,
-        context_id=context_id, provision=False)
+        context_id=context_id, provision=False, require_running=require_running, force_refresh=force_refresh)
 
 
 def invalidate_agent_runtime_route(
@@ -352,6 +374,7 @@ def invalidate_agent_runtime_route(
 # executor die before the DSH session that shares its idle clock.
 AGENT_ACTIVITY_TOUCH_INTERVAL_SECONDS = 30.0
 _activity_touched_at: dict[tuple[str, str, str, str], float] = {}
+_activity_pending: dict[tuple[str, str, str, str], asyncio.Future[bool]] = {}
 
 
 async def touch_agent_runtime_activity(
@@ -376,11 +399,16 @@ async def touch_agent_runtime_activity(
     if not base_url or not admin_key:
         return False
     key = (base_url, workspace_key(user_id), str(policy_id), str(context_id))
-    now = time.monotonic()
+    pending = _activity_pending.get(key)
+    if pending is not None:
+        return await asyncio.shield(pending)
     touched = _activity_touched_at.get(key)
-    if not force and touched is not None and now - touched < AGENT_ACTIVITY_TOUCH_INTERVAL_SECONDS:
+    if not force and touched is not None and time.monotonic() - touched < AGENT_ACTIVITY_TOUCH_INTERVAL_SECONDS:
         return True
-    _activity_touched_at[key] = now
+    pending = asyncio.get_running_loop().create_future()
+    _activity_pending[key] = pending
+    cached_route = _route_cache.get(key)
+    tracked = False
     try:
         session = await _get_terminal_http_session()
         async with session.post(
@@ -390,19 +418,21 @@ async def touch_agent_runtime_activity(
             timeout=aiohttp.ClientTimeout(total=5, connect=2),
         ) as response:
             if response.status == 404:
-                # A Terminals build without the activity endpoint: its own
-                # proxy and route discovery still record activity.
-                return True
-            payload = await response.json(content_type=None) if response.status == 200 else {}
+                tracked = True  # Older orchestrators record activity during route discovery.
+            else:
+                payload = await response.json(content_type=None) if response.status == 200 else {}
+                tracked = isinstance(payload, dict) and payload.get("tracked") is True
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
-        _activity_touched_at.pop(key, None)
         log.debug("Agent runtime activity report failed: %s", error)
-        return False
-    tracked = isinstance(payload, dict) and payload.get("tracked") is True
-    if not tracked:
-        # The executor was reaped or replaced; the cached credential is stale.
-        _activity_touched_at.pop(key, None)
-        _route_cache.pop(key, None)
+    finally:
+        if tracked:
+            _activity_touched_at[key] = time.monotonic()
+        else:
+            _activity_touched_at.pop(key, None)
+            if _route_cache.get(key) is cached_route:
+                _route_cache.pop(key, None)
+        _activity_pending.pop(key, None)
+        pending.set_result(tracked)
     return tracked
 
 
@@ -442,7 +472,6 @@ async def ensure_agent_runtime(
             user_id=user_id,
             policy_id=policy_id,
             context_id=context_id,
-            force_refresh=True,
         )
     return route
 

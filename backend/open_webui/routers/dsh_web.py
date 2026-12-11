@@ -32,6 +32,8 @@ import aiohttp
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import Response, StreamingResponse, JSONResponse
 from pydantic import BaseModel, Field, StrictBool
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
+from starlette.websockets import WebSocketDisconnected, WebSocketState
 from open_webui.env import (
     AGENT_DEFAULT_TERMINAL_ID,
     AGENT_HARNESS_PUBLIC_GATEWAY_URL,
@@ -86,6 +88,7 @@ from open_webui.utils.agent_runtime import (
     protocol_for_model,
 )
 from open_webui.utils.agent_terminal import (
+    _WorkspaceExecutorIdle,
     existing_agent_runtime_route,
     ensure_agent_runtime,
     get_agent_terminal_connection,
@@ -330,8 +333,8 @@ _dsh_scope_subagents: dict[tuple[str, str, str], dict[str, tuple[str, str]]] = {
 # in this chat's filtered workspace baseline so mutation RPCs cannot target a
 # different project even when a client fabricates a valid-looking id.
 _dsh_scope_workspaces: dict[tuple[str, str], set[str]] = {}
-_proxy_sessions: dict[int, aiohttp.ClientSession] = {}
-_proxy_session_locks: dict[int, asyncio.Lock] = {}
+_proxy_sessions: dict[tuple[int, bool], aiohttp.ClientSession] = {}
+_proxy_session_locks: dict[tuple[int, bool], asyncio.Lock] = {}
 _catalog_sync_locks: dict[tuple[int, str, str, str], asyncio.Lock] = {}
 _catalog_sync_completed: dict[tuple[int, str, str, str], tuple[str, float]] = {}
 _catalog_sync_tasks: dict[tuple[int, str, str, str, str], asyncio.Task] = {}
@@ -762,18 +765,18 @@ def _new_proxy_session() -> aiohttp.ClientSession:
     )
 
 
-async def _get_proxy_session() -> aiohttp.ClientSession:
-    loop_id = id(asyncio.get_running_loop())
-    session = _proxy_sessions.get(loop_id)
+async def _get_proxy_session(*, browser: bool = False) -> aiohttp.ClientSession:
+    key = (id(asyncio.get_running_loop()), browser)
+    session = _proxy_sessions.get(key)
     if session is not None and not session.closed:
         return session
 
-    lock = _proxy_session_locks.setdefault(loop_id, asyncio.Lock())
+    lock = _proxy_session_locks.setdefault(key, asyncio.Lock())
     async with lock:
-        session = _proxy_sessions.get(loop_id)
+        session = _proxy_sessions.get(key)
         if session is None or session.closed:
             session = _new_proxy_session()
-            _proxy_sessions[loop_id] = session
+            _proxy_sessions[key] = session
         return session
 
 
@@ -5624,16 +5627,18 @@ async def _resolve_terminal_target(
     context_id: str = "default",
     force_refresh: bool = False,
     polling: bool = False,
+    existing_only: bool = False,
 ) -> DshProxyTarget:
     """Resolve one user's private execution gateway without exposing credentials."""
 
-    connection = get_agent_terminal_connection(request, user)
+    connection = await asyncio.to_thread(get_agent_terminal_connection, request, user)
     policy_id = _policy_id(connection)
-    if polling:
+    if polling or existing_only:
         direct_route = await existing_agent_runtime_route(
-            connection, user_id=user.id, policy_id=policy_id, context_id=context_id
+            connection, user_id=user.id, policy_id=policy_id, context_id=context_id,
+            **({"require_running": True, "force_refresh": force_refresh} if existing_only else {}),
         )
-        if direct_route is None:
+        if polling and direct_route is None:
             raise _WorkspaceExecutorIdle()
     else:
         direct_route = await ensure_agent_runtime(
@@ -5719,9 +5724,11 @@ async def _resolve_target(
     context_id: str = "default",
     affinity_key: str = "default",
     agent_session: object | None = None,
+    report_activity: bool = True,
 ) -> DshProxyTarget:
     """Resolve the shared hot DSH gateway."""
-    _report_execution_activity(request, user, context_id)
+    if report_activity:
+        _report_execution_activity(request, user, context_id)
 
     shared_worker = select_harness_worker(
         affinity_key,
@@ -5884,12 +5891,17 @@ async def _terminal_distributed_lock(
     redis_key = _terminal_redis_key(terminal_id, lock=True)
     token = uuid.uuid4().hex
     deadline = asyncio.get_running_loop().time() + _TERMINAL_LOCK_WAIT_SECONDS
-    while not await redis.set(
-        redis_key,
-        token,
-        ex=_TERMINAL_LOCK_SECONDS,
-        nx=True,
-    ):
+    while True:
+        try:
+            if await redis.set(redis_key, token, ex=_TERMINAL_LOCK_SECONDS, nx=True):
+                break
+        except (RedisConnectionError, RedisTimeoutError):
+            # The SET may have succeeded even if its reply never arrived.
+            try:
+                if await redis.get(redis_key) in (token, token.encode()):
+                    break
+            except (RedisConnectionError, RedisTimeoutError) as error:
+                raise HTTPException(503, "Workspace session storage is temporarily unavailable") from error
         if asyncio.get_running_loop().time() >= deadline:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -6665,10 +6677,6 @@ async def _uncached_terminal_workspace_listing(
         terminal_id,
         query={"directory": path},
     )
-
-
-class _WorkspaceExecutorIdle(Exception):
-    """A passive observer has no reachable executor and waits for active use."""
 
 
 def _forget_passive_workspace_route(target, user):
@@ -7590,6 +7598,12 @@ def rewrite_dsh_html(
         )
     if embedded:
         assignments.append("window.__DSH_EMBEDDED__ = true")
+        # The editor starts this script only when an Office tab is opened.
+        # Keep the configured public path so custom proxy prefixes also work.
+        office_url = os.environ.get("ONLYOFFICE_PUBLIC_URL", "").rstrip("/")
+        if office_url:
+            assignments.append("window.__DSH_ONLYOFFICE_PUBLIC_URL__ = "
+                               f"{_json_script_value(office_url)}")
         access = scoped_access_baseline(
             access_session_ids if access_session_ids is not None else [str(session_id or '')],
             read_only=read_only,
@@ -7795,6 +7809,15 @@ async def _proxy_native_file_upload(request, user, context):
         raise HTTPException(415, "Upload requires raw file bytes")
     if not _workspace_name_is_safe(name):
         raise HTTPException(400, "Invalid attachment name")
+    name = "".join(character for character in name if ord(character) >= 32 and ord(character) != 127).strip()
+    if media_type is None:
+        name = re.sub(r'[<>:"|?*]', "_", name).rstrip(". ")
+        if re.fullmatch(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])", name.split(".", 1)[0].rstrip(". "), re.IGNORECASE):
+            name = "_" + name
+    name = _truncate_attachment_name(name, "Invalid attachment name")
+    if media_type is None:
+        name = name.rstrip(". ")
+    name = name if _workspace_name_is_safe(name) else "file"
     try:
         declared = int(request.headers["content-length"]) if "content-length" in request.headers else None
     except ValueError as error:
@@ -7882,18 +7905,22 @@ async def _proxy_native_file_upload(request, user, context):
         raise
 
 
-def _prompt_image_name(part):
-    extension = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}[part["mediaType"]]
-    name = os.path.basename((part.get("name") or "image" + extension).replace("\\", "/"))
-    name = "".join(character for character in name if ord(character) >= 32 and ord(character) != 127).strip()
+def _truncate_attachment_name(name, invalid_detail):
     try:
         stem, suffix = os.path.splitext(name)
         stem_budget = 255 - len(suffix.encode("utf-8"))
         if stem_budget < 1:
-            raise HTTPException(400, "Invalid image filename")
-        name = stem.encode("utf-8")[:stem_budget].decode("utf-8", errors="ignore") + suffix
+            raise HTTPException(400, invalid_detail)
+        return stem.encode("utf-8")[:stem_budget].decode("utf-8", errors="ignore") + suffix
     except UnicodeEncodeError as error:
-        raise HTTPException(400, "Invalid image filename") from error
+        raise HTTPException(400, invalid_detail) from error
+
+
+def _prompt_image_name(part):
+    extension = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}[part["mediaType"]]
+    name = os.path.basename((part.get("name") or "image" + extension).replace("\\", "/"))
+    name = "".join(character for character in name if ord(character) >= 32 and ord(character) != 127).strip()
+    name = _truncate_attachment_name(name, "Invalid image filename")
     return name if _workspace_name_is_safe(name) else "image" + extension
 
 
@@ -8074,9 +8101,11 @@ async def _proxy_owned_post_json(
 async def _proxy_rewind_request(request: Request, path: str, user, context: DshChatContext | None) -> Response:
     """Carry the plugin's existing Fetch contract through the owned chat route."""
     routes = {
-        "api/dsh-rewind/candidates": {"sessionId"},
-        "api/dsh-rewind/v1/preview": {"sessionId", "seq"},
-        "api/dsh-rewind/v1/commit": {"sessionId", "seq", "headSeq", "mode"},
+        "api/dsh-rewind/candidates": ({"sessionId"}, {"sessionId"}),
+        "api/dsh-rewind/v1/preview": ({"sessionId", "seq", "messageId"}, {"sessionId"}),
+        "api/dsh-rewind/v1/commit": (
+            {"sessionId", "seq", "messageId", "headSeq", "mode"}, {"sessionId", "headSeq", "mode"},
+        ),
     }
     if (context is None or request.method != "POST"
         or str(_session_value(context.session, "user_id") or "") != str(user.id)):
@@ -8087,10 +8116,17 @@ async def _proxy_rewind_request(request: Request, path: str, user, context: DshC
         return Response(status_code=499)
     except (ValueError, UnicodeDecodeError) as error:
         raise HTTPException(400, "Invalid rewind request") from error
-    if (not isinstance(payload, dict) or set(payload) != routes[path]
-        or not isinstance(payload.get("sessionId"), str)
+    allowed, required = routes[path]
+    if (not isinstance(payload, dict) or not required.issubset(payload)
+        or not set(payload).issubset(allowed)):
+        raise HTTPException(400, "Invalid rewind request fields")
+    if (not isinstance(payload["sessionId"], str)
         or not _scoped_session_allowed(context, payload["sessionId"])):
         raise HTTPException(403, "Rewind is limited to this conversation")
+    if path != "api/dsh-rewind/candidates" and (("seq" in payload) == ("messageId" in payload)):
+        raise HTTPException(400, "Give either seq or messageId")
+    if "messageId" in payload and (not isinstance(payload["messageId"], str) or not payload["messageId"]):
+        raise HTTPException(400, "Invalid rewind message id")
     if any(type(payload[key]) is not int or payload[key] < 0 for key in ("seq", "headSeq") if key in payload):
         raise HTTPException(400, "Invalid rewind position")
     if "mode" in payload and payload["mode"] != "conversation":
@@ -8563,6 +8599,10 @@ async def _proxy_http_request(
                 context.harness_session_id if context is not None else str(user.id)
             ),
             agent_session=context.session if context is not None else None,
+            report_activity=wire_path.replace(".", "/") not in {
+                "api/session/list", "api/session/events", "api/session/history",
+                "api/session/page", "api/session/projections",
+            },
         )
     session = await _get_proxy_session()
     if wire_path == "api/settings/describe":
@@ -11526,13 +11566,13 @@ async def _proxy_websocket(
             if not task.done():
                 task.cancel()
         # Publish carrier loss before potentially slow stream/worker cleanup.
-        try:
-            await websocket.close(code=1013, reason="Conversation connection lost")
-        except (AttributeError, RuntimeError, WebSocketDisconnect):
-            pass
+        if (getattr(websocket, "application_state", None) != WebSocketState.DISCONNECTED
+            and getattr(websocket, "client_state", None) != WebSocketState.DISCONNECTED):
+            with suppress(AttributeError, RuntimeError, WebSocketDisconnect):
+                await websocket.close(code=1013, reason="Conversation connection lost")
         outcomes = await asyncio.gather(*tasks, return_exceptions=True)
         for outcome in outcomes:
-            if isinstance(outcome, Exception) and not isinstance(outcome, WebSocketDisconnect):
+            if isinstance(outcome, Exception) and not isinstance(outcome, (WebSocketDisconnect, WebSocketDisconnected)):
                 log.warning(
                     "DSH Remote stream failed scope=%s worker=%s reason=%s "
                     "error_type=%s elapsed_ms=%d upstream_close_code=%s",

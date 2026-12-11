@@ -4,10 +4,10 @@ import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   classifyFileType, fileExtension, FileTypeIcon, ReferenceIconRegular, ReferenceIconMedium, type FileTypeKind,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import { classifyCodeFileType } from '../src/code-file-types.ts'
-import css from '../src/FileTypeIcon.module.css'
-import { TRADITIONAL_FILE_ARTWORK } from '../src/traditional-file-artwork.ts'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { classifyCodeFileType } from '../src/client/code-file-types.ts'
+import css from '../src/client/FileTypeIcon.module.css'
+import { TRADITIONAL_FILE_ARTWORK } from '../src/client/traditional-file-artwork.ts'
 
 afterEach(cleanup)
 

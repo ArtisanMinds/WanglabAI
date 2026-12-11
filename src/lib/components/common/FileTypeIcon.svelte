@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { fileGlyphs } from '$lib/utils/file-icons';
-	import { classifyFileType } from '../../../../wangh/dsh/packages/client/ui-primitives/src/file-type-classification';
-	import { isCodeFileType } from '../../../../wangh/dsh/packages/client/ui-primitives/src/code-file-types';
-	import { CODE_FILE_ARTWORK, CODE_FILE_ICON_ID_TOKEN } from '../../../../wangh/dsh/packages/client/ui-primitives/src/code-file-icon-artwork';
-	import { TRADITIONAL_FILE_ARTWORK } from '../../../../wangh/dsh/packages/client/ui-primitives/src/traditional-file-artwork';
-	import css from '../../../../wangh/dsh/packages/client/ui-primitives/src/FileTypeIcon.module.css';
+	import { classifyFileType } from '../../../../wangh/dsh/packages/client/ui-primitives/src/client/file-type-classification';
+	import { isCodeFileType } from '../../../../wangh/dsh/packages/client/ui-primitives/src/client/code-file-types';
+	import { CODE_FILE_ARTWORK, CODE_FILE_ICON_ID_TOKEN } from '../../../../wangh/dsh/packages/client/ui-primitives/src/client/code-file-icon-artwork';
+	import { TRADITIONAL_FILE_ARTWORK } from '../../../../wangh/dsh/packages/client/ui-primitives/src/client/traditional-file-artwork';
+	import css from '../../../../wangh/dsh/packages/client/ui-primitives/src/client/FileTypeIcon.module.css';
 
 	let { name = '', directory = false, className = 'size-5' } = $props<{
 		name?: string;

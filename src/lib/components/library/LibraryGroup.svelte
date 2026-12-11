@@ -125,7 +125,7 @@
 	let candidateRequest: AbortController | null = null;
 	let glossaries: LibraryGlossaryTable[] = [];
 	let saving = false;
-	let articleType = '';
+	let articleType: LibraryArticleType | '' = '';
 	let articleTypes: LibraryArticleType[] = [];
 	let authorOptions: { name: string; count: number }[] = [];
 	let author = '';

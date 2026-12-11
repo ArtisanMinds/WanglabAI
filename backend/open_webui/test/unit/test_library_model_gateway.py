@@ -35,6 +35,37 @@ async def test_standalone_translation_validates_citations_with_protected_math():
 
 
 @pytest.mark.asyncio
+async def test_deepseek_library_completion_streams_and_collects_json(monkeypatch):
+    from open_webui.routers import openai
+    from starlette.responses import StreamingResponse
+
+    model_id = "Library Flash"
+    model = {"id": model_id, "catalogProvider": "deepseek", "catalogModelId": "deepseek-flash"}
+    app = SimpleNamespace(state=SimpleNamespace(MODELS={model_id: model}))
+    request = Request({"type": "http", "app": app})
+    user = SimpleNamespace(id="reader", role="admin")
+    sent = []
+
+    async def stream():
+        yield b'data: {"id":"completion-1","choices":[{"delta":{"content":"{\\\"translation\\\":"}}]}\n\n'
+        yield b'data: {"choices":[{"delta":{"content":"\\\"\xe8\xaf\x91\xe6\x96\x87\\\"}"},"finish_reason":"stop"}]}\n\n'
+        yield b'data: {"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}\n\n'
+        yield b'data: [DONE]\n\n'
+
+    async def generate(_request, payload, _user, **_kwargs):
+        sent.append(payload)
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    monkeypatch.setattr(openai, "generate_chat_completion", generate)
+    complete = model_gateway.openwebui_complete(request, user, job_id="task", purpose="translate")
+    result = await complete(model_id, "Return translation JSON.", "source")
+
+    assert sent[0]["stream"] is True
+    assert json.loads(result["text"]) == {"translation": "译文"}
+    assert result["usage"]["total_tokens"] == 5
+
+
+@pytest.mark.asyncio
 async def test_timed_out_guide_keeps_the_same_provider_call_and_uses_its_late_result():
     calls = []
     respond = asyncio.Event()
@@ -55,20 +86,20 @@ async def test_timed_out_guide_keeps_the_same_provider_call_and_uses_its_late_re
 
 @pytest.fixture
 def mock_library_gateway(monkeypatch):
-    from open_webui.routers import anthropic, openai
+    from open_webui.routers import anthropic, openai, response as responses
 
     monkeypatch.setattr(openai.Models, "get_model_by_id", lambda _id: None)
     monkeypatch.setattr(openai, "check_credit_by_user_id", lambda **_kwargs: None)
     monkeypatch.setattr(openai, "get_headers_and_cookies", AsyncMock(return_value=({}, {})))
     receipt = SimpleNamespace(run=lambda **_kwargs: None, add_usage_to_resp=lambda response: response)
-    for adapter in (openai, anthropic):
+    for adapter in (openai, anthropic, responses):
         monkeypatch.setattr(adapter, "CreditDeduct", lambda **_kwargs: nullcontext(receipt))
     response = SimpleNamespace(status=200, headers={}, close=lambda: None,
                                json=AsyncMock(return_value={"content": [{"type": "text", "text": "{}"}],
                                     "choices": [{"message": {"content": "{}"}}]}))
     http = AsyncMock(return_value=response)
     monkeypatch.setattr(openai.aiohttp, "ClientSession",
-                        lambda **_kwargs: SimpleNamespace(request=http, close=AsyncMock()))
+                        lambda **_kwargs: SimpleNamespace(request=http, post=http, close=AsyncMock()))
     monkeypatch.setattr(openai, "cleanup_response", AsyncMock())
     monkeypatch.setattr(anthropic, "_post_with_redirect", http)
 
@@ -151,6 +182,7 @@ async def test_library_deepseek_payload_at_gateway(mock_library_gateway, protoco
     assert payload["thinking"] == {"type": "enabled"}
     assert payload["max_tokens"] == 12000
     assert "tools" not in payload
+    assert payload["stream"] is True
 
 
 @pytest.mark.asyncio
@@ -202,6 +234,25 @@ async def test_guide_uses_declared_output_capacity_and_explicit_task_budget(
                                                 reasoning_effort="high", max_output_tokens=task_limit)
     await complete(model["id"], "Output JSON.", "source")
     assert json.loads(http.call_args.kwargs["data"])["max_tokens"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
+@pytest.mark.parametrize("purpose", ["guide", "tex"])
+async def test_gpt_63_astra_library_reasoning_reaches_responses(mock_library_gateway, effort, purpose):
+    public_id, native_id = "Library Astra", "gpt-6.3-astra"
+    model = {"id": public_id, "urlIdx": 0, "api_type": "responses", "catalogProvider": "openai",
+             "catalogModelId": native_id}
+    request, user, http = mock_library_gateway(model, "responses")
+    assert model_gateway.text_reasoning_levels(model, public_id) == ("low", "medium", "high", "xhigh", "max")
+    complete = model_gateway.openwebui_complete(request, user, job_id="task", purpose=purpose,
+                                                reasoning_effort=effort)
+    await complete(public_id, "Output JSON.", "Synthetic source.")
+    http.assert_awaited_once()
+    assert http.call_args.args[0] == "https://gateway.test/v1/responses"
+    payload = json.loads(http.call_args.kwargs["data"])
+    assert payload["model"] == native_id
+    assert payload["reasoning"]["effort"] == effort
 
 
 @pytest.mark.asyncio

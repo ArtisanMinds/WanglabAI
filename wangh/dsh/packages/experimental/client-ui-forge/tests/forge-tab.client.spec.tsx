@@ -11,7 +11,7 @@ import type { ContextMenuButtonProps, ContextMenuTarget } from '@deepseek-ai/dsh
 import type { PanelFoldProps } from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { bindSnapshotSelector, contextMenuHook, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
-import { IconBranchOutlineRegular, IconWarningTriangleOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconBranchOutlineRegular, IconWarningTriangleOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { changesAddress } from '../src/client/changes-address.ts'
 import { ChangeRequestsActions, ChangeRequestsSection, type ChangeRequestsActionsProps, type ChangeRequestsSectionProps } from '../src/client/ChangeRequestsSection.tsx'

@@ -5,11 +5,11 @@
 // positions it over this shell's glow area during the hero phase.
 
 import { useEffect, useId, useState } from 'react'
-import type { ReactNode, RefObject } from 'react'
+import type { ReactNode, Ref } from 'react'
 import clsx from 'clsx'
 import {
   IconChevronDownOutlineRegular, IconFolderCloseRegular, WangHMark,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { dshEmbedded, dshEmbeddedLibraryConversation } from '@deepseek-ai/dsh-client-connection/embed'
 import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
 import type { ConversationContentProps } from '../contract/slots.ts'
@@ -54,7 +54,7 @@ export function workspaceLabel(cwd: string): string {
  * @returns the chip button element.
  */
 export function WorkspaceChip({ buttonRef, label, menuOpen = false, disabled = false, onClick, t }: {
-  buttonRef?: RefObject<HTMLButtonElement>
+  buttonRef?: Ref<HTMLButtonElement>
   label?: string | undefined
   menuOpen?: boolean
   disabled?: boolean
@@ -149,7 +149,7 @@ export function HeroShell({ t, renderSlot, headline, children }: HeroShellProps)
           {!library && <span className={css.markHitbox}>
             {dshEmbedded()
               ? <WangHMark size={34} className={css.heroMark} alt={t('hero.modelIconAlt')} />
-              : renderSlot('conversation.hero.brand.mark', { size: 34, className: css.heroMark }, {
+              : renderSlot('conversation.hero.brand.mark', { size: 34 }, {
                 fallback: <WangHMark size={34} className={css.heroMark} alt={t('hero.modelIconAlt')} />,
               })}
           </span>}

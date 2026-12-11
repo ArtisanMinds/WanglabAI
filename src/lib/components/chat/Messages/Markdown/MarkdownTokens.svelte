@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { decode } from 'html-entities';
-	import { onMount, getContext } from 'svelte';
+	import { onMount, getContext, type ComponentProps } from 'svelte';
 	const i18n = getContext('i18n');
 
 	import fileSaver from 'file-saver';
@@ -43,8 +43,8 @@
 	export let topPadding = false;
 
 	export let onSave: Function = () => {};
-	export let onUpdate: Function = () => {};
-	export let onPreview: Function = () => {};
+	export let onUpdate: ComponentProps<typeof CodeBlock>['onUpdate'] = () => {};
+	export let onPreview: ComponentProps<typeof CodeBlock>['onPreview'] = () => {};
 
 	export let onTaskClick: Function = () => {};
 	export let onSourceClick: Function = () => {};
@@ -244,7 +244,7 @@
 										tokenIdx: tokenIdx,
 										item: item,
 										itemIdx: itemIdx,
-										checked: e.target.checked
+										checked: e.currentTarget.checked
 									});
 								}}
 							/>
@@ -279,7 +279,7 @@
 										tokenIdx: tokenIdx,
 										item: item,
 										itemIdx: itemIdx,
-										checked: e.target.checked
+										checked: e.currentTarget.checked
 									});
 								}}
 							/>
@@ -385,7 +385,7 @@
 			</Collapsible>
 		{/if}
 	{:else if token.type === 'html'}
-		<HtmlToken {id} {token} {onSourceClick} />
+		<HtmlToken {id} {token} />
 	{:else if token.type === 'iframe'}
 		<iframe
 			src="{WEBUI_BASE_URL}/api/v1/files/{token.fileId}/content"
@@ -394,8 +394,9 @@
 			frameborder="0"
 			on:load={(e) => {
 				try {
-					e.currentTarget.style.height =
-						e.currentTarget.contentWindow.document.body.scrollHeight + 20 + 'px';
+					const iframe = e.currentTarget as HTMLIFrameElement;
+					iframe.style.height =
+						iframe.contentWindow.document.body.scrollHeight + 20 + 'px';
 				} catch {}
 			}}
 		></iframe>
@@ -424,7 +425,7 @@
 	{:else if token.type === 'text'}
 		{#if top}
 			<p>
-				{#if token.tokens}
+				{#if 'tokens' in token && token.tokens}
 					<MarkdownInlineTokens
 						id={`${id}-${tokenIdx}-t`}
 						tokens={token.tokens}
@@ -436,7 +437,7 @@
 					{unescapeHtml(token.text)}
 				{/if}
 			</p>
-		{:else if token.tokens}
+		{:else if 'tokens' in token && token.tokens}
 			<MarkdownInlineTokens
 				id={`${id}-${tokenIdx}-p`}
 				tokens={token.tokens ?? []}

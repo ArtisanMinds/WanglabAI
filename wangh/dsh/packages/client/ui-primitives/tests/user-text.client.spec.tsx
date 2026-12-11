@@ -5,8 +5,8 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render } from '@testing-library/react'
-import { projectUserText } from '../src/user-text.tsx'
-import { FileTypeIcon } from '../src/FileTypeIcon.tsx'
+import { projectUserText } from '../src/client/user-text.tsx'
+import { FileTypeIcon } from '../src/client/FileTypeIcon.tsx'
 
 const project = (
   text: string,

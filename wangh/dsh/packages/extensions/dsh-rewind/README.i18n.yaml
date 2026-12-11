@@ -1,0 +1,55 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/extensions/dsh-rewind/README.md
+/dsh-rewind:
+  en: b0e1dbcbbacd493c
+  zh: 9e74f7e586cd5af8
+/dsh-rewind/preview:
+  en: db234d38f89775ce
+  zh: 1e7f68df252a8da1
+/dsh-rewind/install:
+  en: 9dee197ab1836c3c
+  zh: fda1764b8c1fd4f7
+/dsh-rewind/usage:
+  en: 06e8681881b41fdf
+  zh: 88dc107e03cd923f
+/dsh-rewind/uninstall:
+  en: b882fd17667d6bd8
+  zh: 096476234386d8df
+/dsh-rewind/what-this-plugin-changes:
+  en: 2a8016a979ed8109
+  zh: 043b967ba75c3aa6
+/dsh-rewind/how-it-works:
+  en: 1efa3cf0fe726327
+  zh: af211d2024e36f0b
+/dsh-rewind/how-it-works/1-conversation-rewind-a-single-mask-not-a-delete:
+  en: 56309f184f3b7f72
+  zh: 43836647b4468647
+/dsh-rewind/scope-and-division-of-labour:
+  en: b271625ef73865da
+  zh: dbbd8ef609518e51
+/dsh-rewind/compatibility:
+  en: 522eae3115a00f8e
+  zh: 8f899e1c29ce5af5
+/dsh-rewind/known-limitations:
+  en: 905816f9482b5447
+  zh: 71403ded54e3a501
+/dsh-rewind/engine-contract:
+  en: 0708d480c8b0ca47
+  zh: 28c07236b61badeb
+/dsh-rewind/security:
+  en: 4b87b9902c9cd279
+  zh: 56ac32364e4c5c4d
+/dsh-rewind/development:
+  en: 54a53d2b9ad4b297
+  zh: bcd2bd5130f408cc
+/dsh-rewind/release:
+  en: 4aab554b86eb66b3
+  zh: 953086722cf31ae7
+/dsh-rewind/license:
+  en: 82fa813f0a93522d
+  zh: 96ce3fded168ed90
+/dsh-rewind/wanglabai-alpha-4-adaptation:
+  en: 9bf5d6e74cbd7c5c
+  zh: cf8d5405aa10f6a9

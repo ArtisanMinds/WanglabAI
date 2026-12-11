@@ -142,16 +142,16 @@
   }
 }
 
-/* Share the embedding host's original sidebar button geometry with the kit's
-   split control: a 32px rounded button around a 20px glyph. */
+/* The kit's compact control, shared with the tab strip's own buttons: a 28px
+   rounded button around a 16px glyph. */
 .panel .iconButton {
   box-sizing: border-box;
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   padding: 6px;
   color: var(--dsw-alias-sidebar-control-ink, var(--dsw-alias-label-secondary));
   line-height: 1;
@@ -162,8 +162,8 @@
 }
 
 .iconButton svg {
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
 }
 .panel .iconButton:focus-visible:not(:disabled) {
   color: var(--dsw-alias-sidebar-control-hover-ink, var(--dsw-alias-label-primary));
@@ -195,10 +195,16 @@
   display: flex;
   flex: none;
   align-items: center;
-  min-height: 42px;
+  min-height: max(42px, calc(2 * var(--wangh-host-controls-center-y, 21px)));
   padding-inline: calc(var(--wangh-host-controls-start-inset, 0px) + 8px) calc(var(--wangh-host-controls-inset, 0px) + 8px);
   background: var(--dsw-alias-bg-base);
   pointer-events: auto;
+}
+
+/* Docked tabs and actions share the host toolbar's measured vertical centre. */
+.panel:not(:has(.returnBar)) :global([data-dockkit-host='dock'] [data-dockkit-strip]) {
+  box-sizing: content-box;
+  padding-block-start: max(0px, calc(var(--wangh-host-controls-center-y, 24px) - 14px));
 }
 
 /* Outside fullscreen, the host overlays the top dock strip itself. */

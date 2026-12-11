@@ -3,7 +3,8 @@
 import { createUserContentFixture } from './user-content-component-fixture.tsx'
 import type { UserContentInput } from '../src/client/contract/slots.ts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
@@ -27,7 +28,14 @@ afterEach(() => {
 })
 
 const t: ChatNodeViewProps['t'] = makeTranslate(zh, commonZh)
-
+const renderUserImages: Parameters<ReturnType<typeof createUserContentFixture>>[1] = () => null
+const userSlots: PropsRenderSlots<'conversation.chat.user.before' | 'conversation.chat.user-actions'> = {
+  renderSlot: () => null,
+  renderSlotChain: (_key, _owner, opts) => opts?.fallback ?? null,
+  SessionProvider: ({ children }) => <>{children}</>,
+}
+let renderUserContent: ReturnType<typeof createUserContentFixture>
+beforeEach(() => { renderUserContent = createUserContentFixture() })
 const RETRY_ID = 'retry-fixture' as Extract<ConversationNode, { kind: 'model-retry' }>['retryId']
 
 // Recency scans the whole transcript; a detached fixture is its own latest row.
@@ -42,10 +50,19 @@ interface MessageItemProps {
   readonly openCompaction?: React.ComponentProps<typeof CompactionNodeView>['openCompaction']
   readonly referenceLabels?: readonly string[]
   readonly skillNames?: readonly string[]
+  /** Whether the retry chain's owning turn ended with an error. */
+  readonly retryFailed?: boolean
+  /** Whether the latest retried request is still in flight. */
+  readonly retryInFlight?: boolean
+  /** Whether the Turn shows its step runs behind group headers. */
+  readonly stepRunsGrouped?: boolean
 }
 
 /** Legacy-node fixture adapter for the independently registered renderers. */
-function MessageItem({ node, t: translate, openCompaction, referenceLabels, skillNames }: MessageItemProps) {
+function MessageItem({
+  node, t: translate, openCompaction, referenceLabels, skillNames,
+  retryFailed = false, retryInFlight = false, stepRunsGrouped = false,
+}: MessageItemProps) {
   const kind = node.kind === 'assistant' ? 'assistant-step' : node.kind
   const viewNode: ChatConversationViewNode = {
     key: `fixture:${node.kind}:${node.seq}`,
@@ -56,7 +73,7 @@ function MessageItem({ node, t: translate, openCompaction, referenceLabels, skil
     location: { kind: 'session' },
     visibility: 'visible',
     data: node.kind === 'model-retry'
-      ? { attempts: [node], current: node }
+      ? { attempts: [node], current: node, inFlight: retryInFlight, failed: retryFailed }
       : (node.kind === 'user' || node.kind === 'steering') && (referenceLabels !== undefined || skillNames !== undefined)
         ? {
           ...node,
@@ -65,19 +82,18 @@ function MessageItem({ node, t: translate, openCompaction, referenceLabels, skil
         }
         : node,
   }
-  const renderUserContent = createUserContentFixture({ openFile: vi.fn(), openSkill: vi.fn() })
-  const props = {
-    renderSlotChain: (_key: string, _owner: object, opts?: { fallback?: React.ReactNode }) => opts?.fallback ?? null,
-    renderFactorySlot: (name: string, input: object) => {
-      if (name !== 'conversation.chat.user.content') throw new Error(`Unexpected Factory: ${name}`)
-      return renderUserContent(input as UserContentInput, () => null, translate)
-    }, loadImage: unusedImageLoader,
-    node: viewNode, t: translate, renderSlot, useSession: bindSnapshotSelector(createSnapshotStore({ running: false })), openFile: vi.fn(), openSkill: vi.fn(), useBilling: bindSnapshotSelector(createSnapshotStore(undefined)), useChat: useDetachedChat,
-  } as unknown as ChatNodeViewProps
+  const renderUserFactory: ChatNodeViewProps['renderFactorySlot'] = (name, input) => {
+    if (name !== 'conversation.chat.user.content') throw new Error(`Unexpected user Factory: ${name}`)
+    return renderUserContent(input as UserContentInput, renderUserImages, translate)
+  }
+  const props: Partial<Omit<ChatNodeViewProps, 'node'>> & { node: ChatConversationViewNode } = {
+    node: viewNode, t: translate, loadImage: unusedImageLoader, renderFactorySlot: renderUserFactory,
+    openFile: vi.fn(), useSession: selector => selector({ running: false } as never), useChat: useDetachedChat, stepRunsGrouped,
+  }
   switch (node.kind) {
     case 'user':
     case 'steering':
-      return <UserMessageNodeView {...props as ChatNodeViewProps<'user' | 'steering'>} renderSlotChain={(_key, _owner, opts) => opts?.fallback ?? null} />
+      return <UserMessageNodeView {...props as ChatNodeViewProps<'user' | 'steering'>} {...userSlots} />
     case 'context':
       return <ContextMessageNodeView {...props as ChatNodeViewProps<'context'>} />
     case 'compaction':
@@ -922,14 +938,19 @@ describe('MessageItem arms', () => {
         }}
       />,
     )
-    const details = view.container.querySelector('details')
-    const summary = view.container.querySelector('summary')
-    expect(details?.open).toBe(false)
-    expect(details?.dataset.active).toBe('true')
+    const row = view.container.querySelector('[data-retry-row]') as HTMLElement
+    const summary = row.querySelector('[data-disclosure-row]') as HTMLElement
+    expect(summary.getAttribute('aria-expanded')).toBe('false')
+    expect(row.dataset.active).toBe('true')
+    expect(row.dataset.failed).toBeUndefined()
     expect(view.getByRole('status').textContent).toBe('正在重试模型请求（1/2） · 3s')
+    expect(within(summary).getAllByText('正在重试模型请求（1/2）').length).toBeGreaterThan(0)
+    expect(view.queryByText('重试延迟：')).toBeNull()
+    fireEvent.click(summary)
     expect(view.getByText('重试延迟：').parentElement?.textContent).toBe('重试延迟：2500毫秒')
     expect(view.getByText('失败原因：').parentElement?.textContent).toBe('失败原因：模型服务暂时不可用，请稍后重试。')
     expect(view.container.textContent).not.toContain('连接被重置')
+    fireEvent.click(summary)
 
     act(() => { vi.advanceTimersByTime(1_100) })
     expect(view.getByRole('status').textContent).toBe('正在重试模型请求（1/2） · 2s')
@@ -959,9 +980,10 @@ describe('MessageItem arms', () => {
     )
     expect(view.getByRole('status').textContent).toBe('正在重试模型请求（2/2） · 4s')
 
-    if (summary === null) throw new Error('retry summary missing')
     fireEvent.click(summary)
-    expect(details?.open).toBe(true)
+    expect(summary.getAttribute('aria-expanded')).toBe('true')
+    expect(view.getByText('重试延迟：').parentElement?.textContent).toBe('重试延迟：3500毫秒')
+    expect(view.getByText('失败原因：').parentElement?.textContent).toBe('失败原因：模型服务暂时不可用，请稍后重试。')
 
     view.rerender(
       <MessageItem t={t} node={{
@@ -982,7 +1004,7 @@ describe('MessageItem arms', () => {
       }}
       />,
     )
-    expect(details?.dataset.active).toBeUndefined()
+    expect(row.dataset.active).toBeUndefined()
     expect(view.getByRole('status').textContent).toBe('已重试模型请求（2/2） · 4s')
 
     view.rerender(
@@ -1025,6 +1047,73 @@ describe('MessageItem arms', () => {
       />,
     )
     expect(view.getByRole('status').textContent).toBe('模型请求重试已取消（1/2） · 4s')
+  })
+
+  it('keeps the retrying label while the retried request is in flight', () => {
+    const node = {
+      kind: 'model-retry', retryId: RETRY_ID, seq: 9, time: 20_000, retryState: 'started', turn: 1, step: 1,
+      provider: 'mock', mode: 'normal', policyKey: 'mock-normal', retry: 1, maxRetries: 2, delayMs: 1_000,
+      failure: { code: 'SERVER', message: 'unavailable' },
+    } as const satisfies ConversationNode
+    const view = render(<MessageItem t={t} node={node} retryInFlight />)
+    const row = view.container.querySelector('[data-retry-row]') as HTMLElement
+    expect(row.dataset.active).toBe('true')
+    expect(view.getByRole('status').textContent).toBe('正在重试模型请求（1/2） · 1s')
+    view.rerender(<MessageItem t={t} node={node} />)
+    expect(row.dataset.active).toBeUndefined()
+    expect(view.getByRole('status').textContent).toBe('已重试模型请求（1/2） · 1s')
+  })
+
+  it('marks an empty model answer with the warning glyph', () => {
+    const node = {
+      kind: 'model-retry', retryId: RETRY_ID, seq: 9, time: 20_000, retryState: 'started', turn: 1, step: 1,
+      provider: 'mock', mode: 'normal', policyKey: 'mock-normal', retry: 1, maxRetries: 1, delayMs: 1_000,
+      failure: { code: 'EMPTY_RESPONSE', message: 'empty' },
+    } as const satisfies ConversationNode
+    const view = render(<MessageItem t={t} node={node} retryFailed />)
+    expect(view.container.querySelector('[data-retry-row] svg')?.getAttribute('data-icon'))
+      .toBe('dsw-icon-warning-outline-regular')
+  })
+
+  it('marks a retry row beside step-group headers for the header type size', () => {
+    const node = {
+      kind: 'model-retry', retryId: RETRY_ID, seq: 9, time: 20_000, retryState: 'started', turn: 1, step: 1,
+      provider: 'mock', mode: 'normal', policyKey: 'mock-normal', retry: 1, maxRetries: 2, delayMs: 1_000,
+      failure: { code: 'SERVER', message: 'unavailable' },
+    } as const satisfies ConversationNode
+    const flat = render(<MessageItem t={t} node={node} />)
+    const flatClass = (flat.container.querySelector('[data-retry-row]') as HTMLElement).className
+    flat.unmount()
+    const grouped = render(<MessageItem t={t} node={node} stepRunsGrouped />)
+    expect((grouped.container.querySelector('[data-retry-row]') as HTMLElement).className).not.toBe(flatClass)
+  })
+
+  it('swaps the retry glyph for the alert variant once the chain finally fails', () => {
+    const node = {
+      kind: 'model-retry',
+      retryId: RETRY_ID,
+      seq: 9,
+      time: 20_000,
+      retryState: 'started',
+      turn: 1,
+      step: 1,
+      provider: 'mock',
+      mode: 'normal',
+      policyKey: 'mock-normal',
+      retry: 1,
+      maxRetries: 1,
+      delayMs: 1_000,
+      failure: { code: 'TRANSPORT', message: '连接被重置' },
+    } as const satisfies ConversationNode
+    const view = render(<MessageItem t={t} node={node} />)
+    expect(view.container.querySelector('[data-retry-row] svg')?.getAttribute('data-icon'))
+      .toBe('dsw-icon-wifi-outline-regular')
+    expect((view.container.querySelector('[data-retry-row]') as HTMLElement).dataset.failed).toBeUndefined()
+
+    view.rerender(<MessageItem t={t} node={node} retryFailed />)
+    expect(view.container.querySelector('[data-retry-row] svg')?.getAttribute('data-icon'))
+      .toBe('dsw-icon-wifi-off-outline-regular')
+    expect((view.container.querySelector('[data-retry-row]') as HTMLElement).dataset.failed).toBe('true')
   })
 
 })

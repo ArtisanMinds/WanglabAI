@@ -1,48 +1,48 @@
-<div class="_markdown_404681">
+<div class="_markdown_a633fb">
   <p>
     <a href="https://example.com" rel="noopener noreferrer" target="_blank">
-      <svg aria-hidden="true" class="_linkIcon_404681" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
+      <svg aria-hidden="true" class="_linkIcon_a633fb" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
         <use href="#dsw-icon-globe-outline-medium">
       #text "https ok"
     #text " and "
     <a href="mailto:dev@example.com">
-      <svg aria-hidden="true" class="_linkIcon_404681" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
+      <svg aria-hidden="true" class="_linkIcon_a633fb" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
         <use href="#dsw-icon-globe-outline-medium">
       #text "mailto ok"
     #text "."
   <p>
     #text "relative dropped and js dropped and "
     <a href="HTTPS://example.com" rel="noopener noreferrer" target="_blank">
-      <svg aria-hidden="true" class="_linkIcon_404681" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
+      <svg aria-hidden="true" class="_linkIcon_a633fb" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
         <use href="#dsw-icon-globe-outline-medium">
       #text "upper kept"
     #text "."
   <p>
     <a href="https://deepseek.com" rel="noopener noreferrer" target="_blank">
-      <svg aria-hidden="true" class="_linkIcon_404681" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
+      <svg aria-hidden="true" class="_linkIcon_a633fb" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
         <use href="#dsw-icon-globe-outline-medium">
       #text "https://deepseek.com"
     #text " and bare autolink "
     <a href="https://autolink.example.com" rel="noopener noreferrer" target="_blank">
-      <svg aria-hidden="true" class="_linkIcon_404681" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
+      <svg aria-hidden="true" class="_linkIcon_a633fb" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
         <use href="#dsw-icon-globe-outline-medium">
       #text "https://autolink.example.com"
     #text " literal."
   <p>
     #text "中文 "
     <a href="https://autolink.example.com/a" rel="noopener noreferrer" target="_blank">
-      <svg aria-hidden="true" class="_linkIcon_404681" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
+      <svg aria-hidden="true" class="_linkIcon_a633fb" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
         <use href="#dsw-icon-globe-outline-medium">
       #text "https://autolink.example.com/a"
     #text "。后文 ends before CJK punctuation."
   <p>
     #text "[spaces encoded]("
     <a href="https://example.com/a" rel="noopener noreferrer" target="_blank">
-      <svg aria-hidden="true" class="_linkIcon_404681" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
+      <svg aria-hidden="true" class="_linkIcon_a633fb" data-icon="dsw-icon-globe-outline-medium" height="14" width="14">
         <use href="#dsw-icon-globe-outline-medium">
       #text "https://example.com/a"
     #text " b)"
   <p>
     <a href="https://example.com/target" rel="noopener noreferrer" target="_blank">
-      <img alt="linked badge" class="_image_404681" decoding="async" loading="lazy" referrerpolicy="no-referrer" src="https://example.com/badge.png">
+      <img alt="linked badge" class="_image_a633fb" decoding="async" loading="lazy" referrerpolicy="no-referrer" src="https://example.com/badge.png">
     #text " image-only anchors carry no leading glyph."

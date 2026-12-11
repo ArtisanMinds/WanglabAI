@@ -7,8 +7,8 @@ const main = { path: 'main.tex', revision: 1, content: 'saved text' };
 const bib = { path: 'refs.bib', revision: 1, content: 'saved bibliography' };
 
 describe('personal writing autosave', () => {
-	beforeEach(() => vi.useFakeTimers());
-	afterEach(() => vi.useRealTimers());
+	beforeEach(() => { vi.useFakeTimers(); });
+	afterEach(() => { vi.useRealTimers(); });
 
 	it('saves each edited file after a pause in typing', async () => {
 		const persist = vi.fn(async (file: Source) => ({ ...file, revision: file.revision + 1 }));

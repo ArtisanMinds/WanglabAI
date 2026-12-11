@@ -25,22 +25,22 @@
 
 	export let dragAndDrop = true;
 
-	let folderElement;
+	let folderElement: HTMLDivElement;
 	let loaded = false;
 
 	let draggedOver = false;
 
-	const onDragOver = (e) => {
+	const onDragOver = (e: DragEvent) => {
 		e.preventDefault();
 		e.stopPropagation();
 		draggedOver = true;
 	};
 
-	const onDrop = (e) => {
+	const onDrop = (e: DragEvent) => {
 		e.preventDefault();
 		e.stopPropagation();
 
-		if (folderElement.contains(e.target)) {
+		if (e.target instanceof Node && folderElement.contains(e.target) && e.dataTransfer) {
 			console.log('Dropped on the Button');
 
 			if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
@@ -54,9 +54,10 @@
 
 							// Read the JSON file with FileReader
 							const reader = new FileReader();
-							reader.onload = async function (event) {
+							reader.onload = async function () {
+								if (typeof reader.result !== 'string') return;
 								try {
-									const fileContent = JSON.parse(event.target.result);
+									const fileContent = JSON.parse(reader.result);
 									console.log('Parsed JSON Content: ', fileContent);
 									open = true;
 									dispatch('import', fileContent);
@@ -96,7 +97,7 @@
 		}
 	};
 
-	const onDragLeave = (e) => {
+	const onDragLeave = (e: DragEvent) => {
 		e.preventDefault();
 		e.stopPropagation();
 

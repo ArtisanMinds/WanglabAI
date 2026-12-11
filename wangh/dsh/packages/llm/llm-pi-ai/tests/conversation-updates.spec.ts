@@ -81,6 +81,41 @@ const addition = () => createDeveloperMessage({ source: { kind: 'tool-registry' 
 ] })
 
 describe('serialized conversation updates', () => {
+  it.each(['low', 'medium', 'high', 'xhigh', 'max'])('sends GPT-6.3 Astra %s effort through Responses', async (effort) => {
+    const { requests, paths } = await send('openai', 'gpt-6.3-astra', {
+      messages: [user('Reply briefly.')], reasoningEffort: brandString<ReasoningEffortId>(effort),
+    })
+    expect(paths).toEqual(['/responses'])
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toMatchObject({ model: 'gpt-6.3-astra', stream: true, reasoning: { effort } })
+  })
+
+  it.each([
+    ['anthropic', 'claude-opus-5-5'],
+    ['openai', 'gpt-5.5'],
+    ['openai', 'gpt-6.3-astra'],
+    ['deepseek', 'deepseek-flash'],
+    ['google', 'gemini-2.5-pro'],
+  ])('keeps required search queries on the %s wire', async (provider, modelId) => {
+    const search: ToolSchema = {
+      name: 'web_search', description: 'Search the web for current information.',
+      parameters: {
+        type: 'object', properties: {
+          queries: { type: 'array', items: { type: 'string' } },
+          count: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
+        }, required: ['queries'],
+      },
+    }
+    const { requests } = await send(provider, modelId, { messages: [user('Find robotics papers.')], tools: [search] })
+    const tools = (requests[0] as { tools: Record<string, unknown>[] }).tools
+    const first = tools[0]!
+    const declaration = (first.function ?? (first.functionDeclarations as unknown[] | undefined)?.[0] ?? first) as Record<string, unknown>
+    expect(declaration.name).toBe('web_search')
+    const schema = (declaration.input_schema ?? declaration.parametersJsonSchema ?? declaration.parameters) as Record<string, unknown>
+    expect(schema.required).toEqual(expect.arrayContaining(['queries']))
+    expect(schema.properties).toMatchObject({ queries: { items: { type: 'string' }, type: 'array' } })
+  })
+
   it('keeps the selected effort out of the message list on the first relay request', async () => {
     const options = { messages: [system('initial'), user('hello')], reasoningEffort: brandString<ReasoningEffortId>('high') }
     const { requests: native } = await send('anthropic', 'claude-opus-5-5', options)
@@ -94,7 +129,7 @@ describe('serialized conversation updates', () => {
     })
   })
 
-  it.each(['claude-opus-5-5', 'claude-sonnet-5-5'])('sends standard Messages roles and top-level effort for %s on the relay', async modelId => {
+  it.each(['claude-opus-5-5', 'claude-sonnet-5-5'])('sends standard Messages roles and top-level effort for %s on the relay', async (modelId) => {
     const compat = { supportsMidConvoSystemMessages: false, supportsMidConvoToolChanges: false, supportsMidConvoEffort: false }
     const update = addition()
     const { requests } = await send('anthropic', modelId, {
@@ -112,6 +147,77 @@ describe('serialized conversation updates', () => {
     const { messages } = requests[0] as { messages: { role: string }[] }
     expect(messages.every(message => ['user', 'assistant'].includes(message.role))).toBe(true)
     expect(JSON.stringify(messages)).toContain('updated prompt')
+  })
+
+  it('sends Claude web_search with a strict schema and nullable optional count', async () => {
+    const search: ToolSchema = {
+      name: 'web_search',
+      description: 'Search the web for current information.',
+      parameters: {
+        type: 'object',
+        properties: {
+          queries: { type: 'array', items: { type: 'string' }, description: 'Search terms.' },
+          count: { oneOf: [{ type: 'integer' }, { type: 'null' }], description: 'Optional result count.' },
+        },
+        required: ['queries'],
+      },
+    }
+    const { requests } = await send('anthropic', 'claude-sonnet-5-5', {
+      messages: [user('Search for the latest information.')],
+      tools: [search],
+    }, 'fixture-key', { supportsStrictTools: true })
+
+    const tools = (requests[0] as { tools: Record<string, unknown>[] }).tools
+    expect(tools.find(tool => tool.name === 'web_search')).toMatchObject({
+      strict: true,
+      input_schema: {
+        type: 'object',
+        properties: {
+          queries: { type: 'array', items: { type: 'string' }, minItems: 1 },
+          count: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+        },
+        required: ['queries', 'count'],
+        additionalProperties: false,
+      },
+    })
+  })
+
+  it.each([false, true])('requires search queries for newly added or historical Claude declarations (historical: %s)', async (legacy) => {
+    const search: ToolSchema = {
+      name: 'web_search',
+      description: 'Search the web for current information.',
+      parameters: {
+        type: 'object',
+        properties: {
+          queries: { type: 'array', items: { type: 'string' }, description: 'Search terms.' },
+          count: { oneOf: [{ type: 'integer' }, { type: 'null' }], description: 'Optional result count.' },
+        },
+        required: ['queries'],
+      },
+    }
+    const update = createDeveloperMessage({ source: { kind: 'tool-registry' }, content: [
+      { type: 'text', text: 'Search is now available.' },
+      { type: 'tool-addition', toolName: search.name },
+    ] })
+    const historical = { ...search, parameters: { ...search.parameters, required: [] } }
+    const { requests } = await send('anthropic', 'claude-opus-4-8', {
+      messages: [user('Find current information.'), update],
+      tools: [legacy ? historical : search],
+      toolHistory: {
+        tools: legacy ? [historical] : [],
+        updates: legacy ? [] : [{ messageId: update.id, additions: [search] }],
+      },
+    })
+
+    const request = requests[0] as { tools: unknown[]; messages: { role: string; content: unknown }[] }
+    expect(request.tools.some(tool => (tool as Record<string, unknown>).name === 'web_search')).toBe(legacy)
+    const systemMessage = request.messages.find(message => message.role === 'system' && Array.isArray(message.content))
+    const serializedContent = JSON.stringify(legacy ? request.tools : systemMessage?.content)
+    expect(serializedContent.includes('"type":"tool_addition"')).toBe(!legacy)
+    expect(serializedContent).toContain('"name":"web_search"')
+    expect(serializedContent).toContain('"strict":true')
+    expect(serializedContent).toContain('"required":["queries","count"]')
+    expect(serializedContent).toContain('"minItems":1')
   })
 
   it('retains catalog OpenAI effort in replay while changing the next effort', async () => {
@@ -224,6 +330,7 @@ describe('serialized conversation updates', () => {
   })
 
   it.each([
+    { provider: 'deepseek', modelId: 'deepseek-flash', field: 'messages', role: 'system' },
     { provider: 'moonshotai', modelId: 'kimi-k3', field: 'messages', role: 'system' },
     { provider: 'openai', modelId: 'gpt-5.4', field: 'input', role: 'developer' },
   ])('preserves update placement through $provider', async ({ provider, modelId, field, role }) => {
@@ -240,6 +347,25 @@ describe('serialized conversation updates', () => {
       expect.objectContaining({ role, content: 'updated\n\nrule' }),
       expect.objectContaining({ role: 'user' }),
     ])
+  })
+
+  it('keeps optional Groq tool parameters optional on the wire', async () => {
+    const parameters = { type: 'object', properties: { filter: { type: 'string' } } }
+    const { requests } = await send('groq', 'openai/gpt-oss-120b', {
+      messages: [user('search')], tools: [{ ...added, parameters }],
+    })
+    expect(requests[0]).toHaveProperty('tools.0.function.parameters', parameters)
+    expect(requests[0]).not.toHaveProperty('tools.0.function.strict')
+  })
+
+  it('sends a late system message as a reminder on DeepSeek V4 Pro', async () => {
+    const { requests } = await send('deepseek', 'deepseek-v4-pro', {
+      messages: [system('initial'), user('first'), system('updated')],
+    })
+    expect(requests[0]).toMatchObject({ messages: [
+      { role: 'system', content: 'initial' }, { role: 'user', content: [{ type: 'text', text: 'first' }] },
+      { role: 'user', content: '<system-reminder>\nupdated\n</system-reminder>' },
+    ] })
   })
 
   it('keeps system reminders in history and current tools on unsupported routes', async () => {
@@ -284,23 +410,28 @@ describe('historical tool availability on the wire', () => {
     })
   })
 
-  it('loads Codex tool additions through tool-search output', async () => {
+  it('declares Codex tools and their additions as additional-tools input items', async () => {
     // Codex extracts an account id from the token before contacting the mock server.
     const payload = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture-account' } })).toString('base64url')
     const token = `e30.${payload}.fixture`
     const update = addition()
-    const { requests } = await send('openai-codex', 'gpt-5.5', {
+    const { requests } = await send('openai-codex', 'gpt-5.6-sol', {
       messages: [user('first'), update], tools: [baseline, added],
       toolHistory: { tools: [baseline], updates: [{ messageId: update.id, additions: [added] }] },
     }, token)
     expect(requests).toHaveLength(1)
+    expect(requests[0]).not.toHaveProperty('tools')
     expect(requests[0]).toMatchObject({
-      tools: [{ type: 'function', name: 'read' }],
       input: [
+        { type: 'additional_tools', role: 'developer', tools: [{ type: 'function', name: 'read' }] },
         { role: 'user', content: [{ type: 'input_text', text: 'first' }] },
-        { type: 'tool_search_call', execution: 'client', arguments: { query: 'search', limit: 1 } },
-        { type: 'tool_search_output', execution: 'client', tools: [
-          { type: 'function', name: 'search', description: added.description, parameters: added.parameters, defer_loading: true },
+        {
+          role: 'developer',
+          content: 'This is an incremental tools update. Previously declared tools remain available unless explicitly marked unavailable.'
+            + ' A tool declared again here is available again, and its latest definition replaces the earlier one.',
+        },
+        { type: 'additional_tools', role: 'developer', tools: [
+          { type: 'function', name: 'search', description: added.description, parameters: added.parameters },
         ] },
         { role: 'developer', content: 'Instruction one.\n\nInstruction two.' },
       ],
@@ -327,15 +458,16 @@ describe('historical tool availability on the wire', () => {
   it('rebuilds the Responses baseline after its immediate tool is removed', async () => {
     const update = addition()
     const remove = createDeveloperMessage({ source: { kind: 'tool-registry' }, content: [{ type: 'tool-removal', toolName: 'read' }] })
-    const { requests } = await send('openai', 'gpt-5.4', {
+    const { requests } = await send('openai', 'gpt-5.6-sol', {
       messages: [user('first'), update, remove], tools: [added],
       toolHistory: { tools: [baseline], updates: [
         { messageId: update.id, additions: [added] }, { messageId: remove.id, additions: [] },
       ] },
     })
     expect(requests).toHaveLength(1)
-    expect(requests[0]).toHaveProperty('tools', [expect.objectContaining({ name: 'search' })])
+    expect(requests[0]).not.toHaveProperty('tools')
     expect(requests[0]).toHaveProperty('input', [
+      { type: 'additional_tools', role: 'developer', tools: [expect.objectContaining({ name: 'search' })] },
       { role: 'user', content: [{ type: 'input_text', text: 'first' }] },
       { role: 'developer', content: 'Instruction one.\n\nInstruction two.' },
     ])

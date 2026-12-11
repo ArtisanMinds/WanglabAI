@@ -90,10 +90,10 @@ export function listedUnder(item: InputTriggerCandidate, tab: string | undefined
   return tab === undefined || item.tab === undefined || item.tab === tab
 }
 
-/** First listed item of the first non-empty ready group, or null. */
+/** First listed item in menu order, waiting for any earlier pending group. */
 function firstHighlight(groups: MenuState['groups'], tab: string | undefined): MenuState['highlight'] {
   for (const g of groups) {
-    if (g.status !== 'ready') continue
+    if (g.status === 'pending') return null
     const index = g.items.findIndex(item => listedUnder(item, tab))
     if (index >= 0) return { source: g.source, index }
   }
@@ -126,7 +126,11 @@ function positions(groups: MenuState['groups'], tab: string | undefined): { sour
 /** Settle the highlight against the tab the new groups list. */
 function revalidate(state: MenuState, groups: MenuState['groups']): MenuState {
   const tab = activeTab({ groups, tab: state.tab })
-  const highlight = validHighlight(state.highlight, groups, tab) ?? firstHighlight(groups, tab)
+  // Keep a previously highlighted row while its group revalidates. It stays
+  // unpickable until the group is ready, and is then checked against the tab.
+  const parked = state.highlight && groups.some(g => g.source === state.highlight?.source && g.status === 'pending')
+    ? state.highlight : null
+  const highlight = validHighlight(state.highlight, groups, tab) ?? parked ?? firstHighlight(groups, tab)
   return { ...state, groups, highlight }
 }
 

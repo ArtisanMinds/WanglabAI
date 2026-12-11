@@ -331,6 +331,9 @@ def verify_compose_images(compose_path, release):
     for service, image in expected.items():
         if services[service]['image'] != image:
             raise ValueError(f'Canonical Compose image for {service} differs from the release record')
+    deployment_id = services['webui'].get('environment', {}).get('DEPLOYMENT_ID')
+    if deployment_id and deployment_id != release['build_hash']:
+        raise ValueError('Canonical Compose DEPLOYMENT_ID differs from the release record')
     if ('tex' in plugins
             and services['webui']['environment'].get('LIBRARY_TEX_IMAGE') != plugins['tex']['name']):
         raise ValueError('Canonical Compose LIBRARY_TEX_IMAGE differs from the release record')

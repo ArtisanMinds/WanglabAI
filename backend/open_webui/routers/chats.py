@@ -2074,18 +2074,45 @@ class CloneForm(BaseModel):
 async def clone_chat_by_id(
     form_data: CloneForm,
     id: str,
+    request: Request,
     user=Depends(get_verified_user),
     db: Session = Depends(get_session),
 ):
     chat = Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
     if chat:
-        _reject_legacy_dsh_operation(
-            chat,
-            operation="cloning",
-            user_id=user.id,
-            db=db,
-        )
         await _verify_project_access(chat.project_id, user.id, db)
+        if _is_dsh_native_chat(chat, user_id=user.id, db=db):
+            from open_webui.routers import dsh_web
+            from open_webui.routers.agent_files import _request_with
+            from open_webui.utils.dsh_wire import remote_request
+            from open_webui.utils.dsh_wire_compat import DSH_WIRE_HEADER, DSH_WIRE_VERSION
+
+            context = await dsh_web._resolve_scoped_surface_context(request, user, id)
+            envelope = remote_request(
+                "session.fork", {"sessionId": context.harness_session_id}, str(uuid.uuid4())
+            )
+            fork_request = _request_with(request, method="POST",
+                body=json.dumps(envelope).encode(),
+                headers={"Content-Type": "application/json", DSH_WIRE_HEADER: DSH_WIRE_VERSION})
+            response = await dsh_web._proxy_http(
+                fork_request, f"api/{envelope['method']}", user, context=context
+            )
+            if response.status_code != 200:
+                return response
+            result = json.loads(response.body)["result"]
+            if not result["ok"]:
+                error = result["error"]
+                raise HTTPException(
+                    409 if error["code"] == "session/fork-unavailable" else 502,
+                    error["message"],
+                )
+            child_id = result["value"]["sessionId"]
+            cloned = Chats.get_chat_by_id_and_user_id(child_id, user.id, db=db)
+            if cloned is None:
+                raise HTTPException(500, "WanglabAI could not save the conversation branch")
+            if form_data.title:
+                cloned = Chats.update_chat_by_id(child_id, {**cloned.chat, "title": form_data.title}, db=db)
+            return ChatResponse(**cloned.model_dump())
         updated_chat = {
             **chat.chat,
             "originalChatId": chat.id,

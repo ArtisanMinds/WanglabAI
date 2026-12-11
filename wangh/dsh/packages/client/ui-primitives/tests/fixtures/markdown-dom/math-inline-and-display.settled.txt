@@ -1,4 +1,4 @@
-<div class="_markdown_404681">
+<div class="_markdown_a633fb">
   <p>
     #text "Einstein wrote "
     <span data-math-source="$E = mc^2$">
@@ -46,7 +46,7 @@
                           <span class="mord mtight">
                             #text "2"
     #text " inline."
-  <span class="_mathBlock_404681" data-math-source="$$\n\\frac{\\partial \\mathbf{u}}{\\partial t} + (\\mathbf{u} \\cdot \\nabla)\\mathbf{u} = -\\frac{1}{\\rho}\\nabla p\n$$">
+  <span class="_mathBlock_a633fb" data-math-source="$$\n\\frac{\\partial \\mathbf{u}}{\\partial t} + (\\mathbf{u} \\cdot \\nabla)\\mathbf{u} = -\\frac{1}{\\rho}\\nabla p\n$$">
     <span class="katex-display">
       <span class="katex">
         <span class="katex-mathml">
@@ -230,7 +230,7 @@
                       <span>
               <span class="mclose nulldelimiter">
     #text " and display:"
-  <span class="_mathBlock_404681" data-math-source="\\[\\frac{\\pi}{4} < \\theta < \\frac{\\pi}{2}\\]">
+  <span class="_mathBlock_a633fb" data-math-source="\\[\\frac{\\pi}{4} < \\theta < \\frac{\\pi}{2}\\]">
     <span class="katex-display">
       <span class="katex">
         <span class="katex-mathml">
