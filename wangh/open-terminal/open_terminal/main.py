@@ -47,7 +47,7 @@ from open_terminal.utils.runner import subprocess_environment, workspace_termina
 from open_terminal.env import WORKSPACE_TERMINAL
 from open_terminal.utils.fs import UserFS, FullFileResponse, TemporaryFileResponse, edit_patch, text_file_response, line_range_offsets, file_etag, FilePreconditionFailed
 from open_terminal.utils.limits import CHUNK_SIZE, NormalizeNullQueryMiddleware, run_io, run_worker
-from open_terminal.utils.office_preview import OFFICE_EXTENSIONS, MAX_PREVIEW_BYTES, cached_office_preview, render_office_preview
+from open_terminal.utils.office_preview import OFFICE_EXTENSIONS, MAX_PREVIEW_BYTES, cached_office_preview, editor_presentation, render_office_preview
 from open_terminal.utils.git import GitRepository
 from open_terminal.utils.system import collect_system_info, foreground_process
 from open_terminal.utils.events import system_events
@@ -163,7 +163,8 @@ def get_system_prompt() -> str:
 
 
 _EXECUTE_DESCRIPTION = (
-    "Run a shell command in the background and return a command ID.\n\n"
+    "Run a shell command and return its output once it finishes. A command still running after the wait "
+    "keeps running and returns a command ID. Set background to true to return the ID right away.\n\n"
     + get_system_info()
 )
 if EXECUTE_DESCRIPTION:
@@ -262,12 +263,28 @@ class ExecRequest(BaseModel):
         None,
         description="Extra environment variables merged into the subprocess environment.",
     )
+    background: bool = Field(
+        False,
+        description="Return right away with a command ID instead of waiting for the command to finish. Use it for commands that keep running, such as servers and watchers.",
+    )
 
 
 class InputRequest(BaseModel):
     input: str = Field(
         ...,
         description="Text to send to the process's stdin. Include newline characters as needed.",
+    )
+
+
+class ManageTerminalRequest(BaseModel):
+    method: Literal["view", "create", "update", "delete"]
+    session_id: str | None = Field(
+        None,
+        description="Terminal from view or create. Required for delete; otherwise defaults to the active terminal, or the last-used one when hidden. Not for create.",
+    )
+    input: str | None = Field(
+        None,
+        description="Literal text to send, for update. Include actual newlines to submit it.",
     )
 
 
@@ -520,7 +537,7 @@ async def get_config():
             "git": shutil.which("git") is not None,
             "events": True,
             "agents": bool(agent_sessions.PROVIDERS),
-            "browser": ENABLE_BROWSER,
+            "browser": ENABLE_BROWSER and browser_available(),
             "desktop": ENABLE_DESKTOP and desktop_available(),
         },
     }
@@ -897,6 +914,33 @@ async def git_issue_action(http_request: Request, action: str, payload: IssueAct
     return await GitRepository(fs, payload.root, cwd).issue_action(action, **payload.model_dump(exclude={"root"}))
 
 
+class GitAccountRequest(BaseModel):
+    root: str = "."
+    # A host or clone URL; without one, the host behind the repository's `origin`.
+    host: str = ""
+    method: str = "token"
+    token: str = ""
+
+
+@app.get("/git/account", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+async def git_account(http_request: Request, root: str = ".", host: str = "", wait: Optional[float] = Query(None, ge=0, le=300),
+                      fs: UserFS = Depends(get_filesystem)):
+    cwd = _get_session_cwd(http_request.headers.get("x-session-id"), fs)
+    return await GitRepository(fs, root, cwd).account(host, wait)
+
+
+@app.post("/git/account", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+async def git_connect(http_request: Request, payload: GitAccountRequest, fs: UserFS = Depends(get_filesystem)):
+    cwd = _get_session_cwd(http_request.headers.get("x-session-id"), fs)
+    return await GitRepository(fs, payload.root, cwd).connect(payload.host, payload.method, payload.token)
+
+
+@app.delete("/git/account", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+async def git_disconnect(http_request: Request, payload: GitAccountRequest, fs: UserFS = Depends(get_filesystem)):
+    cwd = _get_session_cwd(http_request.headers.get("x-session-id"), fs)
+    return await GitRepository(fs, payload.root, cwd).disconnect(payload.host)
+
+
 class GitActionRequest(BaseModel):
     root: str = "."
     files: list[str] = Field(default_factory=list)
@@ -1091,6 +1135,7 @@ async def download_file(
     fs: UserFS = Depends(get_filesystem),
     max_bytes: Annotated[int | None, Query(gt=0)] = None,
     preview: bool = False,
+    office_editor: bool = False,
 ):
     """Stream original bytes, confined to the host's bound workspace."""
     try:
@@ -1116,6 +1161,15 @@ async def download_file(
             stream.close()
             stream = converted
             return _WorkspaceDownloadResponse(stream, media_type="application/pdf")
+        if office_editor and path.lower().endswith(".pptx"):
+            version = file_etag(os.fstat(stream.fileno()))
+            converted = await run_in_threadpool(editor_presentation, stream)
+            if converted is not None:
+                stream.close()
+                stream = converted
+                response = _WorkspaceDownloadResponse(stream)
+                response.headers["etag"] = version
+                return response
         return _WorkspaceDownloadResponse(stream)
     except BaseException:
         stream.close()
@@ -1757,6 +1811,7 @@ class UploadParser(MultiPartParser):
 
 
 
+@app.post("/files/office/upload", include_in_schema=False, dependencies=[Depends(verify_api_key)])
 @app.post(
     "/files/upload",
     include_in_schema=False,
@@ -1799,12 +1854,20 @@ async def upload_file(
     path = os.path.normpath(os.path.join(directory, filename))
 
     async def chunks():
+        if legacy:
+            with await render_office_preview(file.file, filename, legacy=True) as converted:
+                while chunk := await run_in_threadpool(converted.read, CHUNK_SIZE):
+                    yield chunk
+            return
         while chunk := await file.read(CHUNK_SIZE):
             yield chunk
 
     try:
         fs._check_path(path)
         if_match = http_request.headers.get("if-match")
+        legacy = getattr(http_request, "scope", {}).get("path") == "/files/office/upload"
+        if legacy and not if_match:
+            raise HTTPException(400, "Office save requires a file version")
         version = None
         if if_match is not None:
             if not overwrite:
@@ -2111,7 +2174,7 @@ async def execute(
     request: ExecRequest,
     wait: Optional[float] = Query(
         None,
-        description="Seconds to wait for the command to finish before returning. If the command completes in time, output is included inline. Null to return immediately.",
+        description="Seconds to wait for the command to finish before returning; it keeps running after that. Defaults to 300. Ignored when background is true.",
         ge=0,
         le=300,
     ),
@@ -2181,8 +2244,11 @@ async def execute(
     _processes[process_id] = background_process
     _notify_process_list()
 
-    if wait is None and EXECUTE_TIMEOUT:
-        wait = EXECUTE_TIMEOUT
+    if request.background:
+        wait = None
+    elif wait is None:
+        # The most `wait` accepts.
+        wait = EXECUTE_TIMEOUT or 300
     if wait is not None:
         try:
             await asyncio.wait_for(
@@ -2583,11 +2649,15 @@ if ENABLE_TERMINAL:
                     shell_cmd = [os.environ.get("SHELL", "/bin/sh")]
                     cwd = session_cwd or start_directory(fs.home)
 
+                spawn_env = subprocess_environment()
                 if WORKSPACE_TERMINAL:
+                    if os.path.basename(shell_cmd[0]) == "bash":
+                        rcfile = os.path.join(os.path.dirname(os.path.abspath(__file__)), "workspace.bashrc")
+                        shell_cmd.extend(["--rcfile", rcfile, "-i"])
+                        spawn_env["WANGLAB_TERMINAL_WORKSPACE"] = os.path.realpath(FILE_BROWSER_ROOT)
                     shell_cmd = workspace_terminal_command(
                         shell_cmd, cwd, FILE_BROWSER_ROOT, sandbox_mode
                     )
-                spawn_env = subprocess_environment()
                 spawn_env.setdefault("TERM", TERMINAL_TERM)
                 # The shell reaches Open WebUI through the caller's tunnel, with `owui`. `sudo -i` for another
                 # OS user starts a clean login environment, so these don't reach that user's shell.
@@ -2729,16 +2799,25 @@ if ENABLE_TERMINAL:
         session["active"] = any(v["active"] for v in session["viewers"])
 
 
-    def _user_terminal(request: Request) -> dict:
-        # Wanglab: model tools act only on a shell with an attached viewer.
-        # Detached shells keep running for reconnects but receive no tool input.
-        sessions = [
-            session for session in reversed(_terminal_sessions.values())
+    def _user_terminals(request: Request) -> dict[str, dict]:
+        return {
+            session_id: session for session_id, session in _terminal_sessions.items()
             if _owns_terminal(session, request) and session["viewers"] and _session_is_alive(session)
-        ]
+        }
+
+
+    def _user_terminal(request: Request, session_id: str | None = None) -> str:
+        sessions = _user_terminals(request)
+        if session_id:
+            if session_id in sessions:
+                return session_id
+            raise HTTPException(status_code=404, detail="Terminal not found")
         if sessions:
-            return max(sessions, key=lambda session: (session.get("active", False), session.get("last_active", 0)))
-        raise HTTPException(status_code=404, detail="No connected user shell")
+            return max(
+                reversed(sessions),
+                key=lambda sid: (sessions[sid].get("active", False), sessions[sid].get("last_active", 0)),
+            )
+        raise HTTPException(status_code=404, detail="No terminal is open in this chat. Open one with create.")
 
 
     async def _write_terminal(session: dict, data: bytes):
@@ -2751,27 +2830,80 @@ if ENABLE_TERMINAL:
                 )
 
 
-    @app.get("/api/terminals/user/output", operation_id="read_user_terminal", dependencies=[Depends(verify_api_key)])
+    @app.get("/api/terminals/user/output", include_in_schema=False, dependencies=[Depends(verify_api_key)])
     async def read_user_terminal(request: Request):
         """Read recent output from the user's active shell, or last-used shell when none is visible.
         Inspect before sending input:
         a foreground program may already be running. Does not create a shell."""
-        session = _user_terminal(request)
+        session = _terminal_sessions[_user_terminal(request)]
         return {"output": bytes(session["output"]).decode(errors="replace")}
 
 
-    @app.post("/api/terminals/user/input", operation_id="send_user_terminal_input", dependencies=[Depends(verify_api_key)])
+    @app.post("/api/terminals/user/input", include_in_schema=False, dependencies=[Depends(verify_api_key)])
     async def send_user_terminal_input(request: Request, body: InputRequest):
         """Send literal text to the user's active shell, or last-used shell when none is visible.
         Input goes to that shell or its foreground program.
         Include actual newlines to submit input. Read the shell first. Sending input
         does not wait for command completion and does not create a shell."""
-        session = _user_terminal(request)
+        session = _terminal_sessions[_user_terminal(request)]
         try:
             await _write_terminal(session, body.input.encode())
         except (OSError, EOFError):
             raise HTTPException(status_code=409, detail="User shell has disconnected")
         return {"status": "ok"}
+
+
+    @app.post(
+        "/api/terminals/manage",
+        operation_id="manage_terminal",
+        summary="Use the terminals of this chat",
+        dependencies=[Depends(verify_api_key)],
+    )
+    async def manage_terminal(request: Request, body: ManageTerminalRequest):
+        """View, create, update or delete a terminal: an interactive shell shared with the user.
+        Use run_command for commands whose output only you need; use this when the user should see or share the shell.
+
+        view returns a terminal's recent output, plus every terminal open in this chat and the command it is running.
+        create opens a new shell and returns its session_id.
+        update sends input to the shell or its foreground program, without waiting for it to finish. View the terminal first: a program may already be running.
+        delete ends the shell and everything running in it.
+        """
+        if body.method == "create":
+            created = await create_terminal(request)
+            if isinstance(created, JSONResponse):
+                return created
+            # Later calls without a session_id mean the terminal just opened.
+            _terminal_sessions[created["id"]].update(active=True, last_active=time.monotonic_ns())
+            return {"session_id": created["id"]}
+
+        if body.method == "delete":
+            if not body.session_id:
+                raise HTTPException(status_code=400, detail="Delete requires the session_id of the terminal to end")
+            await _cleanup_session(_user_terminal(request, body.session_id))
+            return {"status": "deleted"}
+
+        if body.method == "update":
+            if not body.input:
+                raise HTTPException(status_code=400, detail="Update requires input")
+            session_id = _user_terminal(request, body.session_id)
+            try:
+                await _write_terminal(_terminal_sessions[session_id], body.input.encode())
+            except (OSError, EOFError):
+                raise HTTPException(status_code=409, detail="Terminal has disconnected")
+            return {"status": "ok", "session_id": session_id}
+
+        terminals = []
+        for session_id, session in _user_terminals(request).items():
+            current = await run_io(foreground_process, session["master_fd"]) if session["backend"] == "pty" else None
+            terminals.append({"session_id": session_id, "command": current["name"] if current else None})
+        if not terminals:
+            return {"terminals": []}
+        session_id = _user_terminal(request, body.session_id)
+        return {
+            "terminals": terminals,
+            "session_id": session_id,
+            "output": bytes(_terminal_sessions[session_id]["output"]).decode(errors="replace"),
+        }
 
 
     @app.get("/api/terminals", dependencies=[Depends(verify_api_key)], include_in_schema=False)
@@ -3123,8 +3255,9 @@ if ENABLE_NOTEBOOKS:
 
 # Browser tabs share the terminal's authenticated user and chat context.
 if ENABLE_BROWSER:
+    from open_terminal.browser.chrome import available as browser_available
     from open_terminal.browser.router import router as browser_router
-    app.include_router(browser_router)
+    app.include_router(browser_router, include_in_schema=browser_available())
 
 if ENABLE_DESKTOP:
     from open_terminal.desktop.router import router as desktop_router, available as desktop_available

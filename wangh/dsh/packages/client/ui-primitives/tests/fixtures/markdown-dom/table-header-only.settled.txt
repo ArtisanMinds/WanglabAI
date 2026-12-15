@@ -1,5 +1,5 @@
 <div class="_markdown_a633fb">
-  <div class="_tableScroll_a633fb" tabindex="0">
+  <div class="_tableScroll_a633fb">
     <table>
       <thead>
         <tr>

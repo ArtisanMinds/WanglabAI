@@ -133,5 +133,9 @@ async def test_allowed_connect_tunnels_bytes_and_http_strips_proxy_headers():
 
 def test_chromium_policy_pins_the_proxy():
     policy = json.loads((_ROOT / "chromium-policy.json").read_text())
-    assert policy["ProxySettings"] == {"ProxyMode": "fixed_servers", "ProxyServer": "http://127.0.0.1:18080"}
+    assert policy["ProxySettings"] == {
+        "ProxyMode": "fixed_servers",
+        "ProxyServer": "http://127.0.0.1:18080",
+        "ProxyBypassList": "<-loopback>",
+    }
     assert policy["WebRtcIPHandling"] == "disable_non_proxied_udp"

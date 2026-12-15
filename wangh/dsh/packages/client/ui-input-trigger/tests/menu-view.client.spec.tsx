@@ -97,6 +97,26 @@ function titles(container: HTMLElement): string[] {
 }
 
 describe('MenuView', () => {
+  it('shows the parent button even when the current @ folder has no results', () => {
+    const { onCrumb } = mount(openState({
+      hit: { ...hit, trigger: '@' },
+      groups: [{ source: 'reference', status: 'ready', items: [] }],
+      highlight: null,
+    }), new Map([['reference', [
+      { label: 'Workspace', value: 'root' },
+      { label: 'src', value: 'src' },
+      { label: 'empty', value: 'src/empty', current: true },
+    ]]]))
+    const button = screen.getByRole('button', { name: '上一级' })
+    const nav = screen.getByRole('navigation', { name: '目录导航' })
+    expect(nav.lastElementChild).toBe(button)
+    expect([...button.querySelectorAll('kbd')].map(key => key.textContent)).toEqual(['Alt', '↑'])
+    expect(button.getAttribute('aria-keyshortcuts')).toBe('Alt+ArrowUp')
+    expect(fireEvent.mouseDown(button)).toBe(false)
+    fireEvent.click(button)
+    expect(onCrumb).toHaveBeenCalledWith('reference', 1)
+  })
+
   it.each(['notes.txt', 'budget.xlsx', 'report.pdf', 'letter.docx', 'index.tsx', '.env', 'CMakeLists.txt'])(
     'renders %s candidates with the shared file artwork at 14px', (name) => {
       mount(openState({
@@ -365,17 +385,19 @@ describe('MenuView', () => {
     expect(screen.getByRole('listbox').contains(nav)).toBe(false)
   })
 
-  it('mousedown on a crumb routes (source, index) without stealing focus; the current step is inert', () => {
+  it('activates a crumb without stealing focus; the current step is inert', () => {
     const { onCrumb } = mount(openState(), new Map([['command', [
       { label: 'Workspace', value: 'root' },
       { label: 'src', value: 'src', current: true },
     ]]]))
     const crumbs = screen.getByRole('navigation', { name: '目录导航' }).querySelectorAll('button')
     expect(fireEvent.mouseDown(crumbs[0]!)).toBe(false)
+    expect(onCrumb).not.toHaveBeenCalled()
+    fireEvent.click(crumbs[0]!)
     expect(onCrumb).toHaveBeenCalledWith('command', 0)
     onCrumb.mockClear()
     expect(crumbs[1]!.disabled).toBe(true)
-    fireEvent.mouseDown(crumbs[1]!)
+    fireEvent.click(crumbs[1]!)
     expect(onCrumb).not.toHaveBeenCalled()
   })
 

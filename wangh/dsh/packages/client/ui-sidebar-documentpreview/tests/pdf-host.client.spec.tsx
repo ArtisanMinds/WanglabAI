@@ -37,8 +37,14 @@ describe('host PDF reader', () => {
     const view = render(<HostPdfBody {...h.props} />)
     const frame = view.container.querySelector('iframe')!
     const post = vi.spyOn(frame.contentWindow!, 'postMessage')
+    expect(frame.hidden).toBe(true)
+    expect(view.getByRole('status')).toBeDefined()
+    await act(async () => { message(frame, { type: 'wangh:pdf:ready', channel: 'other' }) })
+    expect(frame.hidden).toBe(true)
     expect(post).not.toHaveBeenCalled()
     await act(async () => { message(frame, { type: 'wangh:pdf:ready' }) })
+    expect(frame.hidden).toBe(false)
+    expect(view.queryByRole('status')).toBeNull()
     expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'wangh:pdf:open',
       data: h.data, documentId: h.props.resourceAddress, page: 2 }), window.location.origin)
     expect(h.data.byteLength).toBe(4)

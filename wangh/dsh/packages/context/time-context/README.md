@@ -29,7 +29,9 @@ Mount this plugin when the model should interpret unqualified dates and times in
 
 ### What the model gets
 
-Each injected reading is a `<system-reminder>` block, which marks it as injected context rather than user input. The block has three lines: an ISO-shaped timestamp with numeric offset and IANA zone, the browser-zone policy for the request, and the elapsed duration in compact whole-second units. Step 1 measures from the latest preceding model-visible message; later steps measure from the preceding time-context event in the same turn. A missing baseline reports `unavailable`, and backward wall-clock movement clamps elapsed time to zero.
+In `date` mode, the runtime-context snapshot carries the current calendar date and browser time zone policy. The agent reads it at request admission, including retries. The existing snapshot is reused until the date or zone changes or compaction removes it. Wanglab workers select this mode for their shipped presets.
+
+In `interval` mode, each `<system-reminder>` contains a timestamp with numeric offset and IANA zone, the browser time zone policy, and the elapsed duration in whole seconds. Step 1 measures from the latest preceding model-visible message. Later steps measure from the preceding time-context event in the same turn. A missing baseline reports `unavailable`, and backward wall-clock movement clamps elapsed time to zero.
 
 ### Configuration
 
@@ -43,14 +45,15 @@ The minimal mount needs no configuration. A positive `refreshIntervalMs` suppres
 
 | Field | Default | Meaning |
 |---|---|---|
-| `timeZone` | process zone | Fallback display zone when the open turn has no unique browser zone |
-| `refreshIntervalMs` | `600000` (10 minutes) | Minimum milliseconds between durable injections in one session |
+| `mode` | `interval` | `date` uses the runtime snapshot. `interval` adds clock readings. |
+| `timeZone` | UTC in date mode, process zone in interval mode | Display zone when the open turn has no unique browser zone |
+| `refreshIntervalMs` | `600000` (10 minutes) | Minimum milliseconds between durable interval readings in one session |
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-time-context) is the exhaustive source for every accepted field and its JSDoc.
 
 ### Choosing the zone
 
-A request-local zone is the canonical `clientTimeZone` that a writer records on a user message: the Web Host records the validated browser zone, and the SDK runtime records the prompt's explicit zone or its sampled process zone. Request preparation still refuses a noncanonical value. When the open turn contains exactly one such zone, the timestamp is formatted in that request-local zone. With missing or mixed browser-zone records, the configured `timeZone` formats the display; omitting it resolves the Node process zone once at plugin load, and every explicit fallback is validated through `Intl.DateTimeFormat`. The resolved instruction tells the model to interpret unqualified dates and times in the chosen zone, and to ask the user to clarify when those records are mixed or unavailable.
+A request-local zone is the canonical `clientTimeZone` recorded on a user message. The Web Host records the validated browser zone, and the SDK runtime records the prompt's explicit zone or its sampled process zone. Request preparation refuses a noncanonical value. A single zone governs the current date or timestamp. For mixed or missing browser zones, the display uses the configured fallback and tells the model to clarify dates and times with the user. `Intl.DateTimeFormat` validates the fallback at plugin load.
 
 -----
 

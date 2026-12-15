@@ -74,6 +74,15 @@ describe('pi-ai gateway compatibility declarations', () => {
     expect(() => resolved(compat, 'anthropic-messages')).toThrow(/compat/)
   })
 
+  it.each(['supportsMidConvoSystemMessages', 'supportsMidConvoToolChanges'])('preserves Anthropic conversation update %s', (field) => {
+    expect(resolved({ [field]: true }, 'anthropic-messages')).toMatchObject({ [field]: true })
+  })
+
+  it.each(['supportsMidConvoSystemMessages', 'supportsMidConvoToolChanges'])('refuses %s on a Chat Completions route', (field) => {
+    expect(() => resolved({ [field]: true }))
+      .toThrow(/no model on the route speaks a protocol that takes it; it exists on anthropic-messages/)
+  })
+
   it.each([
     'allowedFallbackModels', 'supportsMidConvoToolAdditions', 'sessionAffinityFormat',
   ])('withholds catalog-owned %s', (field) => {
@@ -93,11 +102,11 @@ describe('pi-ai gateway compatibility declarations', () => {
       .toMatchObject({ supportsStrictMode: true })
   })
 
-  it('withholds Mistral conversation capabilities', () => {
+  it('refuses conversation updates on a Mistral route', () => {
     expect(() => resolveProfiles({
-      mistral: { models: [{ id: 'mistral-small-latest', compat: { supportsMidConvoSystemMessages: true } }] },
+      mistral: { compat: { supportsMidConvoSystemMessages: true } },
     }))
-      .toThrow(/does not take it/)
+      .toThrow(/no model on the route speaks a protocol that takes it; it exists on anthropic-messages/)
   })
 
   it('keeps generic additions absent unless configured', () => {

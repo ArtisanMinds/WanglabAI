@@ -1,8 +1,10 @@
+import { historyContextEn } from './history-context.ts'
 /** Russian common-namespace dictionary. */
 import type { en } from './en.ts'
 
 /** Complete Russian copy for the common namespace. */
 export const ru = {
+  ...historyContextEn,
   'ok': 'OK',
   'cancel': 'Отмена',
   'close': 'Закрыть',
@@ -34,7 +36,7 @@ export const ru = {
   'collapse': 'Свернуть',
   'expand': 'Развернуть',
   'back': 'Назад',
-  'brand.localBuild': 'Локальная сборка DSH',
+  'brand.localBuild': 'Локальная сборка WanglabAI',
   'workspace.defaultName': 'Рабочая область по умолчанию',
   'unknown': 'Неизвестно',
   'none': 'Нет',

@@ -252,7 +252,7 @@ index a32990f..0000000
 -            --notes-file /tmp/release-notes.md
 diff --git a/Dockerfile.wanglab b/Dockerfile.wanglab
 new file mode 100644
-index 0000000..ca21a28
+index 0000000..50df50c
 --- /dev/null
 +++ b/Dockerfile.wanglab
 @@ -0,0 +1,21 @@
@@ -260,7 +260,7 @@ index 0000000..ca21a28
 +
 +# Keep the large system-tool layer pinned while replacing every OpenTerminal
 +# Python module and its entrypoint with the Wanglab-maintained source tree.
-+FROM ghcr.io/open-webui/open-terminal@sha256:ee855702c25308da58d036880e6a33f2be630123c44c58dbd874c20425b012f2
++FROM ghcr.io/open-webui/open-terminal@sha256:b3d522abeb4cf62a4cdbdc63575bb8631205b361bcfab9052131b1f951f7ba19
 +
 +USER root
 +
@@ -278,7 +278,7 @@ index 0000000..ca21a28
 +ENTRYPOINT ["/usr/bin/tini", "--", "/app/entrypoint.sh"]
 +CMD ["run"]
 diff --git a/README.md b/README.md
-index 2845548..3d2d663 100644
+index 2845548..c46565b 100644
 --- a/README.md
 +++ b/README.md
 @@ -1,164 +1,57 @@
@@ -289,8 +289,8 @@ index 2845548..3d2d663 100644
 +This directory contains the OpenTerminal executor used by WangH. The HTTP API requires the executor's API key; WangH resolves the authenticated user and chat before forwarding requests.
  
 -[Documentation](https://docs.openwebui.com/features/open-terminal/) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/open-webui/open-terminal/issues)
-+The local source is Open Terminal **0.18.9**, adopted from `subproject/open-terminal`
-+at `a23c902f9e078da2c5792b059ece097eb6ff2856`. Build the runtime with the root
++The local source is Open Terminal **0.19.1**, adopted from `subproject/open-terminal`
++at `9b47074a273280574dc8727830a6c163d9dc4345`. Build the runtime with the root
 +`Dockerfile` target `executor`; its `open-terminal-source` stage installs this
 +package over the pinned base image. The production image and resource settings
 +come from `wangh/deploy/production/compose.json`. This source update does not
@@ -489,32 +489,1351 @@ index 2845548..3d2d663 100644
 -
 -[MIT](LICENSE). Bundled third-party tools retain their own licenses and terms.
 +Each input is limited to 50 MiB, two million extracted characters, and 50,000 lines. Extraction and diffing share a 60-second timeout; at most two comparisons run per executor. WangH accepts serialized results up to 16 MiB. Timeout or disconnect kills and awaits the child process. The gateway and Terminals policy proxy propagate cancellation before response headers arrive, including a response racing with cancellation. The frontend displays a bounded subset of rows while keeping the complete difference counts.
+diff --git a/open_terminal/browser/chrome.py b/open_terminal/browser/chrome.py
+index 2953de1..63fa8df 100644
+--- a/open_terminal/browser/chrome.py
++++ b/open_terminal/browser/chrome.py
+@@ -15,7 +15,7 @@ from pathlib import Path
+ import re
+ import shutil
+ import sys
+-from urllib.parse import urlsplit, urlunsplit
++from urllib.parse import urlsplit
+ 
+ import httpx
+ import websockets
+@@ -27,32 +27,12 @@ from open_terminal.env import (
+     BROWSER_CDP_URL, BROWSER_MODE, BROWSER_NO_SANDBOX, BROWSER_USER_DATA_DIR,
+     sanitized_environ,
+ )
++from .rewrite import target_url
+ 
+ log = logging.getLogger(__name__)
+ ref_ids = count(1)
+ 
+ 
+-def target_url(url: str) -> str:
+-    parsed = urlsplit(url)
+-    if (
+-        parsed.scheme not in {"http", "https"}
+-        or not parsed.hostname
+-        or parsed.username
+-        or parsed.password
+-    ):
+-        raise ValueError("Only HTTP(S) URLs can be opened in Browser")
+-    parsed.port  # Validate malformed port numbers before dispatching a request.
+-    return urlunsplit(
+-        (
+-            parsed.scheme,
+-            parsed.netloc,
+-            parsed.path or "/",
+-            parsed.query,
+-            parsed.fragment,
+-        )
+-    )
+-
+-
+ def find_browser():
+     configured = os.environ.get("OPEN_TERMINAL_BROWSER_EXECUTABLE")
+     candidates = [configured] if configured else []
+@@ -310,6 +290,8 @@ async def get_host(session):
+         if BROWSER_MODE == "personal" and session.fs.username:
+             raise RuntimeError("Personal Chrome requires single-user mode")
+         key = (session.owner, "personal" if BROWSER_MODE == "personal" else session.fs.home)
++        if session.isolated:
++            key = (*key, "isolated")
+         if key in hosts and not hosts[key].reader.done() and (
+             hosts[key].process is None or hosts[key].process.returncode is None
+         ):
+@@ -343,6 +325,8 @@ async def get_host(session):
+             )
+         # Let Chrome create its own profile as the same OS user as the terminal.
+         suffix = hashlib.sha256(session.owner.encode()).hexdigest()[:24]
++        if session.isolated:
++            suffix += "-isolated"
+         profile = str(
+             Path(session.fs.home) / ".local/state/open-terminal/browser" / suffix
+         )
+@@ -361,7 +345,7 @@ async def get_host(session):
+             return host
+         args.append("--remote-debugging-pipe")
+         display = None
+-        if all(
++        if not session.isolated and all(
+             shutil.which(name) for name in ("Xtigervnc", "xauth", "xrandr", "xdotool")
+         ):
+             from open_terminal.desktop.router import Desktop, startup_lock
+@@ -456,6 +440,8 @@ class Chrome:
+         self.capture_lock = asyncio.Lock()
+         self.quality = 65
+         self.visible = True
++        self.viewport_ready = False
++        self.browser_context = None
+         self.navigation = None
+         self.error = ""
+         self.vnc_peer = None
+@@ -469,17 +455,23 @@ class Chrome:
+     async def create(cls, session):
+         host = await get_host(session)
+         chrome = None
+-        target = (
+-            await host.send(
+-                "Target.createTarget",
+-                {"url": "about:blank", "background": bool(host.display)},
+-            )
+-        )["targetId"]
++        target = None
++        context = None
+         try:
++            target_options = {"url": "about:blank", "background": bool(host.display)}
++            if session.isolated:
++                context = (await host.send("Target.createBrowserContext", {
++                    "proxyServer": "http://127.0.0.1:18080",
++                    "proxyBypassList": "<-loopback>",
++                }))["browserContextId"]
++                target_options["browserContextId"] = context
++                await host.send("Browser.setDownloadBehavior", {"behavior": "deny", "browserContextId": context})
++            target = (await host.send("Target.createTarget", target_options))["targetId"]
+             attached = await host.send(
+                 "Target.attachToTarget", {"targetId": target, "flatten": True}
+             )
+             chrome = cls(session, host, target, attached["sessionId"])
++            chrome.browser_context = context
+             await chrome.send("Page.enable")
+             await chrome.send("Runtime.enable")
+             if host.process is None:
+@@ -504,7 +496,10 @@ class Chrome:
+         except BaseException:
+             if chrome:
+                 await chrome.close()
+-            else:
++            elif context:
++                with contextlib.suppress(Exception):
++                    await host.send("Target.disposeBrowserContext", {"browserContextId": context})
++            elif target:
+                 with contextlib.suppress(Exception):
+                     await host.send("Target.closeTarget", {"targetId": target})
+             raise
+@@ -515,7 +510,9 @@ class Chrome:
+         return await self.host.send(method, params, self.cdp_session)
+ 
+     async def snapshot(self):
+-        await self.state()
++        state = await self.state()
++        if self.browser_context and (not state or not state["url"]):
++            return {"session_id": self.session.id, "url": "", "title": "", "snapshot": "[empty page]"}
+         result = await self.send("Accessibility.getFullAXTree")
+         nodes = {node["nodeId"]: node for node in result.get("nodes", [])}
+         previous = {node_id: ref for ref, node_id in self.refs.items()}
+@@ -545,7 +542,7 @@ class Chrome:
+                     label += f" {ref}"
+                 if name:
+                     label += " " + json.dumps(name, ensure_ascii=False)
+-                if "value" in node:
++                if "value" in node and not self.browser_context:
+                     label += " value=" + json.dumps(node["value"].get("value"), ensure_ascii=False)
+                 for prop in ("checked", "pressed", "selected", "expanded", "disabled", "required", "readonly", "level"):
+                     if prop in properties:
+@@ -565,7 +562,7 @@ class Chrome:
+     def ref_node(self, ref):
+         node_id = self.refs.get("@" + ref.lstrip("@"))
+         if node_id is None:
+-            raise ValueError("Unknown or expired element ref. View the page again.")
++            raise ValueError("Unknown or expired element ref. Take a new browser_snapshot.")
+         return {"backendNodeId": node_id}
+ 
+     async def ref_position(self, node):
+@@ -574,10 +571,15 @@ class Chrome:
+         for quad in result.get("quads", []):
+             if len(quad) == 8 and max(quad[::2]) > min(quad[::2]) and max(quad[1::2]) > min(quad[1::2]):
+                 return sum(quad[::2]) / 4, sum(quad[1::2]) / 4
+-        raise ValueError("Element has no visible bounds. View the page again.")
++        raise ValueError("Element has no visible bounds. Take a new browser_snapshot.")
+ 
+     def navigate(self, url):
+-        url = target_url(url)
++        if self.browser_context:
++            from .router import isolated_url
++
++            url = isolated_url(url)
++        else:
++            url = target_url(url)
+         self.refs.clear()
+         if self.navigation:
+             self.navigation.cancel()
+@@ -640,12 +642,13 @@ class Chrome:
+         entries, index = history["entries"], history["currentIndex"]
+         entry = entries[index] if entries else {}
+         url = entry.get("url", "")
+-        if url.startswith(("http://", "https://")):
++        is_web = url.startswith(("http://", "https://"))
++        if is_web:
+             self.session.url = url
+-        self.session.title = entry.get("title", "")
++        self.session.title = entry.get("title", "") if is_web or not self.browser_context else ""
+         return {
+             "type": "state",
+-            "url": self.session.url,
++            "url": self.session.url if is_web or not self.browser_context else "",
+             "title": self.session.title,
+             "error": self.error,
+             "canGoBack": index > 0,
+@@ -738,6 +741,7 @@ class Chrome:
+                     code=4000, reason="Browser opened in another viewer"
+                 )
+         self.peer = ws
++        self.viewport_ready = False
+         tasks = []
+         binary_frames = False
+         viewport_ready = asyncio.Event()
+@@ -867,6 +871,8 @@ class Chrome:
+                                 self.frame.get_nowait()
+                         await self.capture()
+                         viewport_ready.set()
++                        if self.peer is ws:
++                            self.viewport_ready = True
+                         if self.capture_changed:
+                             self.state_changed.set()
+                     elif kind == "quality":
+@@ -953,6 +959,7 @@ class Chrome:
+             await asyncio.gather(*tasks, return_exceptions=True)
+             if self.peer is ws:
+                 self.peer = None
++                self.viewport_ready = False
+                 with contextlib.suppress(Exception):
+                     await self.send("Page.stopScreencast")
+ 
+@@ -974,4 +981,7 @@ class Chrome:
+                 await self.vnc_peer.close(code=4004)
+         self.host.handlers.pop(self.cdp_session, None)
+         with contextlib.suppress(Exception):
+-            await self.host.send("Target.closeTarget", {"targetId": self.target})
++            if self.browser_context:
++                await self.host.send("Target.disposeBrowserContext", {"browserContextId": self.browser_context})
++            else:
++                await self.host.send("Target.closeTarget", {"targetId": self.target})
+diff --git a/open_terminal/browser/rewrite.py b/open_terminal/browser/rewrite.py
+new file mode 100644
+index 0000000..c9d7f9d
+--- /dev/null
++++ b/open_terminal/browser/rewrite.py
+@@ -0,0 +1,181 @@
++"""Browser resource rewriting, adapted from Computer's browser proxy."""
++
++import html
++import json
++import re
++from html.parser import HTMLParser
++from urllib.parse import quote, urljoin, urlsplit, urlunsplit
++
++_URL_ATTRIBUTES = {"href", "src", "action", "poster", "data", "formaction"}
++_SKIP_SCHEMES = ("data:", "javascript:", "mailto:", "tel:", "about:", "blob:")
++
++
++def proxy_path(prefix: str, url: str) -> str:
++    """Return the same-origin URL used by the Browser iframe for an upstream URL."""
++    parsed = urlsplit(url)
++    if (
++        parsed.scheme not in {"http", "https"}
++        or not parsed.hostname
++        or parsed.username
++        or parsed.password
++    ):
++        raise ValueError("Only HTTP(S) URLs can be opened in Browser")
++    host = quote(parsed.netloc, safe=":[]")
++    path = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~")
++    query = f"?{parsed.query}" if parsed.query else ""
++    fragment = f"#{parsed.fragment}" if parsed.fragment else ""
++    return f"{prefix}/frame/{parsed.scheme}/{host}{path}{query}{fragment}"
++
++
++def target_url(url: str) -> str:
++    parsed = urlsplit(url)
++    if (
++        parsed.scheme not in {"http", "https"}
++        or not parsed.hostname
++        or parsed.username
++        or parsed.password
++    ):
++        raise ValueError("Only HTTP(S) URLs can be opened in Browser")
++    parsed.port  # Validate malformed port numbers before dispatching a request.
++    return urlunsplit(
++        (
++            parsed.scheme,
++            parsed.netloc,
++            parsed.path or "/",
++            parsed.query,
++            parsed.fragment,
++        )
++    )
++
++
++def rewrite_url(value: str, base_url: str, prefix: str) -> str:
++    value = value.strip()
++    if not value or value.startswith("#") or value.lower().startswith(_SKIP_SCHEMES):
++        return value
++    try:
++        url = urljoin(base_url, value)
++        return proxy_path(prefix, url)
++    except ValueError:
++        return value
++
++
++def _rewrite_srcset(value: str, base_url: str, prefix: str) -> str:
++    parts = []
++    for item in value.split(","):
++        if not item.strip():
++            continue
++        url, *descriptor = item.strip().split(maxsplit=1)
++        parts.append(" ".join([rewrite_url(url, base_url, prefix), *descriptor]))
++    return ", ".join(parts)
++
++
++class _HtmlRewriter(HTMLParser):
++    def __init__(self, base_url: str, prefix: str) -> None:
++        super().__init__(convert_charrefs=False)
++        self.base_url = base_url
++        self.prefix = prefix
++        self.output: list[str] = []
++
++    def handle_decl(self, decl: str) -> None:
++        self.output.append(f"<!{decl}>")
++
++    def handle_comment(self, data: str) -> None:
++        self.output.append(f"<!--{data}-->")
++
++    def handle_data(self, data: str) -> None:
++        self.output.append(data)
++
++    def handle_entityref(self, name: str) -> None:
++        self.output.append(f"&{name};")
++
++    def handle_charref(self, name: str) -> None:
++        self.output.append(f"&#{name};")
++
++    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
++        self._tag(tag, attrs, close=True)
++
++    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
++        self._tag(tag, attrs, close=False)
++
++    def _tag(self, tag: str, attrs: list[tuple[str, str | None]], close: bool) -> None:
++        rewritten: list[tuple[str, str | None]] = []
++        for key, value in attrs:
++            lower = key.lower()
++            if lower == "integrity":
++                continue
++            if value and lower in _URL_ATTRIBUTES:
++                value = rewrite_url(value, self.base_url, self.prefix)
++            elif value and lower == "srcset":
++                value = _rewrite_srcset(value, self.base_url, self.prefix)
++            elif tag.lower() == "meta" and lower == "content":
++                value = re.sub(
++                    r"(?i)(url\s*=\s*)([^;]+)",
++                    lambda match: (
++                        match.group(1)
++                        + rewrite_url(
++                            match.group(2).strip(), self.base_url, self.prefix
++                        )
++                    ),
++                    value,
++                )
++            rewritten.append((key, value))
++        attrs_text = "".join(
++            f" {key}" if value is None else f' {key}="{html.escape(value, quote=True)}"'
++            for key, value in rewritten
++        )
++        self.output.append(f"<{tag}{attrs_text}{' /' if close else ''}>")
++
++    def handle_endtag(self, tag: str) -> None:
++        self.output.append(f"</{tag}>")
++
++
++def rewrite_html(content: str, base_url: str, prefix: str, final_url: str) -> str:
++    parser = _HtmlRewriter(base_url, prefix)
++    parser.feed(content)
++    parser.close()
++    config = json.dumps({"prefix": prefix, "url": final_url}).replace("<", "\\u003c")
++    runtime = (
++        f"<script>window.__terminalBrowser={config};</script>"
++        f'<script src="{html.escape(prefix, quote=True)}/runtime.js"></script>'
++    )
++    rendered = "".join(parser.output)
++    if urlsplit(final_url).hostname in {"localhost", "127.0.0.1", "::1"}:
++        rendered = rewrite_javascript(rendered, final_url, prefix)
++    if re.search(r"<head(?:\s[^>]*)?>", rendered, re.I):
++        return re.sub(
++            r"(<head(?:\s[^>]*)?>)", r"\1" + runtime, rendered, count=1, flags=re.I
++        )
++    return runtime + rendered
++
++
++def rewrite_css(content: str, base_url: str, prefix: str) -> str:
++    def replace_url(match: re.Match[str]) -> str:
++        quote, value = match.group(1), match.group(2)
++        return f"url({quote}{rewrite_url(value, base_url, prefix)}{quote})"
++
++    content = re.sub(
++        r"url\(\s*(['\"]?)([^'\")]+)\1\s*\)", replace_url, content, flags=re.I
++    )
++    return re.sub(
++        r"(@import\s+(?:url\()?['\"])([^'\"]+)",
++        lambda match: match.group(1) + rewrite_url(match.group(2), base_url, prefix),
++        content,
++        flags=re.I,
++    )
++
++
++def rewrite_javascript(content: str, base_url: str, prefix: str) -> str:
++    """Rewrite root-relative ES module imports used by local dev servers."""
++    # Vite builds hot-update imports dynamically from `base`, outside import declarations.
++    if urlsplit(base_url).path.endswith("/@vite/client"):
++        content = re.sub(
++            r'(\bconst base\s*=\s*)(["\'])(/[^"\']*)\2',
++            lambda match: match[1]
++            + json.dumps(proxy_path(prefix, urljoin(base_url, match[3]))),
++            content,
++        )
++    return re.sub(
++        r"((?:from\s*|import\s*\(\s*|import\s*)['\"])(/[^'\"]+)",
++        lambda match: match.group(1) + rewrite_url(match.group(2), base_url, prefix),
++        content,
++    )
 diff --git a/open_terminal/browser/router.py b/open_terminal/browser/router.py
-index 9651200..affd256 100644
+index 5283057..1c98ce4 100644
 --- a/open_terminal/browser/router.py
 +++ b/open_terminal/browser/router.py
-@@ -352,7 +352,11 @@ async def frame(
-     if request.headers.get("origin"):
-         headers["origin"] = f"{scheme}://{host}"
-     client = profiles[session.owner]
--    body = request.stream() if request.headers.get("content-length") or request.headers.get("transfer-encoding") else None
+@@ -1,4 +1,4 @@
+-"""Owned browser sessions and capability-scoped stream endpoints."""
++"""Owned browser sessions and capability-scoped iframe/stream endpoints."""
+ 
+ from __future__ import annotations
+ 
+@@ -6,23 +6,40 @@ import asyncio
+ import base64
+ import contextlib
+ import hmac
++import ipaddress
+ import secrets
++import posixpath
+ import time
+ from dataclasses import dataclass, field
++from pathlib import Path
+ from typing import Literal
++from urllib.parse import urljoin, urlsplit, urlunsplit
+ 
++import httpx
++import websockets
+ from fastapi import (
+     APIRouter,
+     Depends,
+     HTTPException,
++    Query,
+     Request,
+     WebSocket,
++    WebSocketDisconnect,
+ )
+-from fastapi.responses import Response
++from fastapi.responses import Response, StreamingResponse
++from starlette.middleware.cors import CORSMiddleware
+ from pydantic import BaseModel, Field, model_validator
+ 
+ from open_terminal.dependencies import get_filesystem, verify_api_key
++from open_terminal.env import BROWSER_MODE
+ from open_terminal.utils.fs import UserFS
++from .rewrite import (
++    proxy_path,
++    rewrite_css,
++    rewrite_html,
++    rewrite_javascript,
++    target_url,
++)
+ 
+ router = APIRouter(prefix="/browser", tags=["browser"])
+ 
+@@ -36,6 +53,8 @@ class Session:
+     fs: UserFS
+     url: str = ""
+     title: str = ""
++    mode: str = "proxy"
++    isolated: bool = False
+     active: bool = False
+     last_used: float = 0
+     chrome: object | None = None
+@@ -44,6 +63,14 @@ class Session:
+     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+ 
+ 
++class BrowserCORSMiddleware(CORSMiddleware):
++    async def __call__(self, scope, receive, send):
++        if scope.get("path", "").startswith("/browser/view/"):
++            await self.app(scope, receive, send)
++        else:
++            await super().__call__(scope, receive, send)
++
++
+ sessions: dict[str, Session] = {}
+ reaper: asyncio.Task | None = None
+ IDLE_TIMEOUT = 24 * 60 * 60
+@@ -67,6 +94,29 @@ async def reap_idle():
+                 await remove(session)
+ 
+ 
++profiles: dict[str, httpx.AsyncClient] = {}
++HOP = {
++    "connection",
++    "keep-alive",
++    "proxy-authenticate",
++    "proxy-authorization",
++    "te",
++    "trailer",
++    "transfer-encoding",
++    "upgrade",
++}
++SKIP_RESPONSE = HOP | {
++    "content-encoding",
++    "content-length",
++    "content-security-policy",
++    "content-security-policy-report-only",
++    "x-frame-options",
++    "set-cookie",
++    "access-control-allow-origin",
++    "access-control-allow-credentials",
++}
++
++
+ def owner(request):
+     return request.headers.get("x-user-id") or "single"
+ 
+@@ -100,37 +150,77 @@ def capability(sid, token):
+ 
+ 
+ def payload(session):
++    from .chrome import find_browser
++
+     return {
+         "id": session.id,
+         "token": session.token,
+         "url": session.url,
+         "title": session.title,
+-        # Open WebUI picks the Browser view and its menu from these.
+-        "mode": "chrome",
+-        "chrome_available": True,
++        "mode": session.mode,
++        **({"isolated": True} if session.isolated else {}),
++        "chrome_available": (
++            BROWSER_MODE == "managed" and find_browser() is not None
++            if session.isolated else BROWSER_MODE == "personal" or find_browser() is not None
++        ),
+     }
+ 
+ 
+ class CreateSession(BaseModel):
+     url: str = Field(default="", max_length=16384)
++    isolated: bool = False
+ 
+ 
+ class UpdateSession(BaseModel):
+     url: str | None = Field(default=None, max_length=16384)
+     title: str | None = Field(default=None, max_length=512)
++    mode: str | None = None
+     active: bool | None = None
+     chat_id: str | None = Field(default=None, min_length=1, max_length=128)
++    isolated: bool = False
+ 
+ 
+ def valid_url(url):
+-    from .chrome import target_url
+-
+     try:
+         return target_url(url)
+     except ValueError as exc:
+         raise HTTPException(400, str(exc)) from exc
+ 
+ 
++def isolated_url(url):
++    value = valid_url(url)
++    parsed = urlsplit(value)
++    host = parsed.hostname.rstrip(".").lower()
++    try:
++        address = ipaddress.ip_address(host)
++    except ValueError:
++        address = None
++    if (host == "localhost" or host.endswith(".localhost") or "." not in host and address is None
++        or address is not None and (not address.is_global or address.is_multicast)):
++        raise HTTPException(400, "Chrome Browser requires a public HTTP(S) address")
++    return value
++
++
++def ensure_profile(session):
++    if session.owner not in profiles:
++        profiles[session.owner] = httpx.AsyncClient(
++            follow_redirects=False, timeout=httpx.Timeout(60, connect=10)
++        )
++
++
++async def start_chrome(session):
++    from .chrome import Chrome
++
++    if session.isolated and BROWSER_MODE != "managed":
++        raise HTTPException(409, "Model control requires managed Chrome")
++    if session.isolated and session.url:
++        isolated_url(session.url)
++    try:
++        session.chrome = await Chrome.create(session)
++    except Exception as exc:
++        raise HTTPException(409, str(exc)) from exc
++
++
+ @router.post("/sessions", include_in_schema=False, dependencies=[Depends(verify_api_key)])
+ async def create(
+     request: Request, body: CreateSession, fs: UserFS = Depends(get_filesystem)
+@@ -149,14 +239,18 @@ async def create(
+         request.headers.get("x-session-id", ""),
+         fs,
+         url=body.url,
++        isolated=body.isolated,
+     )
+-    from .chrome import Chrome
+-
+-    try:
+-        session.chrome = await Chrome.create(session)
+-    except Exception as exc:
+-        raise HTTPException(409, str(exc)) from exc
+     sessions[session.id] = session
++    if session.isolated:
++        try:
++            await start_chrome(session)
++        except BaseException:
++            sessions.pop(session.id, None)
++            raise
++        session.mode = "chrome"
++    else:
++        ensure_profile(session)
+     return payload(session)
+ 
+ 
+@@ -166,11 +260,19 @@ async def get_session(request: Request, sid: str):
+ 
+ 
+ @router.patch("/sessions/{sid}", include_in_schema=False, dependencies=[Depends(verify_api_key)])
++@router.patch("/isolated/sessions/{sid}", include_in_schema=False, dependencies=[Depends(verify_api_key)])
+ async def update(request: Request, sid: str, body: UpdateSession):
+     session = owned(request, sid)
++    if body.mode not in (None, "proxy", "chrome"):
++        raise HTTPException(400, "Invalid browser mode")
+     if body.url:
+         valid_url(body.url)
+     async with session.lock:
++        if isolated_view(request) and not body.isolated:
++            raise HTTPException(400, "An isolated Browser session is required")
++        if body.isolated and not session.isolated:
++            raise HTTPException(409, "Reopen this Browser tab before starting managed Chrome")
++        session.isolated = session.isolated or body.isolated
+         if body.chat_id is not None:
+             if session.chat and session.chat != body.chat_id:
+                 raise HTTPException(409, "Browser tab already belongs to a saved chat")
+@@ -189,6 +291,19 @@ async def update(request: Request, sid: str, body: UpdateSession):
+             session.url = body.url
+         if body.title is not None:
+             session.title = body.title
++        if body.mode == "chrome" and session.chrome is None:
++            await start_chrome(session)
++        elif body.mode == "proxy" and session.chrome is not None:
++            await session.chrome.close()
++            session.chrome = None
++            ensure_profile(session)
++        if body.mode and body.mode != session.mode:
++            if session.isolated:
++                session.token = secrets.token_urlsafe(32)
++                for peer in list(session.peers):
++                    with contextlib.suppress(Exception):
++                        await peer.close(code=4004)
++            session.mode = body.mode
+     return payload(session)
+ 
+ 
+@@ -210,11 +325,228 @@ async def shutdown():
+         return_exceptions=True,
+     )
+     sessions.clear()
++    await asyncio.gather(
++        *(p.aclose() for p in profiles.values()), return_exceptions=True
++    )
++    profiles.clear()
+     from .chrome import shutdown_hosts
+ 
+     await shutdown_hosts()
+ 
+ 
++def view_prefix(request, sid, token):
++    # Relative references survive both direct access and the WebUI relay unchanged.
++    return posixpath.relpath(
++        f"/browser/view/{sid}/{token}", posixpath.dirname(request.url.path)
++    )
++
++
++def response_headers(upstream):
++    return {
++        **{k: v for k, v in upstream.headers.items() if k.lower() not in SKIP_RESPONSE},
++        "access-control-allow-origin": "*",
++        "referrer-policy": "no-referrer",
++        "cache-control": "no-store",
++        # Keep remote pages isolated even when their URL is opened outside the iframe.
++        "content-security-policy": "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads",
++    }
++
++
++@router.get("/view/{sid}/{token}/runtime.js", include_in_schema=False)
++async def runtime(sid: str, token: str):
++    capability(sid, token)
++    return Response(
++        Path(__file__).with_name("runtime.js").read_text(),
++        media_type="application/javascript",
++        headers={"access-control-allow-origin": "*", "cache-control": "no-store"},
++    )
++
++
++@router.api_route(
++    "/view/{sid}/{token}/frame/{scheme}/{host}/{path:path}",
++    include_in_schema=False,
++    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
++)
++async def frame(
++    request: Request, sid: str, token: str, scheme: str, host: str, path: str
++):
++    session = capability(sid, token)
++    url = valid_url(
++        urlunsplit((scheme, host, "/" + path, str(request.query_params), ""))
++    )
++    prefix = view_prefix(request, sid, token)
++    if request.method == "OPTIONS" and request.headers.get(
++        "access-control-request-method"
++    ):
++        return Response(
++            headers={
++                "access-control-allow-origin": "*",
++                "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS",
++                "access-control-allow-headers": request.headers.get(
++                    "access-control-request-headers", ""
++                ),
++            }
++        )
++    headers = {
++        k: v
++        for k, v in request.headers.items()
++        if k.lower()
++        not in HOP
++        | {
++            "host",
++            "cookie",
++            "authorization",
++            "accept-encoding",
++            "content-length",
++            "origin",
++            "referer",
++        }
++        and not k.lower().startswith("x-")
++    }
++    headers["accept-encoding"] = "gzip, deflate"
++    if request.headers.get("origin"):
++        headers["origin"] = f"{scheme}://{host}"
++    client = profiles[session.owner]
 +    length = request.headers.get("content-length", "0")
 +    chunked = "transfer-encoding" in request.headers
 +    if not chunked and length != "0":
 +        headers["content-length"] = length
 +    body = request.stream() if chunked or length != "0" else None
-     try:
-         upstream = await client.send(
-             client.build_request(
-@@ -443,7 +447,7 @@ async def proxy_socket(ws: WebSocket, sid: str, token: str):
-         )
-         async with websockets.connect(
-             url,
--            subprotocols=protocols,
++    try:
++        upstream = await client.send(
++            client.build_request(
++                request.method, url, headers=headers, content=body
++            ),
++            stream=True,
++        )
++    except httpx.HTTPError as exc:
++        raise HTTPException(502, "Cannot connect to this website") from exc
++    output_headers = response_headers(upstream)
++    if location := upstream.headers.get("location"):
++        output_headers["location"] = proxy_path(prefix, urljoin(url, location))
++    content_type = upstream.headers.get("content-type", "")
++    rewrite = any(
++        t in content_type
++        for t in ("text/html", "application/xhtml", "text/css", "javascript")
++    )
++    if rewrite:
++        try:
++            data = bytearray()
++            async for chunk in upstream.aiter_bytes():
++                data.extend(chunk)
++                if len(data) > 16 * 1024 * 1024:
++                    raise HTTPException(413, "Browser resource exceeds 16 MiB")
++            text = data.decode(upstream.encoding or "utf-8", errors="replace")
++            if "html" in content_type:
++                text = rewrite_html(text, url, prefix, url)
++            elif "css" in content_type:
++                text = rewrite_css(text, url, prefix)
++            else:
++                text = rewrite_javascript(text, url, prefix)
++            output_headers["content-type"] = (
++                content_type.split(";")[0] + "; charset=utf-8"
++            )
++            return Response(
++                text, status_code=upstream.status_code, headers=output_headers
++            )
++        finally:
++            await upstream.aclose()
++
++    async def stream():
++        try:
++            async for chunk in upstream.aiter_bytes():
++                yield chunk
++        finally:
++            await upstream.aclose()
++
++    return StreamingResponse(
++        stream(), status_code=upstream.status_code, headers=output_headers
++    )
++
++
++@router.websocket("/view/{sid}/{token}/ws")
++async def proxy_socket(ws: WebSocket, sid: str, token: str):
++    try:
++        session = capability(sid, token)
++    except HTTPException:
++        await ws.close(code=4004)
++        return
++    await ws.accept()
++    session.peers.add(ws)
++    tasks = []
++    try:
++        message = await asyncio.wait_for(ws.receive_json(), 10)
++        url = str(message.get("url", ""))
++        parsed = urlsplit(url)
++        if parsed.scheme not in ("ws", "wss"):
++            raise ValueError("Invalid WebSocket URL")
++        http_url = valid_url(
++            urlunsplit(
++                (
++                    "https" if parsed.scheme == "wss" else "http",
++                    parsed.netloc,
++                    parsed.path,
++                    parsed.query,
++                    "",
++                )
++            )
++        )
++        protocols = message.get("protocols") or []
++        if isinstance(protocols, str):
++            protocols = [protocols]
++        prepared = profiles[session.owner].build_request("GET", http_url)
++        headers = (
++            {"cookie": prepared.headers["cookie"]}
++            if "cookie" in prepared.headers
++            else None
++        )
++        async with websockets.connect(
++            url,
 +            subprotocols=protocols or None,
-             additional_headers=headers,
-             max_size=16 * 1024 * 1024,
-         ) as upstream:
++            additional_headers=headers,
++            max_size=16 * 1024 * 1024,
++        ) as upstream:
++            await ws.send_json({"type": "open", "protocol": upstream.subprotocol or ""})
++
++            async def send():
++                while True:
++                    msg = await ws.receive()
++                    if msg["type"] == "websocket.disconnect":
++                        return
++                    await upstream.send(
++                        msg.get("bytes")
++                        if msg.get("bytes") is not None
++                        else msg["text"]
++                    )
++
++            async def receive():
++                async for msg in upstream:
++                    await (
++                        ws.send_bytes(msg)
++                        if isinstance(msg, bytes)
++                        else ws.send_text(msg)
++                    )
++
++            tasks = [asyncio.create_task(send()), asyncio.create_task(receive())]
++            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
++    except (
++        WebSocketDisconnect,
++        ValueError,
++        TimeoutError,
++        httpx.HTTPError,
++        websockets.WebSocketException,
++    ):
++        with contextlib.suppress(Exception):
++            await ws.close(code=1011)
++    finally:
++        session.peers.discard(ws)
++        with contextlib.suppress(Exception):
++            await ws.close()
++        for task in tasks:
++            task.cancel()
++        await asyncio.gather(*tasks, return_exceptions=True)
++
++
+ @router.websocket("/view/{sid}/{token}/stream")
+ @router.websocket("/view/{sid}/{token}/vnc")
+ async def chrome_socket(ws: WebSocket, sid: str, token: str):
+@@ -237,11 +569,25 @@ async def chrome_socket(ws: WebSocket, sid: str, token: str):
+         session.peers.discard(ws)
+ 
+ 
++def isolated_view(request):
++    return request.url.path.removeprefix(request.scope.get("root_path", "")).startswith("/browser/isolated/")
++
++
++def has_isolated_view(session):
++    chrome = session.chrome
++    return bool(
++        session.isolated and session.mode == "chrome" and chrome
++        and chrome.peer and chrome.viewport_ready and chrome.visible
++        and not chrome.detached and not chrome.host.reader.done()
++    )
++
++
+ def visible_sessions(request):
+     return [
+         s
+         for s in sessions.values()
+         if s.owner == owner(request) and in_chat(s, request)
++        and (not isolated_view(request) or has_isolated_view(s))
+     ]
+ 
+ 
+@@ -252,7 +598,7 @@ def current(request, session_id=None):
+     if not candidates:
+         raise HTTPException(
+             404,
+-            "No Browser tab is open in this chat. Open one with create.",
++            "No Browser tab is open in this chat. Open a Browser tab from the + menu.",
+         )
+     selected = max(candidates, key=lambda s: (s.active, s.last_used, s.touched))
+     return owned(request, selected.id)
+@@ -262,9 +608,20 @@ def current(request, session_id=None):
+ async def browser_page(request, session_id=None):
+     session = current(request, session_id)
+     async with session.lock:
++        if isolated_view(request) and not has_isolated_view(session):
++            raise HTTPException(404, "Open a Chrome Browser tab in this chat to use this tool.")
++        if session.mode != "chrome" or session.chrome is None:
++            raise HTTPException(
++                409,
++                "This Browser tab is in Proxy mode. Switch that tab to Chrome to control it.",
++            )
+         chrome = session.chrome
+         if chrome.detached or chrome.host.reader.done():
+             raise HTTPException(409, "Chrome tab disconnected. Reopen this browser tab.")
++        if isolated_view(request):
++            state = await chrome.state()
++            if not state or not state["url"]:
++                raise HTTPException(409, "Open a public website in the Chrome Browser tab first.")
+         async with chrome.host.view_lock:
+             # Headed Chrome cannot reliably capture background pages.
+             if chrome.host.display:
+@@ -287,6 +644,73 @@ async def image(chrome):
+     return Response(base64.b64decode(result["data"]), media_type="image/png")
+ 
+ 
++@router.get(
++    "/tabs", operation_id="browser_tabs", summary="List the user's open Browser tabs", dependencies=[Depends(verify_api_key)]
++)
++@router.get("/isolated/tabs", include_in_schema=False, dependencies=[Depends(verify_api_key)])
++async def tabs(request: Request):
++    """List this user's open browser tabs in this chat, including their session IDs,
++    URLs, titles, and modes. The selected tab is the active browser tab, or the
++    last-used browser tab when hidden.
++    """
++    candidates = visible_sessions(request)
++    for session in candidates:
++        async with session.lock:
++            if session.chrome:
++                await session.chrome.state()
++    selected = current(request).id if candidates else None
++    return {
++        "current_session_id": selected,
++        "tabs": [
++            {
++                "session_id": s.id,
++                "url": s.url,
++                "title": s.title,
++                "mode": s.mode,
++                "active": s.active,
++                "selected": s.id == selected,
++            }
++            for s in candidates
++        ],
++    }
++
++
++@router.get(
++    "/snapshot",
++    operation_id="browser_snapshot",
++    dependencies=[Depends(verify_api_key)],
++    summary="Read the current Browser tab",
++)
++@router.get("/isolated/snapshot", include_in_schema=False, dependencies=[Depends(verify_api_key)])
++async def snapshot(
++    request: Request, session_id: str | None = Query(default=None, max_length=128)
++):
++    """Return the page's accessibility tree with text, roles, values, states, and
++    element refs such as @e1 for browser_action. Defaults to the active browser tab,
++    or the last-used browser tab when hidden. Accepts a session_id from browser_tabs.
++    """
++    async with browser_page(request, session_id) as chrome:
++        return await chrome.snapshot()
++
++
++@router.get(
++    "/screenshot",
++    operation_id="browser_screenshot",
++    dependencies=[Depends(verify_api_key)],
++    summary="Capture a Browser tab image",
++)
++async def screenshot(
++    request: Request, session_id: str | None = Query(default=None, max_length=128)
++):
++    """Return a PNG for visual inspection of layouts, canvas, and other page graphics.
++    Defaults to the active
++    browser tab, or the last-used browser tab when hidden. Accepts a session_id
++    from browser_tabs. Action coordinates are pixels in the returned image.
++    """
++    async with browser_page(request, session_id) as chrome:
++        return await image(chrome)
++
++
+ ActionType = Literal[
+     "navigate",
+     "back",
+@@ -308,7 +732,7 @@ class Action(BaseModel):
+     action: ActionType
+     ref: str | None = Field(
+         default=None, pattern=r"^@?e[0-9]+$", max_length=64,
+-        description="Element ref from view, e.g. @e1",
++        description="Element ref from browser_snapshot, e.g. @e1",
+     )
+     x: int | None = Field(default=None, ge=0, le=16384)
+     y: int | None = Field(default=None, ge=0, le=16384)
+@@ -347,22 +771,14 @@ class Action(BaseModel):
+         return self
+ 
+ 
+-class ManageBrowserRequest(BaseModel):
++class ActionRequest(BaseModel):
+     model_config = {"extra": "forbid"}
+ 
+-    method: Literal["view", "screenshot", "create", "update", "delete"]
+-    session_id: str | None = Field(
+-        default=None,
+-        max_length=128,
+-        description="Browser tab from view or create. Required for delete; otherwise defaults to the active tab, or the last-used tab when hidden. Not for create.",
+-    )
+-    url: str | None = Field(
+-        default=None, max_length=16384, description="Page to open in the new tab, for create"
+-    )
+-    actions: list[Action] | None = Field(
+-        default=None,
++    session_id: str | None = Field(default=None, max_length=128)
++    actions: list[Action] = Field(
++        min_length=1,
+         max_length=50,
+-        description="1-50 actions for update, run in order in one tab.",
++        description="Actions to run in order in one tab, with one final accessibility snapshot.",
+     )
+ 
+ 
+@@ -523,15 +939,37 @@ async def perform_action(chrome, body):
+     await asyncio.sleep(0.1)
+ 
+ 
+-async def run_actions(request, session_id, actions):
+-    async with browser_page(request, session_id) as chrome:
++@router.post(
++    "/action",
++    operation_id="browser_action",
++    dependencies=[Depends(verify_api_key)],
++    summary="Interact with the user's Browser tab",
++)
++@router.post("/isolated/action", include_in_schema=False, dependencies=[Depends(verify_api_key)])
++async def action(request: Request, body: ActionRequest):
++    """Batch known steps in one call; stop when you need a fresh observation.
++    Executes 1–50 actions in one tab and returns one final accessibility snapshot.
++    Refs may expire after page changes.
++    Each item can navigate, click, drag, scroll, type, or press a key in the
++    existing Chrome browser tab using refs from browser_snapshot. Typing with a ref
++    replaces that input's contents; without a ref it types into the focused element.
++    Pixel coordinates from browser_screenshot are also supported for visual targets.
++    Defaults to the active tab, or the last-used browser tab when hidden. Set a
++    session_id from browser_tabs at the top level to target one tab for the batch.
++    Batches stop on failure and report completed_actions and failed_action_index
++    (zero-based, null if only the final snapshot failed). Completed actions are
++    not rolled back; the failed action may also have taken effect. Inspect the
++    page before retrying, and do not blindly replay the batch.
++    """
++    actions = body.actions
++    async with browser_page(request, body.session_id) as chrome:
+         # Reject invalid input anywhere in the batch before acting on the page.
+         for item in actions:
+             for x, y in ((item.x, item.y), (item.to_x, item.to_y)):
+                 if x is not None and (x >= chrome.width or y is None or y >= chrome.height):
+                     raise HTTPException(400, "Coordinates are outside the Browser viewport")
+             if item.action == "navigate":
+-                valid_url(item.url)
++                (isolated_url if isolated_view(request) else valid_url)(item.url)
+             elif item.action == "key":
+                 key_event(item.key)
+         completed = 0
+@@ -549,65 +987,3 @@ async def run_actions(request, session_id, actions):
+                     "error": exc.detail if isinstance(exc, HTTPException) else str(exc),
+                 },
+             ) from exc
+-
+-
+-@router.post(
+-    "/manage",
+-    operation_id="manage_browser",
+-    dependencies=[Depends(verify_api_key)],
+-    summary="Use the Browser tabs of this chat",
+-)
+-async def manage_browser(
+-    request: Request, body: ManageBrowserRequest, fs: UserFS = Depends(get_filesystem)
+-):
+-    """View, screenshot, create, update or delete a Browser tab: a Chrome tab shared with the user.
+-
+-    view returns the page's accessibility tree with text, roles, values, states and element refs such as @e1, plus every tab open in this chat.
+-    screenshot returns a PNG for layouts, canvas and other page graphics. Action coordinates are pixels in that image.
+-    create opens a new tab, at url when given, and returns its session_id and page.
+-    update runs actions in an existing tab and returns the page once they finish. Each action can navigate, click, drag, scroll, type or press a key. Batch known steps in one call; stop when you need a fresh observation.
+-    delete closes the tab.
+-
+-    Refs may expire after page changes. Typing with a ref replaces that input's contents; without a ref it types into the focused element.
+-    A batch stops on failure and reports completed_actions and failed_action_index (zero-based, null if only the final view failed). Completed actions are not rolled back, and the failed action may also have taken effect. View the page before retrying, and do not blindly replay the batch.
+-    """
+-    if body.method == "create":
+-        session = sessions[(await create(request, CreateSession(url=body.url or ""), fs))["id"]]
+-        # Later calls without a session_id mean the tab just opened.
+-        await update(request, session.id, UpdateSession(active=True))
+-        if session.chrome.navigation:
+-            await session.chrome.navigation
+-            await asyncio.sleep(0.1)
+-        async with browser_page(request, session.id) as chrome:
+-            page = await chrome.snapshot()
+-            return {**page, "error": chrome.error} if chrome.error else page
+-
+-    if body.method == "delete":
+-        if not body.session_id:
+-            raise HTTPException(400, "Delete requires the session_id of the tab to close")
+-        return await close(request, body.session_id)
+-
+-    if body.method == "update":
+-        if not body.actions:
+-            raise HTTPException(400, "Update requires actions")
+-        return await run_actions(request, body.session_id, body.actions)
+-
+-    if body.method == "screenshot":
+-        async with browser_page(request, body.session_id) as chrome:
+-            return await image(chrome)
+-
+-    open_tabs = visible_sessions(request)
+-    if not open_tabs:
+-        return {"tabs": []}
+-    async with browser_page(request, body.session_id) as chrome:
+-        page = await chrome.snapshot()
+-    for session in open_tabs:
+-        with contextlib.suppress(RuntimeError):
+-            await session.chrome.state()
+-    return {
+-        "tabs": [
+-            {"session_id": s.id, "url": s.url, "title": s.title, "active": s.active}
+-            for s in open_tabs
+-        ],
+-        **page,
+-    }
+diff --git a/open_terminal/browser/runtime.js b/open_terminal/browser/runtime.js
+new file mode 100644
+index 0000000..66fbcd8
+--- /dev/null
++++ b/open_terminal/browser/runtime.js
+@@ -0,0 +1,172 @@
++(() => {
++  const config = window.__terminalBrowser;
++  if (!config) return;
++
++  const api = new URL(config.prefix + "/", location.href).pathname.replace(/\/$/, "");
++  const prefix = `${api}/frame`;
++  const nativeFetch = window.fetch.bind(window);
++  const nativeWebSocket = window.WebSocket;
++
++  function remoteUrl(value = location.href) {
++    const url = new URL(value, location.href);
++    if (url.pathname === prefix) return url.searchParams.get('url') || config.url;
++    if (!url.pathname.startsWith(`${prefix}/`)) return url.href;
++    const [scheme, encodedHost, ...path] = url.pathname.slice(prefix.length + 1).split('/');
++    if (!scheme || !encodedHost) return config.url;
++    return `${scheme}://${decodeURIComponent(encodedHost)}/${path.join('/')}${url.search}${url.hash}`;
++  }
++
++  function proxyUrl(value, base = remoteUrl()) {
++    try {
++      const current = new URL(value, location.href);
++      if (current.pathname.startsWith(`${prefix}/`)) return `${current.pathname}${current.search}${current.hash}`;
++      let url = new URL(value, base);
++      if (url.origin === location.origin && !url.pathname.startsWith(prefix)) {
++        url = new URL(url.pathname + url.search + url.hash, config.url);
++      }
++      if (!/^https?:$/.test(url.protocol)) return value;
++      return `${prefix}/${url.protocol.slice(0, -1)}/${encodeURIComponent(url.host)}${url.pathname}${url.search}${url.hash}`;
++    } catch {
++      return value;
++    }
++  }
++
++  function report(replace = false) {
++    parent.postMessage({ type: 'terminal-browser-state', url: remoteUrl(), title: document.title, replace: replace === true }, '*');
++  }
++
++  const originalPushState = history.pushState.bind(history);
++  const originalReplaceState = history.replaceState.bind(history);
++  history.pushState = (state, title, url) => {
++    let result;
++    try { result = originalPushState(state, title, url ? proxyUrl(url) : url); }
++    catch (error) { if (error.name !== 'SecurityError') throw error;
++      parent.postMessage({type:'terminal-browser-navigate', url:new URL(url, remoteUrl()).href}, '*'); return; }
++    queueMicrotask(report);
++    return result;
++  };
++  history.replaceState = (state, title, url) => {
++    let result;
++    try { result = originalReplaceState(state, title, url ? proxyUrl(url) : url); }
++    catch (error) { if (error.name !== 'SecurityError') throw error;
++      parent.postMessage({type:'terminal-browser-navigate', url:new URL(url, remoteUrl()).href, replace:true}, '*'); return; }
++    queueMicrotask(() => report(true));
++    return result;
++  };
++  addEventListener('popstate', report);
++  addEventListener('pageshow', report);
++  new MutationObserver(report).observe(document.querySelector('title') || document.head, {
++    childList: true,
++    subtree: true,
++    characterData: true
++  });
++
++  window.fetch = (input, init) => {
++    if (input instanceof Request) return nativeFetch(new Request(proxyUrl(input.url), input), { ...init, credentials: "omit" });
++    return nativeFetch(proxyUrl(input), { ...init, credentials: "omit" });
++  };
++
++  const open = XMLHttpRequest.prototype.open;
++  XMLHttpRequest.prototype.open = function (method, url, ...rest) {
++    return open.call(this, method, proxyUrl(url), ...rest);
++  };
++
++  window.WebSocket = function ProxyWebSocket(url, protocols) {
++    const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
++    const native = new nativeWebSocket(`${scheme}://${location.host}${api}/ws`);
++    const proxy = new EventTarget();
++    let state = 0;
++    let protocol = '';
++    Object.defineProperties(proxy, {
++      url: { value: String(url) },
++      readyState: { get: () => state },
++      protocol: { get: () => protocol },
++      binaryType: { get: () => native.binaryType, set: (value) => { native.binaryType = value; } },
++      onopen: { get: () => proxy._onopen, set: (value) => { proxy._onopen = value; } },
++      onmessage: { get: () => proxy._onmessage, set: (value) => { proxy._onmessage = value; } },
++      onclose: { get: () => proxy._onclose, set: (value) => { proxy._onclose = value; } },
++      onerror: { get: () => proxy._onerror, set: (value) => { proxy._onerror = value; } }
++    });
++    const emit = (type, event) => {
++      proxy.dispatchEvent(event);
++      proxy[`_on${type}`]?.call(proxy, event);
++    };
++    native.addEventListener('open', () => {
++      const target = new URL(url, remoteUrl());
++      if (target.host === location.host) {
++        const upstream = new URL(config.url);
++        target.host = upstream.host;
++        target.protocol = upstream.protocol === 'https:' ? 'wss:' : 'ws:';
++      }
++      native.send(JSON.stringify({ url: target.href, protocols }));
++    });
++    native.addEventListener('message', (event) => {
++      if (typeof event.data === 'string') {
++        try {
++          const control = JSON.parse(event.data);
++          if (state === 0 && control.type === 'open') {
++            state = 1; protocol = control.protocol || ''; emit('open', new Event('open')); return;
++          }
++        } catch {}
++      }
++      emit('message', new MessageEvent('message', { data: event.data }));
++    });
++    native.addEventListener('close', (event) => { state = 3; emit('close', new CloseEvent('close', {code:event.code,reason:event.reason,wasClean:event.wasClean})); });
++    native.addEventListener('error', (event) => emit('error', new Event('error')));
++    proxy.send = (data) => {
++      if (state !== 1) throw new DOMException('WebSocket is not open', 'InvalidStateError');
++      native.send(data);
++    };
++    proxy.close = (code, reason) => { state = 2; native.close(code, reason); };
++    return proxy;
++  };
++  window.WebSocket.prototype = nativeWebSocket.prototype;
++  for (const [name, value] of Object.entries({CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3})) {
++    Object.defineProperty(window.WebSocket, name, {value});
++  }
++
++  const NativeEventSource = window.EventSource;
++  if (NativeEventSource) {
++    window.EventSource = function ProxyEventSource(url, options) {
++      return new NativeEventSource(proxyUrl(url), options);
++    };
++    window.EventSource.prototype = NativeEventSource.prototype;
++  }
++
++  document.addEventListener('click', (event) => {
++    const link = event.target.closest?.('a[href]');
++    if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
++    const url = new URL(remoteUrl(link.href));
++    if (!/^https?:$/.test(url.protocol)) return;
++    event.preventDefault();
++    if (link.target && link.target !== '_self') {
++      parent.postMessage({ type: 'terminal-browser-popup', url: url.href }, '*');
++    } else {
++      location.assign(proxyUrl(url.href));
++    }
++  }, true);
++
++  document.addEventListener('submit', (event) => {
++    const form = event.target;
++    if (!(form instanceof HTMLFormElement)) return;
++    const url = new URL(remoteUrl(form.action || location.href));
++    if (/^https?:$/.test(url.protocol)) form.action = proxyUrl(url.href);
++  }, true);
++
++  window.open = (url, target, features) => {
++    if (target === '_self') location.assign(proxyUrl(url || remoteUrl()));
++    else if (url) parent.postMessage({ type: 'terminal-browser-popup', url: new URL(url, remoteUrl()).href }, '*');
++    return null;
++  };
++
++  addEventListener('message', event => {
++    if(event.source !== parent || event.data?.type !== 'terminal-browser-command') return;
++    if(event.data.command === 'back') history.back();
++    if(event.data.command === 'forward') history.forward();
++    if(event.data.command === 'reload') location.reload();
++    if(event.data.command === 'navigate') location.assign(proxyUrl(event.data.url));
++    if(event.data.command === 'replace') location.replace(proxyUrl(event.data.url));
++  });
++  addEventListener('hashchange', report);
++  report();
++})();
 diff --git a/open_terminal/env.py b/open_terminal/env.py
 index e7ba169..7218a66 100644
 --- a/open_terminal/env.py
@@ -570,7 +1889,7 @@ index e7ba169..7218a66 100644
  _execute_timeout = os.environ.get(
      "OPEN_TERMINAL_EXECUTE_TIMEOUT",
 diff --git a/open_terminal/main.py b/open_terminal/main.py
-index 0c54dd0..8aabe31 100644
+index 2a86a1d..e2af00e 100644
 --- a/open_terminal/main.py
 +++ b/open_terminal/main.py
 @@ -1,4 +1,5 @@
@@ -589,9 +1908,10 @@ index 0c54dd0..8aabe31 100644
  
  from fastapi import Depends, FastAPI, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
  from fastapi.exceptions import RequestValidationError
- from open_terminal.browser.router import BrowserCORSMiddleware
+-from fastapi.middleware.cors import CORSMiddleware
 -from fastapi.responses import JSONResponse, StreamingResponse
 -from starlette.formparsers import MultiPartParser, MultiPartException, parse_options_header
++from open_terminal.browser.router import BrowserCORSMiddleware
 +from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
  from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 +from starlette.concurrency import run_in_threadpool
@@ -614,7 +1934,7 @@ index 0c54dd0..8aabe31 100644
 +from open_terminal.env import WORKSPACE_TERMINAL
 +from open_terminal.utils.fs import UserFS, FullFileResponse, TemporaryFileResponse, edit_patch, text_file_response, line_range_offsets, file_etag, FilePreconditionFailed
 +from open_terminal.utils.limits import CHUNK_SIZE, NormalizeNullQueryMiddleware, run_io, run_worker
-+from open_terminal.utils.office_preview import OFFICE_EXTENSIONS, MAX_PREVIEW_BYTES, cached_office_preview, render_office_preview
++from open_terminal.utils.office_preview import OFFICE_EXTENSIONS, MAX_PREVIEW_BYTES, cached_office_preview, editor_presentation, render_office_preview
  from open_terminal.utils.git import GitRepository
  from open_terminal.utils.system import collect_system_info, foreground_process
  from open_terminal.utils.events import system_events
@@ -647,7 +1967,7 @@ index 0c54dd0..8aabe31 100644
  def get_system_info() -> str:
      """Gather runtime system metadata for the OpenAPI description."""
      values = _system_prompt_variables()
-@@ -165,31 +188,6 @@ def get_file_browser_root(fs: UserFS) -> dict[str, str] | None:
+@@ -166,31 +189,6 @@ def get_file_browser_root(fs: UserFS) -> dict[str, str] | None:
      return {"path": root_path, "label": label}
  
  
@@ -679,7 +1999,16 @@ index 0c54dd0..8aabe31 100644
  @asynccontextmanager
  async def lifespan(app):
      maintenance = asyncio.create_task(_maintenance_loop())
-@@ -362,14 +360,14 @@ class BackgroundProcess:
+@@ -233,7 +231,7 @@ app.include_router(agent_router)
+ app.include_router(tunnel.router)
+ app.add_middleware(NormalizeNullQueryMiddleware)
+ app.add_middleware(
+-    CORSMiddleware,
++    BrowserCORSMiddleware,
+     allow_origins=[o.strip() for o in CORS_ALLOWED_ORIGINS.split(",")],
+     allow_credentials=True,
+     allow_methods=["*"],
+@@ -379,14 +377,14 @@ class BackgroundProcess:
      id: str
      command: str
      runner: ProcessRunner
@@ -696,7 +2025,7 @@ index 0c54dd0..8aabe31 100644
      started_at: float = field(default_factory=time.time, repr=False)
      changed: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
      kill_requested: bool = False
-@@ -380,6 +378,7 @@ class BackgroundProcess:
+@@ -397,6 +395,7 @@ class BackgroundProcess:
  
  
  _processes: dict[str, BackgroundProcess] = {}
@@ -704,7 +2033,7 @@ index 0c54dd0..8aabe31 100644
  _process_list_changed = asyncio.Event()
  
  
-@@ -602,6 +601,24 @@ async def _list_skills_in_dir(fs: UserFS, root: str, scope: str) -> list[SkillSu
+@@ -619,6 +618,24 @@ async def _list_skills_in_dir(fs: UserFS, root: str, scope: str) -> list[SkillSu
  # Files
  # ---------------------------------------------------------------------------
  
@@ -729,7 +2058,7 @@ index 0c54dd0..8aabe31 100644
  
  @app.get(
      "/files/cwd",
-@@ -726,6 +743,31 @@ async def list_files(
+@@ -743,6 +760,31 @@ async def list_files(
      return {"dir": target, "writable": await fs.is_writable(target), "entries": entries}
  
  
@@ -761,7 +2090,7 @@ index 0c54dd0..8aabe31 100644
  @app.websocket("/events")
  async def ws_events(ws: WebSocket):
      payload = await _authenticate_websocket(ws)
-@@ -889,13 +931,6 @@ async def git_action(http_request: Request, action: str, payload: GitActionReque
+@@ -933,13 +975,6 @@ async def git_action(http_request: Request, action: str, payload: GitActionReque
      return await GitRepository(fs, payload.root, cwd).action(action, payload.files, payload.message, branch, target)
  
  
@@ -775,7 +2104,7 @@ index 0c54dd0..8aabe31 100644
  @app.get(
      "/files/read",
      operation_id="read_file",
-@@ -952,7 +987,7 @@ async def read_file(
+@@ -996,7 +1031,7 @@ async def read_file(
          finally:
              os.unlink(extracted_path)
      if any(mime.startswith(prefix) for prefix in BINARY_FILE_MIME_PREFIXES):
@@ -784,7 +2113,7 @@ index 0c54dd0..8aabe31 100644
      raise HTTPException(415, f"Unsupported binary file type: {mime} ({os.path.getsize(target)} bytes)")
  
  
-@@ -985,8 +1020,111 @@ async def display_file(
+@@ -1029,8 +1064,121 @@ async def display_file(
      return {"path": target, "exists": exists}
  
  
@@ -860,6 +2189,7 @@ index 0c54dd0..8aabe31 100644
 +    fs: UserFS = Depends(get_filesystem),
 +    max_bytes: Annotated[int | None, Query(gt=0)] = None,
 +    preview: bool = False,
++    office_editor: bool = False,
 +):
 +    """Stream original bytes, confined to the host's bound workspace."""
 +    try:
@@ -885,6 +2215,15 @@ index 0c54dd0..8aabe31 100644
 +            stream.close()
 +            stream = converted
 +            return _WorkspaceDownloadResponse(stream, media_type="application/pdf")
++        if office_editor and path.lower().endswith(".pptx"):
++            version = file_etag(os.fstat(stream.fileno()))
++            converted = await run_in_threadpool(editor_presentation, stream)
++            if converted is not None:
++                stream.close()
++                stream = converted
++                response = _WorkspaceDownloadResponse(stream)
++                response.headers["etag"] = version
++                return response
 +        return _WorkspaceDownloadResponse(stream)
 +    except BaseException:
 +        stream.close()
@@ -897,7 +2236,7 @@ index 0c54dd0..8aabe31 100644
      include_in_schema=False,
      dependencies=[Depends(verify_api_key)],
  )
-@@ -1006,27 +1144,59 @@ async def view_file(
+@@ -1050,27 +1198,59 @@ async def view_file(
  
      if preview:
          ext = os.path.splitext(target)[1].lower()
@@ -969,7 +2308,7 @@ index 0c54dd0..8aabe31 100644
      include_in_schema=False,
      dependencies=[Depends(verify_api_key)],
  )
-@@ -1410,7 +1580,7 @@ async def search_files(
+@@ -1454,7 +1634,7 @@ async def search_files(
      http_request: Request,
      query: str = Query("", description="Filename search term."),
      path: str = Query(".", description="Directory to search within."),
@@ -978,7 +2317,7 @@ index 0c54dd0..8aabe31 100644
      type: Optional[str] = Query(
          "any",
          description="Type filter: 'file', 'directory', or 'any'.",
-@@ -1418,6 +1588,9 @@ async def search_files(
+@@ -1462,6 +1642,9 @@ async def search_files(
      ),
      show_hidden: bool = Query(False, description="Include hidden dotfiles and dot-directories."),
      fs: UserFS = Depends(get_filesystem),
@@ -988,7 +2327,7 @@ index 0c54dd0..8aabe31 100644
  ):
      session_id = http_request.headers.get("x-session-id")
      session_cwd = _get_session_cwd(session_id, fs) if session_id else None
-@@ -1425,6 +1598,25 @@ async def search_files(
+@@ -1469,6 +1652,25 @@ async def search_files(
      if not fs.is_path_allowed(target) or not await aiofiles.os.path.isdir(target):
          raise HTTPException(status_code=404, detail="Search directory not found")
  
@@ -1014,7 +2353,15 @@ index 0c54dd0..8aabe31 100644
      def _search_sync():
          query_lower = query.strip().lower()
          def candidates():
-@@ -1580,6 +1772,8 @@ async def upload_file(
+@@ -1609,6 +1811,7 @@ class UploadParser(MultiPartParser):
+ 
+ 
+ 
++@app.post("/files/office/upload", include_in_schema=False, dependencies=[Depends(verify_api_key)])
+ @app.post(
+     "/files/upload",
+     include_in_schema=False,
+@@ -1624,6 +1827,8 @@ async def upload_file(
      http_request: Request,
      directory: str = Query(..., description="Destination directory for the file."),
      fs: UserFS = Depends(get_filesystem),
@@ -1023,13 +2370,18 @@ index 0c54dd0..8aabe31 100644
  ):
      try:
          content_type, _ = parse_options_header(http_request.headers.get("content-type"))
-@@ -1603,37 +1797,71 @@ async def upload_file(
+@@ -1647,37 +1852,79 @@ async def upload_file(
      filename = os.path.basename(file.filename or "upload")
      directory = fs.resolve_path(directory)
      path = os.path.normpath(os.path.join(directory, filename))
 -    size = 0
 +
 +    async def chunks():
++        if legacy:
++            with await render_office_preview(file.file, filename, legacy=True) as converted:
++                while chunk := await run_in_threadpool(converted.read, CHUNK_SIZE):
++                    yield chunk
++            return
 +        while chunk := await file.read(CHUNK_SIZE):
 +            yield chunk
 +
@@ -1054,6 +2406,9 @@ index 0c54dd0..8aabe31 100644
 -    except OSError as exc:
 -        raise HTTPException(400, str(exc))
 +        if_match = http_request.headers.get("if-match")
++        legacy = getattr(http_request, "scope", {}).get("path") == "/files/office/upload"
++        if legacy and not if_match:
++            raise HTTPException(400, "Office save requires a file version")
 +        version = None
 +        if if_match is not None:
 +            if not overwrite:
@@ -1114,7 +2469,7 @@ index 0c54dd0..8aabe31 100644
  
  
  @app.post(
-@@ -1650,16 +1878,29 @@ async def archive_paths(
+@@ -1694,16 +1941,29 @@ async def archive_paths(
  
      if not request.paths:
          raise HTTPException(status_code=400, detail="No paths provided")
@@ -1146,7 +2501,7 @@ index 0c54dd0..8aabe31 100644
          archive_name = os.path.basename(resolved[0].rstrip("/\\")) or "archive"
      else:
          archive_name = "download"
-@@ -1668,28 +1909,57 @@ async def archive_paths(
+@@ -1712,28 +1972,57 @@ async def archive_paths(
      os.close(fd)
      stop = threading.Event()
  
@@ -1211,7 +2566,7 @@ index 0c54dd0..8aabe31 100644
                          while chunk := source.read(CHUNK_SIZE):
                              if stop.is_set():
                                  return
-@@ -1721,7 +1991,7 @@ async def archive_paths(
+@@ -1765,7 +2054,7 @@ async def archive_paths(
          401: {"description": "Invalid or missing API key."},
      },
  )
@@ -1220,7 +2575,7 @@ index 0c54dd0..8aabe31 100644
      _cleanup_expired()
      return [
          {
-@@ -1732,8 +2002,8 @@ async def list_processes(http_request: Request):
+@@ -1776,8 +2065,8 @@ async def list_processes(http_request: Request):
              "log_path": background_process.log_path,
          }
          for background_process in _processes.values()
@@ -1231,7 +2586,7 @@ index 0c54dd0..8aabe31 100644
      ]
  
  
-@@ -1851,7 +2121,17 @@ async def execute(
+@@ -1895,7 +2184,17 @@ async def execute(
          ge=1,
      ),
  ):
@@ -1249,7 +2604,7 @@ index 0c54dd0..8aabe31 100644
      fs = get_filesystem(http_request)
      session_id = http_request.headers.get("x-session-id")
      session_cwd = _get_session_cwd(session_id, fs) if session_id else None
-@@ -1881,7 +2161,14 @@ async def execute(
+@@ -1925,7 +2224,14 @@ async def execute(
              # Lets windows opened by commands appear on the user's running desktop.
              env = {**desktop.command_env, **(env or {})}
  
@@ -1265,7 +2620,7 @@ index 0c54dd0..8aabe31 100644
  
      process_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
      log_path = os.path.join(LOG_DIR, "processes", f"{process_id}.jsonl")
-@@ -1927,7 +2214,7 @@ async def execute(
+@@ -1974,7 +2280,7 @@ async def execute(
  )
  async def get_status(
      process_id: str,
@@ -1274,7 +2629,7 @@ index 0c54dd0..8aabe31 100644
      wait: Optional[float] = Query(
          None,
          description="Seconds to wait for the process to finish before returning. Returns early if the process exits. Null to return immediately.",
-@@ -1945,7 +2232,7 @@ async def get_status(
+@@ -1992,7 +2298,7 @@ async def get_status(
          ge=1,
      ),
  ):
@@ -1283,7 +2638,7 @@ index 0c54dd0..8aabe31 100644
  
      if wait is None and EXECUTE_TIMEOUT:
          wait = EXECUTE_TIMEOUT
-@@ -1978,8 +2265,8 @@ async def get_status(
+@@ -2025,8 +2331,8 @@ async def get_status(
          401: {"description": "Invalid or missing API key."},
      },
  )
@@ -1294,7 +2649,7 @@ index 0c54dd0..8aabe31 100644
      if background_process.status != "running":
          raise HTTPException(status_code=400, detail="Process has already exited")
  
-@@ -2014,10 +2301,10 @@ async def send_input(process_id: str, body: InputRequest, http_request: Request)
+@@ -2061,10 +2367,10 @@ async def send_input(process_id: str, body: InputRequest, http_request: Request)
  )
  async def kill_process(
      process_id: str,
@@ -1307,7 +2662,7 @@ index 0c54dd0..8aabe31 100644
      return {"status": "killed"}
  
  
-@@ -2190,8 +2477,9 @@ if ENABLE_TERMINAL:
+@@ -2237,8 +2543,9 @@ if ENABLE_TERMINAL:
      async def _cleanup_session(session_id: str):
          """Clean up a terminal session's resources.
  
@@ -1319,7 +2674,7 @@ index 0c54dd0..8aabe31 100644
          that background jobs started inside the terminal (e.g. ``sleep 999 &``)
          are also reaped, and always call ``process.wait()`` to avoid zombies.
          """
-@@ -2239,6 +2527,9 @@ if ENABLE_TERMINAL:
+@@ -2286,6 +2593,9 @@ if ENABLE_TERMINAL:
      @app.post("/api/terminals", dependencies=[Depends(verify_api_key)], include_in_schema=False)
      async def create_terminal(request: Request):
          """Create a new terminal session and return its ID."""
@@ -1329,7 +2684,7 @@ index 0c54dd0..8aabe31 100644
          if _TERMINAL_BACKEND is None:
              return JSONResponse(
                  {"error": "PTY not available on this platform (install pywinpty on Windows)"},
-@@ -2259,7 +2550,9 @@ if ENABLE_TERMINAL:
+@@ -2306,7 +2616,9 @@ if ENABLE_TERMINAL:
                  status_code=429,
              )
  
@@ -1340,20 +2695,24 @@ index 0c54dd0..8aabe31 100644
  
          if _TERMINAL_BACKEND == "pty":
              try:
-@@ -2290,7 +2583,11 @@ if ENABLE_TERMINAL:
+@@ -2337,7 +2649,15 @@ if ENABLE_TERMINAL:
                      shell_cmd = [os.environ.get("SHELL", "/bin/sh")]
                      cwd = session_cwd or start_directory(fs.home)
  
 -                spawn_env = sanitized_environ()
++                spawn_env = subprocess_environment()
 +                if WORKSPACE_TERMINAL:
++                    if os.path.basename(shell_cmd[0]) == "bash":
++                        rcfile = os.path.join(os.path.dirname(os.path.abspath(__file__)), "workspace.bashrc")
++                        shell_cmd.extend(["--rcfile", rcfile, "-i"])
++                        spawn_env["WANGLAB_TERMINAL_WORKSPACE"] = os.path.realpath(FILE_BROWSER_ROOT)
 +                    shell_cmd = workspace_terminal_command(
 +                        shell_cmd, cwd, FILE_BROWSER_ROOT, sandbox_mode
 +                    )
-+                spawn_env = subprocess_environment()
                  spawn_env.setdefault("TERM", TERMINAL_TERM)
                  # The shell reaches Open WebUI through the caller's tunnel, with `owui`. `sudo -i` for another
                  # OS user starts a clean login environment, so these don't reach that user's shell.
-@@ -2308,9 +2605,7 @@ if ENABLE_TERMINAL:
+@@ -2355,9 +2675,7 @@ if ENABLE_TERMINAL:
                      stderr=slave_fd,
                      cwd=cwd,
                      env=spawn_env,
@@ -1364,7 +2723,7 @@ index 0c54dd0..8aabe31 100644
                  )
              except Exception:
                  os.close(slave_fd)
-@@ -2332,7 +2627,7 @@ if ENABLE_TERMINAL:
+@@ -2379,7 +2697,7 @@ if ENABLE_TERMINAL:
  
          else:  # winpty
              shell = os.environ.get("COMSPEC", "cmd.exe")
@@ -1373,7 +2732,7 @@ index 0c54dd0..8aabe31 100644
              spawn_env.setdefault("TERM", TERMINAL_TERM)
              pty_proc = _WinPtyProcess.spawn(
                  [shell],
-@@ -2351,6 +2646,7 @@ if ENABLE_TERMINAL:
+@@ -2398,6 +2716,7 @@ if ENABLE_TERMINAL:
          session.update(
              user_id=request.headers.get("x-user-id", ""),
              chat_id=request.headers.get("x-session-id", ""),
@@ -1381,7 +2740,7 @@ index 0c54dd0..8aabe31 100644
              output=bytearray(),
              viewers=[],
              owner=None,
-@@ -2366,9 +2662,18 @@ if ENABLE_TERMINAL:
+@@ -2413,9 +2732,18 @@ if ENABLE_TERMINAL:
              "id": session_id,
              "created_at": session["created_at"],
              "pid": session["pid"],
@@ -1400,7 +2759,7 @@ index 0c54dd0..8aabe31 100644
      async def _read_terminal_output(session: dict):
          """Drain the PTY even while no viewer is attached."""
          try:
-@@ -2408,13 +2713,6 @@ if ENABLE_TERMINAL:
+@@ -2455,13 +2783,6 @@ if ENABLE_TERMINAL:
              return session["pty_process"].isalive()
  
  
@@ -1414,7 +2773,7 @@ index 0c54dd0..8aabe31 100644
      # Sent by the terminal itself, not typed. Modified F3 looks like a cursor report on row 1.
      _TERMINAL_REPLY = re.compile(
          rb"(?:\x1b\[(?!1;[2-8]R)[?>=]?[0-9;]+(?:[cnRt]|\$y)|\x1b\[\?[0-9]+u"
-@@ -2424,16 +2722,6 @@ if ENABLE_TERMINAL:
+@@ -2471,16 +2792,6 @@ if ENABLE_TERMINAL:
      _TERMINAL_FOCUS = re.compile(rb"\x1b\[[IO]")
  
  
@@ -1431,20 +2790,16 @@ index 0c54dd0..8aabe31 100644
      def _set_terminal_active(session: dict, viewer: dict, active: bool):
          if active and not viewer["active"]:
              session["last_active"] = time.monotonic_ns()
-@@ -2442,9 +2730,11 @@ if ENABLE_TERMINAL:
- 
- 
-     def _user_terminal(request: Request) -> dict:
-+        # Wanglab: model tools act only on a shell with an attached viewer.
-+        # Detached shells keep running for reconnects but receive no tool input.
-         sessions = [
-             session for session in reversed(_terminal_sessions.values())
+@@ -2491,7 +2802,7 @@ if ENABLE_TERMINAL:
+     def _user_terminals(request: Request) -> dict[str, dict]:
+         return {
+             session_id: session for session_id, session in _terminal_sessions.items()
 -            if _in_workspace(session, request) and _session_is_alive(session)
 +            if _owns_terminal(session, request) and session["viewers"] and _session_is_alive(session)
-         ]
-         if sessions:
-             return max(sessions, key=lambda session: (session.get("active", False), session.get("last_active", 0)))
-@@ -2456,7 +2746,9 @@ if ENABLE_TERMINAL:
+         }
+ 
+ 
+@@ -2514,7 +2825,32 @@ if ENABLE_TERMINAL:
              if session["backend"] == "pty":
                  await write_pty(session["master_fd"], data)
              else:
@@ -1452,10 +2807,33 @@ index 0c54dd0..8aabe31 100644
 +                await asyncio.to_thread(
 +                    session["pty_process"].write, data.decode(errors="replace")
 +                )
++
++
++    @app.get("/api/terminals/user/output", include_in_schema=False, dependencies=[Depends(verify_api_key)])
++    async def read_user_terminal(request: Request):
++        """Read recent output from the user's active shell, or last-used shell when none is visible.
++        Inspect before sending input:
++        a foreground program may already be running. Does not create a shell."""
++        session = _terminal_sessions[_user_terminal(request)]
++        return {"output": bytes(session["output"]).decode(errors="replace")}
++
++
++    @app.post("/api/terminals/user/input", include_in_schema=False, dependencies=[Depends(verify_api_key)])
++    async def send_user_terminal_input(request: Request, body: InputRequest):
++        """Send literal text to the user's active shell, or last-used shell when none is visible.
++        Input goes to that shell or its foreground program.
++        Include actual newlines to submit input. Read the shell first. Sending input
++        does not wait for command completion and does not create a shell."""
++        session = _terminal_sessions[_user_terminal(request)]
++        try:
++            await _write_terminal(session, body.input.encode())
++        except (OSError, EOFError):
++            raise HTTPException(status_code=409, detail="User shell has disconnected")
++        return {"status": "ok"}
  
  
-     @app.get("/api/terminals/user/output", operation_id="read_user_terminal", dependencies=[Depends(verify_api_key)])
-@@ -2516,13 +2808,15 @@ if ENABLE_TERMINAL:
+     @app.post(
+@@ -2604,13 +2940,15 @@ if ENABLE_TERMINAL:
              "id": session_id,
              "created_at": session["created_at"],
              "pid": session["pid"],
@@ -1472,7 +2850,7 @@ index 0c54dd0..8aabe31 100644
              return JSONResponse({"error": "Session not found"}, status_code=404)
          await _cleanup_session(session_id)
          return {"status": "deleted"}
-@@ -2569,7 +2863,7 @@ if ENABLE_TERMINAL:
+@@ -2657,7 +2995,7 @@ if ENABLE_TERMINAL:
          changes as ``{"type": "process", "pid": ..., "name": ...}`` on Unix.
          """
          session = _terminal_sessions.get(session_id)
@@ -1481,7 +2859,7 @@ index 0c54dd0..8aabe31 100644
              await ws.close(code=4004, reason="Session not found")
              return
  
-@@ -2581,13 +2875,6 @@ if ENABLE_TERMINAL:
+@@ -2669,13 +3007,6 @@ if ENABLE_TERMINAL:
          payload = await _authenticate_websocket(ws)
          if payload is None:
              return
@@ -1495,7 +2873,7 @@ index 0c54dd0..8aabe31 100644
          backend = session["backend"]
          stop_event = asyncio.Event()
  
-@@ -2773,20 +3060,19 @@ if ENABLE_TERMINAL:
+@@ -2861,20 +3192,19 @@ if ENABLE_TERMINAL:
  
  
  # ---------------------------------------------------------------------------
@@ -1520,7 +2898,7 @@ index 0c54dd0..8aabe31 100644
                  # What the shell is running now, as its terminal tab shows it.
                  current = await run_io(foreground_process, session["master_fd"]) if session["backend"] == "pty" else None
                  sessions.append({
-@@ -2798,7 +3084,9 @@ async def list_sessions(request: Request):
+@@ -2886,7 +3216,9 @@ async def list_sessions(request: Request):
                      "created_at": session["created_at"],
                  })
      for background_process in _processes.values():
@@ -1531,7 +2909,7 @@ index 0c54dd0..8aabe31 100644
              sessions.append({
                  "kind": "command",
                  "id": background_process.id,
-@@ -2812,17 +3100,14 @@ async def list_sessions(request: Request):
+@@ -2900,17 +3232,14 @@ async def list_sessions(request: Request):
  
  @app.delete("/sessions/{kind}/{session_id}", dependencies=[Depends(verify_api_key)], include_in_schema=False)
  async def stop_session(kind: Literal["shell", "command"], session_id: str, request: Request):
@@ -1983,10 +3361,10 @@ index ed3b837..56a578f 100644
  class LogReader:
 diff --git a/open_terminal/utils/office_preview.py b/open_terminal/utils/office_preview.py
 new file mode 100644
-index 0000000..7164125
+index 0000000..01d6e52
 --- /dev/null
 +++ b/open_terminal/utils/office_preview.py
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,242 @@
 +"""LibreOffice preview conversion, adapted from DSH office-to-pdf and Open Terminal.
 +
 +Each user Executor owns a bounded cache. Callers supply an already authorized
@@ -1999,6 +3377,7 @@ index 0000000..7164125
 +import json
 +import os
 +from pathlib import Path
++import re
 +import shutil
 +import signal
 +import subprocess
@@ -2048,9 +3427,49 @@ index 0000000..7164125
 +    return _open_version(("draft", cache_key))
 +
 +
-+def _convert(source: BinaryIO, filename: str, cache_key: str | None = None) -> BinaryIO:
++def editor_presentation(source: BinaryIO) -> BinaryIO | None:
++    """Add a blank PowerPoint master only to slide-only packages for the editor."""
++    try:
++        with zipfile.ZipFile(source) as archive:
++            parts = {entry.filename for entry in archive.infolist() if not entry.is_dir()}
++            if 'ppt/slideMasters/slideMaster1.xml' in parts:
++                return None
++            slides = parts - {'[Content_Types].xml', '_rels/.rels', 'ppt/presentation.xml',
++                              'ppt/_rels/presentation.xml.rels'}
++            if not slides or not all(re.fullmatch(r'ppt/slides/slide[0-9]+\.xml', name) for name in slides):
++                return None
++            if sum(entry.file_size for entry in archive.infolist()) > MAX_PREVIEW_BYTES:
++                return None
++        from pptx import Presentation
++
++        source.seek(0)
++        original = Presentation(source)
++        if len(original.slides) != len(slides) or len(original.slide_masters):
++            return None
++        # Use the same blank layout as ppt-gen. Keep each slide's XML, size and order.
++        output = Presentation()
++        output.slide_width, output.slide_height = original.slide_width, original.slide_height
++        for slide in original.slides:
++            target = output.slides.add_slide(output.slide_layouts[6]).element
++            target.attrib.update(slide.element.attrib)
++            target[:] = list(slide.element)
++        with tempfile.TemporaryFile() as rendered:
++            output.save(rendered)
++            rendered.seek(0)
++            return os.fdopen(os.dup(rendered.fileno()), 'rb')
++    except (zipfile.BadZipFile, OSError, ValueError, TypeError, KeyError, AttributeError, SyntaxError, ImportError):
++        return None
++    finally:
++        source.seek(0)
++
++
++def _convert(source: BinaryIO, filename: str, cache_key: str | None = None, legacy: bool = False) -> BinaryIO:
 +    global _directory
 +    extension = Path(filename).suffix.lower()
++    if legacy:
++        if extension not in {".doc", ".ppt"}:
++            raise HTTPException(415, "Expected DOC or PPT")
++        extension += "x"
 +    if extension not in OFFICE_EXTENSIONS:
 +        raise HTTPException(415, "Unsupported Office document")
 +    metadata = os.fstat(source.fileno())
@@ -2060,7 +3479,7 @@ index 0000000..7164125
 +        extension, metadata.st_dev, metadata.st_ino, metadata.st_size,
 +        metadata.st_mtime_ns, metadata.st_ctime_ns,
 +    )
-+    cached = _open_version(version)
++    cached = None if legacy else _open_version(version)
 +    if cached is not None:
 +        return cached
 +    executable = shutil.which("soffice") or shutil.which("libreoffice")
@@ -2075,13 +3494,13 @@ index 0000000..7164125
 +                _directory = tempfile.TemporaryDirectory(prefix="wanglab-office-preview-")
 +                atexit.register(_directory.cleanup)
 +            cache_root = Path(_directory.name)
-+            cached = _open_version(version)
++            cached = None if legacy else _open_version(version)
 +            if cached is not None:
 +                return cached
 +            with tempfile.TemporaryDirectory(dir=cache_root) as scratch:
 +                directory = Path(scratch)
 +                original = directory / ("source" + extension)
-+                digest = hashlib.sha256(extension.encode())
++                digest = None if legacy else hashlib.sha256(extension.encode())
 +                size = 0
 +                source.seek(0)
 +                before = os.fstat(source.fileno())
@@ -2091,22 +3510,26 @@ index 0000000..7164125
 +                        if size > MAX_PREVIEW_BYTES:
 +                            raise HTTPException(413, "File is too large to preview")
 +                        output.write(chunk)
-+                        digest.update(chunk)
++                        if digest is not None:
++                            digest.update(chunk)
 +                after = os.fstat(source.fileno())
 +                if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
 +                    raise HTTPException(409, "The document changed; reopen its preview")
-+                key = digest.hexdigest()
-+                with _cache_lock:
-+                    _versions[version] = key
-+                    while len(_versions) > 64:
-+                        _versions.popitem(last=False)
-+                    cached = _cache.get(key)
-+                    if cached is not None:
-+                        _cache.move_to_end(key)
-+                        return cached[0].open("rb")
++                if digest is not None:
++                    key = digest.hexdigest()
++                    with _cache_lock:
++                        _versions[version] = key
++                        while len(_versions) > 64:
++                            _versions.popitem(last=False)
++                        cached = _cache.get(key)
++                        if cached is not None:
++                            _cache.move_to_end(key)
++                            return cached[0].open("rb")
 +                if extension.endswith("x"):
 +                    try:
 +                        with zipfile.ZipFile(original) as archive:
++                            if legacy and ("word/document.xml" if extension == ".docx" else "ppt/presentation.xml") not in archive.namelist():
++                                raise HTTPException(422, "Office document type does not match the original")
 +                            entries = archive.infolist()
 +                            if len(entries) > 10_000 or sum(e.file_size for e in entries) > 250 * 1024 * 1024:
 +                                raise HTTPException(413, "Document contents are too large to preview")
@@ -2121,13 +3544,17 @@ index 0000000..7164125
 +                    '<prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop>'
 +                    '</item></oor:items>', encoding="utf-8",
 +                )
-+                export_filter = ('impress_pdf_Export' if extension.startswith('.ppt')
-+                                 else 'calc_pdf_Export' if extension.startswith('.xls') else 'writer_pdf_Export')
-+                options = json.dumps({"ReduceImageResolution": {"type": "boolean", "value": "true"},
-+                                      "MaxImageResolution": {"type": "long", "value": "192"}})
++                if legacy:
++                    target = "doc:MS Word 97" if extension == ".docx" else "ppt:MS PowerPoint 97"
++                else:
++                    export_filter = ('impress_pdf_Export' if extension.startswith('.ppt')
++                                     else 'calc_pdf_Export' if extension.startswith('.xls') else 'writer_pdf_Export')
++                    options = json.dumps({"ReduceImageResolution": {"type": "boolean", "value": "true"},
++                                          "MaxImageResolution": {"type": "long", "value": "192"}})
++                    target = f"pdf:{export_filter}:{options}"
 +                command = [executable, "-env:UserInstallation=" + profile.as_uri(),
 +                           "--headless", "--nologo", "--nofirststartwizard", "--nodefault",
-+                           "--nolockcheck", "--convert-to", f"pdf:{export_filter}:{options}", "--outdir", str(directory), str(original)]
++                           "--nolockcheck", "--convert-to", target, "--outdir", str(directory), str(original)]
 +                environment = {name: value for name, value in os.environ.items()
 +                               if not any(secret in name.upper() for secret in ("KEY", "SECRET", "TOKEN", "PASSWORD"))}
 +                with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -2139,9 +3566,16 @@ index 0000000..7164125
 +                            os.killpg(process.pid, signal.SIGKILL)
 +                        process.wait()
 +                        raise HTTPException(504, "Office preview timed out") from error
-+                rendered = directory / "source.pdf"
++                rendered = directory / ("source." + target.split(":", 1)[0])
 +                if result != 0 or not rendered.is_file():
 +                    raise HTTPException(422, "Office document could not be previewed")
++                if legacy:
++                    if rendered.stat().st_size > MAX_PREVIEW_BYTES:
++                        raise HTTPException(413, "Saved document is too large")
++                    with rendered.open("rb") as check:
++                        if check.read(8) != bytes.fromhex("d0cf11e0a1b11ae1"):
++                            raise HTTPException(422, "Invalid Office output")
++                    return rendered.open("rb")
 +                pdf_size = rendered.stat().st_size
 +                if pdf_size > MAX_PDF_BYTES:
 +                    raise HTTPException(413, "Rendered document is too large to preview")
@@ -2160,9 +3594,9 @@ index 0000000..7164125
 +        _readers.release()
 +
 +
-+async def render_office_preview(source: BinaryIO, filename: str, cache_key: str | None = None) -> BinaryIO:
++async def render_office_preview(source: BinaryIO, filename: str, cache_key: str | None = None, *, legacy: bool = False) -> BinaryIO:
 +    """Convert off the event loop, keeping input and output descriptors valid on cancellation."""
-+    task = asyncio.create_task(asyncio.to_thread(_convert, source, filename, cache_key))
++    task = asyncio.create_task(asyncio.to_thread(_convert, source, filename, cache_key, legacy))
 +    try:
 +        return await asyncio.shield(task)
 +    except asyncio.CancelledError:
@@ -2174,10 +3608,10 @@ index 0000000..7164125
 +            output.close()
 +        raise
 diff --git a/open_terminal/utils/runner.py b/open_terminal/utils/runner.py
-index 637fbe9..54d6122 100644
+index 637fbe9..012f415 100644
 --- a/open_terminal/utils/runner.py
 +++ b/open_terminal/utils/runner.py
-@@ -1,6 +1,7 @@
+@@ -1,9 +1,11 @@
  import asyncio
  import json
  import os
@@ -2185,45 +3619,81 @@ index 637fbe9..54d6122 100644
  import shlex
  import shutil
  import signal
-@@ -11,6 +12,37 @@ from collections.abc import Mapping
++import stat
+ import subprocess
+ import time
+ from abc import ABC, abstractmethod
+@@ -11,6 +13,69 @@ from collections.abc import Mapping
  
  from open_terminal.env import sanitized_environ
  
 +
 +def subprocess_environment() -> dict[str, str]:
 +    """Use the same credential boundary for terminal and native agent commands."""
-+    return sanitized_environ()
++    env = sanitized_environ()
++    if os.environ.get("WANGLAB_TERMINAL_GPU_UUID"):
++        env["LD_PRELOAD"] = "/opt/wangh/libvgpu.so"
++    return env
 +
 +
 +def workspace_terminal_command(
-+    argv: list[str], cwd: str, root: str, mode: str = "workspace-write"
++    argv: list[str], directory: str, root: str, mode: str = "workspace-write",
++    *, additional_restrictions: list[str] | None = None,
 +) -> list[str]:
-+    """Apply the session's DSH file permission to the user's interactive shell."""
++    """Apply the DSH workspace permission to an executor shell or subprocess."""
 +    workspace = os.path.realpath(root)
-+    directory = os.path.realpath(cwd)
++    directory = os.path.realpath(directory)
 +    if directory == workspace or os.path.commonpath([workspace, directory]) != workspace:
 +        raise PermissionError("Terminal must start inside its selected workspace")
 +    if mode == "danger-full-access":
 +        return argv
 +    if mode not in {"read-only", "workspace-write"}:
 +        raise ValueError("Invalid terminal sandbox mode")
++    gpu = bool(os.environ.get("WANGLAB_TERMINAL_GPU_UUID"))
 +    command = [
 +        "/usr/bin/bwrap",
 +        "--ro-bind", "/", "/",
 +        "--dev", "/dev",
-+        "--unshare-pid",
-+        "--proc", "/proc",
-+        "--die-with-parent",
 +    ]
++    if gpu:
++        # The NVIDIA hook adds a procfs submount, and HAMi accounts allocations
++        # by PID across tabs. Use the private executor's PID namespace and keep
++        # its procfs read-only in each shell's independent mount/user namespace.
++        command.extend(["--unshare-user", "--ro-bind", "/proc", "/proc"])
++        # NVIDIA's runtime injects one physical GPU into this container.
++        # Leave the rest of the host devices behind the container boundary.
++        devices = [
++            path for path in sorted(os.listdir("/dev"))
++            if re.fullmatch(r"nvidia[0-9]+", path)
++        ]
++        if len(devices) != 1:
++            raise PermissionError("GPU terminal requires exactly one NVIDIA device")
++        for device in [*devices, "nvidiactl", "nvidia-uvm", "nvidia-uvm-tools"]:
++            path = f"/dev/{device}"
++            if not stat.S_ISCHR(os.stat(path).st_mode):
++                raise PermissionError(f"Invalid NVIDIA device {device}")
++            command.extend(["--dev-bind", path, path])
++    else:
++        command.extend(["--unshare-pid", "--proc", "/proc"])
++    command.append("--die-with-parent")
++    if gpu and mode == "read-only":
++        command.extend(["--bind", "/tmp/wanglab-gpu", "/tmp/wanglab-gpu"])
 +    if mode == "workspace-write":
-+        command.extend(["--bind", "/tmp", "/tmp", "--bind", directory, directory])
++        command.extend(["--bind", "/tmp", "/tmp"])
++    # Hide the account workspace and recreate the selected root as the only
++    # mount under it. The synthetic parents stay read-only in both modes.
++    command.extend([
++        "--tmpfs", workspace, "--dir", directory, "--remount-ro", workspace,
++        "--bind" if mode == "workspace-write" else "--ro-bind", directory, directory,
++    ])
++    command.extend(additional_restrictions or ())
 +    return [*command, "--", *argv]
 +
 +
  try:
      import fcntl
      import pty
-@@ -29,6 +61,16 @@ except ImportError:
+@@ -29,6 +94,16 @@ except ImportError:
      _WINPTY_AVAILABLE = False
  
  
@@ -2240,7 +3710,7 @@ index 637fbe9..54d6122 100644
  async def read_pty(fd: int) -> bytes:
      """Wait for descriptor readiness without occupying a worker thread."""
      loop = asyncio.get_running_loop()
-@@ -123,8 +165,8 @@ class PtyRunner(ProcessRunner):
+@@ -123,8 +198,8 @@ class PtyRunner(ProcessRunner):
                  stdout=slave_fd,
                  stderr=slave_fd,
                  cwd=cwd,
@@ -2251,7 +3721,7 @@ index 637fbe9..54d6122 100644
              )
          except Exception:
              os.close(slave_fd)
-@@ -211,7 +253,7 @@ class PipeRunner(ProcessRunner):
+@@ -211,7 +286,7 @@ class PipeRunner(ProcessRunner):
          self._process: asyncio.subprocess.Process = None  # type: ignore[assignment]
          self._command = command
          self._cwd = cwd
@@ -2260,7 +3730,7 @@ index 637fbe9..54d6122 100644
  
      async def start(self) -> None:
          self._process = await asyncio.create_subprocess_shell(
-@@ -291,7 +333,7 @@ class WinPtyRunner(ProcessRunner):
+@@ -291,7 +366,7 @@ class WinPtyRunner(ProcessRunner):
      """Spawn a command under a Windows pseudo-terminal (ConPTY via pywinpty)."""
  
      def __init__(self, command: str, cwd: str | None, env: dict | None):
@@ -2269,7 +3739,7 @@ index 637fbe9..54d6122 100644
  
          shell = windows_command_shell(spawn_env)
          executable = shutil.which(shell, path=spawn_env.get("PATH"))
-@@ -354,11 +396,6 @@ class WinPtyRunner(ProcessRunner):
+@@ -354,11 +429,6 @@ class WinPtyRunner(ProcessRunner):
      def pid(self) -> int:
          return self._pty.pid
  
@@ -2418,6 +3888,49 @@ index c2f039b..3e88e8d 100644
 +        await asyncio.gather(*([task, disconnect] if disconnect else [task]), return_exceptions=True)
 +        await stop()
 +        await diagnostic
+diff --git a/open_terminal/workspace.bashrc b/open_terminal/workspace.bashrc
+new file mode 100644
+index 0000000..4a9e235
+--- /dev/null
++++ b/open_terminal/workspace.bashrc
+@@ -0,0 +1,37 @@
++_wangh_terminal_root=$PWD
++_wangh_terminal_private_dirs=$WANGLAB_TERMINAL_WORKSPACE/.wangh/chats
++unset WANGLAB_TERMINAL_WORKSPACE
++
++if [[ -r ~/.bashrc ]]; then
++    source ~/.bashrc
++fi
++
++_wangh_terminal_prompt() {
++    local previous_status=$? path=$PWD private_path
++
++    if [[ $path == "$_wangh_terminal_root" || $path == "$_wangh_terminal_root/"* ]]; then
++        path="~${path#"$_wangh_terminal_root"}"
++    else
++        if [[ $path == "$_wangh_terminal_private_dirs/"* ]]; then
++            private_path=${path#"$_wangh_terminal_private_dirs/"}
++            path="$_wangh_terminal_private_dirs/…"
++            if [[ $private_path == */* ]]; then
++                path+=/${private_path#*/}
++            fi
++        fi
++        if [[ $path == "$HOME" || $path == "$HOME/"* ]]; then
++            path="~${path#"$HOME"}"
++        fi
++    fi
++
++    if [[ $path == *[[:cntrl:]]* ]]; then
++        printf -v path '%q' "$path"
++    fi
++    # Expand directory text as data, including characters meaningful to Bash.
++    _wangh_terminal_display_pwd=$path
++    PS1='${_wangh_terminal_display_pwd} \$ '
++    return "$previous_status"
++}
++
++shopt -s promptvars
++PROMPT_COMMAND[0]=${PROMPT_COMMAND[0]:+${PROMPT_COMMAND[0]}$'\n'}_wangh_terminal_prompt
 diff --git a/tests/test_document_revisions.py b/tests/test_document_revisions.py
 new file mode 100644
 index 0000000..f4c0d18
@@ -2735,10 +4248,10 @@ index 0000000..72903e5
 +    assert output.closed
 diff --git a/tests/test_streaming_upload.py b/tests/test_streaming_upload.py
 new file mode 100644
-index 0000000..2d19717
+index 0000000..1490ea4
 --- /dev/null
 +++ b/tests/test_streaming_upload.py
-@@ -0,0 +1,447 @@
+@@ -0,0 +1,479 @@
 +import asyncio
 +import importlib
 +import importlib.metadata
@@ -3186,16 +4699,49 @@ index 0000000..2d19717
 +            assert list(tmp_path.glob(".upload-*")) == []
 +    finally:
 +        terminal.app.dependency_overrides.clear()
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("ext", ["doc", "ppt"])
++async def test_legacy_office_save_replaces_only_matching_original(terminal, tmp_path, ext):
++    import httpx
++    import shutil
++    from open_terminal.utils.fs import UserFS, file_etag
++
++    if not shutil.which("soffice"):
++        pytest.skip("Requires LibreOffice")
++    path = tmp_path / ("edited." + ext)
++    path.write_bytes(b"original")
++    source = Path(__file__).resolve().parents[2] / "dsh/scripts/fixtures/office-render"
++    terminal.app.dependency_overrides[terminal.get_filesystem] = lambda: UserFS(home=str(tmp_path))
++    auth = {"Authorization": f"Bearer {terminal.API_KEY}", "If-Match": file_etag(path.stat())}
++    params = {"directory": str(tmp_path), "root": str(tmp_path)}
++    try:
++        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=terminal.app), base_url="http://terminal") as client:
++            async def save(kind):
++                data = (source / ("color-blocks." + kind)).read_bytes()
++                return await client.post("/files/office/upload", params=params, headers=auth, files={"file": (path.name, data)})
++
++            assert (await save("pptx" if ext == "doc" else "docx")).status_code == 422
++            assert path.read_bytes() == b"original"
++            saved = await save(ext + "x")
++            assert saved.status_code == 200, saved.text
++            assert saved.headers["etag"] == file_etag(path.stat())
++            assert path.read_bytes().startswith(bytes.fromhex("d0cf11e0a1b11ae1"))
++            assert (await save(ext + "x")).status_code == 412
++    finally:
++        terminal.app.dependency_overrides.clear()
 diff --git a/tests/test_terminal_lifecycle.py b/tests/test_terminal_lifecycle.py
 new file mode 100644
-index 0000000..49319b2
+index 0000000..77313ca
 --- /dev/null
 +++ b/tests/test_terminal_lifecycle.py
-@@ -0,0 +1,846 @@
+@@ -0,0 +1,934 @@
 +import asyncio
 +import importlib
 +import importlib.metadata
 +import json
++import shutil
 +from pathlib import Path
 +from types import SimpleNamespace
 +from unittest.mock import AsyncMock, Mock
@@ -3262,6 +4808,32 @@ index 0000000..49319b2
 +    monkeypatch.setattr(module, "_processes", {})
 +    monkeypatch.setattr(module, "_terminal_sessions", {})
 +    return module
++
++
++@pytest.mark.asyncio
++async def test_isolated_tab_starts_chrome_before_returning_to_chat(terminal, monkeypatch):
++    from open_terminal.browser import router as browser
++    from open_terminal.browser.chrome import Chrome
++
++    monkeypatch.setattr(browser, "sessions", {})
++    monkeypatch.setattr(browser, "profiles", {})
++    monkeypatch.setattr(browser, "BROWSER_MODE", "managed")
++    monkeypatch.setattr(browser, "reaper", asyncio.current_task())
++    create = AsyncMock()
++    monkeypatch.setattr(Chrome, "create", create)
++    req = SimpleNamespace(headers={"x-session-id": "chat"})
++    body = browser.CreateSession(url="https://example.org/", isolated=True)
++    tab = await browser.create(req, body, SimpleNamespace())
++    session = browser.sessions[tab["id"]]
++    create.assert_awaited_once_with(session)
++    assert session.url == body.url and session.chat == "chat"
++    assert tab["mode"] == "chrome" and tab["isolated"] is True
++    assert not browser.profiles
++    await browser.remove(session)
++    create.side_effect = RuntimeError("Chrome unavailable")
++    with pytest.raises(browser.HTTPException) as error:
++        await browser.create(req, body, SimpleNamespace())
++    assert error.value.status_code == 409 and not browser.sessions
 +
 +
 +@pytest.mark.asyncio
@@ -3405,6 +4977,67 @@ index 0000000..49319b2
 +        for task in tasks:
 +            task.cancel()
 +        await asyncio.gather(*tasks, return_exceptions=True)
++        await terminal._cleanup_session("chat-a")
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("mode", ["workspace-write", "danger-full-access"])
++async def test_workspace_bash_prompt_tracks_cwd_without_revealing_chat_ids(terminal, monkeypatch, tmp_path, mode):
++    from open_terminal.utils.fs import UserFS
++
++    if mode == "workspace-write" and shutil.which("bwrap") is None:
++        pytest.skip("bubblewrap is not installed")
++    home = tmp_path / "home"
++    workspace = home / "workspace"
++    chat = workspace / ".wangh/chats/chat-with-long-id"
++    child = chat / "nested"
++    other = chat.with_name("other-chat-with-long-id") / "docs"
++    literal = chat / '$(touch SHOULD_NOT_EXIST)'
++    control = chat / "escape\x1b"
++    for directory in (child, other, literal, control):
++        directory.mkdir(parents=True)
++    (home / ".bashrc").write_text("PROMPT_COMMAND='echo rc-ran'\n")
++    monkeypatch.setenv("HOME", str(home))
++    monkeypatch.setenv("SHELL", "/bin/bash")
++    monkeypatch.setattr(terminal, "get_filesystem", lambda _request: UserFS(home=str(home)))
++    monkeypatch.setattr(terminal, "WORKSPACE_TERMINAL", True)
++    monkeypatch.setattr(terminal, "FILE_BROWSER_ROOT", str(workspace))
++    monkeypatch.setattr(terminal, "_get_session_cwd", lambda _id, _fs: str(chat))
++    request = SimpleNamespace(headers={"x-session-id": "chat-a", "x-wangh-sandbox-mode": mode})
++
++    await terminal.create_terminal(request)
++    session = terminal._terminal_sessions["chat-a"]
++    async def read_until(prompt, offset=0):
++        try:
++            async with asyncio.timeout(3):
++                while not session["output"][offset:].endswith(prompt):
++                    session["output_changed"].clear()
++                    await session["output_changed"].wait()
++        except TimeoutError:
++            pytest.fail(f"Expected {prompt!r}, got {bytes(session['output'])!r}")
++        return bytes(session["output"][offset:])
++
++    async def run(command, prompt):
++        offset = len(session["output"])
++        await terminal._write_terminal(session, command + b"\r")
++        return await read_until(prompt, offset)
++
++    try:
++        output = await read_until(b"~ $ ")
++        assert output.endswith(b"rc-ran\r\n~ $ ")
++        assert b"chat-with-long-id" not in output
++        output = await run(b"pwd; cd nested", b"~/nested $ ")
++        assert str(chat).encode() + b"\r\n" in output
++        await run(b"cd '../$(touch SHOULD_NOT_EXIST)'", b"~/$(touch SHOULD_NOT_EXIST) $ ")
++        assert not (literal / "SHOULD_NOT_EXIST").exists()
++        await run(b"cd ../escape*", b"\\E' $ ")
++        if mode == "danger-full-access":
++            await run(b"cd ../../other-*/docs", "~/workspace/.wangh/chats/…/docs $ ".encode())
++        else:
++            output = await run(b"cd ../../other-*/docs", b"\\E' $ ")
++            assert b"No such file or directory" in output
++        await run(b"cd /usr", b"/usr $ ")
++    finally:
 +        await terminal._cleanup_session("chat-a")
 +
 +

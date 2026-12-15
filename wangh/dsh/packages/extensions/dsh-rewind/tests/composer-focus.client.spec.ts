@@ -16,6 +16,7 @@ vi.mock('../src/client/pending-mount.tsx', () => ({ createPendingBridge: () => (
 const sessionId = 'rewind-session'
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   closePopover()
   document.body.replaceChildren()
 })

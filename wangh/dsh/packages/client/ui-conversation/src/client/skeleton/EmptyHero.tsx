@@ -117,10 +117,15 @@ export function HeroGlow({ className }: { className?: string | undefined }) {
 export interface HeroShellProps {
   /** The owner's locale seat, passed down as a plain prop. */
   t: HeroTranslate
-  /** Authorized renderer for the hero brand-mark slot. */
+  /** Authorized renderer for the hero brand-mark and headline slots. */
   renderSlot: ConversationContentProps['renderSlot']
   /** Text shown instead of the default headline and preview badge. */
   headline?: string | undefined
+  /**
+   * True for the standalone, non-embedded home, whose default headline text passes through the headline slot while
+   * the preview badge stays outside it; omitted, the text renders directly.
+   */
+  standalone?: boolean
   /** Overlay content after the stack (modals). */
   children?: ReactNode
 }
@@ -131,7 +136,9 @@ export interface HeroShellProps {
  * @param props - see {@link HeroShellProps}.
  * @returns the centered hero element tree.
  */
-export function HeroShell({ t, renderSlot, headline, children }: HeroShellProps) {
+export function HeroShell({ t, renderSlot, headline, standalone = false, children }: HeroShellProps) {
+  const defaultHeadline = <span>{t('hero.headline')}</span>
+  const title = headline ?? (standalone ? renderSlot('conversation.hero.headline', {}, { children: defaultHeadline }) : defaultHeadline)
   const [modelDescription, setModelDescription] = useState(embeddedModelDescription)
   const library = dshEmbeddedLibraryConversation()
   useEffect(() => {
@@ -153,7 +160,7 @@ export function HeroShell({ t, renderSlot, headline, children }: HeroShellProps)
                 fallback: <WangHMark size={34} className={css.heroMark} alt={t('hero.modelIconAlt')} />,
               })}
           </span>}
-          <span className={css.headlineText}>{headline ?? t('hero.headline')}</span>
+          <span className={css.headlineText}>{title}</span>
         </div>
         {!library && <div className={css.body}>
           {modelDescription !== undefined && <div className={css.modelDescription} aria-live="polite">

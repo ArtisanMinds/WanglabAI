@@ -1,9 +1,7 @@
 // @vitest-environment jsdom
-import { createEmbeddedPreferences } from '../../ui-settings/src/client/embedded-preferences.ts'
 /** Document extension registration and dispatch through the production Sidebar and Slot renderer. */
-import { syncedConfig } from '@deepseek-ai/dsh-client-test-runtime'
-import { apply as menusApply, inject as menusInject } from '@deepseek-ai/dsh-client-ui-context-menu/src/client/index.ts'
-import { byteResult } from './fixtures.client.ts'
+import { contextMenuHook, syncedConfig } from '@deepseek-ai/dsh-client-test-runtime'
+import { byteResult, unservedConfigForms } from './fixtures.client.ts'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
@@ -42,14 +40,17 @@ afterEach(async () => {
 async function boot() {
   const rt = await SlotTestRuntime.create()
   runtime = rt
-  rt.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) } } as never)
+  rt.ctx.provide('contextMenus', { register: () => () => {}, open: vi.fn(), active: createSnapshotStore(null) } as never)
+  rt.slots.provideRoot({ props: {
+    useContextMenu: contextMenuHook((target, point) => { rt.ctx.contextMenus.open(target, point) }),
+  } })
+  rt.ctx.provide('configForms', unservedConfigForms())
   rt.ctx.provide('layout', { openRightbar: vi.fn(), closeRightbar: vi.fn(), panelInfo: rt.panelInfo } as never)
   rt.ctx.provide('shortcuts', { register: () => () => {}, catalog: { getSnapshot: () => SHORTCUT_CATALOG, subscribe: () => () => {} } } as never)
   rt.ctx.provide('fileDrag', { actions: { prepare: async () => ({ start: () => true, release: () => {} }), reportFailure: () => {} }, read: () => undefined } satisfies import('@deepseek-ai/cordis').Context['fileDrag'])
   const locale = new LocaleRuntime(rt.ctx)
   rt.ctx.provide('locale', locale)
   rt.slots.installLocale(locale)
-  await rt.mount({ inject: [...menusInject], apply: menusApply }, syncedConfig({ resolutionTimeoutMs: 1000 }))
   await rt.declare({
     rightbar: { kind: 'single', scope: 'root' },
     'conversation.session.header.corner': { kind: 'single', scope: 'session' },

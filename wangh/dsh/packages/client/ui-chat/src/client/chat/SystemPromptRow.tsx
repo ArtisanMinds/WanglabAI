@@ -2,6 +2,7 @@ import { memo, useCallback, useState } from 'react'
 import type { ChatNodeViewProps, ChatViewSlotProps } from '../contract/slots.ts'
 import { DisclosureRow, IconBrowseOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SystemMessageSections } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { historySectionLabel } from '@deepseek-ai/dsh-util-values/src/history-context.ts'
 import { OpaqueBody, SystemSectionsBody } from './ContextBody.tsx'
 import css from './ContextInjectionRow.module.css'
 
@@ -29,7 +30,7 @@ export interface SystemPromptRowProps {
 export function SystemPromptRow({ text, update = false, message, t }: SystemPromptRowProps) {
   const [open, setOpen] = useState(false)
   const toggleOpen = useCallback(() => { setOpen(value => !value) }, [])
-  const names = message?.changes.map(change => change.name) ?? []
+  const names = message?.changes.map(change => historySectionLabel(change.name, t)) ?? []
   // Up to two sources are named in the row; more are counted.
   const summary = names.length > 2 ? t('message.systemPromptSections', { count: names.length }) : names.join(', ')
   return (

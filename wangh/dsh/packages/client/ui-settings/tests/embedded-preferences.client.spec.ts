@@ -47,18 +47,18 @@ describe('embedded display preferences', () => {
       renderMarkdownInPreviews: false,
     })
     expect(h.forms.acceptEmbedded).toHaveBeenLastCalledWith('ui-chat', {
-      transcriptView: 'compact', performanceUsage: 'detailed', linkOpening: 'new-tab',
+      transcriptView: 'compact', performanceUsage: 'detailed',
     })
     h.receive({ type: 'wangh:dsh:preferences', transcriptView: 'normal', openFilesInHost: false, wrapCodeBlocks: false,
       renderCodeBlocks: false, collapseCodeBlocks: false, expandDetails: false, renderMarkdownInPreviews: true })
     expect(h.forms.embeddedPreferences.getSnapshot()).toEqual(initial)
     expect(h.forms.acceptEmbedded).toHaveBeenLastCalledWith('ui-chat', {
-      transcriptView: 'standard', performanceUsage: 'detailed', linkOpening: 'new-tab',
+      transcriptView: 'standard', performanceUsage: 'detailed',
     })
      for (const [sent, mode] of [['detailed', 'detailed'], ['standard', 'standard'], [undefined, 'compact']] as const) {
       h.receive({ type: 'wangh:dsh:preferences', transcriptView: sent })
       expect(h.forms.acceptEmbedded).toHaveBeenLastCalledWith('ui-chat', {
-        transcriptView: mode, performanceUsage: 'detailed', linkOpening: 'new-tab',
+        transcriptView: mode, performanceUsage: 'detailed',
       })
     }
   })

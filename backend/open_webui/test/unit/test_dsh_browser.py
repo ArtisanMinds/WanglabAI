@@ -40,14 +40,37 @@ def setup(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_create_session_mints_chat_capability(setup):
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_create_session_mints_chat_capability(setup, legacy):
     user, _ = setup
+    sid = "a" * 32
+    terminal = dsh_browser._dsh()._terminal_http
+    chrome = {"id": sid, "mode": "chrome", "token": "x" * 24, "isolated": True}
+    replies = [(200, json.dumps(chrome).encode())]
+    if legacy:
+        replies.insert(0, (200, json.dumps({**chrome, "mode": "proxy", "token": "y" * 24}).encode()))
+    terminal.side_effect = replies
     value = await dsh_browser.create_session(request(body=b'{"url":"https://example.test"}'), "chat", user)
-    assert value["id"] == "s" * 20
+    assert value["id"] == sid and value["mode"] == "chrome"
     assert "/chats/chat/_wangh/browser/view/" in value["viewPath"]
-    assert "~" in value["viewPath"]
-    assert "/frame/https/example.test/" in value["viewPath"]
+    assert value["viewPath"].endswith("~" + chrome["token"] + "/stream")
     assert "token" not in value
+    assert terminal.await_count == (2 if legacy else 1)
+    assert terminal.await_args_list[0].kwargs["payload"] == {"url": "https://example.test", "isolated": True}
+
+
+@pytest.mark.asyncio
+async def test_previous_executor_releases_tab_when_chrome_does_not_start(setup):
+    user, _ = setup
+    sid = "a" * 32
+    terminal = dsh_browser._dsh()._terminal_http
+    terminal.side_effect = [
+        (200, json.dumps({"id": sid, "mode": "proxy", "isolated": True}).encode()),
+        (409, b'{"detail":"Chrome unavailable"}'), (200, b"{}"),
+    ]
+    response = await dsh_browser.create_session(request(body=b'{"url":"https://example.test"}'), "chat", user)
+    assert response.status_code == 409
+    assert terminal.await_args.args[1:3] == ("DELETE", f"browser/sessions/{sid}")
 
 
 @pytest.mark.asyncio
@@ -151,6 +174,46 @@ def test_view_path_rejects_non_http_url():
     with pytest.raises(HTTPException) as error:
         dsh_browser._view_path(request(method="GET"), "chat", "s" * 20, "cap", "tok", "file:///tmp/a")
     assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_chrome_mode_uses_isolated_route_and_mints_stream_only_capability(setup):
+    user, _ = setup
+    sid, upstream_token = "a" * 32, "t" * 20
+    terminal = dsh_browser._dsh()._terminal_http
+    terminal.return_value = (200, json.dumps({"id": sid, "token": upstream_token, "mode": "chrome", "isolated": True}).encode())
+    result = await dsh_browser.update_session(request(method="PATCH", body=b'{"mode":"chrome"}'), "chat", sid, user)
+    terminal.assert_awaited_once_with(dsh_browser._dsh()._resolve_terminal_target.return_value,
+        "PATCH", f"browser/isolated/sessions/{sid}", "terminal-id", payload={"mode": "chrome", "isolated": True})
+    body = json.loads(result.body)
+    assert body["viewPath"].endswith(f"~{upstream_token}/stream")
+    assert "token" not in body
+    token = body["viewPath"].split("/")[-2]
+    with pytest.raises(HTTPException) as error:
+        await dsh_browser.view(request(method="GET"), "chat", sid, token, "frame/https/example.test/")
+    assert error.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_browser_tools_forward_only_bounded_arguments_to_chat_scope(setup):
+    user, _ = setup
+    dsh = dsh_browser._dsh()
+    dsh._terminal_json_object = json.loads
+    dsh._terminal_http.return_value = (200, b'{"snapshot":"Clicked"}')
+    arguments = {"actions": [{"action": "click", "ref": "@e8"}]}
+    assert await dsh_browser.execute_browser_tool(request(), user, "chat", "browser_action", arguments) == {"snapshot": "Clicked"}
+    dsh._terminal_http.assert_awaited_once_with(dsh._resolve_terminal_target.return_value,
+        "POST", "browser/isolated/action", "terminal-id", payload=arguments, query=None,
+        max_response_bytes=512 * 1024, timeout_seconds=15)
+    for invalid in ({"actions": [{"action": "click", "x": 5, "y": 10}]},
+                    {"actions": [{"action": "navigate", "url": "file:///tmp/readme"}]},
+                    {"actions": [{"action": "key", "key": "ctrl+o"}]},
+                    {"actions": [{"action": "execute", "text": "1+1"}]},
+                    {**arguments, "chat_id": "another-chat"}):
+        with pytest.raises(HTTPException) as error:
+            await dsh_browser.execute_browser_tool(request(), user, "chat", "browser_action", invalid)
+        assert error.value.status_code == 400
+    assert dsh._terminal_http.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -293,3 +356,59 @@ async def test_websocket_forwards_inner_capability_and_closes_upstream(setup, mo
     websocket.send_text.assert_awaited_once_with("ready")
     websocket.send_bytes.assert_awaited_once_with(b"pixels")
     upstream.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_only_live_chrome_view_in_the_same_chat_probes_executor(setup, monkeypatch):
+    user, _ = setup
+    monkeypatch.setattr(dsh_browser, "_view_identity", AsyncMock(return_value=user))
+    probe = AsyncMock(return_value={"tabs": [{"id": "browser"}]})
+    monkeypatch.setattr(dsh_browser, "_tool_request", probe)
+    app = SimpleNamespace(state=SimpleNamespace())
+    web_request = SimpleNamespace(app=app)
+    assert await dsh_browser.visible_chrome_browser(web_request, user, "chat") is False
+
+    viewer_ready = asyncio.Event()
+    viewer_closed = asyncio.Event()
+
+    async def frames():
+        yield SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data="ready")
+        await viewer_closed.wait()
+
+    class Stream:
+        close = AsyncMock()
+
+        def __aiter__(self):
+            return frames()
+
+    dsh_browser._dsh()._get_proxy_session.return_value = SimpleNamespace(ws_connect=AsyncMock(return_value=Stream()))
+
+    class Viewer:
+        accept = AsyncMock()
+        close = AsyncMock()
+        send_bytes = AsyncMock()
+
+        def __init__(self):
+            self.app = app
+
+        async def send_text(self, text):
+            assert text == "ready"
+            viewer_ready.set()
+
+        async def receive(self):
+            await viewer_closed.wait()
+            return {"type": "websocket.disconnect"}
+
+    task = asyncio.create_task(dsh_browser.websocket_chrome(Viewer(), "chat", "a" * 32, "capability" * 5 + "~" + "t" * 20))
+    try:
+        await asyncio.wait_for(viewer_ready.wait(), timeout=1)
+        assert await dsh_browser.visible_chrome_browser(web_request, user, "other-chat") is False
+        assert await dsh_browser.visible_chrome_browser(web_request, SimpleNamespace(id="other"), "chat") is False
+        probe.assert_not_awaited()
+        assert await dsh_browser.visible_chrome_browser(web_request, user, "chat") is True
+        probe.assert_awaited_once_with(web_request, user, "chat", "tabs")
+    finally:
+        viewer_closed.set()
+        await asyncio.wait_for(task, timeout=1)
+    assert await dsh_browser.visible_chrome_browser(web_request, user, "chat") is False
+    assert probe.await_count == 1

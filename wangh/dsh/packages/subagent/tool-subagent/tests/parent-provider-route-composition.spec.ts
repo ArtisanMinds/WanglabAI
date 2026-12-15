@@ -40,8 +40,6 @@ async function boot(grantFlash: boolean, toolName = 'subagent') {
   await writeFile(configPath, [
     '- name: test-agent-services',
     '- name: test-agent-loop',
-    '  config:',
-    '    agents: []',
     '- name: test-subagent-runtime',
     '- name: test-session-persistence',
     '- name: test-spawn',

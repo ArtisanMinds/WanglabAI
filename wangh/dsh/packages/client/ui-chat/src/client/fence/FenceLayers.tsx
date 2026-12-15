@@ -27,7 +27,7 @@ export function MathFenceLayer({ code, streaming, children }: MathFenceLayerProp
  * @param props - the fence and the Chat locale seat.
  * @returns the diff code block.
  */
-export function DiffFenceLayer({ lang, code, streaming, t }: DiffFenceLayerProps): ReactNode {
+export function DiffFenceLayer({ lang, code, streaming, editing, renderPreview, t }: DiffFenceLayerProps): ReactNode {
   const labels = useMemo(() => markdownLabels(t).code, [t])
-  return <FenceCodeBlock lang={lang} code={code} streaming={streaming} labels={labels} diff />
+  return <FenceCodeBlock lang={lang} code={code} streaming={streaming} labels={labels} diff editing={editing} renderPreview={renderPreview} />
 }

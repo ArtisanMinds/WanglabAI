@@ -5,7 +5,7 @@ import type { ModelSelection } from '@deepseek-ai/dsh-api-session-controller/typ
 import type { ChatNode } from '../src/client/contract/chat-nodes.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { AttachmentIdType } from '@deepseek-ai/dsh-attachment'
-import { editEmbeddedMessage } from '../src/client/embedded-message-edit.ts'
+import { canEditEmbeddedMessage, editEmbeddedMessage } from '../src/client/embedded-message-edit.ts'
 import { takeEditLanding } from '../src/client/chat/edit-landing.ts'
 afterEach(() => { vi.unstubAllGlobals(); for (const key of ['__DSH_EMBEDDED__', '__DSH_READ_ONLY__', '__DSH_BASE_PATH__', '__DSH_SESSION_ID__', '__WANGH_WORKSPACE__']) delete (window as unknown as Record<string, unknown>)[key] })
 const message = { seq: 7, content: [{ type: 'image', attachment: { attachmentId: 'image-1' } }, { type: 'text', text: 'Revised' }] } as unknown as ChatNode<'user'>['data']
@@ -16,6 +16,14 @@ function setup(next?: ModelSelection, capabilities: { enabledTools?: unknown; en
  } : capabilities[key as keyof typeof capabilities] }) }, readAttachment: vi.fn(async () => ({ ok: true, value: { data: new Uint8Array([1, 2, 3]), attachment: { mediaType: 'image/png', name: 'test.png' } } })) } as unknown as SessionFace
 }
 describe('embedded message edit route', () => {
+ it('offers editing only in the writable host conversation', () => {
+  const { sessionId } = setup()
+  expect(canEditEmbeddedMessage(sessionId)).toBe(true)
+  Object.assign(window, { __DSH_READ_ONLY__: true })
+  expect(canEditEmbeddedMessage(sessionId)).toBe(false)
+  Object.assign(window, { __DSH_READ_ONLY__: false, __DSH_SESSION_ID__: 'side-session' })
+  expect(canEditEmbeddedMessage(sessionId)).toBe(false)
+ })
  it.each([
   { provider: 'openai', model: 'previous-model', reasoningEffort: 'high' },
   { provider: 'google', model: 'current-model', reasoningEffort: 'medium' },

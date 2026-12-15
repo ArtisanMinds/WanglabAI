@@ -17,6 +17,7 @@ interface TurnNavigatorProps {
   /** Turn whose jump is still paging history in; its mark pulses. */
   readonly busyTurn: number | null
   readonly onNavigate: (item: TurnRailItem) => void
+  readonly onHiddenBlur?: () => void
   readonly t: ChatViewSlotProps['t']
 }
 
@@ -85,7 +86,7 @@ const TurnMark = memo(function TurnMark({
 })
 
 function TurnNavigatorRail(
-  { items, activeTurn, busyTurn, onNavigate, t }: TurnNavigatorProps,
+  { items, activeTurn, busyTurn, onNavigate, onHiddenBlur, t }: TurnNavigatorProps,
   ref: ForwardedRef<TurnNavigatorHandle>,
 ) {
   const [previewTurn, setPreviewTurn] = useState<number | null>(null)
@@ -276,6 +277,10 @@ function TurnNavigatorRail(
       <nav
         className={css.frame}
         aria-label={t('chat.turnNavigation.label')}
+        onBlur={(event) => {
+          // A width change can hide the focused mark without another element taking focus.
+          if (event.relatedTarget === null && getComputedStyle(event.currentTarget).display === 'none') onHiddenBlur?.()
+        }}
         onPointerEnter={() => { pointerInsideRef.current = true }}
         onPointerLeave={() => {
           if (draggingRef.current) return

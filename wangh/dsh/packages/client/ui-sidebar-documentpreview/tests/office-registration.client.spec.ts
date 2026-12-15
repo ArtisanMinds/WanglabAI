@@ -158,7 +158,7 @@ it('requests a Host PDF with source identity and borrows the same binary cache r
   } finally { await h.close() }
 })
 
-it('retains only current embedded DOCX and PPTX editors when the original file changes', async () => {
+it('retains only current embedded Word and slide editors when the original file changes', async () => {
   const h = await harness()
   try {
     const policy = h.registry.candidates('notes.docx')[0]!.autoRefresh!
@@ -166,10 +166,23 @@ it('retains only current embedded DOCX and PPTX editors when the original file c
     vi.stubGlobal('__DSH_EMBEDDED__', true)
     expect(policy('notes.docx')).toBe(false)
     expect(policy('slides.PPTX')).toBe(false)
-    expect(policy('notes.doc')).toBe(true)
-    expect(policy('slides.ppt')).toBe(true)
+    expect(policy('notes.doc')).toBe(false)
+    expect(policy('slides.ppt')).toBe(false)
     vi.stubGlobal('__DSH_READ_ONLY__', true)
     expect(policy('notes.docx')).toBe(true)
+  } finally { vi.unstubAllGlobals(); await h.close() }
+})
+
+it.each([false, true])('uses the authorized preview when the embedded surface is read-only (%s)', async (readOnly) => {
+  vi.stubGlobal('__DSH_EMBEDDED__', true)
+  vi.stubGlobal('__DSH_READ_ONLY__', readOnly)
+  const h = await harness()
+  try {
+    expect(typeof h.injected.mountOfficeEditor === 'function').toBe(!readOnly)
+    if (readOnly) {
+      await h.read(undefined, 'slides.pptx')
+      expect(h.render).toHaveBeenCalledExactlyOnceWith(file.sessionId, 'slides.pptx', 'foreground', expect.any(AbortSignal))
+    }
   } finally { vi.unstubAllGlobals(); await h.close() }
 })
 
@@ -338,9 +351,9 @@ it('schedules one editor warm-up when the Files tree lists a DOCX or PPTX and ca
   const h = await harness()
   try {
     const entry = (name: string, type: 'file' | 'directory' = 'file') => ({ name, type })
-    h.ctx.emit('sidebar-files/listed', file.sessionId, '/workspace', [entry('sheet.xlsx'), entry('notes.doc'), entry('slides.pptx', 'directory')])
+    h.ctx.emit('sidebar-files/listed', file.sessionId, '/workspace', [entry('sheet.xlsx'), entry('notes.txt'), entry('slides.pptx', 'directory')])
     expect(idle).not.toHaveBeenCalled()
-    h.ctx.emit('sidebar-files/listed', file.sessionId, '/workspace', [entry('Report.DOCX')])
+    h.ctx.emit('sidebar-files/listed', file.sessionId, '/workspace', [entry('Report.DOC')])
     h.ctx.emit('sidebar-files/listed', file.sessionId, '/workspace/a', [entry('deck.pptx')])
     expect(idle).toHaveBeenCalledOnce()
     await h.close()

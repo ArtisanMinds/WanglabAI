@@ -145,7 +145,7 @@ async function harness(
 ): Promise<{ ctx: Context; compact: ReproCompactionEngine; adapter: StepwiseToolAdapter }> {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   await ctx.plugin(TokenMeter)
   const adapter = new StepwiseToolAdapter(toolSteps, contextWindow)
   ctx.llm.registerAdapter(['mock'], adapter)
@@ -231,7 +231,7 @@ describe('CBR-001: a real-loop checkpoint is a valid boundary on both sides', ()
       seed.append('request/header', {
         header: { config: { provider: 'retired-run', model: 'mock', maxTokens: 100000 } }, reason: 'change',
       })
-      const { agent: owner } = await ctx.agentLoop.createAgent(ctx, {
+      const { agent: owner } = await ctx.agents.create({
         sessionId: brandString<SessionId>('replacement-run'), seed: seed.snapshotEvents(),
         agentOptions: { provider: 'mock', model: 'mock' },
       })
@@ -342,27 +342,27 @@ describe('CBR-001: a real-loop checkpoint is a valid boundary on both sides', ()
   })
 })
 
-const SMALL_WINDOW = 4_000
+const WANGH_SMALL_WINDOW = 4_000
 const switchCheckpoint = checkpoint.replace('Continue the requested task.', 'SWITCH CHECKPOINT')
 
 /** `small` deliberately counts CJK text above the heuristic estimate and rejects oversized requests. */
-class TwoWindowAdapter extends LlmAdapter {
+class WanghTwoWindowAdapter extends LlmAdapter {
   readonly requests: Array<{ kind: 'chat' | 'summary'; model: string; overflow: boolean }> = []
 
   override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
     return Promise.resolve({ provider, id: model, name: model,
-      context: { contextWindow: model === 'small' ? SMALL_WINDOW : 1_000_000 } })
+      context: { contextWindow: model === 'small' ? WANGH_SMALL_WINDOW : 1_000_000 } })
   }
 
   override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     const characters = options.messages.reduce((total, message) => total + message.content
       .reduce((sum, block) => sum + (block.type === 'text' ? block.text.length : 0), 0), 0)
     const kind = options.purpose === 'compaction' ? 'summary' : 'chat'
-    const overflow = options.model === 'small' && characters > SMALL_WINDOW
+    const overflow = options.model === 'small' && characters > WANGH_SMALL_WINDOW
     this.requests.push({ kind, model: options.model, overflow })
     if (overflow) {
       yield { type: 'finish', reason: { kind: 'error', failure: {
-        message: `prompt is too long: ${characters} tokens > ${SMALL_WINDOW} maximum`,
+        message: `prompt is too long: ${characters} tokens > ${WANGH_SMALL_WINDOW} maximum`,
         code: CONTEXT_WINDOW_EXCEEDED_CODE,
       } } }
       return
@@ -377,7 +377,7 @@ class TwoWindowAdapter extends LlmAdapter {
 describe('summary routing after a smaller model rejects the history', () => {
   /** CJK history fits the heuristic switch budget but exceeds the smaller provider's actual limit. */
   async function switchedHistory(maxOverflowRetries: number, historyTurns = 4): Promise<{
-    adapter: TwoWindowAdapter
+    adapter: WanghTwoWindowAdapter
     compact: BasicCompactionEngine
     agent: Agent
     prompt: (text: string) => Promise<void>
@@ -385,9 +385,9 @@ describe('summary routing after a smaller model rejects the history', () => {
     const ctx = new Context()
     onTestFinished(() => ctx.fiber.dispose())
     await mountAgentLoopTestDependencies(ctx)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     await ctx.plugin(TokenMeter)
-    const adapter = new TwoWindowAdapter()
+    const adapter = new WanghTwoWindowAdapter()
     ctx.llm.registerAdapter(['big', 'small', 'other'], adapter)
     await ctx.plugin(BasicCompactionEngine, {
       headroomTokens: 0, maxTokens: 1024, retainTokens: 0, maxOverflowRetries, pressureConfirmations: 1,
@@ -488,7 +488,7 @@ describe('token pressure after loop-admitted system prompts', () => {
     }(0)
     try {
       await mountAgentLoopTestDependencies(ctx)
-      await ctx.plugin(AgentLoop, { agents: [] })
+      await ctx.plugin(AgentLoop, {})
       await ctx.plugin(TokenMeter)
       ctx.llm.registerAdapter(['mock'], adapter)
       let prompt = 'initial guidance '.repeat(8)
@@ -570,7 +570,7 @@ describe('context-overflow recovery across the real loop and compaction-basic', 
       const ctx = new Context()
       const adapter = new OverflowRecoveryAdapter(delivery)
       await mountAgentLoopTestDependencies(ctx)
-      await ctx.plugin(AgentLoop, { agents: [] })
+      await ctx.plugin(AgentLoop, {})
       await ctx.plugin(TokenMeter)
       ctx.llm.registerAdapter(['mock'], adapter)
       await ctx.plugin(BasicCompactionEngine, {
@@ -583,7 +583,7 @@ describe('context-overflow recovery across the real loop and compaction-basic', 
       })
 
       try {
-        const { agent } = await ctx.agentLoop.createAgent(ctx, {
+        const { agent } = await ctx.agents.create({
           sessionId: brandString<SessionId>(`overflow-${delivery}`),
           seed: await overflowHistorySeed(fixtureCtx),
           agentOptions: {
@@ -601,7 +601,7 @@ describe('context-overflow recovery across the real loop and compaction-basic', 
         const instruction = adapter.summaryRequests[0]!.messages.at(-1)?.content
           .map(block => (block.type === 'text' ? block.text : ''))
           .join('') ?? ''
-        expect(instruction).toContain("Write the free-text content in the dominant language of the user's messages.")
+        expect(instruction).toContain("Write the checkpoint in the dominant language of the user's messages.")
         expect(instruction).toContain('numeric values, function signatures, and syntax fragments verbatim.')
         expect(JSON.stringify(adapter.conversationRequests[0]!.messages)).toContain('OLD HISTORY SENTINEL')
         const retry = JSON.stringify(adapter.conversationRequests[1]!.messages)
@@ -647,7 +647,7 @@ describe('context-overflow recovery across the real loop and compaction-basic', 
     const adapter = new OverflowRecoveryAdapter('thrown', true)
     await mountAgentLoopTestDependencies(ctx)
     await ctx.plugin(LlmRetry)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     await ctx.plugin(TokenMeter)
     ctx.llm.registerAdapter(['mock'], adapter)
     await ctx.plugin(BasicCompactionEngine, {
@@ -660,7 +660,7 @@ describe('context-overflow recovery across the real loop and compaction-basic', 
     })
 
     try {
-      const { agent } = await ctx.agentLoop.createAgent(ctx, {
+      const { agent } = await ctx.agents.create({
         sessionId: brandString<SessionId>('alternating-recovery'),
         seed: await overflowHistorySeed(fixtureCtx),
         agentOptions: { provider: 'mock', model: 'mock' },
@@ -678,6 +678,174 @@ describe('context-overflow recovery across the real loop and compaction-basic', 
         type: 'turn/end',
         data: { reason: { kind: 'completed' } },
       })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
+const SMALL_WINDOW = 4_000
+
+/** `big` accepts every request; `small` counts one token per character and rejects above its window. */
+class TwoWindowAdapter extends LlmAdapter {
+  readonly requests: Array<{ kind: 'chat' | 'summary'; model: string; overflow: boolean }> = []
+
+  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return Promise.resolve({
+      provider,
+      id: model,
+      name: model,
+      context: { contextWindow: model === 'small' ? SMALL_WINDOW : 1_000_000 },
+    })
+  }
+
+  override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    const characters = options.messages.reduce((total, message) => total + message.content
+      .reduce((sum, block) => sum + (block.type === 'text' ? block.text.length : 0), 0), 0)
+    const kind = options.purpose === 'compaction' ? 'summary' : 'chat'
+    const overflow = options.model === 'small' && characters > SMALL_WINDOW
+    this.requests.push({ kind, model: options.model, overflow })
+    if (overflow) {
+      yield {
+        type: 'finish',
+        reason: {
+          kind: 'error',
+          failure: { message: `prompt is too long: ${characters} tokens > ${SMALL_WINDOW} maximum`, code: CONTEXT_WINDOW_EXCEEDED_CODE },
+        },
+      }
+      return
+    }
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: kind === 'summary' ? 'SWITCH CHECKPOINT' : 'answer' } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
+
+describe('summary route after a switch to a model that undercounts in the estimate', () => {
+  /**
+   * Four `big` turns of CJK text: the fixed heuristic prices the history near
+   * 2,000 tokens, below the 3,200-token `small` threshold, so the switch check
+   * admits the request, while `small` counts about 8,000 tokens and rejects it.
+   */
+  async function switchedHistory(maxOverflowRetries: number): Promise<{
+    ctx: Context
+    adapter: TwoWindowAdapter
+    compact: BasicCompactionEngine
+    agent: Agent
+    prompt: (text: string) => Promise<void>
+  }> {
+    const ctx = new Context()
+    await mountAgentLoopTestDependencies(ctx)
+    await ctx.plugin(AgentLoop, {})
+    await ctx.plugin(TokenMeter)
+    const adapter = new TwoWindowAdapter()
+    ctx.llm.registerAdapter(['big', 'small', 'other'], adapter)
+    const compact = new BasicCompactionEngine(ctx, { headroomTokens: 0, maxTokens: 64, maxOverflowRetries })
+    const agent = await ctx.agentLoop.create(brandString<SessionId>(`switch-${maxOverflowRetries}`), { provider: 'big', model: 'big' })
+    const prompt = async (text: string): Promise<void> => {
+      agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+      await agent.whenIdle()
+    }
+    for (let turn = 0; turn < 4; turn += 1) await prompt('上下文'.repeat(667))
+    adapter.requests.length = 0
+    agent.model.select({ provider: 'small', model: 'small' })
+    return { ctx, adapter, compact, agent, prompt }
+  }
+
+  it('recovers the overflowed request by summarizing on the route that last answered', async () => {
+    const { ctx, adapter, agent, prompt } = await switchedHistory(1)
+    try {
+      await prompt('继续')
+
+      expect(adapter.requests).toEqual([
+        { kind: 'chat', model: 'small', overflow: true },
+        { kind: 'summary', model: 'big', overflow: false },
+        { kind: 'chat', model: 'small', overflow: false },
+      ])
+      const events = agent.session.snapshotEvents()
+      expect(events.findLast(event => event.type === 'compaction/summary')?.data)
+        .toMatchObject({ provider: 'big', model: 'big' })
+      expect(events.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+      expect(agent.session.requestHeader()?.config.model).toBe('small')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('summarizes manual compaction on the route that last answered, not the failed header or a pending selection', async () => {
+    const { ctx, adapter, compact, agent, prompt } = await switchedHistory(0)
+    try {
+      await prompt('继续')
+      expect(adapter.requests).toEqual([{ kind: 'chat', model: 'small', overflow: true }])
+      expect(agent.session.snapshotEvents().at(-1)).toMatchObject({
+        type: 'turn/end', data: { reason: { kind: 'error', error: { code: CONTEXT_WINDOW_EXCEEDED_CODE } } },
+      })
+      expect(agent.session.requestHeader()?.config.model).toBe('small')
+
+      adapter.requests.length = 0
+      agent.model.select({ provider: 'other', model: 'other' })
+      const result = await compact.compactNow(agent, new AbortController().signal)
+
+      expect(adapter.requests).toEqual([{ kind: 'summary', model: 'big', overflow: false }])
+      expect(result?.summary).toEqual([{ type: 'text', text: 'SWITCH CHECKPOINT' }])
+      expect(agent.model.current()).toMatchObject({ provider: 'other', model: 'other' })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('model-switch pressure before the step opens', () => {
+  it('returns the prompt to the queue when Stop interrupts the switch summary', async () => {
+    const ctx = new Context()
+    const summarizing = Promise.withResolvers<undefined>()
+    class StoppableEngine extends BasicCompactionEngine {
+      override async summarize(
+        _input: unknown, _agent: Agent, signal?: AbortSignal,
+      ): Promise<{ summary: ContentBlock[]; provider: string; model: string }> {
+        summarizing.resolve(undefined)
+        await new Promise<never>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => { reject(signal.reason as Error) }, { once: true })
+        })
+        throw new Error('unreachable')
+      }
+    }
+    const adapter = new class extends LlmAdapter {
+      override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+        return Promise.resolve({ provider, id: model, name: model, context: { contextWindow: provider === 'small' ? 300 : 100_000 } })
+      }
+
+      override async * stream(): AsyncIterable<StreamChunk> {
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: 'answer '.repeat(200) } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      }
+    }()
+    try {
+      await mountAgentLoopTestDependencies(ctx)
+      await ctx.plugin(AgentLoop, {})
+      await ctx.plugin(TokenMeter)
+      ctx.llm.registerAdapter(['mock', 'small'], adapter)
+      void new StoppableEngine(ctx, {
+        auto: true, headroomTokens: 0, maxTokens: 32, thresholdRatio: 0.5, retainTokens: 0, pressureConfirmations: 1,
+      })
+      const agent = await ctx.agentLoop.create(brandString<SessionId>('switch-stop'), { provider: 'mock', model: 'mock' })
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'first' }], source: { kind: 'user' } }))
+      await agent.whenIdle()
+      expect(ctx.tokenMeter.measure(agent.session).totalTokens).toBeGreaterThan(300)
+
+      agent.model.select({ provider: 'small', model: 'small' })
+      const stopped = createUserMessage({ content: [{ type: 'text', text: 'after the switch' }], source: { kind: 'user' } })
+      agent.followup(stopped)
+      await summarizing.promise
+      agent.cancel({ kind: 'user' }, { keepInbox: true })
+      await agent.whenIdle()
+
+      const events = agent.session.snapshotEvents()
+      expect(events.filter(event => event.type === 'step/start')).toHaveLength(1)
+      expect(events.some(event => event.type === 'user/message' && event.data.id === stopped.id)).toBe(false)
+      expect(events.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'user' } } } })
+      expect(agent.inbox.nextTurn).toEqual([stopped])
     } finally {
       await ctx.fiber.dispose()
     }

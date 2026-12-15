@@ -18,6 +18,40 @@ const unregisterServiceWorkersOwner = layout.slice(
 	layout.indexOf('const showRuntimeUpdate =')
 );
 
+describe('embedded reader startup', () => {
+	const html = readFileSync(new URL('../app.html', import.meta.url), 'utf8');
+	const startup = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+		.find(([, script]) => script.includes('splash-screen'))![1];
+
+	it.each([
+		['/pdf-reader', true, false],
+		['/pdf-reader', false, true],
+		['/', true, true],
+		['/', false, true]
+	] as const)('loads the app logo on %s with embedded=%s only when appropriate', (pathname, embedded, showLogo) => {
+		const window = { parent: {} as object, matchMedia: () => ({ matches: true, addListener: vi.fn() }) };
+		if (!embedded) window.parent = window;
+		const classList = new Set<string>();
+		const appendChild = vi.fn();
+		const prepend = vi.fn();
+		runInNewContext(startup, {
+			window, location: { pathname }, localStorage: { theme: 'system' },
+			document: {
+				documentElement: { classList: { add: (name: string) => classList.add(name), contains: (name: string) => classList.has(name) } },
+				head: { appendChild },
+				querySelector: () => ({ setAttribute: vi.fn() }),
+				createElement: () => ({ setAttribute: vi.fn() }),
+				addEventListener: (_type: string, ready: () => void) => ready(),
+				getElementById: () => ({ prepend })
+			}
+		});
+		expect(classList.has('dark')).toBe(true);
+		expect(appendChild).toHaveBeenCalledTimes(Number(showLogo));
+		expect(prepend).toHaveBeenCalledTimes(Number(showLogo));
+		if (showLogo) expect(prepend.mock.calls[0][0].src).toBe('/static/splash-dark.png');
+	});
+});
+
 describe('service workers during a WebUI refresh', () => {
 	it('preserves only the native Office worker in its exact versioned scope', async () => {
 		const origin = 'https://fixture.example';

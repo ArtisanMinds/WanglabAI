@@ -237,10 +237,10 @@ const compaction = (over: Partial<CompactionSummaryNode> = {}): CompactionSummar
   ...over,
 })
 
-/** Empty sessions-list hook for the global standard-kit seat. */
-function emptySessions() {
+/** Sessions-list hook for the global standard-kit seat: empty, or the rows a test lists. */
+function listedSessions(byId: SessionListState['byId'] = {}) {
   const store = createSnapshotStore<SessionListState>(
-    { ids: [], byId: {}, phase: 'ready', projectionsBySession: {} })
+    { ids: Object.keys(byId) as SessionId[], byId, phase: 'ready', projectionsBySession: {} })
   return bindSnapshotSelector(store)
 }
 
@@ -398,6 +398,7 @@ function makeHarness(
   init: HarnessUpdate = {},
   sessionOverrides: Partial<TestSessionSnapshot> = {},
   chatSnapshot?: ChatSnapshot,
+  listed: SessionListState['byId'] = {},
 ) {
   const {
     chat: initialChat, nodes, partial, runningCalls, turnTimings, turnEnds, turnUsages,
@@ -566,7 +567,7 @@ function makeHarness(
     useChatGroup,
     useConversation: bindSnapshotSelector(conversation),
     useTrajectory: (() => { throw new Error('unused') }),
-    useSessions: emptySessions(),
+    useSessions: listedSessions(listed),
     useSessionRetainInfo: () => undefined,
     useContextMenu: contextMenuHook(),
     ...responsiveHooks(), ...themeHooks(),
@@ -1442,6 +1443,23 @@ describe('ChatView', () => {
     const preview = view.getByRole('tooltip')
     expect(preview.textContent).toContain('first prompt')
     expect(preview.textContent).toContain('first response')
+  })
+
+  it('returns focus to the transcript only when the focused rail becomes hidden', async () => {
+    const h = makeHarness({ nodes: [userInTurn(1, 'first prompt', 1), userInTurn(2, 'second prompt', 2)] })
+    const view = render(<h.ChatView {...h.props} />)
+    const rail = view.getByRole('navigation')
+    const mark = await view.findByRole('button', { name: '跳转到第 1 轮' })
+    act(() => { mark.focus(); mark.blur() })
+    expect(document.activeElement).toBe(document.body)
+
+    act(() => {
+      mark.focus()
+      rail.style.display = 'none'
+      mark.blur()
+    })
+    expect(document.activeElement?.contains(view.getByText('second prompt'))).toBe(true)
+    expect(document.activeElement).not.toBe(document.body)
   })
 
   it('jumps to a turn anchor and reflows stable marks after an older page arrives', async () => {
@@ -3634,6 +3652,20 @@ describe('ChatView', () => {
     expect(separator.querySelector('[data-icon="dsw-icon-branch-outline-regular"]')).not.toBeNull()
   })
 
+  it('draws no divider in a rewind child, whose inherited history is its own', () => {
+    const base = chatSnapshotFixture({ nodes: [user(1, 'inherited question'), user(3, 'own question')] })
+    const divider: ChatNode<'inherited-history'> = {
+      key: 'fixture:inherited-history', id: 'inherited-history', target: 'chat', kind: 'inherited-history',
+      anchorSeq: 2, visibility: 'visible', location: { kind: 'session' }, data: {},
+    }
+    const chat = new ChatSnapshotBuilder().replace({ nodes: [...base.nodes.values(), divider], timeline: base.timeline })
+    const h = makeHarness({}, {}, chat, { [SID]: { id: SID, origin: 'rewind', parentId: 'source' as SessionId } as SessionListState['byId'][SessionId] })
+    const view = render(<h.ChatView {...h.props} />)
+    expect(view.queryByRole('separator', { name: '以上为继承的历史消息' })).toBeNull()
+    view.getByText('inherited question')
+    view.getByText('own question')
+  })
+
   it('requests no older pages and keeps the whole-log outline out of the rail while inherited history is folded', async () => {
     const base = chatSnapshotFixture({
       nodes: [userInTurn(6, 'own question', 3), assistant(7, 'own answer', 3),
@@ -3778,7 +3810,11 @@ describe('ChatView', () => {
     const markdown = '```TS\nconst a = 1\n```'
     const h = makeHarness({ nodes: [user(1, markdown), assistant(2, markdown)] })
     render(<h.ChatView {...h.props} />)
-    expect(h.fenceCalls).toContainEqual({ owner: { lang: 'ts', code: 'const a = 1', streaming: false }, entryKey: 'ts' })
+    expect(h.fenceCalls).toContainEqual({ owner: expect.objectContaining({
+      lang: 'ts', code: 'const a = 1', streaming: false,
+      editing: expect.objectContaining({ save: expect.any(Function) }),
+      renderPreview: expect.objectContaining({ label: '预览' }),
+    }), entryKey: 'ts' })
     expect(document.querySelector('.md-code-block pre')?.textContent).toBe('const a = 1')
   })
 

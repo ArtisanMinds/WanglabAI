@@ -4,7 +4,7 @@
  * boundary for a running selection change.
  */
 import { AgentModel, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
-import { createInboxStub, createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createInboxStub, createLiveSession, registerTestAgent } from '@deepseek-ai/dsh-agent-loop-testkit'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 
@@ -154,7 +154,7 @@ async function harness(logged?: {
     steer: vi.fn(),
   } satisfies Agent
   agent.ctx = createScope(ctx, agent).ctx
-  await ctx.agents.register(agent)
+  await registerTestAgent(ctx, agent)
   return { ctx, agent, sessionId: session.id }
 }
 
@@ -175,7 +175,7 @@ function registerTextOnly(ctx: Context): void {
 function currentSelection(ctx: Context, sessionId: SessionId) {
   const session = ctx.sessions.get(sessionId)
   if (session === undefined) throw new Error('expected a live test Session')
-  return ctx.sessionProjections.snapshot(session).values.modelSelection?.next
+  return ctx.sessionProjections.getProjections(session).values.modelSelection?.next
     ?? ctx.agentDefaultModel.currentSelection()
 }
 
@@ -488,7 +488,7 @@ describe('Web session model selection', () => {
         const scope = createScope(ownerCtx, agent)
         agent.ctx = scope.ctx
         await options.setup?.(scope.ctx, agent)
-        await ctx.agents.register(agent)
+        await registerTestAgent(ctx, agent)
         return { agent, dispose: () => Promise.resolve() }
       },
       resume: () => Promise.reject(new Error('unexpected resume')),

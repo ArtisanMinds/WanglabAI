@@ -324,7 +324,7 @@ describe('hand-declared providers', () => {
       'acme-gateway': { baseURL: 'https://acme.test', models: [{ id: '111' }] },
     }, 'deferred').get('acme-gateway')!
     const failure = 'llm-pi-ai: provider "acme-gateway" model "111" needs an api; '
-      + 'installed catalog route "acme-gateway" does not describe it, so set the route\'s api to the wire protocol its endpoint speaks'
+      + 'the installed catalog does not describe it, so set the route\'s api to the wire protocol its endpoint speaks'
 
     expect(profile.catalogError).toBe(failure)
     expect(profile.modelErrors.get('111')).toBe(failure)
@@ -454,9 +454,11 @@ describe('catalog routes with per-model configuration', () => {
     expect(catalogProvider('azure-openai-responses')).toBeUndefined()
   })
 
-  it('requires a protocol for an uncataloged model on the mixed Azure route', () => {
+  it('refuses an uncataloged model on the mixed Azure route and names a custom model API', () => {
     expect(() => resolveProfiles({ azure: { models: [{ id: 'private-deployment' }] } }))
-      .toThrow(/needs an api/)
+      .toThrow('llm-pi-ai: provider "azure" cannot serve model "private-deployment"; the installed catalog does not '
+        + 'list it, and this provider\'s models use more than one API protocol, so its protocol cannot be inferred; '
+        + 'add the model through a custom model API instead')
   })
 
   it.each(['azure-openai-responses', 'openai-completions'])(

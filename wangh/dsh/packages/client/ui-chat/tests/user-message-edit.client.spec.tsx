@@ -32,7 +32,7 @@ it('recognizes only exact host context adjacent to its matching native file', ()
   expect(isWorkspaceFileContext({ type: 'text', text: '\nWorkspace file: /workspace/paste.txt\n' }, file)).toBe(false)
   expect(isWorkspaceFileContext({ type: 'text', text: 'User text' + context.text }, file)).toBe(false)
 })
-function mount({ latest = 1, running = false, latestStatus = 'open', edit = vi.fn(async () => {}), openAttachment = vi.fn(), content = [{ type: 'text', text: '@notes.txt\nOriginal' }] as UserMessageNode['content'] } = {}) {
+function mount({ latest = 1, running = false, latestStatus = 'open', kind = 'user', edit = vi.fn(async () => {}), openAttachment = vi.fn(), content = [{ type: 'text', text: '@notes.txt\nOriginal' }] as UserMessageNode['content'] } = {}) {
   const renderUserContent = createUserContentFixture({ openFile: vi.fn(), openSkill: vi.fn() })
   const t = makeTranslate(en)
   const props = { renderSlotChain: (_key: string, _owner: object, options?: { fallback?: React.ReactNode }) => options?.fallback ?? null,
@@ -40,7 +40,8 @@ function mount({ latest = 1, running = false, latestStatus = 'open', edit = vi.f
       if (name !== 'conversation.chat.user.content') throw new Error(`Unexpected Factory: ${name}`)
       return renderUserContent(input as UserContentInput, () => null, t, openAttachment)
     },
-    loadImage: vi.fn(async () => ''), node: { data: { kind: 'user', seq: 2, content, time: 0 }, location: { kind: 'turn', turn: { turn: 1 } } },
+    renderSlot: () => null,
+    loadImage: vi.fn(async () => ''), node: { kind, data: { kind, messageId: 'original', seq: 2, content, time: 0 }, location: { kind: 'turn', turn: { turn: 1 } } },
     useSession: (selector: (s: unknown) => unknown) => selector({ running }),
     useChat: (selector: (s: unknown) => unknown) => selector({ timeline: { turnOrder: [latest], turns: new Map([[latest, { turn: latest, status: latestStatus }]]) } }),
     editMessage: edit, openAttachment, renderMessageImages: () => null, openFile: vi.fn(), openSkill: vi.fn(), t: makeTranslate(en),
@@ -158,11 +159,21 @@ describe('restored user message editing', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Refused')
     expect((screen.getByRole('textbox', { name: 'Edit message' }) as HTMLTextAreaElement).value).toBe('Revised')
   })
-  it('hides earlier-turn editing and disables the current turn while running', () => {
-    const view = mount({ latest: 2 })
+  it.each(['user', 'steering'])('keeps earlier %s rows out of the inline editor', kind => {
+    mount({ latest: 3, latestStatus: 'closed', kind })
     expect(screen.queryByRole('button', { name: 'Edit message' })).toBeNull()
-    view.unmount(); mount({ running: true })
-    expect((screen.getByRole('button', { name: 'Edit message' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+  it('lets users edit while a reply is running but defers sending until it ends', () => {
+    const { edit } = mount({ running: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
+    const editor = screen.getByRole('textbox', { name: 'Edit message' })
+    fireEvent.change(editor, { target: { value: 'Revised' } })
+    expect(screen.getByRole('status').textContent).toBe(en['message.editBusy'])
+    expect((screen.getByRole('button', { name: en['message.send'] }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true })
+    expect(edit).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: en['message.cancelEdit'] }))
+    expect(screen.getByText('Original')).toBeTruthy()
   })
   it('allows editing once the latest turn closed even if the running relay is late', () => {
     mount({ running: true, latestStatus: 'closed' })

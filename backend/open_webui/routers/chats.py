@@ -1557,13 +1557,29 @@ def get_shared_chat_by_id(
 
 
 def _shared_chat_response(chat):
+    from open_webui.utils.chat_sharing import (
+        legacy_workspace_assets,
+        legacy_workspace_projection,
+        visible_shared_payload,
+    )
+
     value = chat.model_dump()
-    if (value.get("meta") or {}).get("shared_snapshot"):
+    snapshot = (value.get("meta") or {}).get("shared_snapshot")
+    if snapshot:
+        if snapshot.get("version") == 1 and chat.user_id.startswith("shared-"):
+            source_id = chat.user_id.removeprefix("shared-")
+            owner_id = Chats.get_chat_owner_id(source_id)
+            if owner_id:
+                source, session = _owned_chat_context(source_id, owner_id)
+                if projection := legacy_workspace_projection(chat, source, session):
+                    value["chat"] = visible_shared_payload(chat, legacy_workspace_assets(chat, projection))
         value["meta"] = {}
     return ChatResponse(**value)
 
 
 def _shared_asset_context(share_id: str, asset_key: str):
+    from open_webui.utils.chat_sharing import legacy_workspace_assets, legacy_workspace_projection
+
     shared = Chats.get_shared_chat_metadata_by_share_id(share_id)
     asset = ((shared.meta or {}).get("shared_snapshot", {}).get("assets", {}).get(asset_key)
              if shared is not None else None)
@@ -1576,6 +1592,11 @@ def _shared_asset_context(share_id: str, asset_key: str):
     source, session = _owned_chat_context(source_id, owner_id)
     if source.share_id != share_id:
         raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
+    if asset.get("owned_copy") is True and asset.get("relative_path"):
+        if projection := legacy_workspace_projection(shared, source, session):
+            snapshot = Chats.get_chat_by_id_and_user_id(share_id, shared.user_id)
+            if snapshot is None or snapshot.meta != shared.meta or asset_key in legacy_workspace_assets(snapshot, projection):
+                raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
     return shared, source, session, asset
 
 

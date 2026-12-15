@@ -100,8 +100,8 @@ The first image is the primary page/crop. Additional images, when supplied, are 
 from that same primary image, listed in formula_details with their primary_bbox and raw native_glyphs.
 Use these close views to verify tiny subscripts, superscripts, primes and signs; native glyph order
 can be imperfect, so the actual printed image is the authority. Return each formula once at its
-position in the primary image. Every returned bbox is relative to the primary image, never to an
-enlarged detail image. These details do not add new regions or new source pages.
+position in the primary image. Use primary-image coordinates only. Do not repeat overlapping lines,
+copy display equations into paragraphs, or invent text to complete a cut-off sentence.
 
 Establish the article's layout and in-text citation convention before assigning roles. The host
 samples native body typography across the paper and supplies observed citation styles when
@@ -234,7 +234,7 @@ claims to their stated source, and avoid inferring the original paper's findings
   purpose and structure; return null when undetermined. Use other only for an identified genre
   outside these four. Do not classify from cited references, recommended articles or the venue
   name. A brief research report remains report even when it contains original experiments.
-- title (the target article's printed headline, using its byline and layout when present), title_translation (title in {target_language}, or null if the printed title is already in that language).
+- title (the article headline above its byline, excluding running headers and generic PDF titles; put the conference name in venue), title_translation (title in {target_language}, or null if the printed title is already in that language).
 - authors: in printed order, each {"id", "name", "given", "family", "affiliation": [...],
   "affiliation_ids": [...], "markers": [...], "co_first": bool, "corresponding": bool,
   "email", "orcid", "url", "evidence": [...]}.

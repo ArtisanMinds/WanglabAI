@@ -48,7 +48,9 @@ async def test_deepseek_library_completion_streams_and_collects_json(monkeypatch
 
     async def stream():
         yield b'data: {"id":"completion-1","choices":[{"delta":{"content":"{\\\"translation\\\":"}}]}\n\n'
-        yield b'data: {"choices":[{"delta":{"content":"\\\"\xe8\xaf\x91\xe6\x96\x87\\\"}"},"finish_reason":"stop"}]}\n\n'
+        frame = b'data: {"choices":[{"delta":{"content":"\\\"\xe8\xaf\x91\xe6\x96\x87\\\"}"},"finish_reason":"stop"}]}\n\n'
+        for byte in frame:
+            yield bytes([byte])
         yield b'data: {"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}\n\n'
         yield b'data: [DONE]\n\n'
 

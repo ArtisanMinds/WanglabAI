@@ -694,6 +694,18 @@ export const IconWindowOutlineRegular = productIcon('window-outline', 'regular')
 /** Application window with a title bar in 1.3px strokes. */
 export const IconWindowOutlineMedium = productIcon('window-outline', 'medium')
 
+/** Lead bot with a secondary bot silhouette behind it in one-pixel strokes. */
+export const IconAgentsOutlineRegular = productIcon('agents-outline', 'regular')
+
+/** Lead bot with a secondary bot silhouette behind it in 1.3px strokes. */
+export const IconAgentsOutlineMedium = productIcon('agents-outline', 'medium')
+
+/** Opening double quotation mark beside two short text lines above two full-width text lines in one-pixel strokes. */
+export const IconQuoteOutlineRegular = productIcon('quote-outline', 'regular')
+
+/** Opening double quotation mark beside two short text lines above two full-width text lines in 1.3px strokes. */
+export const IconQuoteOutlineMedium = productIcon('quote-outline', 'medium')
+
 /** Regular floppy-disk save action. */
 export const IconSaveOutlineRegular = productIcon('save-outline', 'regular')
 
@@ -725,24 +737,11 @@ interface WeightedIconProps extends IconProps {
 }
 
 
-/** Open WebUI's CommandLine artwork, shared by terminal entries and tabs. */
-const IconTerminalOutlineArtwork = ({ size = 16, className, strokeWidth }: WeightedIconProps) => (
-  <svg width={size} height={size} className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true" stroke="currentColor" strokeWidth={strokeWidth * 1.5} strokeLinecap="round" strokeLinejoin="round">
-    <path d="m6.75 7.5 3 2.25-3 2.25m4.5 0h3m-9 8.25h13.5A2.25 2.25 0 0 0 21 18V6a2.25 2.25 0 0 0-2.25-2.25H5.25A2.25 2.25 0 0 0 3 6v12a2.25 2.25 0 0 0 2.25 2.25Z" />
-  </svg>
-)
+/** Open WebUI's CommandLine artwork in the regular icon weight. */
+export const IconTerminalOutlineRegular = productIcon('terminal-outline', 'regular')
 
-
-/** Regular terminal prompt with one-pixel strokes at the default size. */
-export const IconTerminalOutlineRegular = (props: IconProps) => (
-  <IconTerminalOutlineArtwork {...props} strokeWidth={ICON_REGULAR_STROKE} />
-)
-
-
-/** Medium terminal prompt with 1.3px strokes at the default size. */
-export const IconTerminalOutlineMedium = (props: IconProps) => (
-  <IconTerminalOutlineArtwork {...props} strokeWidth={ICON_MEDIUM_STROKE} />
-)
+/** Open WebUI's CommandLine artwork in the medium icon weight. */
+export const IconTerminalOutlineMedium = productIcon('terminal-outline', 'medium')
 
 
 /** Open WebUI's Agile artwork for stepwise and looping workflows. */

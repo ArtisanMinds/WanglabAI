@@ -251,7 +251,7 @@ describe('TrajectoryTable', () => {
     expect(groups()).toEqual(['System message updates', 'Added tools', 'Removed tools'])
     expect(sources()).toEqual([
       'plan:statusUpdatedThe plan status changed.Plan mode is off.',
-      'harness:identityUnchangedIdentity.',
+      'WangHUnchangedIdentity.',
       'tool:bashRemoved',
     ])
     expect(screen.getByText('Replaces all earlier instructions')).toBeTruthy()
@@ -263,7 +263,7 @@ describe('TrajectoryTable', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'System Prompt' }))
     expect(screen.getByText(/Instructions in effect at this point/)).toBeTruthy()
-    expect(sources()).toEqual(['harness:identityIdentity.', 'plan:statusPlan mode is off.'])
+    expect(sources()).toEqual(['WangHIdentity.', 'plan:statusPlan mode is off.'])
     fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
     expect([...view.container.querySelectorAll('summary')].map(summary => summary.textContent))
       .toEqual(['readRead a file', 'writeWrite a file'])
@@ -278,7 +278,7 @@ describe('TrajectoryTable', () => {
     // It was sent as shown, so it carries no note about incremental delivery.
     expect(screen.queryByText(/Instructions in effect at this point/)).toBeNull()
     expect([...rebuilt.container.querySelectorAll('[data-prompt-source]')].map(source => source.textContent))
-      .toEqual(['harness:identityIdentity.', 'plan:statusPlan mode is off.'])
+      .toEqual(['WangHIdentity.', 'plan:statusPlan mode is off.'])
     cleanup()
     render(<TrajectoryTable turns={layout({ previous: { ...previous, tools: prompt.tools }, rebuilt: true })} {...FOLD_PROPS} />)
     fireEvent.click(screen.getByRole('row', { name: /SYSTEM/ }))

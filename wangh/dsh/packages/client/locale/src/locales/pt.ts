@@ -1,8 +1,10 @@
+import { historyContextEn } from './history-context.ts'
 /** Portuguese common-namespace dictionary. */
 import type { en } from './en.ts'
 
 /** Complete Portuguese copy for the common namespace. */
 export const pt = {
+  ...historyContextEn,
   'ok': 'OK',
   'cancel': 'Cancelar',
   'close': 'Fechar',
@@ -34,7 +36,7 @@ export const pt = {
   'collapse': 'Recolher',
   'expand': 'Expandir',
   'back': 'Voltar',
-  'brand.localBuild': 'Versão local do DSH',
+  'brand.localBuild': 'Versão local do WanglabAI',
   'workspace.defaultName': 'Espaço de trabalho padrão',
   'unknown': 'Desconhecido',
   'none': 'Nenhum',

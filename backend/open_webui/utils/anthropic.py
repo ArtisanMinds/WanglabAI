@@ -1,3 +1,4 @@
+import codecs
 import json
 import logging
 
@@ -71,14 +72,11 @@ def _sse_frame_boundary(buffer: str):
 
 async def _complete_sse_frames(source):
     buffer = ""
+    decoder = codecs.getincrementaldecoder("utf-8")()
     iterator = source.__aiter__()
     try:
         async for chunk in iterator:
-            buffer += (
-                chunk.decode("utf-8", errors="replace")
-                if isinstance(chunk, bytes)
-                else str(chunk)
-            )
+            buffer += decoder.decode(chunk) if isinstance(chunk, bytes) else str(chunk)
             while True:
                 boundary = _sse_frame_boundary(buffer)
                 if boundary is None:
@@ -88,6 +86,7 @@ async def _complete_sse_frames(source):
                 buffer = buffer[index + separator_length :]
                 if frame.strip():
                     yield frame
+        buffer += decoder.decode(b"", final=True)
         if buffer.strip():
             yield buffer
     finally:

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { checkSessionLog, SessionId } from '@deepseek-ai/dsh-session'
 import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { ConnectionAuthentication, HostConnectionService } from '@deepseek-ai/dsh-client-connection'
@@ -25,7 +26,7 @@ const sid = SessionId('composition-session')
 let contexts: Context[] = []
 
 function createSession(ctx: Context) {
-  const data = new ArraySessionData(checkSessionLog(sid, undefined, undefined, undefined, 'snapshot'))
+  const data = new ArraySessionData(checkSessionLog(sid, undefined, undefined, undefined, 'snapshot'), ctx.sessionData)
   const session = ctx.sessions.prepare(data, { mode: 'create' })
   ctx.effect(() => ctx.sessions.enter(session))
   ctx.sessions.announce(session)
@@ -40,6 +41,7 @@ describe('dsh-context host composition', () => {
   it('mounts all session routes over a real current session and disposes them with the plugin', async () => {
     const ctx = new Context()
     contexts.push(ctx)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionRegistry)
     ctx.provide('tools', { layers: { global: { tools: { entries: () => [] } } }, register: () => () => {} } as never)
@@ -53,7 +55,6 @@ describe('dsh-context host composition', () => {
       observeSession,
       listSessions: async () => [{ header: { id: sid, version: 4, createdAt: 1, isSeeded: false } }],
     } as never)
-    ctx.provide('sessionProjectionCache', { cachedSnapshot: () => undefined } as never)
     ctx.provide('sessionPersistence', {
       stat: async () => ({ header: { id: sid, version: 4, createdAt: 1, isSeeded: false } }),
     } as never)
@@ -116,6 +117,7 @@ describe('dsh-context host composition', () => {
   it.each([true, false])('serves recent rows and tooltip facts from the bounded fold when caught up is %s', async (caughtUp) => {
     const ctx = new Context()
     contexts.push(ctx)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionStore)
     const session = createSession(ctx)
     new ConnectionAuthentication(ctx)

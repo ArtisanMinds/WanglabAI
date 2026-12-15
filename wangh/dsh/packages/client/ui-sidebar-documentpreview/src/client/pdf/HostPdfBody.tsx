@@ -1,6 +1,7 @@
 /** Embedded workspace PDFs use the host's shared reader without another PDF engine. */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
+import { LoadingIndicator } from '../LoadingIndicator.tsx'
 import type { PdfBodyProps } from './pdf.tsx'
 import css from './HostPdfBody.module.css'
 
@@ -40,6 +41,9 @@ export function HostPdfBody(props: PdfBodyProps): ReactNode {
       type: 'wangh:pdf:open', channel, documentId, data, page: initialPage.current,
     }, window.location.origin)
   }, [channel, data, documentId, ready, tab.signal])
-  return <iframe ref={frame} className={css.frame} data-pdf-preview src={`/pdf-reader?channel=${channel}`}
-    title={props.t('title')} />
+  return <>
+    {!ready && <LoadingIndicator label={props.t('loading')} />}
+    <iframe ref={frame} className={css.frame} data-pdf-preview hidden={!ready}
+      src={`/pdf-reader?channel=${channel}`} title={props.t('title')} />
+  </>
 }

@@ -8,7 +8,6 @@ import SessionStore from '@deepseek-ai/dsh-session-store'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { SessionRecord } from '@deepseek-ai/dsh-session-query'
-import { sessionListMetadataDefinition } from '@deepseek-ai/dsh-session-query/src/list-metadata.ts'
 import { resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
@@ -101,16 +100,12 @@ async function harness(rows: readonly Row[], summaryMs = 8, workSliceMs = 8) {
     records.push({ header: session.header, live: row.phase === 'live', persisted: true })
   }
   const listSessions = vi.fn(async (_signal?: AbortSignal) => records)
-  const listMetadata = await ctx.sessionProjections.register(sessionListMetadataDefinition)
-  ctx.provide('sessionQuery', { listSessions, getListMetadata: (session: Session) => listMetadata.stateOf(session) } as never)
-  const cachedRow = (header: SessionRecord['header']) => {
+  const getListMetadata = () => ({ blank: true, lastPromptAt: null })
+  ctx.provide('sessionQuery', { listSessions, getListMetadata } as never)
+  vi.spyOn(ctx.sessionProjections, 'getProjectionsFromCache').mockImplementation((header) => {
     recordSummary('cold', header.id)
-    return { asOfSeq: -1, values: { sessionListMetadata: { blank: false, lastPromptAt: null } } }
-  }
-  ctx.provide('sessionProjectionCache', {
-    cachedSnapshot: cachedRow,
-    cachedPredecessorTitle: () => undefined,
-  } as never)
+    return { asOfSeq: -1 as const, values: { sessionListMetadata: { blank: false, lastPromptAt: null } }, meta: {} }
+  })
   const summaryFor = list.summaryFor.bind(list)
   vi.spyOn(list, 'summaryFor').mockImplementation((session) => {
     const summary = summaryFor(session)

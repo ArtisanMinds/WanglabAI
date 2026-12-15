@@ -8,15 +8,19 @@ import { EXCEL_DEFAULTS } from '../src/defaults.ts'
 import { en, zh } from '../src/client/excel/locales.ts'
 import type { ExcelBodyProps, LoadedExcelBodyProps } from '../src/client/excel/LazyExcelBody.tsx'
 
-const mocked = vi.hoisted(() => ({ parse: vi.fn(), workbook: vi.fn((_props: unknown) => null) }))
+const mocked = vi.hoisted(() => ({ parse: vi.fn(), workbook: vi.fn((_props: unknown) => null), univer: vi.fn() }))
 vi.mock('../src/client/excel/parse.ts', () => ({ parseExcel: mocked.parse }))
 vi.mock('@fortune-sheet/react', () => ({ Workbook: mocked.workbook }))
-vi.mock('../src/client/excel/UniverWorkbook.tsx', () => ({ UniverWorkbook: (props: { preview: typeof value; onEditingChange: (editing: boolean) => void }) => {
+vi.mock('../src/client/excel/UniverWorkbook.tsx', () => ({ PendingUniverWorkbook: ({ workbook, loading, onEditingChange }: {
+  workbook?: { value: typeof value }; loading: React.ReactNode; onEditingChange: (editing: boolean) => void
+}) => {
   const [editing, setEditing] = useState(false)
-  mocked.workbook(props.preview)
-  const changeEditing = (value: boolean) => { setEditing(value); props.onEditingChange(value) }
+  mocked.univer(workbook)
+  if (workbook === undefined) return loading
+  mocked.workbook(workbook.value)
+  const changeEditing = (value: boolean) => { setEditing(value); onEditingChange(value) }
   return <div>
-    <span>{props.preview.sheets[0]?.name}</span>
+    <span>{workbook.value.sheets[0]?.name}</span>
     {editing ? <><input aria-label={en.title} defaultValue="" /><button onClick={() => { changeEditing(false) }}>{en.cancel}</button></>
       : <button onClick={() => { changeEditing(true) }}>{en.edit}</button>}
   </div>
@@ -120,6 +124,23 @@ it('ignores a retired file result and cancels parsing when the bytes change', as
   await waitFor(() => { expect(mocked.workbook).toHaveBeenCalledTimes(1) })
 })
 
+it('reuses an XLSX parse only after a fresh read of identical bytes in the same document', async () => {
+  const cache = {}
+  mocked.parse.mockResolvedValue(value)
+  const open = async (byte: number, address = loadedProps.resourceAddress) => {
+    const view = render(<ExcelBody {...loadedProps} format="xlsx" resourceAddress={address}
+      cache={cache} content={{ kind: 'bytes', data: new Uint8Array([byte]) }} />)
+    await screen.findByText('Budget')
+    view.unmount()
+  }
+  await open(1)
+  await open(1)
+  expect(mocked.parse).toHaveBeenCalledOnce()
+  await open(2)
+  await open(2, 'dsh-resource://file/session/s2/book.xlsx')
+  expect(mocked.parse).toHaveBeenCalledTimes(3)
+})
+
 it('reuses the successful XLSX preview across repeated edit and cancel actions', async () => {
   mocked.parse.mockResolvedValue(value)
   render(<ExcelBody {...loadedProps} format="xlsx" />)
@@ -202,6 +223,21 @@ it('rejects non-byte content without allocating a parser', () => {
   render(<ExcelBody {...loadedProps} content={{ kind: 'text', text: '', pages: [], eof: true }} />)
   expect(screen.getByRole('alert').textContent).toBe(en.invalid)
   expect(mocked.parse).not.toHaveBeenCalled()
+})
+
+it('starts the XLSX renderer while the authorized file read is pending', async () => {
+  mocked.parse.mockResolvedValue(value)
+  const workbookProps = {
+    ...props, resourceAddress: 'dsh-resource://file/session/s1/book.xlsx',
+    content: { kind: 'renderer', revision: 1, reload: vi.fn(), failed: vi.fn(), loaded: vi.fn() } as const,
+  }
+  const view = render(<LazyExcelBody {...workbookProps} />)
+  await waitFor(() => { expect(mocked.univer).toHaveBeenCalledWith(undefined) })
+  expect(screen.getByRole('status', { name: en.loading })).toBeDefined()
+  expect(mocked.parse).not.toHaveBeenCalled()
+  view.rerender(<LazyExcelBody {...workbookProps} content={props.content} />)
+  await screen.findByText('Budget')
+  expect(mocked.parse).toHaveBeenCalledOnce()
 })
 
 it.each(['xlsx', 'xls', 'csv', 'tsv'])('loads the spreadsheet chunk for %s', async (format) => {

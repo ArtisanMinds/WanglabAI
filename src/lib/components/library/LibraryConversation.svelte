@@ -33,7 +33,7 @@
 	export let history: () => Promise<{ items: LibraryConversationItem[] }> =
 		() => paperConversations(localStorage.token, paperId);
 	export let title = '';
-	export let onOpenFile: ((path: string, line?: number) => void | Promise<void>) | undefined = undefined;
+	export let onOpenFile: ((path: string, line?: number, workspaceRoot?: string) => void | Promise<void>) | undefined = undefined;
 	const i18n = getContext<Writable<I18n>>('i18n');
 let Surface: typeof DshSurface | null = null;
 	let surface: DshSurface;

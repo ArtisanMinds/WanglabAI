@@ -1,13 +1,53 @@
 from io import BytesIO
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
 from PIL import Image
 import pytest
 
-from open_webui.routers import library_writing
+from open_webui.routers import dsh_web, library_writing
 from open_webui.test.unit.test_library_api import setup  # noqa: F401
 from open_webui.test.unit.test_library_groups import act, client, lab  # noqa: F401
 from open_webui.test.unit.test_library_writing import accept_writing_invitation, compile_broker, writing  # noqa: F401
+
+
+@pytest.mark.asyncio
+async def test_dsh_writing_hover_reads_only_figures_of_the_linked_project(writing, monkeypatch):
+    data = BytesIO()
+    Image.new("RGB", (8, 8), "navy").save(data, format="JPEG")
+    figure = data.getvalue()
+    workspace_root = "/workspace/owned-chat"
+    dsh_path = "/dsh/chats/chat/api/file"
+    workspace_download = AsyncMock()
+    monkeypatch.setattr(dsh_web, "ENABLE_LIBRARY", True)
+    monkeypatch.setattr(dsh_web, "_open_scoped_workspace_download", workspace_download)
+    writing.app.include_router(dsh_web.router, prefix="/dsh")
+
+    async with client(writing) as http:
+        root = "/library/tex/projects"
+        project = (await http.post(root, json={"title": "Linked writing project"})).json()
+        project_id = project["id"]
+        figure_path = "figures/实验 fig.1.jpg"
+        upload = await http.put(f"{root}/{project_id}/figures", data={"revision": "0", "path": figure_path},
+                                files={"file": ("figure.jpg", figure, "image/jpeg")})
+        assert upload.is_success, upload.text
+        monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=SimpleNamespace(
+            chat_id="chat", workspace_root=workspace_root, chat={"meta": {"library": {"project_id": project_id}}},
+        )))
+        for path in ("./" + figure_path, f"{workspace_root}/{figure_path}"):
+            response = await http.get(dsh_path, params={"path": path, "load": 1}, follow_redirects=True)
+            assert response.history[0].status_code == 307
+            assert response.status_code == 200 and response.content == figure
+            assert response.headers["content-type"] == "image/jpeg"
+            assert response.url.path == f"{root}/{project_id}/figures"
+            assert response.url.params["revision"] == "1"
+
+        for invalid in ("../" + figure_path, f"{workspace_root}-other/{figure_path}", "missing.jpg"):
+            assert (await http.get(dsh_path, params={"path": invalid})).status_code == 404
+        act(writing, "carol")
+        assert (await http.get(dsh_path, params={"path": figure_path})).status_code == 404
+    workspace_download.assert_not_awaited()
 
 
 @pytest.mark.asyncio

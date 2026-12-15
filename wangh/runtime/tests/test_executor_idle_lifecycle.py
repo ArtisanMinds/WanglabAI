@@ -86,6 +86,7 @@ def test_retained_prompt_trees_are_idle():
 @pytest.mark.parametrize("command,comm", [
     ("bash", "bash"), ("/bin/sh", "sh"), ("-bash", "bash"),
     ("/usr/bin/bash -il", "bash"), ("/bin/bash --norc -i", "bash"),
+    ("/bin/bash --rcfile /usr/local/lib/python3.12/site-packages/open_terminal/workspace.bashrc -i", "bash"),
 ])
 def test_known_prompt_shell_forms_are_idle(command, comm):
     row = process(50, 12, comm, command, state="S+", wchan="do_select")

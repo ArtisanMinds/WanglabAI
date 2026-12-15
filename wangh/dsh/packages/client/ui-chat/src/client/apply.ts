@@ -336,7 +336,7 @@ export function apply(ctx: Context): void {
             ctx.configForms.embeddedPreferences.update((draft) => { draft.wrapCodeBlocks = value })
             if (window.parent !== window) window.parent.postMessage({ type: 'wangh:dsh:code-wrap', wrapCodeBlocks: value }, window.location.origin)
           },
-          editMessage: canEditEmbeddedMessage() ? message => editEmbeddedMessage(session, message, t('message.editFailed')) : undefined,
+          editMessage: canEditEmbeddedMessage(sessionId) ? message => editEmbeddedMessage(session, message, t('message.editFailed')) : undefined,
           fileMentions: (owner: TurnTailOwnerProps) => ctx.get('chatFileMentions')?.forClosing(owner, sessionId),
           ...nodeSources(binding),
           fileDrag: ctx.fileDrag.actions,
@@ -360,7 +360,9 @@ export function apply(ctx: Context): void {
           },
           resolveFilePath: sessionFilePath(ctx, sessionId),
           openExternalLink: (url) => {
-            if (linkOpening.getSnapshot() === 'sidebar' && ctx.get('sidebarRightTabs')?.get('browser') !== undefined) {
+            if (linkOpening.getSnapshot() === 'sidebar' && !dshReadOnly()
+              && new URL(url, window.location.href).origin !== window.location.origin
+              && ctx.get('sidebarRightTabs')?.get('browser') !== undefined) {
               ctx.sidebarRight.openTab('browser', { params: { url } })
             } else {
               window.open(url, '_blank', 'noopener,noreferrer')

@@ -1017,6 +1017,18 @@ def _pdf_response(document, disposition="inline", *, request: Request | None = N
         raise
 
 
+@router.api_route("/groups/shares/{share_id}/content", methods=["GET", "HEAD"])
+def share_content(share_id: str, user=Depends(get_verified_user)):
+    from open_webui.utils.library.groups import require_share
+
+    with get_db() as db:
+        share, _ = require_share(db, str(user.id), share_id)
+        document = db.get(LibraryDocument, share.document_id)
+        if document is None or document.sha256 != share.sha256:
+            raise HTTPException(404, "Document file not found")
+        return _pdf_response(document, "attachment")
+
+
 @router.api_route("/papers/{paper_id}/content", methods=["GET", "HEAD"])
 def paper_content(paper_id: str, request: Request, user=Depends(get_verified_user)):
     with get_db() as db:

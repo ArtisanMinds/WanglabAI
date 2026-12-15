@@ -495,7 +495,7 @@ function MarkdownFenceSeat({ lang, meta, code, streaming, labels, mathFenceClose
   const { renderCode } = useMarkdownDelegate()
   if (renderCode !== undefined) {
     // The seat box spaces the fence among its siblings, so the delegate's blocks carry no margins of their own.
-    return <div className={css.fenceSeat}>{renderCode({ lang: lang.toLowerCase(), code, streaming, meta })}</div>
+    return <div className={css.fenceSeat}>{renderCode({ lang: lang.toLowerCase(), code, streaming, meta, editing, renderPreview })}</div>
   }
   // A parser-confirmed closing fence permits math preview while the reply continues.
   if (lang === 'math' && (!streaming || mathFenceClosed)) return <FenceMathBlock code={code} />
@@ -567,8 +567,19 @@ function renderListItem(
 function renderTable(node: Md.Table, key: Key, context: MarkdownRenderContext): ReactNode {
   const align = node.align ?? null
   const [headRow, ...bodyRows] = node.children
+  const columns = align === null ? headRow?.children.length ?? 0 : align.length
+  // The stable `md-table-wide` hook lets hosts style comparison tables.
+  const wide = columns >= 4 && context.inBlockquote !== true
   const table = (
-    <div key={key} className={css.tableScroll} tabIndex={0}>
+    // On hover-capable inputs, wide tables rest with overflow-x hidden (the
+    // hover-revealed bar in MarkdownText.module.css), dropping Chromium's implicit scroller
+    // focusability — the explicit tabindex keeps them keyboard-reachable,
+    // and :focus-visible restores scrolling.
+    <div
+      key={key}
+      className={clsx(css.tableScroll, wide && 'md-table-wide')}
+      tabIndex={wide ? 0 : undefined}
+    >
       <table>
         {headRow !== undefined && <thead>{renderTableRow(headRow, 'th', align, 0, context)}</thead>}
         {bodyRows.length > 0 && (

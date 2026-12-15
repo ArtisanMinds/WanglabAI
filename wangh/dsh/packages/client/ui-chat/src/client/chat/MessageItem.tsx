@@ -428,9 +428,9 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
   renderSlot: PropsRenderSlots<'conversation.chat.user-actions'>['renderSlot']
 }) {
   const data = node.data
-  const latestTurn = useChat(snapshot => snapshot.timeline.turnOrder.at(-1))
   // The Host status relay can lag behind or miss the durable turn end; a closed
   // latest Turn is idle even while that relay still reports running (as in ChatView).
+  const latestTurn = useChat(snapshot => snapshot.timeline.turnOrder.at(-1))
   const latestClosed = useChat(snapshot => {
     const turn = snapshot.timeline.turnOrder.at(-1)
     return turn !== undefined && snapshot.timeline.turns.get(turn)?.status === 'closed'
@@ -496,6 +496,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
               }
             }}
           />
+          {running && <div role="status">{t('message.editBusy')}</div>}
           {editError !== null && <div className={css.editError} role="alert">{editError}</div>}
           <div className={css.editActions}>
             <button type="button" disabled={editPending} onClick={() => { setEditing(null) }}>
@@ -510,7 +511,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
     )
   }
   // A steering row shares the renderer without the action list; a synthetic projection names no durable message.
-  const userActions = node.kind === 'user' && data.messageId !== undefined
+  const userActions = node.kind === 'user' && data.messageId !== undefined && (editable === undefined || editMessage === undefined)
     ? renderSlot('conversation.chat.user-actions', { messageId: data.messageId })
     : null
   return (
@@ -534,7 +535,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
             setEditError(null)
             setEditing({ text: draft, references })
           }}
-          editPending={editPending || running}
+          editPending={editPending}
           extraActions={userActions}
           t={t}
         />
@@ -574,8 +575,13 @@ export const CompactionNodeView = memo(function CompactionNodeView({
   return <CompactionItem node={data} openCompaction={available ? openCompaction : undefined} t={t} />
 })
 
-/** Divider between a forked Session's inherited history and its own messages. */
-export const InheritedHistoryNodeView = memo(function InheritedHistoryNodeView({ t }: ChatNodeViewProps<'inherited-history'>) {
+/**
+ * Divider between a forked Session's inherited history and its own messages. A rewind child draws none: it
+ * takes its source's place, so the inherited history is this conversation's own.
+ */
+export const InheritedHistoryNodeView = memo(function InheritedHistoryNodeView({ sessionId, useSessions, t }: ChatNodeViewProps<'inherited-history'>) {
+  const origin = useSessions(s => s.byId[sessionId]?.origin)
+  if (origin === 'rewind') return null
   return (
     <div className={css.inheritedHistoryRow} role="separator" aria-label={t('message.inheritedHistory')}>
       <span className={css.inheritedHistoryLine} aria-hidden />

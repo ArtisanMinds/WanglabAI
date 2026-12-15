@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -16,8 +17,15 @@ from wangh.runtime import gateway
 
 
 @pytest.mark.asyncio
-async def test_executor_control_is_binary_duplex_with_independent_eof(tmp_path, monkeypatch):
-    claims = {"run": "control-run", "session": "control-session", "cwd": str(tmp_path)}
+@pytest.mark.parametrize("managed", [False, True])
+async def test_executor_control_is_binary_duplex_with_independent_eof(tmp_path, monkeypatch, managed):
+    if managed and shutil.which("bwrap") is None:
+        pytest.skip("bubblewrap is not installed")
+    cwd = tmp_path / "conversation"
+    cwd.mkdir()
+    monkeypatch.setenv("AGENT_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("OPEN_TERMINAL_WORKSPACE_TERMINAL", str(managed))
+    claims = {"run": "control-run", "session": "control-session", "cwd": str(cwd)}
     monkeypatch.setattr(gateway, "_executor_claims", lambda _headers: claims)
     child = """import os,socket,time
 s=socket.socket(fileno=7)
@@ -28,7 +36,7 @@ s.shutdown(socket.SHUT_WR)
 time.sleep(10)
 """
     created = await gateway.executor_spawn_process(JsonRequest({
-        "argv": [sys.executable, "-c", child], "cwd": str(tmp_path), "graceMs": 1000,
+        "argv": [sys.executable, "-c", child], "cwd": str(cwd), "graceMs": 1000,
         "stdio": {"stdin": "ignore", "stdout": "pipe", "stderr": "pipe", "control": "pipe"},
     }))
     process_id = created["id"]
@@ -229,6 +237,56 @@ async def _run_executor_process(argv, cwd: Path, *, env=None):
     finally:
         await managed.terminate()
         gateway._executor_processes.pop(process_id, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is not installed")
+@pytest.mark.parametrize("mode", ["workspace-write", "read-only", "danger-full-access"])
+async def test_managed_executor_process_and_pty_use_signed_workspace(tmp_path, monkeypatch, mode):
+    workspace = tmp_path / "workspace"
+    selected = workspace / ".wangh" / "chats" / "selected"
+    other = selected.with_name("other")
+    cwd = selected / "subdirectory"
+    cwd.mkdir(parents=True)
+    other.mkdir()
+    (selected / "own.txt").write_text("visible")
+    (other / "private.txt").write_text("private")
+    (selected / "shortcut").symlink_to(other, target_is_directory=True)
+    monkeypatch.setenv("AGENT_WORKSPACE", str(workspace))
+    monkeypatch.setenv("OPEN_TERMINAL_WORKSPACE_TERMINAL", "true")
+    monkeypatch.setattr(gateway, "_executor_claims", lambda _headers: {
+        "run": "run", "session": "session", "cwd": str(selected), "sandbox_mode": mode,
+    })
+    command = (
+        'test -r ../own.txt && printf "read-selected\\n"; '
+        'test -r ../../other/private.txt && printf "read-other\\n"; '
+        'test -r ../shortcut/private.txt && printf "read-alias\\n"; '
+        '(printf written > ../output.txt) 2>/dev/null && printf "write-selected\\n"; true'
+    )
+    native_profile = [
+        "/usr/bin/bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid",
+        "--proc", "/proc", "--die-with-parent", "--bind", "/tmp", "/tmp",
+        "--bind", str(workspace), str(workspace), "--",
+    ]
+    # Feed the existing DSH wrapper with a broad grant. The signed scope still
+    # controls the mount, and a bare PTY uses the same restriction.
+    argv = ["/bin/sh", "-c", command]
+    output = await _run_executor_process(argv if mode == "danger-full-access" else [*native_profile, *argv], cwd)
+    terminal = await gateway.executor_spawn_terminal(JsonRequest({
+        "argv": argv, "cwd": str(cwd), "rows": 24, "cols": 80, "graceMs": 1000,
+    }))
+    terminal_id = terminal["id"]
+    try:
+        terminal_output, outcome = await _poll_terminal(terminal_id)
+        assert outcome == {"exit_code": 0, "signal": None}
+        for result in (output, terminal_output):
+            assert "read-selected" in result
+            assert ("read-other" in result) == (mode == "danger-full-access")
+            assert ("read-alias" in result) == (mode == "danger-full-access")
+            assert ("write-selected" in result) == (mode != "read-only")
+    finally:
+        await gateway.executor_terminate_terminal(JsonRequest({}), terminal_id)
+        gateway._executor_terminals.pop(terminal_id, None)
 
 
 @pytest.mark.asyncio

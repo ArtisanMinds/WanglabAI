@@ -112,6 +112,8 @@ def sharing(monkeypatch, tmp_path):
                         agent_files.WorkspaceScope(str(user.id), None, None,
                                                    conversation_workspace_path(None, str(user.id), kwargs["chat_id"])))
     monkeypatch.setattr(agent_files, "list_workspace_directory", AsyncMock(return_value={"entries": []}))
+    from open_webui.routers import dsh_web
+    monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=None))
     with database() as db:
         db.add(
             Chat(
@@ -375,7 +377,7 @@ def test_native_share_downloads_declared_deliverables_and_linked_workspace_files
     message = saved["chat"]["history"]["messages"]["a"]
     assert message["files"][0]["name"] == "archive.zip"
     archive = message["files"][0]["url"]
-    assert "results/archive.zip" not in str(saved)
+    assert message["files"][0]["relative_path"] == "results/archive.zip"
     assert "results/summary%20v1.pdf#L1" not in message["content"]
     assert "[example](private.txt)" in message["content"]
     assert "/api/v1/wanglab/dsh/chats/source" not in message["content"]
@@ -642,7 +644,10 @@ def test_shared_clone_has_private_attachment_bytes_and_independent_lifetimes(
             record = records[name]
             assert record.id not in source_ids
             assert Path(record.path).read_bytes() == expected
-            assert record.meta["data"] == {"chat_id": copied["id"], "shared_chat_copy": True}
+            assert record.meta["data"] == {
+                "chat_id": copied["id"], "shared_chat_copy": True,
+                **({"relative_path": "slides.pptx"} if name == "slides.pptx" else {}),
+            }
             assert db.query(ChatFile).filter_by(chat_id=copied["id"], file_id=record.id, user_id="viewer").count() == 1
         assert records["notes.txt"].data == {"content": "Extracted text"}
         urls = {name: f"/api/v1/files/{record.id}/content" for name, record in records.items()}
@@ -967,3 +972,66 @@ def test_workspace_snapshot_and_clone_open_keep_unlinked_files_and_relative_path
     context.chat = Chats.get_chat_by_id(cloned_id)
     asyncio.run(dsh_history._opened_chat(request, sharing.user, context))
     assert len(uploaded) == 2 and not uploaded[0].exists()
+
+
+def test_folder_share_limits_legacy_and_new_assets_to_conversation_references(sharing, monkeypatch):
+    from open_webui.routers import agent_files, dsh_web
+
+    with sharing.database() as db:
+        prior = db.get(Chat, "source")
+        prior.folder_id = None
+        db.commit()
+
+    contents = {"left/report.txt": b"left", "right/report.txt": b"right", "sibling.txt": b"private"}
+    native_root = conversation_workspace_path(None, "owner", "source")
+    folder = agent_files.WorkspaceScope("owner", None, None, "/home/user/workspace/.folders/fixture", folder_id="fixture")
+    archive = AsyncMock(return_value=[(path, {"type": "file"}) for path in contents])
+    monkeypatch.setattr(agent_files, "_workspace_archive_entries", archive)
+    downloads = []
+
+    async def download(request, *_):
+        path = request.query_params["path"]
+        relative = path.removeprefix(f"{folder.root}/").removeprefix(f"{native_root}/").removeprefix(".folder-files/")
+        downloads.append(relative)
+
+        async def chunks():
+            yield contents[relative]
+
+        return StreamingResponse(chunks())
+
+    monkeypatch.setattr(dsh_web, "download_dsh_chat_workspace_file", download)
+    initial = text_history("[Left](left/report.txt) [Right](right/report.txt)")
+    sharing.rpc.return_value = {"events": initial, "hasMore": False}
+    previous = share(sharing)
+    with sharing.database() as db:
+        snapshot = db.get(Chat, previous["id"])
+        snapshot.meta = {"shared_snapshot": {**snapshot.meta["shared_snapshot"], "version": 1}}
+        db.get(Chat, "source").folder_id = "fixture"
+        db.commit()
+    old = {file["relative_path"]: file["url"] for file in previous["chat"]["files"]}
+    sharing.user.id = "viewer"
+    previous_payload = sharing.client.get(f"/api/v1/chats/share/{previous['id']}").json()["chat"]
+    assert {file["relative_path"] for file in previous_payload["files"]} == {"left/report.txt", "right/report.txt"}
+    assert sharing.client.get(old["sibling.txt"]).status_code == 404
+    assert sharing.client.get(old["left/report.txt"]).content == b"left"
+    copied = sharing.client.post(f"/api/v1/chats/{previous['id']}/clone/shared")
+    assert copied.status_code == 200, copied.text
+    assert {file["relative_path"] for file in copied.json()["chat"]["files"]} == {"left/report.txt", "right/report.txt"}
+
+    sharing.user.id = "owner"
+    monkeypatch.setattr(agent_files, "_workspace_scope", lambda *_args, **_kwargs: folder)
+    monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=folder))
+    archive.reset_mock()
+    downloads.clear()
+    updated = text_history(
+        f"[Left](.folder-files/left/report.txt) [Again]({folder.root}/left/report.txt) "
+        f"[Right]({native_root}/.folder-files/right/report.txt)"
+    )
+    sharing.rpc.return_value = {"events": updated, "hasMore": False}
+    saved = share(sharing)
+    archive.assert_not_awaited()
+    assert downloads == ["left/report.txt", "right/report.txt"]
+    files = {file["relative_path"]: file["url"] for file in saved["chat"]["files"]}
+    answer = saved["chat"]["history"]["messages"]["a"]["content"]
+    assert answer.count(files["left/report.txt"]) == 2
+    assert answer.count(files["right/report.txt"]) == 1

@@ -8,6 +8,8 @@
 	import dayjs from 'dayjs';
 	import Search from '$lib/components/icons/Search.svelte';
 	import LibraryIcon from '$lib/components/icons/ArchiveBox.svelte';
+	import Download from '$lib/components/icons/ArrowDownTray.svelte';
+	import { saveDownload } from '$lib/apis/files';
 	import Check from '$lib/components/icons/Check.svelte';
 	import UserGroup from '$lib/components/icons/UserGroup.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
@@ -57,7 +59,7 @@
 	import Clip from '$lib/components/icons/Clip.svelte';
 	import { formatFileSize } from '$lib/utils';
 	import {
-		addGroupMembers, getResearchGroup, listGroupMembers,
+		addGroupMembers, getResearchGroup, listGroupMembers, shareContentUrl,
 		listGroupShares, listPapers, libraryArticleTypes, type LibraryArticleType, memberIdentities, openGroupShare, removeGroupMember, retryGroupShareGuide,
 		revokeGroupShare, searchGroupCandidates, updateGroupMember, updateGroupMemberRole, updateGroupShare,
 		updateShareVersion, listShareRequests, submitShareRequest, decideShareRequest, listJoinRequests, decideJoinRequest,
@@ -414,6 +416,7 @@
 	function shareActions(manager: boolean, inLibrary = false) {
 		const notice = manager ? undefined : 'Requires approval from the group PI';
 		return [...(inLibrary ? [] : [{ id: 'save', label: 'Add to my bookshelf', icon: LibraryIcon }]),
+			{ id: 'download', label: 'Download original', icon: Download },
 			{ id: 'graph', label: 'Graph', icon: GraphIcon }, { id: 'discussion', label: 'Discussion', icon: ChatBubbles },
 			{ id: 'supplements', label: 'Supplementary materials', icon: Clip },
 			{ id: 'history', label: 'History', icon: HistoryIcon },
@@ -424,6 +427,11 @@
 	const shanghaiInputValue = (epoch: number) => new Date((epoch + 8 * 3600) * 1000).toISOString().slice(0, 19);
 	function shareAction(share: LibraryGroupShare, action: string) {
 		if (action === 'save') { savingShare = share; showSave = true; }
+		else if (action === 'download') {
+			void fetch(shareContentUrl(share.id), { headers: { Authorization: `Bearer ${localStorage.token}` } })
+				.then(response => saveDownload(response, share.filename || `${share.title}.pdf`))
+				.catch(() => toast.error($i18n.t('Could not download PDF')));
+		}
 		else if (action === 'graph') openGraph(share);
 		else if (action === 'discussion') void open(share, action);
 		else if (action === 'history') { historyShare = share; showHistory = true; }

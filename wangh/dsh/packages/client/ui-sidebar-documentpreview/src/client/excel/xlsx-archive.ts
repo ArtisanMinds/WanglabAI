@@ -79,8 +79,19 @@ export class XlsxPreviewArchive {
 
   /** Respect the source workbook's request to refresh formula caches on open. */
   get fullCalculationOnLoad(): boolean {
-    const calculation = elements(this.editableArchive().workbook, 'calcPr')[0]
-    return calculation !== undefined && ['fullCalcOnLoad', 'forceFullCalc'].some(name => ['1', 'true'].includes(calculation.getAttribute(name) ?? ''))
+    // Read only the package relationship and workbook, including in the parser Worker.
+    const parser = new XMLParser({ removeNSPrefix: true, ignoreAttributes: false, attributeNamePrefix: '', processEntities: false })
+    const relationships = this.parts.get('_rels/.rels')
+    if (relationships === undefined) return false
+    const entries = parser.parse(decodeXml(relationships)).Relationships?.Relationship
+    const office = (Array.isArray(entries) ? entries : [entries]).find(
+      entry => entry?.TargetMode !== 'External' && entry?.Type?.endsWith('/officeDocument'),
+    )
+    if (!office?.Target) return false
+    const part = this.parts.get(partKey(resolvePart('', office.Target)))
+    if (part === undefined) return false
+    const calculation = parser.parse(decodeXml(part)).workbook?.calcPr
+    return ['fullCalcOnLoad', 'forceFullCalc'].some(name => ['1', 'true'].includes(calculation?.[name]))
   }
 
   /** Reject edits which need Excel's protected-sheet or grouped-formula workflows. */

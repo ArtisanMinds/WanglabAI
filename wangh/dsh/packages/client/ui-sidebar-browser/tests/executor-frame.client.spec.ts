@@ -123,4 +123,57 @@ describe('Executor Browser presentation', () => {
     await page.frame.dispose()
     await vi.waitFor(() => { expect(fetch.mock.calls.at(-1)?.[1]).toMatchObject({ method: 'DELETE' }) })
   })
+
+  it.each([true, false])('shows the managed stream and observes model navigation (direct Chrome session %s)', async direct => {
+    vi.stubGlobal('__DSH_BASE_PATH__', root.replace('/_wangh/browser', ''))
+    const sessions = [
+      ...direct ? [] : [{ id: 'session', mode: 'proxy', chrome_available: true, viewPath: '/view/proxy' }],
+      { id: 'session', mode: 'chrome', viewPath: '/view/chrome/stream' },
+      { id: 'session', mode: 'proxy', viewPath: '/view/returned' },
+    ]
+    const fetch = vi.fn(async () => new Response(JSON.stringify(sessions.shift() ?? {})))
+    vi.stubGlobal('fetch', fetch)
+    const connected: Socket[] = []
+    class Socket {
+      static readonly OPEN = 1
+      readonly readyState = 1
+      readonly send = vi.fn()
+      readonly close = vi.fn()
+      onopen?: () => void
+      onmessage?: (event: { data: string }) => void
+      constructor(readonly url: URL) { connected.push(this) }
+    }
+    vi.stubGlobal('WebSocket', Socket)
+    vi.stubGlobal('ResizeObserver', class {
+      observe(): void {}
+      disconnect(): void {}
+    })
+    const page = createExecutorPage({ initial: undefined, persist: vi.fn(), openRequested: vi.fn() })
+    const host = document.createElement('div')
+    host.id = 'browser-viewport'
+    document.body.append(host)
+    const unmount = page.presentation.mount(host.id)
+    page.presentation.setVisible?.(true)
+    page.frame.loadUrl(navigation(1).target)
+    if (!direct) {
+      await vi.waitFor(() => { expect(host.querySelector('iframe')?.getAttribute('src')).toBe('/view/proxy') })
+      expect(connected).toHaveLength(0)
+      page.frame.setMode?.('chrome')
+    }
+    await vi.waitFor(() => { expect(connected).toHaveLength(1) })
+    expect(host.querySelector('iframe')).toBeNull()
+    expect(connected[0]?.url.pathname).toBe('/view/chrome/stream')
+    connected[0]?.onopen?.()
+    expect(connected[0]?.send).toHaveBeenCalledWith(JSON.stringify({ type: 'visibility', visible: true }))
+    connected[0]?.onmessage?.({ data: JSON.stringify({ type: 'state', url: 'https://example.test/model', title: 'Model navigation', canGoBack: true, canGoForward: false }) })
+    expect(page.frame.getSnapshot()).toMatchObject({ mode: 'chrome', address: 'observed', canGoBack: true,
+      target: { url: 'https://example.test/model', title: 'Model navigation' } })
+    page.presentation.setVisible?.(false)
+    expect(connected[0]?.close).toHaveBeenCalledOnce()
+    page.frame.setMode?.('proxy')
+    await vi.waitFor(() => { expect(host.querySelector('iframe')?.getAttribute('src')).toBe('/view/returned') })
+    expect(page.frame.getSnapshot()).toMatchObject({ mode: 'proxy', target: { url: 'https://example.test/model' } })
+    unmount()
+    await page.frame.dispose()
+  })
 })

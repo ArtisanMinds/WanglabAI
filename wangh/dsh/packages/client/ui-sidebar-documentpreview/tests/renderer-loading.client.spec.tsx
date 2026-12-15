@@ -117,7 +117,7 @@ const result = (version = 'v1', missingFonts: readonly string[] = []): Result =>
 
 type NativeOwner = OwnerOf<'sidebar.right.tab.document.office.native'>
 
-function setup(fileName?: string, native?: (owner: NativeOwner) => ReactNode) {
+function setup(fileName?: string, native?: (owner: NativeOwner) => ReactNode, mountOfficeEditor?: OfficeBodyProps['mountOfficeEditor']) {
   const h = harness()
   const tab = { visible: true }
   const office = createOfficeStore().create()
@@ -156,7 +156,7 @@ function setup(fileName?: string, native?: (owner: NativeOwner) => ReactNode) {
         const info = (options?.hookContext as OfficeBodyProps['useTabInfo'])()
         return { ...info, tab: { ...info.tab, visible: tab.visible } }
       },
-      useStore: useOffice, actions: office.actions, ...injected, retainTab,
+      useStore: useOffice, actions: office.actions, ...injected, retainTab, mountOfficeEditor,
       t: makeTranslate(en), renderSlot: (name: string, child: { content: DocumentContent }, options?: { fallback?: ReactNode }) => (
         name === 'sidebar.right.tab.document.office.native' ? native?.(child as NativeOwner) ?? options?.fallback
           : <p data-test-pdf data-fallback={name.endsWith('.spreadsheet') ? 'spreadsheet' : 'pdf'}>{child.content.kind === 'bytes' ? new TextDecoder().decode(child.content.data) : ''}</p>
@@ -175,6 +175,27 @@ function setup(fileName?: string, native?: (owner: NativeOwner) => ReactNode) {
   })
   return { h, office, pending, read, View, tab, request: () => request! }
 }
+
+it('opens a PDF on request after an editor fails and allows another attempt to edit', async () => {
+  const mount = vi.fn<NonNullable<OfficeBodyProps['mountOfficeEditor']>>()
+    .mockRejectedValueOnce(new Error('Editor could not parse the file')).mockResolvedValueOnce(undefined)
+  const h = setup('slides.pptx', undefined, mount)
+  render(<h.View />)
+  const preview = await screen.findByRole('button', { name: en.openPdfPreview })
+  expect(screen.getByRole('button', { name: en.retry })).toBeTruthy()
+  expect(h.read).not.toHaveBeenCalled()
+  fireEvent.click(preview)
+  expect(mount.mock.calls[0]![2].aborted).toBe(true)
+  await act(async () => { h.pending[0]!.deferred.resolve(result()) })
+  expect(screen.getByText(en.pdfPreview)).toBeTruthy()
+  expect(screen.getByText('PDF v1')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: en.retryEditor }))
+  expect(mount).toHaveBeenCalledTimes(2)
+  expect(h.read).toHaveBeenCalledOnce()
+  expect(screen.queryByText('PDF v1')).toBeNull()
+  await act(async () => { mount.mock.calls[1]![3].ready('v1') })
+  expect(screen.queryByText(en.pdfPreview)).toBeNull()
+})
 
 it('retains renderer content across remounts and waits for reload when automatic refresh is paused', async () => {
   const h = setup()

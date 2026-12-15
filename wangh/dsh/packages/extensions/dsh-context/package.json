@@ -1,7 +1,7 @@
 {
   "name": "dsh-context",
   "version": "0.92.0",
-  "description": "Context insight and management for DeepSeek Harness sessions",
+  "description": "Context usage, trends, and tool activity for WanglabAI sessions",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",

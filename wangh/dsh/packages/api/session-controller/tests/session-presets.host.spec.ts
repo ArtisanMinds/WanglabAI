@@ -12,7 +12,7 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { Agent, AgentFactory } from '@deepseek-ai/dsh-agent'
-import { createLiveSession, prepareStoredSession } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createLiveSession, prepareStoredSession, registerTestAgent } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { agentPresetProjectionDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
 import { buildSessionHeader, type SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
@@ -143,7 +143,7 @@ async function harness(options: HarnessOptions = {}) {
       ctx.sessions.announce(session)
       const commit = await setup?.(scope.ctx, agent)
       commit?.commit()
-      const unregister = await ctx.agents.register(agent)
+      const unregister = await registerTestAgent(ctx, agent)
       return { agent, dispose: async () => { await unregister(); await detach(); await scope.dispose(); await data.close() } }
     } catch (error) {
       await detach()

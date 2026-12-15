@@ -51,6 +51,17 @@
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
 }
 
+.modeTool {
+  width: auto;
+  padding-inline: 5px;
+  font: var(--dsw-font-xxxs-11);
+}
+
+.modeTool[aria-pressed='true'] {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
 .addressBox {
   position: relative;
   flex: 1 1 auto;
@@ -139,6 +150,35 @@
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
+}
+
+.chromeSurface {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: flex-start;
+  justify-content: center;
+  width: 100%;
+  overflow: hidden;
+  background: var(--dsw-alias-bg-base);
+}
+
+.chromeSurface img {
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 100%;
+  user-select: none;
+}
+
+.chromeInput {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .placeholder {

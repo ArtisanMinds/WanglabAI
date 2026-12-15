@@ -139,6 +139,35 @@ describe('keymap keydown routing', () => {
     expect(select.defaultPrevented).toBe(false)
   })
 
+  it('routes parent navigation keys through the same IME guard as the rest of the menu', () => {
+    const editor = createEditor({ namespace: 'keymap-parent', onError: (error) => { throw error } })
+    const root = document.createElement('div')
+    root.contentEditable = 'true'
+    document.body.appendChild(root)
+    onTestFinished(() => { editor.setRootElement(null); root.remove() })
+    editor.setRootElement(root)
+    const arbitrate = vi.fn((key: string, composing: boolean) =>
+      !composing && (key === 'parent' || key === 'backspace') ? 'consumed' as const : 'pass' as const)
+    onTestFinished(registerComposerKeymap(editor, {
+      arbitrate, space: () => false, dismissPopup: () => {}, canSubmit: () => true,
+      submit: () => {}, intakeFiles: () => {}, pasteText: () => {},
+    }))
+    const press = (key: string, options: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options })
+      root.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    expect(press('ArrowUp', { altKey: true })).toBe(true)
+    expect(arbitrate).toHaveBeenLastCalledWith('parent', false)
+    expect(press('Backspace')).toBe(true)
+    expect(arbitrate).toHaveBeenLastCalledWith('backspace', false)
+    root.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    expect(press('Backspace', { isComposing: true })).toBe(false)
+    expect(arbitrate).toHaveBeenLastCalledWith('backspace', true)
+    expect(press('ArrowUp', { altKey: true })).toBe(false)
+    expect(arbitrate).toHaveBeenLastCalledWith('parent', true)
+  })
+
   it('routes Tab through arbitration and passes when unconsumed', () => {
     const editor = createEditor({ namespace: 'keymap-routing', onError: (e) => { throw e } })
     const root = document.createElement('div')

@@ -487,7 +487,21 @@ try {
     return fs.readFileSync(await download.path(), 'utf8');
   };
   const previewBytes = () => pdf.evaluate(async element => (await fetch(element.dataset.testPdfUrl)).text());
-  const back = page.getByRole('button',{name:'Back to writing projects'});
+  const back = page.getByRole('button',{name:'Back to writing projects',exact:true});
+  const backLabel = back.getByText('Back to writing projects',{exact:true});
+  const projectHeading = page.getByRole('heading',{name:project.title,exact:true,level:1});
+  const projectListHeading = page.getByRole('heading',{name:'All projects',exact:true,level:1});
+  async function verifyBackLayout(viewportWidth) {
+    await backLabel.waitFor();
+    const [button, label, heading] = await Promise.all([
+      back.boundingBox(), backLabel.boundingBox(), projectHeading.boundingBox()
+    ]);
+    assert.ok(button && label && heading);
+    assert.ok(button.x >= 0 && button.x + button.width <= heading.x);
+    assert.ok(heading.x + heading.width <= viewportWidth);
+    assert.ok(label.x >= button.x && label.x + label.width <= button.x + button.width);
+  }
+  await verifyBackLayout(1400);
   const openFromList = title => projectButton(title).click();
   const history = page.getByRole('button',{name:'Version history',exact:true});
   const waitForCompile = () => page.waitForFunction(() => document.querySelector('button[title="Download PDF"]')?.disabled === false);
@@ -542,7 +556,15 @@ try {
   assert.deepEqual(activeRequests()[1].form, {...snapshot(project),preview_key:null});
   assert.equal(await downloadPDF(project.title),fixturePDF);
   assert.equal(activeRequests().length, 2);
+  await page.setViewportSize({width:390,height:844});
+  await page.evaluate(() => window.writingCompact.set(true));
+  await verifyBackLayout(390);
   await back.click();
+  await projectListHeading.waitFor();
+  await projectButton(project.title).waitFor();
+  await back.waitFor({state:'detached'});
+  await page.setViewportSize({width:1400,height:900});
+  await page.evaluate(() => window.writingCompact.set(false));
   await openFromList(project.title);
   await pdf.waitFor();
   assert.equal(await pdf.getAttribute('data-test-pdf-key'),cachedKey);
@@ -561,6 +583,14 @@ try {
   await scratchTreeItem.click();
   await editor.press('End');
   await page.keyboard.insertText(' unsaved');
+  const discardPrompt = page.waitForEvent('dialog').then(async dialog => {
+    const message = dialog.message();
+    await dialog.dismiss();
+    return message;
+  });
+  await back.click();
+  assert.equal(await discardPrompt,'Discard unsaved changes?');
+  await projectHeading.waitFor();
   await editor.evaluate(element => { window.beforeTreeRefreshEditor = element; });
   const beforeRefreshUrl = await pdf.getAttribute('data-test-pdf-url');
   project.folders = ['new-directory'];
@@ -757,6 +787,11 @@ try {
   assert.equal(calls.filter(([action]) => action === 'save').length,saveCount);
   assert.equal(popupCount,0);
   const compilesBeforeSourceLink = calls.filter(([action]) => action === 'compile').length;
+  const figureReadsBeforeLink = figureRequests;
+  await surface.getByRole('button',{name:'figures/plot.png',exact:true}).click();
+  await figure.waitFor();
+  await page.waitForFunction(() => document.querySelector('img[alt="figures/plot.png"]')?.naturalWidth === 1);
+  assert.equal(figureRequests, figureReadsBeforeLink + 1);
   await surface.getByRole('button',{name:'metadata.txt:2',exact:true}).click();
   await page.waitForFunction(() => window.getSelection().toString() === 'Second source line.');
   assert.equal((await editor.innerText()).trimEnd(), metadataContent.trimEnd());
@@ -832,19 +867,28 @@ m_t=\left\{
   assert.deepEqual(uploadedSources.at(-1),{path:'figures/captions.txt',name:'captions.txt',content:'fixture',revision:0});
   await page.getByRole('button',{name:'Invite collaborators',exact:true}).click();
   const projectAction = page.getByRole('dialog',{name:'Project action'});
-  await projectAction.getByRole('button',{name:'Member 32 Awaiting acceptance'}).waitFor();
-  await projectAction.getByRole('button',{name:'Member 33 Accepted'}).waitFor();
+  const collaboratorStatus = (member, status) => projectAction.getByRole('button',{name:`Remove ${member}`,exact:true})
+    .locator('xpath=../..').getByText(status,{exact:true});
+  await collaboratorStatus('Member 32', 'Awaiting acceptance').waitFor();
+  await collaboratorStatus('Member 33', 'Accepted').waitFor();
   const permission = member => projectAction.getByRole('combobox',{name:`Permissions · ${member}`});
-  assert.equal(await permission('Member 32').inputValue(),'edit');
-  assert.equal(await permission('Member 33').inputValue(),'read');
-  await permission('Member 33').selectOption('edit');
+  const setPermission = async (member, label) => {
+    const control = permission(member);
+    await control.click();
+    const menuId = await control.getAttribute('aria-controls');
+    assert.ok(menuId, 'Permission selector owns its menu');
+    await page.locator(`[id=${JSON.stringify(menuId)}]`).getByRole('option',{name:label,exact:true}).click();
+  };
+  assert.equal(await permission('Member 32').innerText(),'Can edit');
+  assert.equal(await permission('Member 33').innerText(),'Can view');
+  await setPermission('Member 33', 'Can edit');
   await projectAction.getByRole('checkbox',{name:'Member 01',exact:true}).click();
-  await permission('Member 01').selectOption('read');
+  await setPermission('Member 01', 'Can view');
   memberSelection = memberSelection.map(member => member.user_id === 'member-32' ? {...member,status:'accepted'} : member);
   await page.evaluate(() => window.writingInvitationEvent({invitation_id:'member-32-answered'}));
-  await projectAction.getByRole('button',{name:'Member 32 Accepted'}).waitFor();
-  assert.equal(await permission('Member 33').inputValue(),'edit');
-  assert.equal(await permission('Member 01').inputValue(),'read');
+  await collaboratorStatus('Member 32', 'Accepted').waitFor();
+  assert.equal(await permission('Member 33').innerText(),'Can edit');
+  assert.equal(await permission('Member 01').innerText(),'Can view');
   await projectAction.getByRole('button',{name:'Next'}).click();
   const secondPageChoice = projectAction.getByRole('checkbox',{name:'Member 31',exact:true});
   await secondPageChoice.click();
@@ -854,7 +898,7 @@ m_t=\left\{
   await memberSearch.press('Enter');
   await projectAction.getByRole('checkbox',{name:'Member 02',exact:true}).waitFor();
   assert.equal(await projectAction.getByRole('checkbox').count(),1);
-  await projectAction.getByRole('button',{name:'Member 32 Accepted'}).click();
+  await projectAction.getByRole('button',{name:'Remove Member 32',exact:true}).click();
   await projectAction.getByRole('button',{name:'Save',exact:true}).click();
   await projectAction.waitFor({state:'hidden'});
   assert.deepEqual(calls.at(-1),['share',{user_ids:['member-33','member-01','member-31'],viewer_ids:['member-01']}]);

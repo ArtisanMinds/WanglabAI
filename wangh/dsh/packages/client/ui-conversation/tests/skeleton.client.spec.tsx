@@ -153,6 +153,8 @@ function mount(
     unpinnedViews?: readonly string[]
     entryActions?: boolean
     headerOnly?: boolean
+    /** Render the content as an embedded occurrence instead of the main one. */
+    embedded?: boolean
   } = {},
 ) {
   const sessionId = 'sessionId' in options ? options.sessionId : SID
@@ -221,6 +223,7 @@ function mount(
       frameOwners.push(owner as HeroFrameOwnerProps)
       return <div data-testid="hero-frame">{opts?.children}</div>
     }
+    if (key === 'conversation.hero.headline') return <span data-testid="hero-headline">{opts?.children}</span>
     if (key === 'conversation.session.header.views.actions') {
       actionsOwner = owner as ConversationViewActionsOwnerProps
       return <button type="button" role="menuitem" onClick={actionsOwner.onDismiss}>Header view action</button>
@@ -390,7 +393,9 @@ function mount(
     )) as ConversationContentProps['useFactorySlot']
     return (
       <FactoryViewsTestContext.Provider value={common}>
-        <ConversationContent {...({ ...common, ...runtimeProps, ...input, useFactorySlot })} />
+        <ConversationContent
+          {...({ ...common, ...runtimeProps, ...input, ...options.embedded === true && { variant: 'embedded' as const }, useFactorySlot })}
+        />
       </FactoryViewsTestContext.Provider>
     )
   }) as ConversationSlotProps['renderFactorySlot']
@@ -446,6 +451,23 @@ describe('Hero chrome', () => {
     expect(view.getByText('Review demo #42')).toBeTruthy()
     expect(view.queryByText('Create Future Here')).toBeNull()
     expect(view.queryByText('Preview')).toBeNull()
+  })
+
+  it('uses a standalone headline layer without adding a preview badge', () => {
+    const renderSlot = (key: string) => key === 'conversation.hero.headline' ? <span>Good morning</span> : null
+    const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot as never} standalone />)
+    expect(view.getByText('Good morning')).toBeTruthy()
+    expect(view.queryByText('Create Future Here')).toBeNull()
+    expect(view.queryByText('Preview')).toBeNull()
+  })
+
+  it('keeps an owner headline out of the headline slot', () => {
+    const renderSlot = vi.fn<(key: string) => ReactNode>(() => null)
+    const view = render(
+      <HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot as never} headline="Review demo #42" standalone />,
+    )
+    expect(view.getByText('Review demo #42')).toBeTruthy()
+    expect(renderSlot.mock.calls.map(([key]) => key)).not.toContain('conversation.hero.headline')
   })
 })
 
@@ -842,6 +864,20 @@ describe('ConversationRoot resident composer', () => {
     const b = mount(sessionSnapshotOf({ blank: true }))
     const scroll = b.view.container.querySelector('[data-conversation-scroll]')
     expect(scroll?.parentElement).toBe(b.view.getByTestId('hero-frame'))
+  })
+
+  it('passes the local home headline to layers without a preview badge', () => {
+    const b = mount(sessionSnapshotOf({ blank: true }))
+    const headline = b.view.getByTestId('hero-headline')
+    expect(headline.textContent).toBe('在这里创造未来')
+    expect(b.view.queryByText('预览版')).toBeNull()
+  })
+
+  it('keeps an embedded home headline out of the headline slot', () => {
+    const b = mount(sessionSnapshotOf({ blank: true }), undefined, undefined, { embedded: true })
+    expect(b.view.getByText('在这里创造未来')).toBeTruthy()
+    expect(b.view.queryByTestId('hero-headline')).toBeNull()
+    expect(b.slotCalls).not.toContain('conversation.hero.headline')
   })
 
   it('keeps the Chat fallback selected by id when a view is inserted before it', () => {

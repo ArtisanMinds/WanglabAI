@@ -445,7 +445,7 @@ async def translate_block(block: dict, *, model_id: str, target_language: str,
         value, receipt = await translate_passage(text, model_id=model_id, target_language=target_language,
             glossary=glossary, complete=complete, instructions=instructions, kind=block.get("kind", "paragraph"),
             allow_split=allow_split)
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str) or not value.strip() or ("\ufffd" in value and "\ufffd" not in text):
         raise ValueError("invalid_translation")
     for token in formulas:
         if value.count(token) != text.count(token):

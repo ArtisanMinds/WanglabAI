@@ -21,6 +21,7 @@
 
 	export let snapshotId = '';
 	export let messages = [];
+	export let workspaceFiles = [];
 	export let paginateLocally = true;
 	export let allowInteractiveEmbeds = true;
 	export let shared = false;
@@ -54,10 +55,16 @@
 
 	const sharedDownloadUrl = (url: string | undefined, shareId: string) => {
 		const prefix = `/api/v1/chats/share/${encodeURIComponent(shareId)}/assets/`;
-		if (!url?.startsWith(prefix)) return null;
+		if (typeof url !== 'string' || !url.startsWith(prefix)) return null;
 		const key = url.slice(prefix.length).split('?')[0];
 		return /^[a-f0-9]{32}$/.test(key) ? `${prefix}${key}?attachment=true` : null;
 	};
+
+	$: sharedWorkspaceFiles = shared
+		? workspaceFiles
+				.map((file) => ({ file, download: sharedDownloadUrl(file?.url, snapshotId) }))
+				.filter(({ download }) => download)
+		: [];
 
 	const copyMessage = async (content: string) => {
 		if (await copyToClipboard(content, null, $settings?.copyFormatted ?? false)) {
@@ -238,5 +245,27 @@
 				<Spinner className="size-4" />
 			</div>
 		</Loader>
+	{/if}
+	{#if sharedWorkspaceFiles.length}
+		<section class="border-t border-gray-100 pt-4 dark:border-gray-800">
+			<h2 class="mb-3 text-sm font-medium">{$i18n.t('Workspace files')}</h2>
+			<ul class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+				{#each sharedWorkspaceFiles as { file, download } (download)}
+					<li class="min-w-0">
+						<FileItem
+							item={file}
+							modal={true}
+							url={download}
+							downloadUrl={download}
+							name={file.relative_path ?? file.name}
+							type="workspace_file"
+							size={file.size}
+							small={true}
+							className="w-full"
+						/>
+					</li>
+				{/each}
+			</ul>
+		</section>
 	{/if}
 </div>

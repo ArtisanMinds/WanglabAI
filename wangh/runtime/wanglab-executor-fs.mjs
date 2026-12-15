@@ -141,7 +141,8 @@ export class WanglabExecutorFileSystem extends FileSystem {
 				return this.route(runId, mode, false, targetPath);
 			}
 		}
-		const pending = this.fetchRoute(runId, mode, targetPath, undefined, undefined, contextOnly);
+		const attachment = targetPath === undefined ? undefined : this.attachmentPaths.reference(runId, mode, targetPath);
+		const pending = this.fetchRoute(runId, mode, targetPath, attachment === undefined ? undefined : [attachment], undefined, contextOnly);
 		this.routes.set(key, { pending });
 		if (targetPath !== undefined) this.routes.set(`${prefix}discover`, { pending });
 		try {
@@ -186,7 +187,7 @@ export class WanglabExecutorFileSystem extends FileSystem {
 			signal?.throwIfAborted();
 			const route = await this.route(runId, mode, false, file.path);
 			signal?.throwIfAborted();
-			const key = JSON.stringify([route.url, route.cwd]);
+			const key = JSON.stringify([route.url, route.token]);
 			if (!groups.has(key)) groups.set(key, { route, files: [] });
 			groups.get(key).files.push(file);
 		}

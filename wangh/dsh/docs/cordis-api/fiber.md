@@ -45,7 +45,7 @@ fiber: Fiber
 
 The fiber (plugin runtime instance) that owns this context.
 
-[Source](../../vendor/cordis/src/fiber.ts#L12)
+[Source](../../vendor/cordis/src/fiber.ts)
 
 ## The Fiber class
 
@@ -345,7 +345,7 @@ type Effect<T = any> =
   | AsyncEffect<T>
 ```
 
-[Source](../../vendor/cordis/src/fiber.ts#L113)
+[Source](../../vendor/cordis/src/fiber.ts)
 
 ## Disposable
 
@@ -363,7 +363,7 @@ Disposers run in reverse registration order when the owning fiber unloads; they 
 type Disposable<T = any> = () => T
 ```
 
-[Source](../../vendor/cordis/src/fiber.ts#L104)
+[Source](../../vendor/cordis/src/fiber.ts)
 
 ## EffectMeta
 
@@ -379,7 +379,7 @@ interface EffectMeta {
 }
 ```
 
-[Source](../../vendor/cordis/src/fiber.ts#L126)
+[Source](../../vendor/cordis/src/fiber.ts)
 
 ## CordisError
 
@@ -449,4 +449,4 @@ class ValidationError extends TypeError {
 }
 ```
 
-[Source](../../vendor/cordis/src/fiber.ts#L19)
+[Source](../../vendor/cordis/src/fiber.ts)

@@ -254,7 +254,7 @@ The control plane starts the TeX broker when `LIBRARY_TEX_BROKER_SOCKET` is set.
 WebUI stages saved source chunks in a job directory allocated by the TeX service under `LIBRARY_TEX_STAGING_DIR`. Production uses the same absolute path on the host and inside the control plane, under the existing SATA harness bind. The service owns each job directory and grants WebUI write access to the source and output subdirectories. The compiler reads the sources through a read-only mount, then writes the PDF to the job's output directory. WebUI streams the PDF and its preview key. Closing the PDF preview releases its browser URL, and saving to a bookshelf or sharing uses the existing Library upload workflow.
 
 Add the optional `plugins` object to `release.json` when a scheduled release
-updates the TeX image, LanguageTool, or the host runtime. Each entry is optional.
+updates the TeX image, LanguageTool, ONLYOFFICE, or the host runtime. Each entry is optional.
 Use the image name from canonical Compose and the full `Id` from `docker image
 inspect` for each image entry.
 
@@ -262,6 +262,7 @@ inspect` for each image entry.
 {
   "plugins": {
     "languagetool": {"name": "wanglabai-library-languagetool:0.10.2-lt6.8", "id": "sha256:<full image ID>"},
+    "onlyoffice": {"name": "wanglabai-onlyoffice:9.2.1-fonts.7", "id": "sha256:<full image ID>"},
     "tex": {"name": "wanglabai-library-tex:0.10.2-tl2025.1", "id": "sha256:<full image ID>"},
     "host_runtime": true
   }
@@ -271,8 +272,8 @@ inspect` for each image entry.
 With `host_runtime: true`, the updater calls `bash stage/host-runtime.sh
 activate` from the release directory after the final idle check. The hook
 must check host readiness before it returns. It has 600 seconds per invocation.
-When `languagetool` is present, the updater starts that service in the same
-`up --no-deps --wait` as WebUI and the four workers, then checks its running
+For each of `languagetool` and `onlyoffice` present, the updater starts the service in the
+same `up --no-deps --wait` as WebUI and the four workers, then checks its running
 image ID and health. With `tex`, it checks the running WebUI's
 `LIBRARY_TEX_IMAGE` and resolves it to the pinned local image ID.
 

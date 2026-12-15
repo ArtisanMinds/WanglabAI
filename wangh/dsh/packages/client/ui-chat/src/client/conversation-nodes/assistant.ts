@@ -177,8 +177,14 @@ function updateChunk(
 function settleMessage(
   state: AssistantState,
   match: ConversationMatch,
-  event: SessionEvent<'assistant/message'>,
+  event: SessionEvent<'assistant/message'> | SessionEvent<'assistant/text-edit'>,
 ): AssistantState {
+  if (event.type === 'assistant/text-edit') {
+    const original = state.final?.event
+    if (original?.type !== 'assistant/message' || original.seq !== event.data.messageSeq) return state
+    // A correction changes only the content. Further edits still target the original response.
+    return { ...state, blocks: toAssistantBlocks(event.data.message.content) }
+  }
   const blocks = toAssistantBlocks(event.data.message.content)
   const visibleByIndex = blocks.map(blockIsVisible)
   return {
@@ -216,7 +222,7 @@ function finalNode(
       time: event.time,
       turn: state.turn,
       step: state.step,
-      blocks: toAssistantBlocks(event.data.message.content),
+      blocks: compactBlocks(state.blocks),
       usage: event.data.usage,
       timing: {
         stepStartTime: context.start?.event.time ?? null,
@@ -256,7 +262,8 @@ function fallbackState(context: ConversationNodeContext<AssistantState>): Assist
       state = updateChunk(state, match.event.data.chunk, match.event.seq, match.event.time)
       continue
     }
-    if (match.event.type === 'assistant/message') {
+    if (match.event.type === 'assistant/message' || match.event.type === 'assistant/text-edit') {
+      if (match.event.type === 'assistant/text-edit' && state === undefined) continue
       state ??= initialState(match.event.data.turn, match.event.data.step)
       state = settleMessage(state, match, match.event)
       continue
@@ -320,7 +327,7 @@ export const assistantDefinition: ConversationNodeDefinition<AssistantState> = {
   target: 'chat',
   match: (event) => {
     if (event.type === 'step/start') return { id: `${event.data.turn}:${event.data.step}`, role: 'start' }
-    if (event.type === 'assistant/live-chunk'
+    if (event.type === 'assistant/live-chunk' || event.type === 'assistant/text-edit'
       || (event.type === 'assistant/message' && event.surfaceOp === 'append')) {
       return { id: `${event.data.turn}:${event.data.step}`, role: 'update' }
     }
@@ -337,7 +344,7 @@ export const assistantDefinition: ConversationNodeDefinition<AssistantState> = {
     if (match.event.type === 'assistant/live-chunk') {
       return updateChunk(context.state, match.event.data.chunk, match.event.seq, match.event.time)
     }
-    if (match.event.type === 'assistant/message') return settleMessage(context.state, match, match.event)
+    if (match.event.type === 'assistant/message' || match.event.type === 'assistant/text-edit') return settleMessage(context.state, match, match.event)
     if (match.event.type === 'llm/retry') {
       return resetForRetry(context.state)
     }
@@ -394,6 +401,7 @@ export function registerAssistantConversationNode(ctx: Context): void {
       'step/start': match,
       'assistant/live-chunk': match,
       'assistant/message': match,
+      'assistant/text-edit': match,
       'llm/retry': match,
     },
   })

@@ -140,7 +140,7 @@ schema 校验会在执行前拒绝缺失或非数组的 `queries` 字段以及�
 <a id="further-exploration"></a>
 ## 进一步探索
 
-当包级约定不够用时阅读以下页面。它们从共享词汇逐步进入服务、生成目录与设计依据。
+当包级约定不够用时阅读以下页面。它们从共享词汇逐步进入服务与生成目录。
 
 - [web 子系统](../../../docs/subsystems/web.zh.md)——穷尽式的搜索／抓取请求与结果、提供方可用性与错误码。
 - [web 包映射](../README.zh.md)——六包家族与各角色。
@@ -148,8 +148,6 @@ schema 校验会在执行前拒绝缺失或非数组的 `queries` 字段以及�
 - [生成工具目录](../../../docs/tool-catalog.zh.md#deepseek-aidsh-tool-web)——精确的 `web_search` 与 `web_fetch` schema。
 - [dsh-tool-call-timeout-policy](../../guard/timeout-policy/README.zh.md)——强制执行每个工具超时预算的部署策略。
 - [生成配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-tool-web)——每个受支持配置字段及其源声明。
-- [web 能力 seam 决策](../../../.agents/notes/implemented/architecture/2026-06-24-web-capability-seam.zh.md)——搜索与抓取为何共用一项提供方选择服务。
-- [搜索就绪决策](../../../.agents/notes/implemented/architecture/2026-09-27-web-search-offered-by-provider-readiness.zh.md)——就绪判断为何拆分到提供方、`ctx.web` 与本包。
 
 -----
 
@@ -292,7 +290,7 @@ schema 校验会在执行前拒绝缺失或非数组的 `queries` 字段以及�
 <details>
 <summary>维护者的工作上下文——点击展开</summary>
 
-本开发备注是维护者的工作上下文：开放问题与尚未决定的探索方向。它明确不具权威性——已交付的行为、限制与既定理由以上文和相关 Agent Note 为准。
+本开发备注是维护者的工作上下文：开放问题与尚未决定的探索方向。它明确不具权威性——已交付的行为、限制与既定理由以上文为准。
 
 #### 搜索数量的控制权
 

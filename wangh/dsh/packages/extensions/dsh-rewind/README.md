@@ -4,7 +4,7 @@ DeepSeek Harness plugin: **in-window conversation rewind to any earlier user mes
 
 English | [中文](README.zh.md)
 
-WanglabAI bundles `dsh-rewind-plugin` 0.27.0-alpha.1 with DeepSeek Harness 0.2.3-alpha.4. Saved user messages use the Harness message action and are addressed by message ID. The commands and steering actions can still address a message by its log sequence. The embedded WebUI uses the same session ownership checks for these requests and supports the `conversation` effect.
+WanglabAI bundles `dsh-rewind-plugin` 0.28.0 with session runtime 0.3.0-rc.1. The embedded WebUI lets you edit the latest prompt and rewind earlier prompts. Rewind removes the selected prompt and later turns from the active context and returns the prompt to an empty composer. Existing drafts and workspace files stay intact. The candidate list, preview and commit routes can resume a stored session after idle retirement.
 
 [![npm version](https://img.shields.io/npm/v/dsh-rewind-plugin.svg)](https://www.npmjs.com/package/dsh-rewind-plugin)
 [![npm downloads](https://img.shields.io/npm/dt/dsh-rewind-plugin.svg)](https://www.npmjs.com/package/dsh-rewind-plugin)
@@ -172,7 +172,7 @@ One-time npm-side setup and the full workflow details: [docs/release/release.md]
 
 ## WanglabAI alpha.4 adaptation
 
-The local package uses `dsh-rewind-plugin` 0.27.0-alpha.1. Durable user messages use DSH's native message action and `messageId`; commands and steering messages can still use `seq`. Embedded WebUI verifies conversation ownership before forwarding the request to the DSH Host.
+The local package uses `dsh-rewind-plugin` 0.28.0. Durable user messages use the native message action and `messageId`. Commands and steering messages can still use `seq`. Embedded WebUI verifies conversation ownership before forwarding the request to the session host.
 
 - `POST /api/dsh-rewind/v1/preview` accepts `{"sessionId":"...","messageId":"..."}`
 - `POST /api/dsh-rewind/v1/commit` accepts `{"sessionId":"...","messageId":"...","headSeq":122,"mode":"conversation"}`

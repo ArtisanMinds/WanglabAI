@@ -293,7 +293,9 @@ export class ReactLoopAgent implements Agent {
       throw new Error(`agent "${this.id}" has no provider/model: set AgentOptions.provider and AgentOptions.model or record a model selection`)
     }
     const toolStep = ToolStep.capture(this.loopCtx.tools, this)
-    const assembly = await this.loopCtx.systemPrompt.assemble({ ...assembleContextFor(this, signal), modelSelection: selection, toolStep })
+    const assembly = await this.loopCtx.systemPrompt.assemble({
+      ...assembleContextFor(this, signal), modelSelection: selection, toolStep, pendingMessages: claimed,
+    })
     signal.throwIfAborted()
     const { maxTokens } = this.requestControls()
     const decision = await this.dispatch.waterfall(
@@ -434,6 +436,7 @@ export class ReactLoopAgent implements Agent {
       const { config, preparedCall } = await this.prepareRequest(turn, step, decision.selection, signal)
       const currentContext = this.loopCtx.systemPrompt.refreshContext(assembly, {
         ...assembleContextFor(this, signal), modelSelection: decision.selection,
+        pendingMessages: firstAttempt ? decision.messages : [],
       })
       const sections = renderContextSections(currentContext)
       const context = this.runtimeContext.project(sections)

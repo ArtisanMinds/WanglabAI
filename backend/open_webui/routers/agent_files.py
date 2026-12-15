@@ -1187,7 +1187,8 @@ async def upload_to_workspace(
                    "root": scope.root if request.headers.get("if-match") is not None else None},
             headers=headers,
         )
-        payload, _ = await _proxy_json(proxied, user, "files/upload")
+        endpoint = "files/office/upload" if request.url.path.endswith("/office/upload") else "files/upload"
+        payload, _ = await _proxy_json(proxied, user, endpoint)
     path = scope.relative_path(payload.get("path"))
     size = int(payload.get("size") or 0)
     entry = {

@@ -28,7 +28,7 @@ export function workspaceWriter(failed: () => string): {
   }, saveBytes: async (path, bytes, version, signal, mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') => {
     if (document.baseURI !== base.href || host.__DSH_STORAGE_NAMESPACE__ !== namespace) throw new Error(failed())
     const split = path.lastIndexOf('/')
-    const endpoint = new URL('_wangh/workspace/upload', base)
+    const endpoint = new URL(/\.(doc|ppt)$/iu.test(path) ? '_wangh/workspace/office/upload' : '_wangh/workspace/upload', base)
     endpoint.searchParams.set('directory', split < 0 ? '.' : path.slice(0, split) || '/')
     const response = await uploadRequest(endpoint.href, new File([bytes], path.slice(split + 1), {
       type: mime,

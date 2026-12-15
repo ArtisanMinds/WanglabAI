@@ -9,7 +9,33 @@ import pymupdf
 import pytest
 
 from open_webui.utils.library import guide, layout, source_text
-from open_webui.utils.library.geometry import repair_material_crops
+from open_webui.utils.library.geometry import distinct_regions, repair_material_crops
+
+
+def test_repeated_equations_need_the_same_printed_anchor_and_expression():
+    eq = dict(kind="formula", label="(1)", text=r"x = -\hat{p}", page_index=2,
+              bbox=[.2, .4, .6, .5], bbox_source="structure", index=0)
+    duplicate = dict(eq, text=r"x=-\widehat{p}", index=1)
+    keep = [dict(eq, index=2, label="(2)"), dict(eq, index=3, text=r"x = +\hat{p}"),
+            dict(eq, index=4, bbox=[.2, .6, .6, .7]), dict(eq, index=5, page_index=3),
+            dict(eq, index=6, bbox_source="page"), dict(eq, index=7, manually_edited=True)]
+    assert distinct_regions([eq, duplicate, *keep]) == [eq, *keep]
+    lead = dict(kind="paragraph", page_index=2, text="The matrix chain is used to compute")
+    echo = dict(lead, text="The main chain has been chosen to compute.", bbox_source="page", paragraph_start=False)
+    assert distinct_regions([lead, eq, echo, duplicate]) == [lead, eq]
+    note = dict(echo, text="Where the second matrix is invertible.")
+    assert distinct_regions([lead, eq, note, duplicate]) == [lead, eq, note]
+
+
+def test_crop_fragments_require_verbatim_verified_content():
+    first = dict(kind="paragraph", text=r"where $T$ represents the coordinate sys-", bbox=[0, 0, 1, 1],
+                 bbox_source="page")
+    body = dict(first, text="where T represents the coordinate system from the optical tracker.",
+                bbox=[.1, .1, .6, .5], bbox_source="text_layer")
+    tail = dict(body, text="system from the optical tracker.", bbox=[.1, .4, .6, .5])
+    other = dict(tail, bbox=[.1, .6, .6, .7])
+    assert distinct_regions([first, body, tail, other]) == [body, other]
+    assert distinct_regions([first, other]) == [first, other]
 
 
 def _region(kind, text, *, label="", bbox=None):

@@ -194,6 +194,54 @@ def _intersection_fraction(box, other):
     return overlap_fraction(box, other)
 
 
+def distinct_regions(items):
+    """Keep original anchors when overlapping crops resolve to the same printed content."""
+    equations, paragraphs, omitted = {}, {}, set()
+    for i, item in enumerate(items):
+        meta = item.get("meta") or item
+        if meta.get("manually_edited") or meta.get("role") == "metadata":
+            continue
+        source, box = meta.get("bbox_source"), item.get("bbox")
+        page, kind = item.get("page_index"), item.get("kind")
+        text = item.get("text") or ""
+        if kind == "formula" and source in {"text_layer", "ocr", "structure"} and meta.get("label"):
+            if not box or len(box) != 4 or not 0 < _area(box) < 1 or not text:
+                continue
+            latex = re.sub(r"\s+", "", text.replace(r"\widehat{", r"\hat{"))
+            first = equations.setdefault((page, tuple(box), meta["label"], latex), i)
+            if first != i:
+                omitted.add(i)
+                # A repeated lead-in trapped between two copies of the same equation.
+                if first > 0 and i == first + 2:
+                    before, middle = items[first - 1], items[first + 1]
+                    info = middle.get("meta") or middle
+                    lead = before.get("text", "").casefold().split()
+                    repeat = middle.get("text", "").casefold().rstrip(".").split()
+                    if (middle.get("page_index") == before.get("page_index") == page
+                            and middle.get("kind") == before.get("kind") == "paragraph"
+                            and info.get("bbox_source") == "page" and not info.get("manually_edited")
+                            and info.get("paragraph_start") is False and not info.get("source_lines")
+                            and len(repeat) >= 3 and repeat[-2:] == lead[-2:]
+                            and set(repeat[:-2]).intersection(lead[:-2])):
+                        omitted.add(first + 1)
+        elif kind == "paragraph" and source in {"text_layer", "ocr", "page"} and box:
+            # Ignore TeX delimiters around variables, retaining operators, case and numbers.
+            key = re.sub(r"\s+|[$]|\\(?=[{}])", "", text).rstrip("-\u00ad")
+            if len(key) >= 24:
+                paragraphs.setdefault(page, []).append((i, key, box, source, text.endswith(("-", "\u00ad"))))
+    for candidates in paragraphs.values():
+        for i, key, box, source, cut in candidates:
+            for j, whole, bounds, origin, _ in candidates:
+                if origin == "page" or len(whole) <= len(key):
+                    continue
+                if (cut and whole.startswith(key)) or whole.endswith(key):
+                    if (source == "page" and cut and abs(i - j) == 1 and whole.startswith(key)
+                            or source != "page" and _intersection_fraction(box, bounds) >= .99):
+                        omitted.add(i)
+                        break
+    return [item for i, item in enumerate(items) if i not in omitted]
+
+
 def _text_match(region, candidates):
     key = _key(region["text"])
     if len(key) < 3:

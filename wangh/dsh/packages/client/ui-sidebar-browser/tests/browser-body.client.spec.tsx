@@ -93,6 +93,18 @@ describe('BrowserBody', () => {
       modified: true, conflicts: [], issue: null } })
     expect(mounted.view.getByRole('button', { name: zh.reload }).getAttribute('aria-keyshortcuts')).toBe('Control+R')
   })
+  it('focuses and selects only the mounted tab address', () => {
+    const mounted = mountBrowser({ url: 'https://example.test/' })
+    const address = mounted.view.getByRole('textbox') as HTMLInputElement
+    expect(mounted.injected.canFocusAddress(TAB)).toBe(true)
+    expect(mounted.injected.focusAddress(TAB)).toBe(true)
+    expect(document.activeElement).toBe(address)
+    expect(address.selectionStart).toBe(0)
+    expect(address.selectionEnd).toBe(address.value.length)
+    mounted.view.unmount()
+    expect(mounted.injected.focusAddress(TAB)).toBe(false)
+  })
+
   it('shows the saved title and URL without loading until Restore is clicked', async () => {
     const target = { kind: 'https' as const, url: 'https://saved.example/page', title: 'Saved title' }
     const mounted = mountBrowser(undefined, { initial: browserAddressCheckpoint(target, 1) })
@@ -197,8 +209,15 @@ describe('BrowserBody', () => {
     await waitFor(() => { expect(mounted.view.container.querySelector('iframe')?.getAttribute('src')).toBe('https://example.com/two') })
     const frame = mounted.view.container.querySelector('iframe')!
     const revision = mounted.store.getSnapshot().byTab[TAB]!.request!.revision
+    const reload = mounted.view.getByRole('button', { name: zh.reload })
+    expect(reload.getAttribute('aria-busy')).toBe('true')
+    expect(reload.querySelector('[data-state="ongoing"]')).not.toBeNull()
+    expect(mounted.view.queryByText(zh.loading)).toBeNull()
+    expect(mounted.view.queryByText(zh.start)).toBeNull()
 
     fireEvent.load(frame)
+    expect(reload.getAttribute('aria-busy')).toBe('false')
+    expect(reload.querySelector('[data-state="ongoing"]')).toBeNull()
     expect(mounted.store.getSnapshot().byTab[TAB]?.navigation).toEqual({ status: 'known', revision })
     expect(mounted.view.getByRole('button', { name: zh.back })).toHaveProperty('disabled', false)
     fireEvent.load(frame)
@@ -224,6 +243,7 @@ describe('BrowserBody', () => {
     const failedFrame = mounted.view.container.querySelector('iframe')!
 
     fireEvent.error(failedFrame)
+    expect(mounted.view.getByRole('button', { name: zh.reload }).getAttribute('aria-busy')).toBe('false')
     expect(mounted.injected.keyedHooks.browserState(TAB)?.getSnapshot().frame.error).toBeDefined()
     await waitFor(() => { expect(mounted.view.getByText(zh['load.failed'])).toBeDefined() })
     fireEvent.click(mounted.view.getByRole('button', { name: zh.reload }))

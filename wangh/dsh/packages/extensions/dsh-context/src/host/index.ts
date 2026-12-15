@@ -56,8 +56,8 @@ export function apply(ctx: Context, config: Config): void {
   watchCommandPageChannel(ctx, resolveBounds(config), coldReads)
   watchHeadsChannel(ctx, { bounds, coldReads })
   gate.retain('contextTimeline', ctx.sessionProjections.register(createContextTimelineDefinition(config, () => gate.live)))
-  ctx.sessionProjections.register(createContextHeadersDefinition(name => attribution.ownerOf(name)))
-  ctx.sessionProjections.register(createContextActivityDefinition())
+  gate.retain('contextHeaders', ctx.sessionProjections.register(createContextHeadersDefinition(name => attribution.ownerOf(name))))
+  gate.retain('contextActivity', ctx.sessionProjections.register(createContextActivityDefinition()))
 }
 
 export { startFoldWorkerChannel }

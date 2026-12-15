@@ -133,6 +133,12 @@ export class BrowserController implements HostObservable<BrowserControllerState>
     if (sandbox !== undefined) this.command(() => { sandbox.setEnabled(enabled) })
   }
 
+  setMode(mode: 'proxy' | 'chrome'): void {
+    this.command(() => { this.page.frame.setMode?.(mode) })
+  }
+
+  setVisible(visible: boolean): void { this.page.presentation.setVisible?.(visible) }
+
   /**
    * Redirect future checkpoint writes to a replacement Session binding.
    * @param actions - replacement persistence writer.
@@ -202,6 +208,14 @@ export interface BrowserInjected {
   reload(tabId: TabId): void
   /** @param tabId - owning tab. @param enabled - provider's optional sandbox control. */
   setSandbox(tabId: TabId, enabled: boolean): void
+  /** @param tabId - owning tab. @param focus - focuses the mounted address bar. @returns unregister callback. */
+  bindAddressFocus(tabId: TabId, focus: () => void): () => void
+  /** @param tabId - owning tab. @returns whether a mounted address bar can take focus. */
+  canFocusAddress(tabId: TabId): boolean
+  /** @param tabId - owning tab. @returns whether a mounted address bar received focus. */
+  focusAddress(tabId: TabId): boolean
+  setMode?(tabId: TabId, mode: 'proxy' | 'chrome'): void
+  setVisible?(tabId: TabId, visible: boolean): void
 }
 
 /**
@@ -214,6 +228,7 @@ export interface BrowserInjected {
 export function createBrowserControllers(actions: BoundActions<BrowserStore>, createPage: BrowserPageFactory,
   isTabOpen: (tabId: TabId) => boolean): BrowserInjected {
   let currentActions = actions
+  const addressFocus = new Map<TabId, () => void>()
   const controllers = new Map<TabId, {
     readonly signal: AbortSignal
     readonly controller: BrowserController
@@ -251,6 +266,7 @@ export function createBrowserControllers(actions: BoundActions<BrowserStore>, cr
         return controller.dispose()
       })
       controllers.clear()
+      addressFocus.clear()
       await Promise.all(pending)
     },
     rebind: (actions) => {
@@ -263,5 +279,18 @@ export function createBrowserControllers(actions: BoundActions<BrowserStore>, cr
     goForward: (id) => { controller(id)?.goForward() },
     reload: (id) => { controller(id)?.reload() },
     setSandbox: (id, enabled) => { controller(id)?.setSandbox(enabled) },
+    bindAddressFocus: (id, focus) => {
+      addressFocus.set(id, focus)
+      return () => { if (addressFocus.get(id) === focus) addressFocus.delete(id) }
+    },
+    canFocusAddress: id => addressFocus.has(id),
+    focusAddress: (id) => {
+      const focus = addressFocus.get(id)
+      if (focus === undefined) return false
+      focus()
+      return true
+    },
+    setMode: (id, mode) => { controller(id)?.setMode(mode) },
+    setVisible: (id, visible) => { controller(id)?.setVisible(visible) },
   }
 }

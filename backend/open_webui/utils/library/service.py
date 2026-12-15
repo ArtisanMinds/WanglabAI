@@ -128,7 +128,7 @@ def guide_translation_stage(db, paper, document, language, *, covered, citation_
 
 
 def read_material_items(paper_id: str, user_id: str, index: int | None = None):
-    from open_webui.utils.library.geometry import FIGURE_CROP_VERSION, repair_material_crops, saved_material_crops
+    from open_webui.utils.library.geometry import FIGURE_CROP_VERSION, distinct_regions, repair_material_crops, saved_material_crops
     from open_webui.utils.library.guide import _NEXT_PAGE_CAPTION, page_key
 
     with get_db() as db:
@@ -212,7 +212,7 @@ def read_material_items(paper_id: str, user_id: str, index: int | None = None):
                 db.commit()
             except IntegrityError:
                 db.rollback()  # Another worker saved the same repair first.
-    return selected, path
+    return (distinct_regions(selected) if index is None else selected), path
 
 
 def paper_scope_for_chat(user_id: str, chat_id: str) -> dict:

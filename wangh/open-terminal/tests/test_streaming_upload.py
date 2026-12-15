@@ -445,3 +445,35 @@ async def test_create_empty_file_never_replaces_an_existing_entry(terminal, tmp_
             assert list(tmp_path.glob(".upload-*")) == []
     finally:
         terminal.app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ext", ["doc", "ppt"])
+async def test_legacy_office_save_replaces_only_matching_original(terminal, tmp_path, ext):
+    import httpx
+    import shutil
+    from open_terminal.utils.fs import UserFS, file_etag
+
+    if not shutil.which("soffice"):
+        pytest.skip("Requires LibreOffice")
+    path = tmp_path / ("edited." + ext)
+    path.write_bytes(b"original")
+    source = Path(__file__).resolve().parents[2] / "dsh/scripts/fixtures/office-render"
+    terminal.app.dependency_overrides[terminal.get_filesystem] = lambda: UserFS(home=str(tmp_path))
+    auth = {"Authorization": f"Bearer {terminal.API_KEY}", "If-Match": file_etag(path.stat())}
+    params = {"directory": str(tmp_path), "root": str(tmp_path)}
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=terminal.app), base_url="http://terminal") as client:
+            async def save(kind):
+                data = (source / ("color-blocks." + kind)).read_bytes()
+                return await client.post("/files/office/upload", params=params, headers=auth, files={"file": (path.name, data)})
+
+            assert (await save("pptx" if ext == "doc" else "docx")).status_code == 422
+            assert path.read_bytes() == b"original"
+            saved = await save(ext + "x")
+            assert saved.status_code == 200, saved.text
+            assert saved.headers["etag"] == file_etag(path.stat())
+            assert path.read_bytes().startswith(bytes.fromhex("d0cf11e0a1b11ae1"))
+            assert (await save(ext + "x")).status_code == 412
+    finally:
+        terminal.app.dependency_overrides.clear()

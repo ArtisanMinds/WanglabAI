@@ -27,7 +27,7 @@ const instance = ts.transpileModule(script, {
 const createInstance = new Function('dependencies', 'props', `
 const { getContext, onDestroy, toast, getResearchGroup, listGroupShares, listGroupMembers, listTermProposals, openGroupShare, goto, $i18n } = dependencies;
 const { listPapers, submitShareRequest, decideShareRequest, listShareRequests, updateShareVersion, updateGroupShare, GraphIcon, ChatBubbles, HistoryIcon, Pencil, ArrowPath, Trash, LibraryIcon, Clip } = dependencies;
-const { listJoinRequests, decideJoinRequest } = dependencies;
+const { listJoinRequests, decideJoinRequest, Download, shareContentUrl, saveDownload } = dependencies;
 ${instance}
 return {
  load, openTab, open, filterTag, toggleShareSort, filter, markPaperNotificationsRead,
@@ -66,6 +66,7 @@ function group() {
   listGroupShares: vi.fn(async (): Promise<Record<string, unknown>> => ({ items: [] })), listGroupMembers: vi.fn(async () => ({items: []})),
   listTermProposals: vi.fn(async () => ({items: []})),
   openGroupShare: vi.fn(async () => ({id: 'paper-1'})), goto: vi.fn(async () => {}),
+  shareContentUrl: (id: string) => '/groups/shares/' + id + '/content', saveDownload: vi.fn(),
   listPapers: vi.fn(), submitShareRequest: vi.fn(), decideShareRequest: vi.fn(),
   listShareRequests: vi.fn(), updateShareVersion: vi.fn(), updateGroupShare: vi.fn(),
   listJoinRequests: vi.fn(async () => ({items: []})), decideJoinRequest: vi.fn()
@@ -79,8 +80,8 @@ describe('Shared paper approvals', () => {
   const {view, dependencies} = group();
   view.setupRole('member');
   const share = {id: 'share', library_paper_id: 'old', tags: ['Methods'], note: 'Before', user_id: 'another-member', created_at: 1735752000};
-  expect(view.actions()).toEqual(['save', 'graph', 'discussion', 'supplements', 'history', 'edit', 'version']);
-  expect(view.actions(true)).toEqual(['graph', 'discussion', 'supplements', 'history', 'edit', 'version']);
+  expect(view.actions()).toEqual(['save', 'download', 'graph', 'discussion', 'supplements', 'history', 'edit', 'version']);
+  expect(view.actions(true)).toEqual(['download', 'graph', 'discussion', 'supplements', 'history', 'edit', 'version']);
   await view.submitDetails(share, 'After');
   expect(dependencies.submitShareRequest).toHaveBeenCalledWith('synthetic-token', 'share', {
    kind: 'metadata', changes: {note: 'After'}
@@ -116,10 +117,20 @@ describe('Shared paper approvals', () => {
   const {view} = group();
   view.setupRole('member');
   const member = view.menu();
-  expect(member.map(item => item.label)).toEqual(['Add to my bookshelf', 'Graph', 'Discussion', 'Supplementary materials', 'History', 'Edit details', 'Update version']);
+  expect(member.map(item => item.label)).toEqual(['Add to my bookshelf', 'Download original', 'Graph', 'Discussion', 'Supplementary materials', 'History', 'Edit details', 'Update version']);
   expect(member.filter(item => item.notice).map(item => item.id)).toEqual(['edit', 'version']);
   view.setupRole('manager');
   expect(view.menu().filter(item => item.notice)).toEqual([]);
+ });
+ it('downloads the group revision without opening a reading copy', async () => {
+  const {view, dependencies} = group();
+  const pdf = new Response('pdf');
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(pdf));
+  view.act({id: 'share', filename: '原文.pdf', library_paper_id: 'personal'}, 'download');
+  await vi.waitFor(() => expect(dependencies.saveDownload).toHaveBeenCalledWith(pdf, '原文.pdf'));
+  expect(fetch).toHaveBeenCalledWith('/groups/shares/share/content', {headers: {Authorization: 'Bearer synthetic-token'}});
+  expect(dependencies.openGroupShare).not.toHaveBeenCalled();
+  expect(dependencies.goto).not.toHaveBeenCalled();
  });
  it('edits the share time in Beijing time without depending on the browser time zone', async () => {
   const {view, dependencies} = group();

@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { FoldBounds } from './config'
 import { createColdTimelineStates, type ColdTimelineStates } from './coldTimeline'
 import type { DetailChannelGate } from './detail'
-import type { CachedSnapshotFace, SessionsFace, StateProjectionsFace } from './faces'
+import { cachedFaceOf, type CachedSnapshotFace, type SessionsFace, type StateProjectionsFace } from './faces'
 import { type ColdReadGate } from './coldRead'
 import { buildTimelineHead, eventsOf, requestRowsOf, serveCommand, tailOf } from './foldWire'
 import { withCost, type CostSource } from './cost'
@@ -156,9 +156,11 @@ function recentPartOf(state: TimelineState, tail: number): RecentFacts {
 }
 
 function briefNodeFactsOf(node: SurfaceNode): BriefNodeFacts {
-  const tag = node.tool ?? node.skill ?? node.name
+  const skill = node.cat === 'skill' ? node.skill : undefined
+  const tag = skill !== undefined ? node.tool ?? 'skill' : node.tool ?? node.skill ?? node.name
     ?? (node.calls !== undefined && node.calls.length > 0 ? node.calls.join(' › ') : undefined)
-  const text = node.text === undefined || node.text === '' ? undefined : node.text.slice(0, BRIEF_TEXT_MAX)
+  const preview = skill ?? node.text
+  const text = preview === undefined || preview === '' ? undefined : preview.slice(0, BRIEF_TEXT_MAX)
   return {
     seq: node.seq,
     cat: node.cat,
@@ -349,7 +351,7 @@ export function watchFactsChannel(ctx: Context, bounds: FoldBounds, deps: FactsC
           }
           const entry = await coldStates.stateOf(wanted.sessionId)
           if (entry === null) return reply({ ok: true, value: null })
-          const kernel = kernelOfCold(c.get('sessionProjectionCache') as CachedSnapshotFace | undefined, entry.header)
+          const kernel = kernelOfCold(cachedFaceOf(c.get('sessionProjectionCache'), c.get('sessionProjections')), entry.header)
           return reply({
             ok: true,
             value: valueOf(

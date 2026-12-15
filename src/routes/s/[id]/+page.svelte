@@ -88,7 +88,13 @@
 					{dayjs(chat.created_at * 1000).format('LLL')}
 				</time>
 			</header>
-			<ConversationSnapshot snapshotId={chat.id} {messages} allowInteractiveEmbeds={false} shared />
+			<ConversationSnapshot
+				snapshotId={chat.id}
+				{messages}
+				workspaceFiles={Array.isArray(chat.chat.files) ? chat.chat.files : []}
+				allowInteractiveEmbeds={false}
+				shared
+			/>
 		</main>
 		<footer
 			class="flex shrink-0 justify-center border-t border-gray-100 px-4 py-3 dark:border-gray-800"

@@ -2,8 +2,8 @@
 
 This directory contains the OpenTerminal executor used by WangH. The HTTP API requires the executor's API key; WangH resolves the authenticated user and chat before forwarding requests.
 
-The local source is Open Terminal **0.18.9**, adopted from `subproject/open-terminal`
-at `a23c902f9e078da2c5792b059ece097eb6ff2856`. Build the runtime with the root
+The local source is Open Terminal **0.19.1**, adopted from `subproject/open-terminal`
+at `9b47074a273280574dc8727830a6c163d9dc4345`. Build the runtime with the root
 `Dockerfile` target `executor`; its `open-terminal-source` stage installs this
 package over the pinned base image. The production image and resource settings
 come from `wangh/deploy/production/compose.json`. This source update does not

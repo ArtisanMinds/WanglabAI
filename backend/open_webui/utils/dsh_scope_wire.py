@@ -13,6 +13,8 @@ ALIASES.update({
     'directoryPicker/createDirectory': 'host.createDirectory',
     'directoryPicker/pick': 'host.pickDirectory',
     'permissionPresets/catalog': 'permissionPresets.catalog',
+    'officeKit/generation': 'officeToPdf.generation',
+    'officeKit/render': 'officeToPdf.render',
 })
 SERVICE_ONLY = frozenset({
     'session/bindModel', 'session/setTools', 'session/importHistory',
@@ -22,6 +24,8 @@ SERVICE_ONLY = frozenset({
 
 # Generated from the candidate's Remote signatures, not from the retired RPC API.
 BROWSER_ARGUMENTS = {
+    'officeKit/generation': (frozenset(), frozenset()),
+    'officeKit/render': (frozenset(['workspaceFileScopeId', 'path', 'priority']), frozenset(['workspaceFileScopeId', 'path', 'priority'])),
     'officeToPdf/generation': (frozenset(), frozenset()),
     'officeToPdf/render': (frozenset(['workspaceFileScopeId', 'path', 'priority']), frozenset(['workspaceFileScopeId', 'path', 'priority'])),
     'agentPresets/list': (frozenset([]), frozenset([])),
@@ -89,10 +93,15 @@ BROWSER_ARGUMENTS = {
     'workspaceFiles/stat': (frozenset(['workspaceFileScopeId', 'path']), frozenset(['workspaceFileScopeId', 'path'])),
 }
 
+OFFICE_PREVIEW_METHODS = frozenset({
+    'officeKit/generation', 'officeKit/render',
+    'officeToPdf/generation', 'officeToPdf/render',
+})
+
 # Only the embedded product's supported surface is reachable. New upstream
 # namespaces stay private until their owner and billing boundary are adapted.
 BROWSER_METHODS = frozenset({
-    'officeToPdf/generation', 'officeToPdf/render',
+    *OFFICE_PREVIEW_METHODS,
     'session/list', 'session/search', 'session/create', 'session/history',
     'session/page', 'session/events', 'session/projections', 'session/modelCatalog',
     'session/selectModel', 'session/editAssistantText', 'session/setPermission',
@@ -114,7 +123,7 @@ BROWSER_METHODS = frozenset({
 
 # rc1 resolves these calls without a Session; create also accepts a bound Session.
 _GLOBAL_ACCESS_METHODS = frozenset({
-    'officeToPdf/generation', 'session/list', 'session/search', 'session/create',
+    'officeKit/generation', 'officeToPdf/generation', 'session/list', 'session/search', 'session/create',
     'session/modelCatalog', 'agentPresets/list', 'agentPresets/read',
     'permissionPresets/catalog', 'settings/describe',
     'directoryPicker/list', 'directoryPicker/createDirectory', 'directoryPicker/pick',
@@ -136,7 +145,8 @@ def scoped_access_baseline(session_ids: Iterable[str], *, read_only: bool = Fals
         global_actions = {action for action in global_actions
             if action in _GLOBAL_STREAMS or action.rsplit('/', 1)[-1] in _READ_ACCESS_NAMES}
         session_actions = {action for action in session_actions
-            if action in _SESSION_STREAMS or action.rsplit('/', 1)[-1] in _READ_ACCESS_NAMES}
+            if action in _SESSION_STREAMS or action in OFFICE_PREVIEW_METHODS
+            or action.rsplit('/', 1)[-1] in _READ_ACCESS_NAMES}
     return {'type': 'baseline', 'owner': False, 'grants': [
         {'resource': {'kind': 'global'}, 'actions': sorted(global_actions)},
         *({'resource': {'kind': 'session', 'id': session_id}, 'actions': sorted(session_actions)}
@@ -190,7 +200,7 @@ def internal_request(envelope: object) -> dict:
         data = {'sessionId': args.get('agentId'), 'enabled': args.get('enabled')}
     elif method.startswith('directoryPicker/'):
         data = dict(args)
-    elif method.startswith(('workspaceFiles/', 'terminal/')) or method == 'officeToPdf/render':
+    elif method.startswith(('workspaceFiles/', 'terminal/')) or internal == 'officeToPdf.render':
         data = dict(args)
         data['sessionId'] = args.get('workspaceFileScopeId', args.get('agentId', args.get('sessionId')))
     elif method.startswith('goals/'):

@@ -6,7 +6,7 @@ import re
 from statistics import median
 from threading import Lock
 
-from open_webui.utils.library.geometry import _key, _union
+from open_webui.utils.library.geometry import _key, _union, distinct_regions
 from open_webui.utils.library.paragraphs import join_lines
 from open_webui.utils.library.parse import _bbox
 from open_webui.utils.library.storage import get_document_path
@@ -154,7 +154,9 @@ def partition_page(document, page_index, blocks, page_meta):
                                   language=region.get("language")))
 
     body, stored_notes, matched = [], [], set()
-    blocks = list(blocks)
+    blocks = [item["block"] for item in distinct_regions([
+        {"block": block, "kind": block.kind, "text": block.text, "bbox": block.bbox, "meta": block.meta}
+        for block in blocks])]
     metadata_text = "".join(_key(note["text"]) for note in metadata)
     references = "".join(_key(block.text) for block in blocks if block.kind == "reference") if native else ""
     native = [note for note in native if not any(_covered(_key(note["text"]), source)

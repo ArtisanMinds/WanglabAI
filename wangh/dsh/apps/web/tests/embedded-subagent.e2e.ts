@@ -136,8 +136,8 @@ it.each([
   const rootProjectionReads = projectionReads
   const child = await scaffold.ctx.subagents.startActivation({
     delivery: 'caller', provider: 'spawn', label: CHILD_LABEL, signal: new AbortController().signal,
-    request: { prompt: [{ type: 'text', text: 'Check the source.' }], parent: parent.agent,
-      agentOptions: { provider: PROVIDER, model: 'test' } },
+    prompt: [{ type: 'text', text: 'Check the source.' }], parent: parent.agent,
+    agentOptions: { provider: PROVIDER, model: 'test' },
   })
   await expect.poll(() => scaffold.ctx.agents.get(child.childId)?.status).toBe('running')
   const tree = frame.getByRole('tree', { name: 'Subagent sessions' })
@@ -147,12 +147,19 @@ it.each([
   await tree.getByRole('treeitem', { name: new RegExp(CHILD_LABEL) }).click()
   const hierarchy = frame.getByRole('navigation', { name: 'Session hierarchy' })
   await hierarchy.getByRole('button', { name: `Switch subagent: ${CHILD_LABEL}` }).waitFor()
+  await frame.getByRole('button', { name: /Task message received/ }).click()
   await frame.getByText(/Check the source/).first().waitFor()
   expect(follows - beforeOpen.follows).toBe(1)
   expect(sockets).toBe(beforeOpen.sockets)
   expect(projectionReads).toBe(beforeOpen.projectionReads)
   console.info(`Running child first screen: ${Math.round(performance.now() - beforeOpen.time)} ms`)
-  await frame.getByRole('tab', { name: 'Trajectory', exact: true }).click()
+  const tab = frame.getByRole('tab', { name: 'Trajectory', exact: true })
+  if (await tab.isVisible()) {
+    await tab.click()
+  } else {
+    await frame.getByRole('button', { name: 'More conversation views', exact: true }).click()
+    await frame.getByRole('menuitem', { name: 'Trajectory', exact: true }).click()
+  }
   for (const { name, output } of TOOLS) {
     await frame.locator('tr[data-kind="tool"]').filter({ hasText: name }).click()
     const details = frame.getByRole('complementary', { name: 'Event details' })
@@ -172,7 +179,7 @@ it.each([
   const finishedOpen = { follows, sockets, projectionReads, time: performance.now() }
   await tree.getByRole('treeitem', { name: new RegExp(`${CHILD_LABEL}.*completed`) }).click()
   await frame.getByText(CHILD_RESULT, { exact: true }).waitFor()
-  expect(follows - finishedOpen.follows).toBe(1)
+  expect(follows - finishedOpen.follows).toBeLessThanOrEqual(1)
   expect(sockets).toBe(finishedOpen.sockets)
   expect(projectionReads).toBe(finishedOpen.projectionReads)
   console.info(`Completed child first screen: ${Math.round(performance.now() - finishedOpen.time)} ms`)

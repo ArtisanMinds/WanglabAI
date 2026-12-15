@@ -29,7 +29,7 @@ function internalRuntimeToken() {
 		.digest('hex');
 }
 
-function initiatingRunId(ctx) {
+function initiatingRun(ctx) {
 	const agent = ctx.get('agents')?.currentInitiator();
 	const provider =
 		agent?.model?.current()?.provider ??
@@ -41,7 +41,8 @@ function initiatingRunId(ctx) {
 	}
 	const runId = executorRunId(provider);
 	if (!runId) throw new Error('wanglab-executor-subprocess: AgentRun route is empty');
-	return runId;
+	const mode = ctx.get('sandboxPolicy')?.resolve({ session: agent?.session }).mode ?? 'workspace-write';
+	return { runId, mode };
 }
 
 function errorDetail(payload, fallback) {
@@ -63,12 +64,8 @@ class ExecutorRouter {
 		this.routes = new Map();
 	}
 
-	cacheKey(runId, persistentTerminal) {
-		return `${runId}:${persistentTerminal ? 'terminal' : 'run'}`;
-	}
-
-	async route(runId, refresh = false, persistentTerminal = false, targetPath) {
-		const prefix = `${this.cacheKey(runId, persistentTerminal)}:`;
+	async route(run, refresh = false, persistentTerminal = false, targetPath) {
+		const prefix = `${run.runId}:${run.mode}:${persistentTerminal ? 'terminal' : 'run'}:`;
 		const key = `${prefix}${targetPath === undefined ? 'default' : `target:${targetPath}`}`;
 		const current = this.routes.get(key);
 		const now = Math.floor(Date.now() / 1000);
@@ -77,7 +74,7 @@ class ExecutorRouter {
 		}
 		if (!refresh && current?.pending) return current.pending;
 		if (targetPath !== undefined && !refresh) {
-			const original = await this.route(runId, false, persistentTerminal);
+			const original = await this.route(run, false, persistentTerminal);
 			if (routeContains(original, targetPath)) return original;
 			for (const [cachedKey, cached] of this.routes) {
 				if (cachedKey.startsWith(prefix) && cached.value?.expires_at > now + ROUTE_REFRESH_SKEW_SECONDS
@@ -86,10 +83,10 @@ class ExecutorRouter {
 			const discovery = this.routes.get(`${prefix}discover`)?.pending;
 			if (discovery) {
 				await discovery.catch(() => {});
-				return this.route(runId, false, persistentTerminal, targetPath);
+				return this.route(run, false, persistentTerminal, targetPath);
 			}
 		}
-		const pending = this.fetchRoute(runId, persistentTerminal, targetPath);
+		const pending = this.fetchRoute(run, persistentTerminal, targetPath);
 		this.routes.set(key, { pending });
 		if (targetPath !== undefined) this.routes.set(`${prefix}discover`, { pending });
 		try {
@@ -105,7 +102,7 @@ class ExecutorRouter {
 		}
 	}
 
-	async fetchRoute(runId, persistentTerminal = false, targetPath) {
+	async fetchRoute({ runId, mode }, persistentTerminal, targetPath) {
 		const response = await fetch(
 			new URL('/internal/v1/executor/route', this.gatewayURL),
 			{
@@ -114,7 +111,7 @@ class ExecutorRouter {
 					authorization: `Bearer ${internalRuntimeToken()}`,
 					'content-type': 'application/json'
 				},
-				body: JSON.stringify({ run_id: runId, persistent_terminal: persistentTerminal,
+				body: JSON.stringify({ run_id: runId, persistent_terminal: persistentTerminal, sandbox_mode: mode,
 					...(targetPath === undefined ? {} : { target_path: targetPath }) })
 			}
 		);
@@ -127,9 +124,9 @@ class ExecutorRouter {
 		return payload;
 	}
 
-	async request(runId, path, { method = 'POST', body, signal, persistentTerminal = false, targetPath } = {}) {
+	async request(run, path, { method = 'POST', body, signal, persistentTerminal = false, targetPath } = {}) {
 		for (let attempt = 0; attempt < 2; attempt++) {
-			const route = await this.route(runId, attempt > 0, persistentTerminal, targetPath);
+			const route = await this.route(run, attempt > 0, persistentTerminal, targetPath);
 			const response = await fetch(new URL(path, route.url), {
 				method,
 				headers: {
@@ -232,9 +229,9 @@ function executorArgv(argv) {
 }
 
 class RemoteProcessHandle {
-	constructor(router, runId, spec) {
+	constructor(router, runContext, spec) {
 		this.router = router;
-		this.runId = runId;
+		this.runContext = runContext;
 		this.spec = spec;
 		this.remoteId = undefined;
 		this.remotePid = -1;
@@ -280,8 +277,8 @@ class RemoteProcessHandle {
 
 	async run() {
 		try {
-			this.spec = executionSpec(this.spec, await this.router.route(this.runId));
-			const created = await this.router.request(this.runId, '/executor/v1/processes', {
+			this.spec = executionSpec(this.spec, await this.router.route(this.runContext));
+			const created = await this.router.request(this.runContext, '/executor/v1/processes', {
 				body: {
 					argv: executorArgv(this.spec.argv),
 					cwd: this.spec.cwd,
@@ -303,7 +300,7 @@ class RemoteProcessHandle {
 			if (this.terminateRequested) await this.terminateRemote();
 			for (;;) {
 				const status = await this.router.request(
-					this.runId,
+					this.runContext,
 					`/executor/v1/processes/${encodeURIComponent(this.remoteId)}/poll`,
 					{ body: {
 						stdoutOffset: this.stdoutOffset,
@@ -368,7 +365,7 @@ class RemoteProcessHandle {
 	async sendInput(data, close, channel) {
 		await this.ready.promise;
 		return this.router.request(
-			this.runId,
+			this.runContext,
 			`/executor/v1/processes/${encodeURIComponent(this.remoteId)}/input`,
 			{ body: { data, close, ...(channel === undefined ? {} : { channel }) }, targetPath: this.spec.cwd }
 		);
@@ -384,7 +381,7 @@ class RemoteProcessHandle {
 	async terminateRemote() {
 		if (!this.remoteId) return;
 		await this.router.request(
-			this.runId,
+			this.runContext,
 			`/executor/v1/processes/${encodeURIComponent(this.remoteId)}`,
 			{ method: 'DELETE', targetPath: this.spec.cwd }
 		);
@@ -409,9 +406,9 @@ class RemoteProcessHandle {
 }
 
 class RemoteTerminalHandle {
-	constructor(router, runId, spec, created) {
+	constructor(router, runContext, spec, created) {
 		this.router = router;
-		this.runId = runId;
+		this.runContext = runContext;
 		this.spec = spec;
 		this.remoteId = created.id;
 		this.pid = created.pid;
@@ -427,9 +424,9 @@ class RemoteTerminalHandle {
 		this.polling.catch(() => {});
 	}
 
-	static async create(router, runId, spec) {
-		spec = executionSpec(spec, await router.route(runId, false, true));
-		const created = await router.request(runId, '/executor/v1/terminals', {
+	static async create(router, runContext, spec) {
+		spec = executionSpec(spec, await router.route(runContext, false, true));
+		const created = await router.request(runContext, '/executor/v1/terminals', {
 			body: {
 					argv: executorArgv(spec.argv),
 				cwd: spec.cwd,
@@ -447,7 +444,7 @@ class RemoteTerminalHandle {
 		if (typeof created?.id !== 'string' || !Number.isSafeInteger(created?.pid)) {
 			throw new Error('executor terminal returned an invalid allocation');
 		}
-		return new RemoteTerminalHandle(router, runId, spec, created);
+		return new RemoteTerminalHandle(router, runContext, spec, created);
 	}
 
 	tracked(promise) {
@@ -460,7 +457,7 @@ class RemoteTerminalHandle {
 		try {
 			for (;;) {
 				const status = await this.tracked(this.router.request(
-					this.runId,
+					this.runContext,
 					`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/poll`,
 					{ body: { offset: this.offset, waitMs: 250 }, persistentTerminal: true, targetPath: this.spec.cwd }
 				));
@@ -488,7 +485,7 @@ class RemoteTerminalHandle {
 	async write(data) {
 		if (this.closing) throw new Error('executor terminal is closing');
 		await this.tracked(this.router.request(
-			this.runId,
+			this.runContext,
 			`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/input`,
 			{ body: { data }, persistentTerminal: true, targetPath: this.spec.cwd }
 		));
@@ -497,7 +494,7 @@ class RemoteTerminalHandle {
 	async inspectForeground() {
 		if (this.closing) return undefined;
 		const value = await this.tracked(this.router.request(
-			this.runId,
+			this.runContext,
 			`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/foreground`,
 			{ body: {}, persistentTerminal: true, targetPath: this.spec.cwd }
 		));
@@ -512,7 +509,7 @@ class RemoteTerminalHandle {
 	async resize(cols, rows) {
 		if (this.closing) throw new Error('executor terminal is closing');
 		await this.tracked(this.router.request(
-			this.runId,
+			this.runContext,
 			`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/resize`,
 			{ body: { cols, rows }, persistentTerminal: true, targetPath: this.spec.cwd }
 		));
@@ -521,7 +518,7 @@ class RemoteTerminalHandle {
 	async inspectActivity() {
 		if (this.closing) throw new Error('executor terminal is closing');
 		return this.tracked(this.router.request(
-			this.runId,
+			this.runContext,
 			`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/activity`,
 			{ body: {}, persistentTerminal: true, targetPath: this.spec.cwd }
 		));
@@ -530,7 +527,7 @@ class RemoteTerminalHandle {
 	async signalForeground(signal) {
 		if (this.closing) throw new Error('executor terminal is closing');
 		const value = await this.tracked(this.router.request(
-			this.runId,
+			this.runContext,
 			`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/signal`,
 			{ body: { signal }, persistentTerminal: true, targetPath: this.spec.cwd }
 		));
@@ -546,7 +543,7 @@ class RemoteTerminalHandle {
 		this.cleanup = (async () => {
 			await Promise.allSettled([...this.inflight]);
 			await this.router.request(
-				this.runId,
+				this.runContext,
 				`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}`,
 				{ method: 'DELETE', persistentTerminal: true, targetPath: this.spec.cwd }
 			);
@@ -572,8 +569,8 @@ export class WanglabExecutorSubprocessRuntime extends SubprocessRuntime {
 	}
 
 	async resolveExecutable(command, env, signal) {
-		const runId = initiatingRunId(this.ctx);
-		const value = await this.router.request(runId, '/executor/v1/executable', {
+		const runContext = initiatingRun(this.ctx);
+		const value = await this.router.request(runContext, '/executor/v1/executable', {
 			body: { command, env },
 			signal
 		});
@@ -581,11 +578,11 @@ export class WanglabExecutorSubprocessRuntime extends SubprocessRuntime {
 	}
 
 	async terminalEnvironment(signal) {
-		return this.router.request(initiatingRunId(this.ctx), '/executor/v1/terminal-environment', { signal });
+		return this.router.request(initiatingRun(this.ctx), '/executor/v1/terminal-environment', { signal });
 	}
 
 	spawn(spec) {
-		const handle = new RemoteProcessHandle(this.router, initiatingRunId(this.ctx), spec);
+		const handle = new RemoteProcessHandle(this.router, initiatingRun(this.ctx), spec);
 		this.live.add(handle);
 		void handle.done.finally(() => this.live.delete(handle)).catch(() => {});
 		return handle;
@@ -594,7 +591,7 @@ export class WanglabExecutorSubprocessRuntime extends SubprocessRuntime {
 	async spawnTerminal(spec) {
 		const handle = await RemoteTerminalHandle.create(
 			this.router,
-			initiatingRunId(this.ctx),
+			initiatingRun(this.ctx),
 			spec
 		);
 		this.live.add(handle);

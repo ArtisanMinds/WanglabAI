@@ -21,6 +21,14 @@ export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/tmp/wanglab-runtime/config}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-/tmp/wanglab-runtime/cache}"
 mkdir -p -m 0700 "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
 
+if [[ -n "${WANGLAB_TERMINAL_GPU_UUID:-}" ]]; then
+    test "${CUDA_DEVICE_MEMORY_LIMIT:-}" = 8g
+    test "${CUDA_DEVICE_MEMORY_SHARED_CACHE:-}" = /tmp/wanglab-gpu/memory.cache
+    mkdir -p -m 0700 /tmp/wanglab-gpu
+    python3 -c 'from ctypes import CDLL; CDLL("/opt/wangh/libvgpu.so")'
+    test "$(nvidia-smi --query-gpu=uuid --format=csv,noheader)" = "$WANGLAB_TERMINAL_GPU_UUID"
+fi
+
 mkdir -p "$AGENT_WORKSPACE"
 pids=()
 

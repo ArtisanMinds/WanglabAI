@@ -122,15 +122,12 @@
 	const captionKey = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 160);
 	function placeFigures(number: number, pageBlocks: LibraryBlock[], items: LibraryMaterial[]) {
 		const byBlock = new Map<string, LibraryMaterial[]>(); const rest: LibraryMaterial[] = []; const hidden = new Set<string>();
-		for (const block of pageBlocks.filter(block => kindOf(block) === 'caption')) {
-			if (items.some(item => (item.caption_region_id && block.meta?.region_id === item.caption_region_id)
-				|| (item.caption && captionKey(block.text) === captionKey(item.caption)))) hidden.add(block.id);
-		}
+		const regions = new Map(pageBlocks.filter(block => block.meta?.region_id).map(block => [block.meta!.region_id, block]));
 		for (const item of items.filter(item => item.page_index === number - 1)) {
-			const region = pageBlocks.find(block => (item.region_id && block.meta?.region_id === item.region_id)
-				|| (kindOf(block) === item.kind && item.text && captionKey(block.text) === captionKey(item.text)));
-			const caption = pageBlocks.find(block => (item.caption_region_id && block.meta?.region_id === item.caption_region_id)
-				|| (item.caption && kindOf(block) === 'caption' && captionKey(block.text) === captionKey(item.caption)));
+			const region = regions.get(item.region_id)
+				?? pageBlocks.find(block => kindOf(block) === item.kind && item.text && captionKey(block.text) === captionKey(item.text));
+			const caption = regions.get(item.caption_region_id)
+				?? pageBlocks.find(block => item.caption && kindOf(block) === 'caption' && captionKey(block.text) === captionKey(item.caption));
 			const anchor = region ?? caption;
 			if (anchor) byBlock.set(anchor.id, [...(byBlock.get(anchor.id) ?? []), item]); else rest.push(item);
 			// The card renders the target caption/content once.

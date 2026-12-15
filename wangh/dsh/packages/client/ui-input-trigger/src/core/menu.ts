@@ -178,7 +178,7 @@ export const menuReduce: MenuReduce = (state, ev) => {
       const items: readonly InputTriggerCandidate[] = ev.items ?? []
       const groups = state.groups.map((g, i) =>
         i === idx ? { ...g, status: 'ready' as const, items } : g)
-      if (allReadyEmpty(groups)) return closed(state)
+      if (ev.keepOpen !== true && allReadyEmpty(groups)) return closed(state)
       return revalidate(state, groups)
     }
     case 'source-failed': {

@@ -65,6 +65,28 @@ export function apply(ctx: Context): void {
       /* jscpd:ignore-end */
     }), 'ui-sidebar-browser: shortcut')
   })
+  const controllers = new Map<BrowserBodyProps['sessionId'], BrowserInjected>()
+  ctx.inject(['shortcuts'], (scope) => {
+    scope.effect(() => scope.shortcuts.register({
+      id: 'browser.address' as ShortcutCommandId, label: () => t('address.focus'), aliases: ['address bar', 'focus address'],
+      defaults: {
+        'desktop:macos': { code: 'KeyL', modifiers: ['primary'] },
+        'desktop:windows': { code: 'KeyL', modifiers: ['primary'] },
+        'desktop:linux': { code: 'KeyL', modifiers: ['primary'] },
+        'web:macos': { code: 'KeyL', modifiers: ['primary', 'alt'] },
+        'web:windows': { code: 'KeyL', modifiers: ['primary', 'alt'] },
+      },
+      regions: ['page', 'editable', 'terminal'], modals: [],
+      resolve: ({ target: element }) => {
+        const target = ctx.sidebarRight.commandTarget(element)
+        const face = target === undefined || target.tabId === undefined ? undefined : controllers.get(target.sessionId)
+        if (target === undefined || target.tabId === undefined || face === undefined || !face.canFocusAddress(target.tabId)) {
+          return { status: 'blocked', reason: t('address.focus.blocked') }
+        }
+        return { status: 'handled', run: () => { face.focusAddress(target.tabId!) } }
+      },
+    }), 'ui-sidebar-browser: address shortcut')
+  })
   const store = createBrowserStore()
   const openTabs = ctx.sidebarRight.openTabs
   const carrier = (globalThis as typeof globalThis & {
@@ -74,7 +96,6 @@ export function apply(ctx: Context): void {
   ctx.effect(() => ctx.locale.register(namespace, { zh, en, ja, es, fr, de, ru, pt }), 'ui-sidebar-browser.copy')
   ctx.effect(() => ctx.sidebarRightTabs.register({ ...browserDefinition(t), keepMounted: desktop !== undefined }), 'ui-sidebar-browser.type')
   const installFrames = (scope: Context, factory: (sessionId: BrowserBodyProps['sessionId']) => BrowserPageFactory): void => {
-    const controllers = new Map<BrowserBodyProps['sessionId'], BrowserInjected>()
     scope.effect(() => async () => {
       const pending = [...controllers.values()].map(controller => controller.dispose())
       controllers.clear()

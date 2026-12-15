@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import json
 import time
 import uuid
@@ -668,13 +669,14 @@ async def iter_responses_events(
     buffer = ""
     mode = "sse" if "text/event-stream" in (content_type or "").lower() else "ndjson"
     done_seen = False
+    decoder = codecs.getincrementaldecoder("utf-8")()
 
     async for chunk in byte_iter:
         if not chunk:
             continue
         if done_seen:
             continue
-        buffer += chunk.decode("utf-8", errors="replace")
+        buffer += decoder.decode(chunk)
 
         if mode != "sse" and "data:" in buffer[:20]:
             mode = "sse"
@@ -727,6 +729,7 @@ async def iter_responses_events(
             if event is not None:
                 yield event
 
+    buffer += decoder.decode(b"", final=True)
     if buffer.strip():
         event = _try_json_loads(buffer.strip())
         if event is not None:

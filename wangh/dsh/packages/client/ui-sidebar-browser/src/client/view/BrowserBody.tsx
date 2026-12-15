@@ -6,7 +6,7 @@ import {
   IconChevronLeftOutlineRegular,
   IconChevronRightOutlineRegular,
   IconLinkOutlineRegular,
-  IconRefreshOutlineRegular, Tooltip,
+  IconRefreshOutlineRegular, StateDot, Tooltip,
   IconRightUpOutlineRegular,
   SHIELD_OUTLINE_PATH,
   ICON_REGULAR_STROKE,
@@ -45,9 +45,16 @@ function useBrowserDraft(url: string | undefined, revision: number): readonly [s
 
 /** Render provider-neutral navigation state and optional controls. */
 export function BrowserBody(props: BrowserBodyProps): ReactNode {
-  const { mount, loadUrl, restore, goBack, goForward, reload, setSandbox, useBrowserState, useStore, useTabInfo, t } = props
+  const { mount, loadUrl, restore, goBack, goForward, reload, setSandbox, bindAddressFocus, setMode, setVisible, useBrowserState, useStore, useTabInfo, t } = props
   const { tab } = useTabInfo()
   useEffect(() => tab.actions.bindCommands({ refresh: () => { reload(tab.id) } }), [tab.actions, tab.id, reload])
+  const addressRef = useRef<HTMLInputElement>(null)
+  useEffect(() => bindAddressFocus(tab.id, () => {
+    const input = addressRef.current
+    if (input === null) return
+    input.focus()
+    input.select()
+  }), [bindAddressFocus, tab.id])
   const saved = useStore(state => state.byTab[tab.id])
   const initial = useRef(saved)
   const initialUrl = useRef(tab.navigation.params?.url)
@@ -69,6 +76,13 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     return hide
   }, [mount, tab.id, tab.signal, tab.actions, viewportId, props.actions])
 
+  useLayoutEffect(() => {
+    setVisible?.(tab.id, tab.visible && !document.hidden)
+    const visibilityChanged = () => { setVisible?.(tab.id, tab.visible && !document.hidden) }
+    document.addEventListener('visibilitychange', visibilityChanged)
+    return () => { document.removeEventListener('visibilitychange', visibilityChanged) }
+  }, [setVisible, tab.id, tab.visible, mountEpoch])
+
   const unknown = frame.address === 'unknown'
   const externalUrl = unknown ? undefined : target?.url
   const sandboxed = frame.sandboxEnabled
@@ -77,6 +91,8 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const submit = (event: SyntheticEvent): void => { event.preventDefault(); loadUrl(tab.id, draft) }
 
   const restoreTab = useCallback((): void => { restore(tab.id) }, [restore, tab.id])
+  const chromeMode = frame.mode === 'chrome'
+  const modeLabel = t(chromeMode ? 'mode.proxy' : 'mode.chrome')
 
   return (
     <div className={css.root}>
@@ -84,10 +100,22 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
         <button type="button" className={css.tool} aria-label={t('back')} title={t('back')} disabled={!frame.canGoBack} onClick={() => { goBack(tab.id) }}><IconChevronLeftOutlineRegular /></button>
         <button type="button" className={css.tool} aria-label={t('forward')} title={t('forward')} disabled={!frame.canGoForward} onClick={() => { goForward(tab.id) }}><IconChevronRightOutlineRegular /></button>
         <Tooltip label={t('reload')} shortcutKeys={tab.refreshShortcut?.keys} side="bottom" delayMs={500}>
-          <button type="button" className={css.tool} aria-label={t('reload')} aria-keyshortcuts={tab.refreshShortcut?.aria} disabled={target === undefined || mountEpoch === 0} onClick={() => { reload(tab.id) }}><IconRefreshOutlineRegular /></button>
+          <button
+            type="button"
+            className={css.tool}
+            aria-label={t('reload')}
+            aria-keyshortcuts={tab.refreshShortcut?.aria}
+            aria-busy={frame.loading}
+            aria-description={frame.loading ? t('loading') : undefined}
+            disabled={target === undefined || mountEpoch === 0}
+            onClick={() => { reload(tab.id) }}
+          >
+            {frame.loading ? <StateDot state="ongoing" /> : <IconRefreshOutlineRegular />}
+          </button>
         </Tooltip>
         <div className={css.addressBox}>
           <input
+            ref={addressRef}
             className={[css.address, unknown ? css.addressUnknown : ''].join(' ')}
             value={draft}
             aria-label={t('address.placeholder')}
@@ -101,6 +129,11 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
         <button type="button" className={css.tool} aria-label={t('external')} title={t('external')} disabled={externalUrl === undefined}
           onClick={externalUrl === undefined ? undefined : () => { window.open(externalUrl, '_blank', 'noopener,noreferrer') }}
         ><IconRightUpOutlineRegular size={14} /></button>
+        {frame.mode !== undefined && <button
+          type="button" className={[css.tool, css.modeTool].join(' ')} title={modeLabel} aria-label={modeLabel}
+          aria-pressed={chromeMode} disabled={frame.mode === 'switching'}
+          onClick={() => { setMode?.(tab.id, chromeMode ? 'proxy' : 'chrome') }}
+        >{chromeMode ? 'Chrome' : t('mode.chromeLabel')}</button>}
         {sandboxed !== undefined && <button
           type="button"
           className={[css.tool, sandboxed ? '' : css.sandboxOff].join(' ')}
@@ -113,7 +146,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       {sandboxed === false && <div className={css.sandboxWarning} role="status">{t('sandbox.warning')}</div>}
       {error !== undefined && <div className={css.failure} role="status">{error.code !== undefined && error.description !== undefined
         ? t('load.failed.detail', { code: String(error.code), description: error.description })
-        : t('load.failed')}</div>}
+        : error.description ?? t('load.failed')}</div>}
       {failure !== undefined && <div className={css.failure} role="alert">{t(`error.${failure}`)}</div>}
       <div className={css.content} aria-busy={frame.loading}>
         <div id={viewportId} className={css.viewport} aria-label={t('type.label')} />
@@ -125,8 +158,8 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             {t('restore.action')}
           </Button>
         </section>}
-        {restoreTarget === undefined && (target === undefined || frame.loading) && error === undefined && <div className={css.placeholder}>
-          <div className={css.start}>{t(target === undefined ? 'start' : 'loading')}</div>
+        {restoreTarget === undefined && target === undefined && !frame.loading && error === undefined && <div className={css.placeholder}>
+          <div className={css.start}>{t('start')}</div>
         </div>}
       </div>
       {unknown && <p className={css.limit}>{t('address.unknown')}</p>}

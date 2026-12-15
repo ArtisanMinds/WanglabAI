@@ -6,7 +6,7 @@
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: ptc
-        order: 2
+        order: 3
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
@@ -18,6 +18,8 @@
               maxBytes: 65536
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
+            config:
+              mode: !!js "process.env.WANGLAB_DSH_DATE_CONTEXT === '1' ? 'date' : 'interval'"
           - id: tool-bash
             name: '@deepseek-ai/dsh-tool-bash'
             disabled: !!js process.platform === 'win32'

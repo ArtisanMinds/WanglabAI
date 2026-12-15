@@ -23,7 +23,7 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import css from './MenuView.module.css'
 import type { MenuViewInjected } from './slots.ts'
 import type { MenuKey } from './locales.ts'
-import type { InputTriggerCandidate } from '../types.ts'
+import type { InputTriggerCandidate, InputTriggerCrumb } from '../types.ts'
 import { activeTab, listedUnder, menuTabs } from '../core/menu.ts'
 
 /** Full menu props: injected face + the locale seat. */
@@ -134,26 +134,14 @@ export function MenuView({ menu, headers, onPick, onCrumb, onHover, onTab, onDis
       {state.groups.map((group) => {
         const trail = crumbs.get(group.source)
         return trail === undefined ? null : (
-          <nav key={group.source} className={css.crumbs} aria-label={t('crumbs.aria')}>
-            {trail.map((crumb, index) => (
-              <Fragment key={`${String(index)}-${crumb.value}`}>
-                {index > 0 && <span className={css.crumbSeparator} aria-hidden><IconChevronRightOutlineRegular /></span>}
-                <button
-                  type="button"
-                  className={clsx(css.crumb, crumb.current === true && css.crumbCurrent)}
-                  aria-current={crumb.current === true ? 'location' : undefined}
-                  disabled={crumb.current === true}
-                  // mousedown, not click: the composer keeps focus, same as a row.
-                  onMouseDown={(ev) => {
-                    ev.preventDefault()
-                    onCrumb(group.source, index)
-                  }}
-                >
-                  {crumb.label}
-                </button>
-              </Fragment>
-            ))}
-          </nav>
+          <Breadcrumbs
+            key={group.source}
+            source={group.source}
+            trail={trail}
+            showParent={state.hit?.trigger === '@'}
+            onCrumb={onCrumb}
+            t={t}
+          />
         )
       })}
       <div
@@ -256,6 +244,59 @@ export function MenuView({ menu, headers, onPick, onCrumb, onHover, onTab, onDis
           ))}
       </div>
     </MenuSurface>
+  )
+}
+
+function Breadcrumbs({ source, trail, showParent, onCrumb, t }: {
+  source: string
+  trail: readonly InputTriggerCrumb[]
+  showParent: boolean
+  onCrumb: MenuViewInjected['onCrumb']
+  t: MenuViewProps['t']
+}) {
+  const crumbTrailRef = useRef<HTMLDivElement>(null)
+  const crumbPath = trail.map(crumb => crumb.label).join('/')
+  // Like DirectoryBrowser, expose the current end of the trail on navigation.
+  useEffect(() => {
+    const row = crumbTrailRef.current
+    if (row !== null) row.scrollLeft = row.scrollWidth
+  }, [crumbPath])
+  const parentIndex = trail.findIndex(crumb => crumb.current === true) - 1
+
+  return (
+    <nav className={css.crumbs} aria-label={t('crumbs.aria')}>
+      <div className={css.crumbTrail} ref={crumbTrailRef}>
+        {trail.map((crumb, index) => (
+          <Fragment key={`${String(index)}-${crumb.label}`}>
+            {index > 0 && <span className={css.crumbSeparator} aria-hidden><IconChevronRightOutlineRegular /></span>}
+            <button
+              type="button"
+              className={clsx(css.crumb, crumb.current === true && css.crumbCurrent)}
+              aria-current={crumb.current === true ? 'location' : undefined}
+              disabled={crumb.current === true}
+              title={crumb.label}
+              onMouseDown={ev => ev.preventDefault()}
+              onClick={() => onCrumb(source, index)}
+            >
+              {crumb.label}
+            </button>
+          </Fragment>
+        ))}
+      </div>
+      {showParent && parentIndex >= 0 && (
+        <button
+          type="button"
+          className={clsx(css.crumb, css.crumbParent)}
+          aria-keyshortcuts="Alt+ArrowUp"
+          onMouseDown={ev => ev.preventDefault()}
+          onClick={() => onCrumb(source, parentIndex)}
+        >
+          <span className={css.drillHintText}>{t('crumbs.parent')}</span>
+          <kbd className={css.drillHint} aria-hidden>{t('crumbs.parentAltKey')}</kbd>
+          <kbd className={css.drillHint} aria-hidden>{t('crumbs.parentUpKey')}</kbd>
+        </button>
+      )}
+    </nav>
   )
 }
 

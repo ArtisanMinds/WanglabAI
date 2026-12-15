@@ -467,15 +467,23 @@ def apply_refresh(current: dict, record: dict | None, *, source: str | None, cou
     return with_metrics(clean(out))
 
 
+def automatic_title(title, document, bib):
+    if document is None or "title" in (bib.get("edited") or []) or (bib.get("provenance") or {}).get("title"):
+        return False
+    if title in {document.filename, Path(document.filename).stem}:
+        return True
+    embedded = " ".join(str((getattr(document, "meta", None) or {}).get("title") or "").split())
+    return bool(embedded and title == embedded == bib.get("title"))
+
+
 def store(paper, document, bib: dict):
     """Save a fetched or suggested record on the paper."""
     from open_webui.utils.library.service import refresh_search
 
-    paper.metadata_json = {**(paper.metadata_json or {}), "bib": bib}
-    # A filename-derived title gives way to the published one; a renamed title stays.
-    if bib.get("title") and "title" not in (bib.get("edited") or []) and document is not None \
-            and paper.title in {document.filename, Path(document.filename).stem}:
+    previous = (paper.metadata_json or {}).get("bib") or {}
+    if bib.get("title") and "title" not in (bib.get("edited") or []) and automatic_title(paper.title, document, previous):
         paper.title = bib["title"][:1000]
+    paper.metadata_json = {**(paper.metadata_json or {}), "bib": bib}
     paper.title = bibliography.normalize({"title": paper.title}).get("title", paper.title)
     paper.updated_at = int(time.time())
     refresh_search(paper)

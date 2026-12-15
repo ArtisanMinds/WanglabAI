@@ -43,14 +43,14 @@ async function harness() {
   await ctx.plugin(TypertRegistry)
   await mountAgentLoopTestDependencies(ctx)
   await ctx.plugin(JsonlSessionPersistence, { root })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   await mountWorkingDirectoryFixture(ctx)
   const controller = await createSessionTestController(ctx, { defaultModelSelection: () => ({ provider: 'mock', model: 'mock' }), cwd: root })
   await ctx.plugin(SubagentRuntime)
   ctx.subagents.registerProvider({
     name: 'test', inheritsParentContext: false,
     capabilities: { agentOptions: true, agentPreset: false, outputSchema: false, depthLimit: false },
-    prepareContinuable: async () => ({}),
+    continuable: true,
   })
   await ctx.plugin(ToolSubagent, { provider: 'test', maxDepth: 'provider-managed' })
   const adapter = new MockAdapter(['hang'])

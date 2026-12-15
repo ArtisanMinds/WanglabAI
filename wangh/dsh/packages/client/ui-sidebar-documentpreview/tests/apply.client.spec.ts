@@ -1,4 +1,3 @@
-import { createEmbeddedPreferences } from '../../ui-settings/src/client/embedded-preferences.ts'
 /**
  * The plugin's registrations, and their removal when the plugin goes.
  *
@@ -11,7 +10,6 @@ import { createEmbeddedPreferences } from '../../ui-settings/src/client/embedded
 import type { ClientRemote } from '@deepseek-ai/dsh-api-remotes/client'
 import { RemoteError, syncedConfig } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SyncedConfigValues } from '@deepseek-ai/dsh-client-config/types'
-import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { SidebarRightTabRegistry } from '@deepseek-ai/dsh-client-ui-sidebar-right/src/client/tab-registry.ts'
@@ -43,7 +41,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TextStore } from '../src/client/store.ts'
 import { EXCEL_DEFAULTS, OFFICE_DEFAULTS } from '../src/defaults.ts'
 import type { DocumentPreviewConfig } from '../src/types.ts'
-import { FILE, SESSION, TAB_ID, byteResult, createResources, page } from './fixtures.client.ts'
+import { FILE, SESSION, TAB_ID, byteResult, createResources, page, unservedConfigForms } from './fixtures.client.ts'
 
 interface Recorded {
   name: string
@@ -60,7 +58,7 @@ async function boot(values: SyncedConfigValues = { office: OFFICE_DEFAULTS, exce
   ctx.provide('fileDrag', { actions: { prepare: async () => ({ start: () => true, release: () => {} }), reportFailure: () => {} }, read: () => undefined } satisfies import('@deepseek-ai/cordis').Context['fileDrag'])
   ctx.provide('contextMenus', { open: vi.fn() } as never)
   ctx.provide('resources', createResources())
-  ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) } } as never)
+  ctx.provide('configForms', unservedConfigForms())
   const tabs = new SidebarRightTabRegistry(ctx)
   const registered: Recorded[] = []
   const slots = {

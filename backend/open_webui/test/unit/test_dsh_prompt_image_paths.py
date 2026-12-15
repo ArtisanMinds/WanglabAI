@@ -169,6 +169,7 @@ def handoff(monkeypatch, uploads, *, active=True):
     monkeypatch.setattr(dsh_web, "_scoped_session_allowed", lambda *_: True)
     monkeypatch.setattr(dsh_web, "ensure_sufficient_credit", Mock())
     monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *_: SimpleNamespace(id="run-a", model_id="model-a", status="running") if active else None)
+    monkeypatch.setattr(dsh_web.Agents, "current_turn_has_ended", Mock(return_value=False))
     forward = AsyncMock(return_value=dsh_web._rpc_ok("prompt-a", {"accepted": True}))
     monkeypatch.setattr(dsh_web, "_forward_active_dsh_prompt", forward)
     prepare = Mock(return_value=(SimpleNamespace(id="run-a"), False))

@@ -20,7 +20,7 @@ from io import BytesIO
 from itertools import chain, islice, takewhile
 from pathlib import Path, PurePosixPath
 from typing import Annotated
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from anyio import from_thread
@@ -29,7 +29,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as MultipartFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import ClientDisconnect
-from starlette.responses import StreamingResponse
+from starlette.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy import func, literal, or_, select, tuple_, union_all
 
@@ -1258,6 +1258,29 @@ def delete_annotation(project_id: str, annotation_id: str, user=Depends(get_veri
 def _figure_db():
     with get_db() as db:
         yield db
+
+
+def writing_figure_redirect(request: Request, user, project_id: str, workspace_root: str) -> RedirectResponse:
+    """Route a DSH image reference to the figure reader of its bound writing project."""
+    path = request.query_params.get("path", "")
+    if path.startswith("/"):
+        prefix = f"{workspace_root.rstrip('/')}/"
+        if not path.startswith(prefix):
+            raise HTTPException(404, "Writing figure not found")
+        path = path[len(prefix):]
+    while path.startswith("./"):
+        path = path[2:]
+    if (len(path) > PATH_LIMIT or not relative_path(path)
+        or Path(path).suffix.lower() not in FIGURE_HEADERS or path in DICTIONARY_PATHS):
+        raise HTTPException(404, "Writing figure not found")
+    with get_db() as db:
+        _project(db, str(user.id), project_id)
+        file = db.get(WritingFile, (project_id, path))
+        if file is None or file.revision <= 0:
+            raise HTTPException(404, "Writing figure not found")
+        query = urlencode({"path": path, "revision": file.revision})
+    target = request.url_for("read_figure", project_id=project_id).path
+    return RedirectResponse(f"{target}?{query}", headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/{project_id}/figures")

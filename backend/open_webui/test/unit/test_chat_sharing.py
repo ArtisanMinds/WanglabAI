@@ -3,6 +3,7 @@ import base64
 import hashlib
 import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import urlencode
 
 import pytest
@@ -73,29 +74,24 @@ def context(monkeypatch, tmp_path):
         "get_shared_chat_metadata_by_share_id",
         lambda _id: retained["current"],
     )
-    from open_webui.routers import agent_files
+    from open_webui.routers import agent_files, dsh_web
+    from open_webui.utils.agent_workspace import conversation_workspace_path
+
+    root = conversation_workspace_path(None, "owner", "chat")
 
     monkeypatch.setattr(
         agent_files,
         "_workspace_scope",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            root="/workspace/chat",
-            terminal_path=lambda path: f"/workspace/chat/{path}",
-        ),
+        lambda *_args, **_kwargs: agent_files.WorkspaceScope("owner", None, None, root),
     )
 
     async def empty_workspace(*_args, **_kwargs):
         return []
 
     monkeypatch.setattr(agent_files, "_workspace_archive_entries", empty_workspace)
-    monkeypatch.setitem(
-        sys.modules,
-        "open_webui.routers.dsh_web",
-        SimpleNamespace(
-            _scoped_base_path=lambda chat_id: f"/api/v1/wanglab/dsh/chats/{chat_id}",
-            download_dsh_chat_workspace_file=download,
-        ),
-    )
+    monkeypatch.setattr(dsh_web, "download_dsh_chat_workspace_file", download)
+    monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=None))
+    monkeypatch.setattr(sharing, "owned_private_root", lambda *_args: root)
 
     def original(file_id="image", owner="owner", name="image.png", data=b"original"):
         path = tmp_path / file_id
@@ -130,7 +126,7 @@ def context(monkeypatch, tmp_path):
         chat=SimpleNamespace(
             id="chat", title="Shared conversation", meta={"secret": "credential"}
         ),
-        session=SimpleNamespace(harness_session_id="private-session"),
+        session=SimpleNamespace(harness_session_id="private-session", user_id="owner", context_state={"workspace_root": root}),
         records=records,
         original=original,
         downloads=downloads,
@@ -275,7 +271,7 @@ def test_uploaded_draft_receipt_is_private_until_committed_to_chat(context):
 
 def test_workspace_assets_copy_once_and_ignore_original_range(context):
     url = "/api/v1/dsh/chats/chat/_wangh/workspace/download?" + urlencode(
-        {"path": "/workspace/report.txt"}
+        {"path": context.session.context_state["workspace_root"] + "/report.txt"}
     )
     payload, metadata = prepare(
         context,

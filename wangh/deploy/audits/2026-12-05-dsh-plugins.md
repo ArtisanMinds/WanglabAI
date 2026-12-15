@@ -81,3 +81,46 @@ DSH 继续管理网页对话、子代理、工具、工作区、取消与上下�
 源码专项已通过 DSH 会话、Plan Mode、Tools 与 PTC 共 1,867 项，Host 子代理 796 项，右侧栏、文件与文档预览 1,636 项，以及 Executor 运行时 66 项。Terminal 与代理专项 232 项，长文件名与附件后端专项 102 项，WebUI 前端专项 28 项。WebUI 全量 `npm run check` 仍报 219 个既有错误及 17 个警告。完整构建与候选镜像上的真实浏览器验收单独记录。
 
 DSH Web 构建的 Chromium 与 WebKit 回归通过真实工作区菜单和会话行核对了滚动、窗口缩窄和浮层关闭。当前 WebKit 缺少 CSS anchor positioning，共享组件复用 `useAnchoredPosition`。原生 CSS 探针仍反映该引擎的能力缺失。Chromium 另通过 XLSX 原位保存验收，关闭标签等待条件上传，原文件的 B3 由保存后的工作表 XML 核实。
+
+## 0.11.0 插件接入与 Office 验收
+
+候选接入 DSH `0.3.0-rc.1`。以下 15 项对应 `subproject/plugin/` 中的来源。上游版本列记录本次核对的检出，实际挂载和内置资源见各行。
+
+| 上游来源 | 0.11.0 实际接入与验收范围 |
+| --- | --- |
+| `DSH-better-sidebar` v0.34.0 | 会话右栏使用本地 Files、标签、文件预览和 Terminal；保留各自的会话绑定及标签持久化。核对现有入口与布局，未移植上游额外的 Git 图和侧栏状态。 |
+| `ai-app-lab` `03a3246` | 个人投资助手沿用已内置的 `88c983d` 证据政策和证据比对脚本。市场入口启动当前工作区会话；上游独立投资应用本轮未接入。 |
+| `awesome-claude-video-skills` `74d782d` | 当前视频制作技能引用已内置的 `b6e11b5` 目录，共 532 项。视频渲染沿用 Framewright、Chromium 和 ffmpeg；本轮未验收新目录或新外部生成服务。 |
+| `drama-skills` v0.14.1 | 短剧继续使用本地 0.11.2 十二阶段及已回移的 0.12.1 字幕时间与镜头识别。保留现有工程文件格式、工作区和市场入口。本轮未验收 0.14.1 工作流。 |
+| `dsh-browser` 1.2.2，`4874e9d8` | WebUI 会话右栏连接用户自己的 Executor，沿用隔离代理、页面资源与 WebSocket。上游 Electron 原生视图属于桌面组合，本轮未纳入网页版 UI。 |
+| `dsh-context` v0.94.1 | 本地包版本 0.92.0。定向移植 rc.1 投影缓存和投影句柄、桌面文件能力发现、面板直接 Skill 用量与部分显示修复。保留当前会话的鉴权、冷读、历史和附件路径。上游新增 Prompts 浏览器、跨会话 Fleet/补算及余额展示未整包迁入。 |
+| `dsh-message-copy-enhance` v0.2.1 | Markdown 复制逻辑已复用到原生消息动作，经现有入口处理代码、数学和表格。构建继续保留 MIT 许可证。 |
+| `dsh-message-rail` `c937c48` | 轮次跳转沿用本地 TurnNavigator，复用正文阅读位置和子代理导航。网页版未独立挂载上游的轨道状态。 |
+| `dsh-notification` v0.1.4 | 主配置挂载本地通知包，沿用会话投影、宿主提示、手动关闭设置和事件去重。上轮验证过迟到事件与常驻 iframe 切换；本轮浏览器未单独补测系统通知。 |
+| `dsh-rewind` v0.28.0 | 本地包更新至 0.28.0。用户消息动作复用官方插槽和本地化翻译，排在原生撤回之后；侧会话和直接子代理不显示该动作，移动端保持显式点击聚焦。Web 仍用本地会话授权、消息 ID 预览与提交契约；上游文件快照监听未移植。 |
+| `dsh-smart-charts` `0595787` | 当前内置 8.4.1 技能取自该提交，沿用用户主动发起的市场入口和现有产物预览。未叠加独立图表插件界面。 |
+| `dsh-tauri-plugins` `72f86ec` | 上游提供桌面右键菜单与会话插件。WebUI 使用自己的原生网页菜单与会话生命周期，未挂载 Tauri。 |
+| `dsh-univer-office` `d77e284` | 复用 Univer Sheets 编辑器的核心挂载和本地 Files 条件保存，XLSX 并行读取文件和加载编辑器。旧 XLS、CSV、TSV 使用各自的只读路径。独立浮窗与插件级文件存储不进入 WebUI。 |
+| `dsh-web` v0.4.24 | 上游独立 Web 产品与任务板未挂载。会话、模型、任务和工作区由已配置的 WebUI 与 DSH Worker 提供。 |
+| `laborany` v0.6.0 | 复用已内置的 `e05f394` 财报分析方法、同行比较和比率计算，入口为个人投资助手。未接入独立应用或新服务。 |
+
+Context 的 Host 组合测试在实际会话和投影注册器上验证七个路由注册、卸载清理及有界历史读取，并移除了旧 `sessionProjectionCache` 测试桩。Rewind 契约测试覆盖按消息 ID 预览和提交、会话首部已变更时返回 409、无效模式及已被隐藏的目标。两插件与文档相关测试合计 10 个文件、121 项通过。Office 全包测试为独立覆盖口径，包含 73 个文件、838 项通过，其中有正式打包后的按需依赖与许可证检查。
+
+| 补充验收 | 结果 |
+| --- | --- |
+| 会话插件和 Files | Context、Rewind、Notification、Browser、Files 与轮次导航共 50 个文件、588 项通过。Host 的 Browser、兼容协议和工作区文件鉴权通过 77 项。 |
+| 消息复制与渲染 | Markdown、TeX 和剪贴板动作共 4 个文件、31 项通过。更广的 DSH UI 回归中有 3043 项通过，另有 6 项 Markdown DOM 快照不一致，涉及仅有表头的表格、宽表与引用、数学边界三组内容的流式和完成状态。该回归与专项套件有重叠。 |
+| Executor 内置工作流 | 视频制作通过 4 项，包含真实 MP4 渲染和音频补齐。投资助手通过证据比对、转载去重、缺失及零分母比率、HTML 表格和 PDF 生成。短剧本地 7 份自检脚本均通过，其中 6 份共报告 54 项。 |
+| Smart Charts | 隔离 Executor 运行上游套件，243 项中通过 241 项，图表执行与渲染均通过。其余两项要求上游的 frontmatter 字段和依赖兼容区间，当前内置包沿用 WanglabAI 的显式调用配置与精确依赖版本。 |
+
+### Office 取舍与复测
+
+| 路径 | 隔离证据与发布取舍 |
+| --- | --- |
+| DOCX、PPTX 首次和再次打开 | 固定 0.10.3-build.8 WebUI、真实 Files 和本机 HTTPS，交替测试 ONLYOFFICE `9.2.1-fonts.6` 与 `9.2.1-fonts.7`。通过样本的首开中位数分别为 Word 1.824/2.036 秒、PPT 2.382/2.471 秒；复开分别为 Word 1.130/1.213 秒、PPT 1.268/1.367 秒。0.11.0 沿用 `.6` 的原生加载路径，Office 发布变更集中在 XLSX。 |
+| 字体 WASM 与现有预热 | `.7` 在原生 iframe 中将 WASM 请求提前约 0.9 秒，未缩短编辑器就绪时间。重复记录包括缓存命中和重试，实测每次最多一次有字节的网络传输。早期 33 秒样本伴随 `require.js` 的 `ERR_NETWORK_CHANGED` 和初始化异常，稳定复测未出现该尾部。现有 Files 在成功列出 DOCX/PPTX 时启动 Docs 原生缓存预热；观察到预热先完成时，`.6` 真实首次点击至就绪为 Word 1.53 秒、PPT 2.08 秒。 |
+| DOCX、PPTX 原件保存 | 候选 Executor 的新版 multipart 解析器丢弃 `filename*`，两个格式的初次保存均被拒绝。回调改用普通 `filename` 后，Office 后端 79 项回归通过。使用重建的 WebUI `974b4db75bb7` 与 ONLYOFFICE `.6`，两份中文文件名的原件均从 Files 打开并编辑正文，保存产生新版本，下载 XML 有新文本，重开读到该版本。原生品牌和关于入口均隐藏。Word 首开与重开用时 1.766 与 1.199 秒，PPT 用时 1.987 与 1.336 秒。PPT 保留 8 张幻灯片与 6 份媒体的原始 SHA-256，编辑器重新编号了 ZIP 内的媒体路径。 |
+| XLSX 文件读取和编辑器加载 | 文件授权读取与解析、生效渲染器加载可以重叠。把工作簿显示格式化移回现有解析 Worker 后，共享脚本由 3,000,396 字节降至 3,267 字节。新打包的 XLSX 入口、解析和 Univer 依赖合计约 3.47 MB gzip，旧合包约 4.15 MB gzip。打包依赖与 source map 已核对，主程序和 XLSX 不依赖 FortuneSheet 的主线程渲染模块。 |
+| XLSX 原件保存与外部文件变更 | 旧版隔离夹具基线的首开与重开用时 2.505 与 0.852 秒。重建的 0.11.0-build.1 镜像在 Files 验收中首开 1.604 秒，保存后重开 0.924 秒。首开请求了 Univer，未请求 FortuneSheet。下载原件的 ETag 和工作表 XML 确认保存生效，外部更改和编辑中的草稿均得到保留，并验证手动刷新读回外部版本。将首个文件响应暂缓 1 秒复测，Univer 请求早于浏览器收到文件约 0.95 秒。 |
+
+验收证据位于 `~/.cache/wanglabai/builds/office-0.11.0.W1munv/`，包括 `candidate-fixture-images-rebuilt.json`、`native-rebuilt-final/office-word-ppt-save-readback.json`、`xlsx-rebuilt/excel-current-image.json`、`xlsx-rebuilt-overlap/excel-current-image.json`、`office-multipart-tests.log`、`plugin-matrix-*.log`、`office-stable-comparison.json` 和 `excel-chunk-audit.json`。

@@ -35,6 +35,17 @@
 - id: ui-settings-plugin-inventory
   disabled: true
 
+# The shared profile has no user-facing standalone plugin marketplace.
+- id: plugin-recommendations
+  disabled: true
+
+- id: client-ui-plugin-recommendations
+  disabled: true
+
+# Product conversations work in the user's workspace.
+- id: harness-dev-context
+  disabled: true
+
 - id: entry-customization
   disabled: true
 
@@ -49,6 +60,10 @@
 # Connector login and credentials use OpenWebUI's existing account management.
 # Its standalone watch otherwise closes the chat-scoped Remote carrier.
 - id: ui-connector-account
+  disabled: true
+
+# The archive importer writes into the standalone profile and requires its owner.
+- id: deepseek-chat-import
   disabled: true
 
 # Each authenticated run binds its account's authorized candidate routes.

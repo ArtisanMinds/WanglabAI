@@ -16,15 +16,15 @@ interface EmbeddedWindow extends Window {
 }
 
 /** Editing is an embedded host capability, hidden for inspection and standalone DSH. */
-export function canEditEmbeddedMessage(): boolean {
+export function canEditEmbeddedMessage(sessionId: SessionFace['sessionId']): boolean {
   const host = window as EmbeddedWindow
-  return host.__DSH_EMBEDDED__ === true && host.__DSH_READ_ONLY__ !== true
+  return host.__DSH_EMBEDDED__ === true && host.__DSH_READ_ONLY__ !== true && host.__DSH_SESSION_ID__ === sessionId
 }
 
 /** Submit current model and capability choices with durable attachments and apply the returned binding. */
 export async function editEmbeddedMessage(session: SessionFace, message: ChatNode<'user'>['data'], failed: string): Promise<void> {
   const host = window as EmbeddedWindow
-  if (!canEditEmbeddedMessage() || host.__DSH_SESSION_ID__ !== session.sessionId) throw new Error(failed)
+  if (!canEditEmbeddedMessage(session.sessionId)) throw new Error(failed)
   const basePath = host.__DSH_BASE_PATH__
   if (basePath === undefined || !basePath.startsWith('/') || basePath.startsWith('//')) throw new Error(failed)
   const content = message.content.map(block => {

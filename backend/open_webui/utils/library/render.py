@@ -13,6 +13,7 @@ from pathlib import Path
 import statistics
 import sys
 
+from open_webui.utils.library.geometry import distinct_regions
 from open_webui.utils.library.text_spacing import add_cjk_latin_spacing
 from open_webui.utils.library.translation_source import saved_source
 
@@ -132,6 +133,8 @@ def render_saved_translations(source_path: Path, blocks: list[dict], translation
         if not block or saved_source(translation) != block["text"] or bid in selected:
             raise ValueError("translation_source_mismatch")
         selected[bid] = translation
+    by_id = {block["id"]: block for block in distinct_regions(blocks)}
+    selected = {bid: value for bid, value in selected.items() if bid in by_id}
     regions = {page["page_index"]: page.get("regions", []) for page in (layout or {}).get("pages", [])}
     rendered, continued, continuation_details, unrendered, page_map = [], [], [], [], []
     continuations = {}

@@ -404,6 +404,23 @@ describe('Chat inject API', () => {
     await b.runtime.dispose()
   })
 
+  it('leaves application links and read-only conversations outside the workspace browser', async () => {
+    const b = await bench()
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    try {
+      const { injected } = b.chatViewApi(b.rootReference)
+      injected.openExternalLink(window.location.origin + '/library')
+      vi.stubGlobal('__DSH_READ_ONLY__', true)
+      injected.openExternalLink('https://example.test/from-share')
+      expect(b.sidebarRight.openTab).not.toHaveBeenCalled()
+      expect(open).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.unstubAllGlobals()
+      open.mockRestore()
+      await b.runtime.dispose()
+    }
+  })
+
   it('opens message HTTP(S) links in the system browser when no Sidebar Browser is registered', async () => {
     const b = await bench()
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)

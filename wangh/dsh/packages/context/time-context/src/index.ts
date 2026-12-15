@@ -1,6 +1,6 @@
 /**
- * Opt-in request clock context. Eligible steps add durable,
- * source-attributed time readings to the request history.
+ * Opt-in request time context. Calendar reminders refresh at request admission;
+ * interval readings add source-attributed clock samples during pre-step.
  *
  * @module @deepseek-ai/dsh-time-context
  */
@@ -19,6 +19,7 @@ declare module '@deepseek-ai/dsh-llm' {
 
 import { Duration } from '@deepseek-ai/dsh-util-time'
 import type {} from '@deepseek-ai/dsh-session-projection'
+import type {} from '@deepseek-ai/dsh-system-prompt'
 import {
   deriveBrowserTimeZoneContext,
   reportedBrowserTimeZone,
@@ -48,14 +49,17 @@ export const inject = ['agents', 'sessionProjections']
 
 /** Request-preparation clock formatting and append scheduling. Invalid values fail plugin load. */
 export interface Config {
-  /** Fallback display zone when the open turn has no unique browser zone. Omit to use the process zone. */
+  /** Emit calendar dates on change, or durable periodic clock readings. Defaults to interval. */
+  mode?: 'date' | 'interval'
+  /** Display zone without a unique browser zone. Defaults to UTC in date mode and the process zone in interval mode. */
   timeZone?: string
-  /** Minimum milliseconds between durable injections in one session. Defaults to 600000 (10 minutes); 0 injects at every eligible step. */
+  /** For interval mode, minimum milliseconds between injections. Defaults to 600000 (10 minutes); 0 injects each eligible step. */
   refreshIntervalMs?: number
 }
 
 /** Schemastery validation for {@link Config}. */
 export const Config: z<Config> = z.object({
+  mode: z.union(['date', 'interval']),
   timeZone: z.string(),
   refreshIntervalMs: z.number(),
 })
@@ -115,16 +119,15 @@ function validateRefreshInterval(refreshIntervalMs: number): void {
  * @returns when the plugin is ready.
  */
 export async function apply(ctx: Context, config: Config): Promise<void> {
-  const timeZone = config.timeZone
   const refreshIntervalMs = config.refreshIntervalMs ?? 600_000
   validateRefreshInterval(refreshIntervalMs)
   let fallbackFormatter: Intl.DateTimeFormat
   try {
-    fallbackFormatter = createTimestampFormatter(timeZone)
+    fallbackFormatter = createTimestampFormatter(config.timeZone ?? (config.mode === 'date' ? 'UTC' : undefined))
   } catch (error: unknown) {
-    const message = timeZone === undefined
+    const message = config.timeZone === undefined
       ? 'time-context: failed to resolve the system time zone'
-      : `time-context: invalid IANA timeZone ${JSON.stringify(timeZone)}`
+      : `time-context: invalid IANA timeZone ${JSON.stringify(config.timeZone)}`
     throw new Error(message, { cause: error })
   }
   const fallbackTimeZone = fallbackFormatter.resolvedOptions().timeZone
@@ -179,6 +182,26 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       return state
     },
   })
+
+  if (config.mode === 'date') {
+    const projection = await projectionReady
+    await ctx.inject(['systemPrompt'], (scope) => {
+      scope.systemPrompt.context({
+        name,
+        order: scope.systemPrompt.getContextOrder('CURRENT_DATE'),
+        required: true,
+        interpolate: false,
+        text: ({ session, pendingMessages }) => {
+          if (session === undefined || pendingMessages === undefined) return ''
+          const browser = deriveBrowserTimeZoneContext(pendingMessages, projection.stateOf(session).browserTimeZones)
+          const selectedTimeZone = browser.kind === 'resolved' ? browser.timeZone : fallbackTimeZone
+          const date = formatTimestamp(Date.now(), formatterFor(selectedTimeZone), selectedTimeZone).slice(0, 10)
+          return `Today's date: ${date} (${selectedTimeZone}).\n${renderBrowserTimeZoneContext(browser)}`
+        },
+      })
+    })
+    return
+  }
 
   ctx.on('agent/pre-step', async (
     { agent, turn, step, signal },

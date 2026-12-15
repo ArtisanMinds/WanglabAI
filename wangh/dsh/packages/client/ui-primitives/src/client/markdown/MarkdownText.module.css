@@ -267,6 +267,34 @@
   overscroll-behavior-x: contain;
 }
 
+/* Hosts can override these defaults without matching the hover or focus selectors.
+   Hover-capable inputs reveal a wide table's bar on hover or keyboard focus.
+   Other inputs keep native horizontal scrolling. Chromium never repaints state-conditioned
+   scrollbar STYLES (neither hover-conditioned `::-webkit-scrollbar*` rules
+   nor a :hover `scrollbar-color` change reaches the painted bar), so the
+   toggle is `overflow-x` itself — a layout change repaints reliably. The
+   resting padding matches the themed bar's height on the WebKit scrollbar
+   path. There, `scroll` reserves that height even when the table fits.
+   Other engines and overlay scrollbars may reserve a different height.
+   Wheel and trackpad scrolling need the pointer over the table, which is
+   already the hover that re-enables scrolling. */
+.tableScroll:where(:global(.md-table-wide):focus-visible) {
+  overflow-x: scroll;
+}
+
+@media (hover: hover) {
+  .tableScroll:where(:global(.md-table-wide):not(:hover, :focus-visible)) {
+    overflow-x: hidden;
+    padding-bottom: var(--dsh-scrollbar-width, 5px);
+  }
+
+  .tableScroll:where(:global(.md-table-wide):hover) {
+    overflow-x: scroll;
+  }
+}
+
+/* Chromium keyboard-focuses scrollable containers by default; the ring uses
+   the sheet's link focus color. */
 .tableScroll:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
@@ -482,10 +510,6 @@
   max-width: 100%;
   margin: 4px 0;
   padding-left: 0;
-}
-
-.markdown.compact .tableScroll > table {
-  z-index: auto;
 }
 
 .compact :is(th, td) {

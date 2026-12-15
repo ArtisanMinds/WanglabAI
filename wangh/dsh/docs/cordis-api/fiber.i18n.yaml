@@ -12,8 +12,8 @@
   en: cb83c8fe525a025a
   zh: 62c39d33376d58b3
 /fiber/ctx-fiber:
-  en: a10e38bf26b4ecfe
-  zh: 7c91817984c95c99
+  en: f3f8f45b65c66bf6
+  zh: 48585882c75cc835
 /fiber/the-fiber-class:
   en: dedcf409ce30c7c0
   zh: fde572baceeb8997
@@ -72,17 +72,17 @@
   en: 86e29934f606aebd
   zh: 93c17cbaa8a5ce21
 /fiber/effect:
-  en: bf5ff8b45417829e
-  zh: 17b384d7375575ef
+  en: 4185da8ad28df0bd
+  zh: d788fc7f06e0e1b6
 /fiber/disposable:
-  en: b405f69de650c34d
-  zh: 5dd7995aaccb5d87
+  en: e75b4f29d2ef773d
+  zh: 62b72b6e9ea46d32
 /fiber/effectmeta:
-  en: cf8a5328f613b1d6
-  zh: a4f37a82c132f0ed
+  en: 4325796effd50047
+  zh: d3e88c87d5a16d38
 /fiber/cordiserror:
   en: aad8cfea867173ba
   zh: 4e41496d22528a09
 /fiber/validationerror:
-  en: 178782124cc15210
-  zh: 2b226f43f48af555
+  en: 6a1e659ab010a13c
+  zh: 7b0ac4712ef24a16

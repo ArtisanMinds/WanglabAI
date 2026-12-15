@@ -39,7 +39,7 @@ from open_webui.utils.agent_terminal import (
     ensure_agent_runtime,
     mint_executor_route_token,
 )
-from open_webui.utils.agent_workspace import AGENT_WORKSPACE_ROOT
+from open_webui.utils.agent_workspace import AGENT_WORKSPACE_ROOT, translate_moved_path, workspace_move_entries
 from open_webui.env import AGENT_TERMINAL_POLICY_ID
 from open_webui.utils.tools import get_tools
 from open_webui.utils.dsh_file_attachments import (
@@ -188,15 +188,29 @@ def _executor_target_cwd(user, session, cwd: str, target: str | None, mode: str)
     scope = shared_folder_workspace_scope(user, session.chat_id)
     if scope is None:
         return cwd
-    roots = (scope.root, *scope.history_roots)
-    approved = [root for root in roots if root != AGENT_WORKSPACE_ROOT and path.is_relative_to(root)]
+    if scope.root != AGENT_WORKSPACE_ROOT and path.is_relative_to(scope.root):
+        return scope.root
     state = getattr(session, "context_state", None) or {}
     if state.get("workspace_imported_root") == scope.root and any(
         PurePosixPath(root).is_relative_to(f"{AGENT_WORKSPACE_ROOT}/.wangh/chats")
         and path.is_relative_to(root) for root in scope.history_roots
     ):
         return scope.root
-    return max(approved, key=len) if approved else cwd
+    return cwd
+
+
+def _executor_moved_file_alias(user, session, cwd: str, target: str | None) -> dict[str, str]:
+    """Authorize a historical path only when an owned move records its destination."""
+    if target is None or not PurePosixPath(target).is_relative_to(AGENT_WORKSPACE_ROOT):
+        return {}
+    if PurePosixPath(target).is_relative_to(cwd) or posixpath.normpath(target) != target or "\\" in target or "\x00" in target:
+        return {}
+    from open_webui.routers.agent_files import shared_folder_workspace_scope
+
+    scope = shared_folder_workspace_scope(user, session.chat_id)
+    moves = scope.moves if scope is not None else workspace_move_entries(getattr(session, "context_state", None))
+    moved = translate_moved_path(target, moves)
+    return {target: moved[0]} if moved else {}
 
 
 def _executor_native_cwd(user, session, run, cwd: str) -> str:
@@ -462,6 +476,7 @@ async def resolve_executor_route(
     route_url, route_key = direct_route
     cwd = _executor_cwd(run)
     native_cwd = await asyncio.to_thread(_executor_native_cwd, user, session, run, cwd)
+    run_cwd = cwd
     approved_cwd = await asyncio.to_thread(
         _executor_target_cwd, user, session, cwd, form_data.target_path, form_data.sandbox_mode,
     )
@@ -476,6 +491,14 @@ async def resolve_executor_route(
             [ref.model_dump() for ref in form_data.attachment_refs],
         ) if form_data.attachment_refs else None
     )
+    file_aliases = {
+        entry["path"]: entry["path"] for entry in (attachment_paths or [])
+        if not PurePosixPath(entry["path"]).is_relative_to(cwd)
+    }
+    if form_data.sandbox_mode != "danger-full-access" and approved_cwd == run_cwd:
+        file_aliases.update(await asyncio.to_thread(
+            _executor_moved_file_alias, user, session, cwd, form_data.target_path,
+        ))
     expires_at = int(time.time()) + 120
     return {
         "url": route_url,
@@ -487,6 +510,7 @@ async def resolve_executor_route(
             expires_at=expires_at,
             persistent_terminal=form_data.persistent_terminal,
             sandbox_mode=form_data.sandbox_mode,
+            file_aliases=file_aliases,
         ),
         "cwd": cwd,
         **({"native_cwd": native_cwd} if native_cwd != cwd else {}),
@@ -553,6 +577,8 @@ async def execute_harness_tool(
         )
     image_tool = form_data.tool_id == "builtin:generate_image"
     professional_tool = form_data.tool_id == "builtin:web_research"
+    from open_webui.routers.dsh_browser import BROWSER_TOOL_IDS, BROWSER_TOOL_NAMES
+    browser_tool = form_data.tool_id in BROWSER_TOOL_IDS
     from open_webui.utils.library.tools import LIBRARY_TOOL_NAMES
 
     library_names = {f"builtin:{name}": name for name in LIBRARY_TOOL_NAMES}
@@ -563,9 +589,10 @@ async def execute_harness_tool(
     writing_tool = form_data.tool_id in writing_names
     if (library_tool or writing_tool) and not getattr(request.app.state, "enable_library", False):
         raise HTTPException(404, detail="Library is not enabled")
-    builtin_tool = image_tool or professional_tool or library_tool or writing_tool
+    builtin_tool = image_tool or professional_tool or library_tool or writing_tool or browser_tool
     expected_name = ("generate_image" if image_tool else "web_research" if professional_tool
-                     else library_names.get(form_data.tool_id) or writing_names.get(form_data.tool_id, ""))
+                     else library_names.get(form_data.tool_id) or writing_names.get(form_data.tool_id)
+                     or BROWSER_TOOL_IDS.get(form_data.tool_id, ""))
     if builtin_tool:
         authorization_event = await asyncio.to_thread(
             Agents.get_event_by_dedupe_key, run.id, "tools:authorization", user_id=user.id
@@ -578,7 +605,7 @@ async def execute_harness_tool(
             or expected_name not in authorization_data.get("tools", [])
         ):
             raise HTTPException(403, detail="This tool is not enabled for this run")
-    elif form_data.name in {"generate_image", "web_research", *library_names.values(), *writing_names.values()}:
+    elif form_data.name in {"generate_image", "web_research", *library_names.values(), *writing_names.values(), *BROWSER_TOOL_NAMES}:
         raise HTTPException(403, detail="This tool requires its session capability")
     raw_tool_ids = [form_data.tool_id] if builtin_tool else form_payload.get("tool_ids")
     if not isinstance(raw_tool_ids, list) or any(
@@ -665,7 +692,14 @@ async def execute_harness_tool(
             return await _with_generated_image_data(response, user, name=form_data.name, session=session) \
                 if image_tool or form_data.name in {"writing_read", "library_paper"} else response
 
-        if library_tool:
+        if browser_tool:
+            from open_webui.routers.dsh_browser import execute_browser_tool
+
+            async def browser_call(**arguments):
+                return await execute_browser_tool(request, user, run.chat_id, form_data.name, arguments)
+
+            loaded = {form_data.name: {"tool_id": form_data.tool_id, "callable": browser_call}}
+        elif library_tool:
             from open_webui.utils.library.tools import execute_library_tool
 
             async def library_call(**arguments):
@@ -736,7 +770,7 @@ async def execute_harness_tool(
             "session_id": run.harness_session_id,
             "arguments_digest": arguments_digest,
         }
-        if builtin_tool and not library_tool and not writing_tool:
+        if image_tool or professional_tool or form_data.name == "browser_action":
             started_key = f"tool-executor:{form_data.call_id}:started"
             started = await asyncio.to_thread(
                 Agents.get_event_by_dedupe_key, run.id, started_key, user_id=user.id
@@ -748,7 +782,9 @@ async def execute_harness_tool(
                     Agents.get_event_by_dedupe_key, run.id, f"professional-search:{run.id}:{form_data.call_id}", user_id=user.id
                 ) if professional_tool else None
                 if professional_result is None:
-                    raise HTTPException(409, detail="Tool call was already submitted; retrying cannot create another charge")
+                    detail = ("Browser action was already submitted. Inspect the visible page before retrying."
+                              if browser_tool else "Tool call was already submitted; retrying cannot create another charge")
+                    raise HTTPException(409, detail=detail)
             await asyncio.to_thread(
                 Agents.append_event, run.id, "tool.executor.started", receipt_data,
                 dedupe_key=started_key, ignorable=True,

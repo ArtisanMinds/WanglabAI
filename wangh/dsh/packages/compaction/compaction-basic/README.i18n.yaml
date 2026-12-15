@@ -30,8 +30,8 @@
   en: 4cb2cf8d1d233aee
   zh: 7585c584613464ce
 /deepseek-ai-dsh-compaction-basic/use-this-package/switching-models:
-  en: 0fc08b780180d8b0
-  zh: 5be0d1d75cd63c97
+  en: 7d25c11be9872c36
+  zh: 235d6e4ee2d94b47
 /deepseek-ai-dsh-compaction-basic/use-this-package/on-demand-condensation-with-compact:
   en: 4c5067e4c57ca708
   zh: 1c0e70319b9b2112
@@ -45,11 +45,11 @@
   en: 12415eb4d18d7a84
   zh: 8e8b77a6698b66d3
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/automatic-triggers-and-overflow-recovery:
-  en: 7691e9fb29065878
-  zh: ccfa41e63d1d2100
+  en: 081fa2ae72ddd54f
+  zh: d25a3f4590e8bb7e
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/summarization-mechanics:
-  en: 2a3000198037afca
-  zh: 1b3710507d303722
+  en: de71e1e1e4c1eb08
+  zh: 7f4e3ad7b594afa0
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/the-region-transaction:
   en: 8398dfa8d56d5fd3
   zh: 161e1189ce7b481c
@@ -96,8 +96,8 @@
   en: 8901fdcd79f26756
   zh: 6c351562328d82ed
 /deepseek-ai-dsh-compaction-basic/known-limitations-and-deferred-work:
-  en: d1f8006be3729f16
-  zh: 3a0fe37297e74243
+  en: 566ef30ba73d0531
+  zh: 060daafbe3acfceb
 /deepseek-ai-dsh-compaction-basic/known-limitations-and-deferred-work/dev-note:
   en: 1fec7b90c3b68c49
   zh: ad9ae54a598846d0

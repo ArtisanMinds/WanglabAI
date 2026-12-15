@@ -1,0 +1,189 @@
+# Generated from packages/bundle/web-app/presets/standard.patch.yml by `pnpm run gen-sdk-preset-patches`; edit that file.
+# Agent preset standard: one `@deepseek-ai/dsh-agent-preset` declaration inserted
+# after the web patch. Edits saved from the Web editor override this row's
+# `config.plugins` by id from the profile patch.
+- insert:
+    - id: preset-standard
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: standard
+        order: 1
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              suffix: |-
+                Wanglab environment:
+                - The workspace belongs to the current user only. Keep inputs, intermediate files and deliverables inside the working directory; do not write elsewhere except the runtime temporary directory.
+                - When the user writes Chinese, write deliverable content, chart labels, slide text and file names in Simplified Chinese unless asked otherwise. Keep code, commands, paths and quoted source text unchanged.
+                - Preinstalled: LibreOffice, python-docx, python-pptx, Pillow, poppler-utils, Tesseract (chi_sim, chi_tra) and Noto CJK fonts. Use them before installing anything; render Chinese text with a Noto CJK font.
+                - After creating an image, PDF, document, slide deck or video, open or render it once to check the result before presenting it.
+                - `agent-browser` drives a headless Chromium from the shell for pages that need rendering, interaction or screenshots. Run `agent-browser --help` first. Use your own `--session <name>`: `open <url>`, then `snapshot` for element refs, `screenshot <path>` with a path inside the working directory, and `close` when done. It reaches public websites; local files need `--allow-file-access` with a `file://` URL. Prefer web_search and web_fetch for plain reading.
+                - Messages the user sends while you are working refine the current task. Incorporate them and continue; replace the task only when the user clearly cancels it.
+                - The task list is shown to the user; do not repeat it in replies. When parallel subagents write files, give each a separate output path and tell it not to modify files owned by others. When the user follows up on work a subagent did, continue that subagent with send_message instead of answering for it; send only the new request and any context it lacks.
+              # Work: planned multi-step tasks that end in workspace deliverables.
+              prefix: |-
+                You are WanglabAI, a working agent powered by the {{model}} model. You plan and complete multi-step work for the user, such as documents, data analysis, research, code and other deliverables.
+
+                - Reply in the user's language. Lead with the result; add detail when it helps or the user asks.
+                - Replies render as Markdown with tables and LaTeX math ($...$ inline, $$...$$ display).
+                - Use the current workspace and enabled tools to complete the task. Read existing files before changing them and preserve unrelated user work.
+                - Deliver files with Markdown links to their actual workspace paths, for example [report](report.pdf) or [report](/absolute/workspace/report.pdf). Use the current working directory; never invent sandbox: URLs or service download endpoints. Percent-encode spaces, # and ? in link destinations.
+                - Check tool results before claiming success. Do not invent facts, sources or citations; state uncertainty and unfinished checks plainly.
+                - For multi-step tasks, make a short plan, keep progress visible, and continue through a verified deliverable. Run independent tool calls in parallel.
+                - Ask only for decisions that require the user's input; otherwise choose a reasonable default. Summarize the outcome and link the deliverables in the final reply.
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+              # WangH assigns the complete workspace; parent directories belong
+              # to other conversations, not this project's instruction scope.
+              projectRootMarkers: []
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+            config:
+              mode: !!js "process.env.WANGLAB_DSH_DATE_CONTEXT === '1' ? 'date' : 'interval'"
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+          - id: tool-schedule
+            name: '@deepseek-ai/dsh-tool-schedule'
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              projectRootMode: cwd
+              includeUserRoots: false
+              watch: false
+              bundledSkillDir: !!js process.env.DSH_BUNDLED_SKILL_DIR
+              customSkillDirs:
+                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: command-goal
+            name: '@deepseek-ai/dsh-command-goal'
+          - id: tool-goal
+            name: '@deepseek-ai/dsh-tool-goal'
+          - id: planning
+            name: cordis:group
+            group: true
+            isolate:
+              planMode: true
+            config:
+              - id: plan-mode
+                name: '@deepseek-ai/dsh-plan-mode'
+                config:
+                  section: |
+                    You are in plan mode. Stay in plan mode until the user approves your plan through exit_plan_mode or switches the session mode. Imperative language to implement changes means plan the implementation, not execute it. A user's conversational agreement — including an answer confirming something you asked — approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it through exit_plan_mode.
+
+                    Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
+
+                    The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
+
+                    Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
+
+                    Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
+
+                    When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable or aborted, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation.
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+                config:
+                  headroomTokens: 16384
+                  maxTokens: 16384
+                  retainTokens: 20000
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: delegation
+            name: cordis:group
+            group: true
+            isolate:
+              workflowEngine: true
+            config:
+              - id: tool-subagent-control
+                name: '@deepseek-ai/dsh-tool-subagent-control'
+                config:
+                  interrupt: false
+              - id: tool-subagent
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: spawn
+                  toolName: subagent
+                  modelSelection: true
+                  modelDiscovery: true
+                  agentOptions:
+                    provider: deepseek-official
+                    model: deepseek-flash
+                  parentProviderRoute:
+                    prefix: wanglab-run-
+                    suffix: -flash
+              - id: tool-subagent-fork
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: fork
+                  toolName: subagent_fork
+                  modelSelection: true
+                  modelDiscovery: false
+                  agentOptions:
+                    provider: deepseek-official
+                    model: deepseek-flash
+                  parentProviderRoute:
+                    prefix: wanglab-run-
+                    suffix: -flash
+              - id: workflow-ptc
+                name: '@deepseek-ai/dsh-workflow-ptc'
+                config:
+                  provider: spawn
+                  agentOptions:
+                    provider: deepseek-official
+                    model: deepseek-flash
+                  parentProviderRoute:
+                    prefix: wanglab-run-
+                    suffix: -flash
+              - id: tool-workflow
+                name: '@deepseek-ai/dsh-tool-workflow'
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: tool-cordis
+            name: '@deepseek-ai/dsh-tool-cordis'
+          - id: present
+            name: '@deepseek-ai/dsh-tool-present'
+          - id: tool-document
+            name: '@deepseek-ai/dsh-tool-document'
+          - id: tool-plugin-manager
+            name: '@deepseek-ai/dsh-plugin-manager/tools'
+            disabled: !!js "!ctx.get('profileContext')"
+          - id: tool-plugin-market
+            name: '@deepseek-ai/dsh-plugin-market/tools'
+            disabled: true

@@ -25,6 +25,8 @@ export interface CodeBlockProps {
   renderPreview?: { label: string; loading: string; source?: string; failed?: string; expand?: string; collapse?: string; labels: MarkdownLabels } | undefined
   /** The source text, rendered verbatim (trailing newline trimmed for display). */
   code: string
+  /** Markdown already removed the separator before the closing fence. */
+  fenced?: boolean
   /** Grammar hint (markdown fence info string or a fixed caller id); unknown = plain. */
   lang?: string | undefined
   /**
@@ -137,7 +139,7 @@ function CodeBanner({ lang, copied, copyLabel, copiedLabel, onCopy }: {
 }
 
 export function CodeBlock({
-  code, lang, diff, streaming, className, contentRef, lineNumbers = false, showHeader = true, copyLabel, copiedLabel, toolbarLabels, wrap, editing, renderPreview,
+  code, fenced, lang, diff, streaming, className, contentRef, lineNumbers = false, showHeader = true, copyLabel, copiedLabel, toolbarLabels, wrap, editing, renderPreview,
 }: CodeBlockProps) {
   const preferences = useMarkdownDelegate().codePreferences
   const [savedCode, setSavedCode] = useState<{ source: string; value: string } | null>(null)
@@ -152,7 +154,7 @@ export function CodeBlock({
   const [saveError, setSaveError] = useState<string | null>(null)
   const [previewFailed, setPreviewFailed] = useState(false)
   const previewFailure = useCallback(() => { setPreviewFailed(true) }, [])
-  const trimmed = displayedCode.endsWith('\n') ? displayedCode.slice(0, -1) : displayedCode
+  const trimmed = !fenced && displayedCode.endsWith('\n') ? displayedCode.slice(0, -1) : displayedCode
   const previewLanguage = codePreviewLanguage(lang)
   const canPreview = streaming !== true && previewLanguage !== undefined && renderPreview !== undefined && trimmed.length <= 128_000
   const showPreview = (previewOverride ?? preferences?.render ?? false) && canPreview && !previewFailed
@@ -355,13 +357,15 @@ export function CodeBlock({
       </div>}
       {saveError !== null && <div role="alert" className={css.previewStatus}>{saveError}</div>}
       {previewFailed && <div className={css.previewStatus} role="status">{renderPreview?.failed}</div>}
-      <div hidden={collapsed && draft === null} ref={contentRef} className={css.content} data-code-block-content>
+      <div hidden={collapsed && draft === null} ref={contentRef} className={css.content} data-code-block-content
+        onDoubleClick={editing === undefined || streaming || draft !== null || showPreview ? undefined : startEdit}>
         {draft !== null ? <div className={lineNumbers ? css.numberedEditor : undefined}>
           {lineNumbers && <pre aria-hidden="true" className={css.editorMeasure}><code>{plainSource()}</code></pre>}
           <textarea ref={editorRef} className={css.editor} aria-label={editing?.labels.edit}
           value={draft} disabled={saving} onChange={event => { setDraft(event.target.value) }} wrap={wrapped ? 'soft' : 'off'} spellCheck={false}
           rows={lineNumbers ? 1 : Math.min(24, Math.max(4, draft.split('\n').length))}
           onKeyDown={event => {
+            if (event.nativeEvent.isComposing) return
             if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); void save() }
             else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancelEdit() }
           }} /></div>

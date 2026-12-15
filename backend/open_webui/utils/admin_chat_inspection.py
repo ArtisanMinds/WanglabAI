@@ -12,7 +12,7 @@ from open_webui.models.agents import Agents
 from open_webui.models.chats import Chats
 from open_webui.models.users import Users
 from open_webui.routers import dsh_web
-from open_webui.utils.dsh_scope_wire import ScopedStreams, internal_request, scoped_access_baseline, session_address_allowed
+from open_webui.utils.dsh_scope_wire import OFFICE_PREVIEW_METHODS, ScopedStreams, internal_request, scoped_access_baseline, session_address_allowed
 
 
 _READ_METHODS = frozenset({
@@ -26,9 +26,12 @@ _REMOTE_READ_METHODS = frozenset({
     "session/attachment", "session/modelCatalog", "session/toolCatalog", "skills/list",
     "agentPresets/list", "permissionPresets/catalog", "settings/describe", "commands/list",
     "workspaceFiles/list", "workspaceFiles/read", "workspaceFiles/readBytes", "workspaceFiles/stat",
-    "officeToPdf/generation", "officeToPdf/render",
+    *OFFICE_PREVIEW_METHODS,
 })
-_REMOTE_READ_STREAMS = frozenset({"session/follow", "session/control", "workspace/follow", "remoteAccess/follow", "$events"})
+_REMOTE_READ_STREAMS = frozenset({
+    "session/follow", "session/control", "workspace/follow", "remoteAccess/follow",
+    "job/list", "workspaceFiles/changes", "$events",
+})
 _LOCAL_BOOTSTRAP = {
     "credentials.describe": {"credentials": {}},
     "dynamicCordisRunner/inventory": [],
@@ -169,10 +172,13 @@ async def _inspection_remote_http(request, chat, admin, context, path, value):
     owner = admin if str(admin.id) == str(chat.user_id) else await asyncio.to_thread(Users.get_user_by_id, chat.user_id)
     if owner is None:
         raise HTTPException(404, "Conversation owner not found")
-    rejected = dsh_web._validate_scoped_rpc_envelope(context, envelope, owner)
+    method, rpc_id = envelope["method"], envelope["rpcId"]
+    rejected = dsh_web._validate_scoped_rpc_envelope(
+        context, envelope, owner,
+        defer_file_scope=method.startswith("workspaceFiles.") or method == "officeToPdf.render",
+    )
     if rejected is not None:
         return rejected
-    method, rpc_id = envelope["method"], envelope["rpcId"]
     if method == "session.list":
         result = {"items": [{
             "sessionId": context.harness_session_id, "updatedAt": chat.updated_at * 1000,
@@ -244,6 +250,8 @@ async def inspection_http(
     if request.method == "GET" and path == "_wangh/billing":
         billing = None if legacy else await asyncio.to_thread(Agents.billing_summary, session.id, chat.user_id)
         return Response(json.dumps(billing), media_type="application/json", headers={"Cache-Control": "private, no-store"})
+    if request.method == "GET" and dsh_web._is_static_resource_path(path, request.url.query):
+        return await dsh_web._proxy_http(request, path, admin)
     if request.method == "GET" and path == "api/file" and not legacy:
         owner = admin if str(admin.id) == str(chat.user_id) else await asyncio.to_thread(Users.get_user_by_id, chat.user_id)
         if owner is None:
@@ -330,13 +338,15 @@ class InspectionStreams(ScopedStreams):
         endpoint = frame.get("endpoint")
         if endpoint not in _REMOTE_READ_STREAMS:
             return False
-        if endpoint != "session/follow":
+        if endpoint not in {"session/follow", "job/list"}:
             return super().admit(frame)
         payload = frame.get("payload")
         args = payload.get("args") if isinstance(payload, dict) else None
         request = args.get("request") if isinstance(args, dict) else None
         if not isinstance(request, dict):
             return False
+        if endpoint == "job/list":
+            return set(request) == {"sessionId"} and super().admit(frame)
         limit = request.get("maxMessages", 50)
         if type(limit) is not int or not 1 <= limit <= 500 or not super().admit(frame):
             return False
@@ -359,7 +369,12 @@ class InspectionStreams(ScopedStreams):
     def filter(self, frame: object) -> dict | None:
         if isinstance(frame, dict) and isinstance(frame.get("value"), dict) and frame["value"].get("type") == "waterfall":
             return None
-        return super().filter(frame)
+        result = super().filter(frame)
+        if result is not None and self.streams.get(result["streamId"]) == "job/list":
+            # The session panel always subscribes. Inspection shows saved history,
+            # so omit the live roster, which can also contain Host-wide jobs.
+            return {**result, "value": {"type": "rows", "jobs": []}}
+        return result
 
 
 async def inspection_events(
@@ -368,6 +383,11 @@ async def inspection_events(
     if path == "api/remote.mux":
         if target is None or context is None or user is None or authorize is None:
             await websocket.close(code=4403, reason="Conversation inspection is read-only")
+            return
+        owner_id = str(dsh_web._chat_value(context.chat, "user_id", user.id))
+        owner = user if str(user.id) == owner_id else await asyncio.to_thread(Users.get_user_by_id, owner_id)
+        if owner is None:
+            await websocket.close(code=4404, reason="Conversation owner not found")
             return
 
         async def check_access():
@@ -385,7 +405,7 @@ async def inspection_events(
 
         tasks = {
             asyncio.create_task(dsh_web._proxy_websocket(websocket, path, user, context=context,
-                streams=InspectionStreams(session_id, context.workspace_root), target=target)),
+                streams=InspectionStreams(session_id, context.workspace_root), target=target, workspace_user=owner)),
             asyncio.create_task(check_access()),
         }
         try:

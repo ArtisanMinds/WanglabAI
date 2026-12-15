@@ -1,8 +1,10 @@
+import { historyContextEn } from './history-context.ts'
 /** French common-namespace dictionary. */
 import type { en } from './en.ts'
 
 /** Complete French copy for the common namespace. */
 export const fr = {
+  ...historyContextEn,
   'ok': 'OK',
   'cancel': 'Annuler',
   'close': 'Fermer',
@@ -34,7 +36,7 @@ export const fr = {
   'collapse': 'Réduire',
   'expand': 'Développer',
   'back': 'Retour',
-  'brand.localBuild': 'Version locale de DSH',
+  'brand.localBuild': 'Version locale de WanglabAI',
   'workspace.defaultName': 'Espace de travail par défaut',
   'unknown': 'Inconnu',
   'none': 'Aucun',

@@ -59,12 +59,13 @@ def office(monkeypatch):
                                release=Mock(), data=state.content)
 
     async def upload(request, user, context):
-        async with request.form() as data:
+        async with request.form(max_files=1, max_fields=0) as data:
             file = data["file"]
             content = await file.read()
             state.uploads.append({"name": file.filename, "directory": request.query_params["directory"],
                                   "etag": request.headers["if-match"], "content": content,
                                   "authorization": request.headers.get("authorization")})
+            state.upload_content_disposition = file.headers["content-disposition"]
         if request.headers["if-match"] != state.version:
             raise HTTPException(412, "File changed")
         state.content = content
@@ -143,11 +144,13 @@ async def test_config_uses_existing_scope_version_and_service_specific_capabilit
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("suffix,zoom", [("docx", -2), ("pptx", -1)])
+@pytest.mark.parametrize("suffix,zoom", [("doc", -2), ("docx", -2), ("ppt", -1), ("pptx", -1)])
 async def test_config_uses_native_single_user_controls_and_fit_modes(office, suffix, zoom):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=office.app), base_url="http://web") as client:
         value = (await config(client, office, path=f"/workspace/document.{suffix}"))["config"]
         editor = value["editorConfig"]
+        assert value["document"]["fileType"] == suffix
+        assert value["documentType"] == ("word" if zoom == -2 else "slide")
         assert editor["customization"]["zoom"] == zoom
         assert editor["customization"]["layout"]["toolbar"]["collaboration"] is False
         for option in ("plugins", "macros", "comments", "help", "feedback"):
@@ -191,6 +194,7 @@ async def test_force_saves_and_final_close_reuse_latest_etag_and_duplicate_callb
             assert response.json() == {"error": 0}
             assert office.state.uploads[-1] == {"name": "演示.docx", "directory": "/workspace", "etag": expected,
                                                "content": output, "authorization": None}
+            assert office.state.upload_content_disposition == 'form-data; name="file"; filename="演示.docx"'.encode().decode("latin-1")
             expected = office.state.version
             replay = await client.post(result["config"]["editorConfig"]["callbackUrl"], json=body, headers=headers)
             assert replay.json() == {"error": 0}
@@ -198,6 +202,19 @@ async def test_force_saves_and_final_close_reuse_latest_etag_and_duplicate_callb
             observed = (await client.get(result["statusUrl"])).json()
             assert observed["version"] == observed["currentVersion"] == expected
             assert observed["status"] == ("saved" if status == 6 else "closed")
+
+
+@pytest.mark.asyncio
+async def test_callback_preserves_quotes_and_rejects_multipart_header_breaks(office):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=office.app), base_url="http://web") as client:
+        for filename, saved in [('方案 "摘要".pptx', True), ("notes\r\ninvalid.pptx", False)]:
+            result = await config(client, office, path=f"/workspace/{filename}")
+            url = "http://docs/cache/files/document/output.pptx"
+            office.state.outputs[url] = b"saved presentation"
+            body, headers = callback(result, 6, url)
+            response = await client.post(result["config"]["editorConfig"]["callbackUrl"], json=body, headers=headers)
+            assert response.json() == {"error": 0 if saved else 1}
+        assert [upload["name"] for upload in office.state.uploads] == ['方案 "摘要".pptx']
 
 
 @pytest.mark.asyncio
@@ -423,3 +440,21 @@ async def test_service_download_stream_is_bounded_and_does_not_follow_redirects(
         assert redirected == []
     finally:
         await runner.cleanup()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ext", ["doc", "ppt"])
+async def test_legacy_office_save_uses_conditional_conversion_for_matching_family_only(office, ext):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=office.app), base_url="http://web") as client:
+        result = await config(client, office, path="/workspace/file." + ext)
+        callback_url = result["config"]["editorConfig"]["callbackUrl"]
+        body, headers = callback(result, 6, filetype="pptx" if ext == "doc" else "docx")
+        assert (await client.post(callback_url, json=body, headers=headers)).status_code == 400
+        office.fetch.assert_not_awaited()
+        url = "http://docs/cache/files/document/output." + ext + "x"
+        office.state.outputs[url] = b"edited office file"
+        body, headers = callback(result, 6, url, filetype=ext + "x")
+        assert (await client.post(callback_url, json=body, headers=headers)).json() == {"error": 0}
+        request = office.dsh._upload_dsh_workspace_file.await_args.args[0]
+        assert request.url.path == office.base + "/upload"
+        assert office.state.uploads[0]["name"] == "file." + ext
+        assert office.state.uploads[0]["etag"] == '"v1"'

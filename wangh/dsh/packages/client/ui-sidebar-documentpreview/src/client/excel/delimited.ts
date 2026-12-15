@@ -2,7 +2,8 @@
 import Papa from 'papaparse'
 import type { Sheet } from '@fortune-sheet/core'
 import { ExcelPreviewError } from './error.ts'
-import { formatCell, initialSelection, type ExcelLimits, type ExcelPreview } from './model.ts'
+import { formatCell, initialSelection } from './format-cell.ts'
+import type { ExcelLimits, ExcelPreview } from './model.ts'
 
 /**
  * Parse delimited UTF-8 or BOM-marked UTF-16 without type inference.

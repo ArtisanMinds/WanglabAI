@@ -3,7 +3,8 @@ import { read, set_cptable, utils, SSF, type CellObject, type WorkBook } from 'x
 import * as codepages from 'xlsx/dist/cpexcel.full.mjs'
 import type { Cell, Sheet, SheetConfig } from '@fortune-sheet/core'
 import { ExcelPreviewError } from './error.ts'
-import { formatCell, initialSelection, type ExcelLimits, type ExcelPreview } from './model.ts'
+import { formatCell, initialSelection } from './format-cell.ts'
+import type { ExcelLimits, ExcelPreview } from './model.ts'
 
 set_cptable(codepages)
 // SheetJS publishes SSF as `any`; this is the one formatter capability used by the adapter.

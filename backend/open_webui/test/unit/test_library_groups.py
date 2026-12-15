@@ -372,12 +372,19 @@ async def test_share_copy_discussion_and_revocation(lab):
         assert share["library_paper_id"] == paper["id"] and share["annotations"][0]["content"] == "key idea"
         assert (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"]})).status_code == 409
 
+        original = await http.get(f"/library/papers/{paper['id']}/content")
+        download = f"/library/groups/shares/{share['id']}/content"
         act(lab, "carol")
+        assert (await http.get(download)).status_code == 404
         assert (await http.get("/library/groups/lab/shares")).status_code == 404
         assert (await http.post(f"/library/groups/shares/{share['id']}/library")).status_code == 404
         assert (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"]})).status_code == 404
 
         act(lab, "bob")
+        assert (await http.head(download)).headers["content-disposition"].startswith("attachment")
+        pdf = await http.get(download)
+        assert pdf.status_code == 200 and pdf.content == original.content
+        assert pdf.headers["content-type"] == "application/pdf"
         listed = (await http.get("/library/groups/lab/shares")).json()["items"]
         assert listed[0]["sharer_name"] == "Alice" and listed[0]["translation"]["completed"] == 1
         assert listed[0]["translation"]["total"] == 2 and listed[0]["library_paper_id"] is None
@@ -425,6 +432,7 @@ async def test_share_copy_discussion_and_revocation(lab):
         assert (await http.delete(f"/library/groups/comments/{comment['id']}")).status_code == 200
         assert (await http.delete(f"/library/groups/shares/{share['id']}")).json() == {"removed": True}
         act(lab, "bob")
+        assert (await http.get(download)).status_code == 404
         assert (await http.get("/library/groups/lab/shares")).json()["items"] == []
         assert (await http.get(f"/library/papers/{copy['id']}")).status_code == 200
 

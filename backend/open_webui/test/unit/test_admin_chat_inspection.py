@@ -833,6 +833,22 @@ def test_current_remote_list_is_exact_local_and_has_no_agent_capability(inspecti
     rpc.assert_not_awaited()
 
 
+def test_inspection_reuses_the_static_proxy_for_native_package_assets(inspection, monkeypatch):
+    from starlette.responses import Response
+
+    client, identity, _, _, _ = inspection
+    identity.id, identity.role = "owner", "user"
+    proxy = AsyncMock(return_value=Response(b"font", media_type="font/woff2"))
+    monkeypatch.setattr(dsh_web, "_proxy_http", proxy)
+    path = "plugins/@deepseek-ai/dsh-client-ui-primitives/assets/vendor/katex/dist/fonts/KaTeX_Main-Regular-c884086c25ce.woff2"
+    response = client.get(f"/chat/preview/dsh/{path}")
+    assert response.status_code == 200 and response.content == b"font"
+    assert proxy.call_args.args[1:] == (path, identity)
+    assert client.get("/chat/preview/dsh/plugins/events").status_code == 403
+    assert client.get(f"/chat/preview/dsh/{path.replace('assets/vendor', 'assets/%2e%2e')}").status_code == 403
+    proxy.assert_awaited_once()
+
+
 def test_inspection_remote_streams_reuse_native_follow_without_claiming_decisions():
     from open_webui.utils.admin_chat_inspection import InspectionStreams
     streams = InspectionStreams("native", "/workspace")
@@ -847,7 +863,9 @@ def test_inspection_remote_streams_reuse_native_follow_without_claiming_decision
     assert session_grant["resource"] == {"kind": "session", "id": "native"}
     assert "session/follow" in session_grant["actions"]
     assert "session/prompt" not in session_grant["actions"]
+    assert "job/list" in session_grant["actions"]
     assert "job/follow" not in session_grant["actions"]
+    assert "workspaceFiles/changes" in session_grant["actions"]
     request = {"address": {"kind": "session", "sessionId": "native"}, "assistantStream": True,
         "activate": True, "maxMessages": 500, "turnWindow": {"minMessages": 50, "minTurns": 2}}
     assert streams.admit(opening("follow", "session/follow", {"request": request}))
@@ -859,6 +877,16 @@ def test_inspection_remote_streams_reuse_native_follow_without_claiming_decision
         "address": {"kind": "session", "sessionId": "other"}}}))
     assert not streams.admit(opening("unbounded", "session/follow", {"request": {
         "address": {"kind": "session", "sessionId": "native"}, "maxMessages": 501}}))
+    assert not streams.admit(opening("foreign-jobs", "job/list", {"request": {"sessionId": "foreign"}}))
+    assert not streams.admit(opening("malformed-jobs", "job/list", {"request": {"sessionId": "native", "jobId": "other"}}))
+    assert streams.admit(opening("jobs", "job/list", {"request": {"sessionId": "native"}}))
+    roster = {"type": "item", "streamId": "jobs", "value": {"type": "rows", "jobs": [
+        {"id": "native-job", "owner": "native"}, {"id": "unowned-job"},
+    ]}}
+    assert streams.filter(roster) == {**roster, "value": {"type": "rows", "jobs": []}}
+    assert streams.admit(opening("files", "workspaceFiles/changes", {"workspaceFileScopeId": "native", "path": "/workspace"}))
+    assert not streams.admit(opening("foreign-files", "workspaceFiles/changes", {"workspaceFileScopeId": "other", "path": "/workspace"}))
+    assert streams.filter(snapshot) == snapshot
     assert not streams.admit(opening("job", "job/follow", {"request": {"sessionId": "native"}}))
     assert not streams.admit(opening("mutate", "session/prompt", {"request": {"sessionId": "native"}}))
     assert not streams.admit(opening("malformed", "session/follow", []))
@@ -880,9 +908,11 @@ async def test_native_inspection_revoked_access_closes_and_reclaims_carrier(monk
     from open_webui.utils import admin_chat_inspection
     cancelled = asyncio.Event()
     started = asyncio.Event()
+    owner = SimpleNamespace(id="owner", role="user")
     async def carrier(*args, **kwargs):
         assert isinstance(kwargs["streams"], admin_chat_inspection.InspectionStreams)
         assert kwargs["target"] == "assigned"
+        assert kwargs["workspace_user"] is owner
         started.set()
         try:
             await asyncio.Event().wait()
@@ -890,10 +920,12 @@ async def test_native_inspection_revoked_access_closes_and_reclaims_carrier(monk
             cancelled.set()
     monkeypatch.setattr(dsh_web, "_proxy_websocket", carrier)
     monkeypatch.setattr(admin_chat_inspection, "_INSPECTION_ACCESS_CHECK_INTERVAL_SECONDS", 0.001)
+    monkeypatch.setattr(admin_chat_inspection.Users, "get_user_by_id", lambda user_id: owner if user_id == owner.id else None)
     def revoke():
         raise HTTPException(404, "Conversation not found")
     websocket = SimpleNamespace(close=AsyncMock())
     await asyncio.wait_for(admin_chat_inspection.inspection_events(websocket, "assigned", "native", "api/remote.mux",
-        context=SimpleNamespace(workspace_root="/workspace"), user=SimpleNamespace(id="owner"), authorize=revoke), 1)
+        context=SimpleNamespace(workspace_root="/workspace", chat=SimpleNamespace(user_id=owner.id)),
+        user=SimpleNamespace(id="admin", role="admin"), authorize=revoke), 1)
     assert started.is_set() and cancelled.is_set()
     websocket.close.assert_awaited_once_with(code=4403, reason="Conversation access revoked")

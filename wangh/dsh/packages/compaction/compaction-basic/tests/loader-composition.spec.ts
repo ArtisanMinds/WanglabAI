@@ -43,6 +43,9 @@ async function loadYaml(lines: readonly string[]): Promise<Context> {
   await context.plugin(Loader)
   fixture = new Context()
   await fixture.plugin(MemorySessionDataService)
+  await fixture.plugin(SessionStore)
+  await fixture.plugin(SessionProjectionRegistry)
+  await fixture.plugin(TokenMeter)
   context.loader.builtins.include = Include
   const modules = new Map<string, unknown>([
     ['@deepseek-ai/dsh-llm', LlmRuntime],
@@ -124,7 +127,7 @@ describe('real Loader composition', () => {
     expect(calls).toHaveLength(1)
     expect(calls[0]).toMatchObject({ ...route, purpose: 'compaction' })
     expect(loaded.tokenMeter.measure(session).totalTokens).toBeLessThan(20000)
-    const projections = loaded.sessionProjections.snapshot(session).values
+    const projections = fixture.sessionProjections.getProjections(session, ['contextPressure', 'tokenUsage']).values
     expect({ requests: calls.length, before: projections.contextPressure?.lastCompaction?.beforeTokens,
       reestimated: loaded.tokenMeter.measure(session).baseline.kind,
       belowRetainedBudget: loaded.tokenMeter.measure(session).totalTokens < 20000,
@@ -145,7 +148,7 @@ describe('real Loader composition', () => {
       message: createAssistantMessage({ content: [], source: route }) }, { surfaceOp: 'append' })
     session.append('step/end', { turn: 2, step: 2 })
     expect(loaded.tokenMeter.measure(session).totalTokens).toBe(12000)
-    expect(loaded.sessionProjections.snapshot(session).values.contextPressure?.projectedTokens).toBe(12000)
+    expect(fixture.sessionProjections.getProjections(session, ['contextPressure']).values.contextPressure?.projectedTokens).toBe(12000)
   })
 
   it('records the last answering route when a restored session has a later unanswered header', async () => {

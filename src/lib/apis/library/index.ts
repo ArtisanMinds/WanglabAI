@@ -378,6 +378,7 @@ export const saveReadingProgress = (token: string, paperId: string, progress: Li
 export const updatePaper = (token: string, paperId: string, patch: Partial<LibraryPaper>, options: Pick<RequestInit, 'keepalive'> = {}) =>
 	request<LibraryPaper>(token, `/papers/${id(paperId)}`, { ...options, method: 'PATCH', body: JSON.stringify(patch) });
 export const paperContentUrl = (paperId: string) => `${endpoint}/papers/${id(paperId)}/content`;
+export const shareContentUrl = (shareId: string) => `${endpoint}/groups/shares/${id(shareId)}/content`;
 export const listBlocks = (token: string, paperId: string, pageIndex: number, signal?: AbortSignal) =>
 	request<Items<LibraryBlock> & { page_notes?: LibraryPageNote[] }>(token, `/papers/${id(paperId)}/blocks?page_index=${pageIndex}&limit=500`, { signal });
 export const getLibrarySettings = (token: string, paperId?: string) => request<LibrarySettings>(token, `/settings${paperId ? `?paper_id=${id(paperId)}` : ''}`);

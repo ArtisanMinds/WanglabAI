@@ -54,7 +54,7 @@ async function boot(platform: ShortcutPlatform = 'macos', runtime: 'desktop' | '
     }),
   }
   const openTabs = createSnapshotStore<readonly { sessionId: string; tabId: TabId }[]>([])
-  const target = { sessionId: 'session', paneId: 'pane' }
+  const target: { sessionId: string; paneId: string; tabId?: TabId } = { sessionId: 'session', paneId: 'pane' }
   const sidebar = { openTabs, commandTarget: vi.fn<() => typeof target | undefined>(() => target),
     openTabFromTarget: vi.fn() }
   const registry = new ShortcutRegistry(runtime, platform)
@@ -159,6 +159,24 @@ describe('ui-sidebar-browser apply', () => {
       expect(h.registry.dispatch(gesture, context, consume).status).toBe('blocked')
     } finally { await h.fiber.dispose() }
     expect(h.registry.catalog.getSnapshot()).toEqual([])
+  })
+
+  it('routes the Web address shortcut to the focused Browser tab', async () => {
+    const h = await boot('windows', 'web')
+    const injectFace = h.registered[0]!.inject as (sessionId: string, actions: unknown) => BrowserInjected
+    const browser = injectFace(h.target.sessionId, { replace: vi.fn(), forget: vi.fn() })
+    const tabId = 'browser-1' as TabId
+    const focus = vi.fn()
+    const release = browser.bindAddressFocus(tabId, focus)
+    const gesture = { code: 'KeyL', control: true, meta: false, alt: true, shift: false,
+      repeat: false, composing: false, defaultPrevented: false }
+    const invoke = () => h.registry.dispatch(gesture, { region: 'editable', modal: null, target: null }, vi.fn())
+    expect(invoke().status).toBe('blocked')
+    h.sidebar.commandTarget.mockReturnValue({ ...h.target, tabId })
+    expect(invoke().status).toBe('handled')
+    expect(focus).toHaveBeenCalledOnce()
+    release()
+    expect(invoke().status).toBe('blocked')
   })
 
   it('publishes the macOS Web Browser default', async () => {

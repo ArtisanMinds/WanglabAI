@@ -40,6 +40,10 @@ import {
   groupTrajectoryVirtualRows, trajectoryVirtualRecordKey,
 } from './trajectory-virtual-rows.ts'
 import type { TrajectoryVirtualRow } from './trajectory-virtual-rows.ts'
+import {
+  historyCatalogEntries, historyCatalogEntry, historyContextKind, historyContextText,
+  historyProducerLabel, historySectionLabel, historySectionText, historySnapshotSections,
+} from '@deepseek-ai/dsh-util-values/src/history-context.ts'
 import type { TrajectoryTurnModel } from './layout.ts'
 import { trajectoryPreviewText } from './trajectory-preview.ts'
 import type { TrajectoryKey, TrajectoryTranslate } from './locales.ts'
@@ -1100,6 +1104,8 @@ function recordDisplayText(cell: TrajectoryCellProps, t: TrajectoryTranslate): s
   if (isToolCallOnly(cell, t)) return ''
   const program = codeProgram(cell)
   if (program !== undefined) return `${cell.toolName} · ${program.description.replace(/\s+/g, ' ')}`
+  const contextLabel = cell.kind === 'context' ? historyProducerLabel(cell.messageSource, null, t) : null
+  if (contextLabel !== null) return contextLabel
   if (cell.previewMarkdown !== undefined) {
     const preview = trajectoryPreviewText(cell.previewMarkdown)
     if (cell.text === '') return preview
@@ -1162,7 +1168,7 @@ function RecordPresentation({
   const displayText = useMemo(
     () => recordDisplayText(cell, t),
     [
-      cell.kind, cell.text, cell.toolName, cell.previewMarkdown,
+      cell.kind, cell.text, cell.toolName, cell.previewMarkdown, cell.messageSource,
       cell.inputDetail, cell.outputDetail, cell.thinkingDetail, t,
     ],
   )
@@ -1567,7 +1573,7 @@ function PromptSourceSection({
   return (
     <section className={css.promptSource} data-prompt-source={name}>
       <h4 className={css.promptSourceTitle}>
-        <code className={css.promptSourceName}>{name}</code>
+        <code className={css.promptSourceName}>{historySectionLabel(name, t)}</code>
         {label !== undefined && <span className={css.promptSourceLabel}>{label}</span>}
       </h4>
       {notices.map((notice, index) => (
@@ -1575,7 +1581,7 @@ function PromptSourceSection({
       ))}
       {text !== '' && (
         <div className={`${css.markdownPayload} ${css.promptSourceText}`}>
-          <MarkdownText text={text} labels={markdownLabels(t)} />
+          <MarkdownText text={historySectionText(name, text, t)} labels={markdownLabels(t)} />
         </div>
       )}
     </section>
@@ -1808,6 +1814,43 @@ function MarkdownRecordContent({
     )
   }
   const source = markdownSource(record)
+  const messageSource = record.cell.messageSource
+  if (rendered && record.cell.kind === 'context' && record.cell.sourceBlocks?.every(block => block.type === 'text') !== false) {
+    const kind = historyContextKind(messageSource)
+    const sections = kind === 'runtime-context' || kind === 'time-context'
+      ? historySnapshotSections(messageSource)
+      : undefined
+    const entries = kind === 'skill-catalog' ? historyCatalogEntries(messageSource) : undefined
+    if (sections !== undefined && sections.length > 0) {
+      return (
+        <dl className={css.overview}>
+          {sections.map(({ name, text }, index) => (
+            <div key={index}>
+              <dt>{historySectionLabel(name, t)}</dt>
+              <dd>{historySectionText(name, text, t)}</dd>
+            </div>
+          ))}
+        </dl>
+      )
+    }
+    if (entries !== undefined && entries.length > 0) {
+      return (
+        <>
+          <dl className={css.overview}>
+            {entries.slice(0, 200).map((entry, index) => {
+              const { name, text } = historyCatalogEntry(entry, t)
+              return <div key={index}><dt>{name}</dt><dd>{text}</dd></div>
+            })}
+          </dl>
+          {entries.length > 200 && <p>{t('historyContext.entriesMore', { count: entries.length - 200 })}</p>}
+        </>
+      )
+    }
+    if (source !== undefined) {
+      const translated = historyContextText(messageSource, source, t)
+      if (translated !== source) return <MarkdownFragment text={translated} rendered preview={preview} t={t} />
+    }
+  }
   const hasAttachments = record.cell.sourceBlocks?.some(block => block.attachment !== undefined || block.file !== undefined) === true
   const hasToolCalls = record.cell.kind === 'message'
     && record.cell.sourceBlocks?.some(block => block.type === 'tool-call') === true

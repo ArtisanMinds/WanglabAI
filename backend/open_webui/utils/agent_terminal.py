@@ -50,8 +50,9 @@ _terminal_http_session_locks: dict[int, asyncio.Lock] = {}
 # discovery round-trip on every prompt while retaining a bounded fallback for
 # deployments that rotate credentials without emitting an event.
 _ROUTE_CACHE_TTL = 300.0
-_route_cache: dict[tuple[str, str, str, str], tuple[float, str | None, str | None]] = {}
-_route_locks: dict[tuple[str, str, str, str], asyncio.Lock] = {}
+_RuntimeRouteKey = tuple[str, str, str, str] | tuple[str, str, str, str, bool]
+_route_cache: dict[_RuntimeRouteKey, tuple[float, str | None, str | None]] = {}
+_route_locks: dict[_RuntimeRouteKey, asyncio.Lock] = {}
 _AGENT_ENV_REMOVALS = {
     "AGENT_HARNESS_GATEWAY_URL",
     "DSH_HOME",
@@ -154,6 +155,7 @@ def mint_executor_route_token(
     expires_at: int,
     persistent_terminal: bool = False,
     sandbox_mode: str = "workspace-write",
+    file_aliases: dict[str, str] | None = None,
 ) -> str:
     """Mint a short-lived executor capability signed by its private route key."""
 
@@ -168,6 +170,7 @@ def mint_executor_route_token(
             "exp": int(expires_at),
             "persistent_terminal": bool(persistent_terminal),
             "sandbox_mode": sandbox_mode,
+            **({"file_aliases": file_aliases} if file_aliases else {}),
         },
         ensure_ascii=True,
         sort_keys=True,
@@ -239,6 +242,7 @@ async def resolve_agent_runtime_route(
     force_refresh: bool = False,
     provision: bool = True,
     require_running: bool = False,
+    gpu: bool = False,
 ) -> Optional[tuple[str, str]]:
     """Return a direct per-user Agent URL and key when the backend supports it.
 
@@ -255,6 +259,8 @@ async def resolve_agent_runtime_route(
         return None
 
     cache_key = (base_url, workspace_key(user_id), str(policy_id), str(context_id))
+    if gpu:
+        cache_key = (*cache_key, True)
     now = time.monotonic()
     cached = _route_cache.get(cache_key)
     if not force_refresh and cached is not None:
@@ -291,6 +297,7 @@ async def resolve_agent_runtime_route(
                     "user_id": workspace_key(user_id),
                     "policy_id": policy_id,
                     "context_id": context_id,
+                    **({"gpu": True} if gpu else {}),
                     **({"provision": False} if not provision else {}),
                 },
                 timeout=timeout,
@@ -352,6 +359,21 @@ async def existing_agent_runtime_route(connection: dict, *, user_id: str, policy
         context_id=context_id, provision=False, require_running=require_running, force_refresh=force_refresh)
 
 
+async def gpu_terminal_route(
+    connection: dict, *, user_id: str, context_id: str, existing_only: bool
+) -> Optional[tuple[str, str]]:
+    """Discover the selected GPU terminal through its configured workspace policy."""
+    if not existing_only:
+        await ensure_agent_terminal_policy(connection)
+    config = connection.get("config") if isinstance(connection.get("config"), dict) else {}
+    policy_id = str(config.get("agent_policy_id") or AGENT_TERMINAL_POLICY_ID or "default")
+    return await resolve_agent_runtime_route(
+        connection, user_id=user_id, policy_id=policy_id,
+        context_id=context_id, force_refresh=True, provision=not existing_only,
+        require_running=True, gpu=True,
+    )
+
+
 def invalidate_agent_runtime_route(
     connection: dict,
     *,
@@ -363,18 +385,17 @@ def invalidate_agent_runtime_route(
     base_url = str(connection.get("url") or "").rstrip("/")
     if not base_url:
         return
-    _route_cache.pop(
-        (base_url, workspace_key(user_id), str(policy_id), str(context_id)),
-        None,
-    )
+    key = (base_url, workspace_key(user_id), str(policy_id), str(context_id))
+    _route_cache.pop(key, None)
+    _route_cache.pop((*key, True), None)
 
 
 # Activity is reported to Terminals at most this often per user. Terminals adds
 # a matching grace period before reaping, so the throttle can never make an
 # executor die before the DSH session that shares its idle clock.
 AGENT_ACTIVITY_TOUCH_INTERVAL_SECONDS = 30.0
-_activity_touched_at: dict[tuple[str, str, str, str], float] = {}
-_activity_pending: dict[tuple[str, str, str, str], asyncio.Future[bool]] = {}
+_activity_touched_at: dict[_RuntimeRouteKey, float] = {}
+_activity_pending: dict[_RuntimeRouteKey, asyncio.Future[bool]] = {}
 
 
 async def touch_agent_runtime_activity(
@@ -384,6 +405,7 @@ async def touch_agent_runtime_activity(
     policy_id: str,
     context_id: str = "default",
     force: bool = False,
+    gpu: bool = False,
 ) -> bool:
     """Advance the shared idle clock of one user's executor.
 
@@ -399,6 +421,8 @@ async def touch_agent_runtime_activity(
     if not base_url or not admin_key:
         return False
     key = (base_url, workspace_key(user_id), str(policy_id), str(context_id))
+    if gpu:
+        key = (*key, True)
     pending = _activity_pending.get(key)
     if pending is not None:
         return await asyncio.shield(pending)
@@ -414,7 +438,10 @@ async def touch_agent_runtime_activity(
         async with session.post(
             f"{base_url}/api/v1/agent-runtime/activity",
             headers={"Authorization": f"Bearer {admin_key}", "Content-Type": "application/json"},
-            json={"user_id": key[1], "policy_id": key[2], "context_id": key[3]},
+            json={
+                "user_id": key[1], "policy_id": key[2], "context_id": key[3],
+                **({"gpu": True} if gpu else {}),
+            },
             timeout=aiohttp.ClientTimeout(total=5, connect=2),
         ) as response:
             if response.status == 404:

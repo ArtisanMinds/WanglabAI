@@ -40,6 +40,7 @@ function Title({ t }: PropsRuntime<'sidebar.right.pane.tab.title'> & PropsLocale
 export function applyEmbeddedTerminal(ctx: Context, theme: HostObservable<ThemeSnapshot>): void {
   const namespace = 'sidebarTerminal'
   const id = '@deepseek-ai/dsh-client-ui-sidebar-terminal'
+  const legacyGpuTab = { id: `${id}/gpu`, kind: 'gpu-terminal' }
   const t = ctx.locale.bind(namespace)
   const routes = new Map<SessionId, Injected>()
   const slots = new Map<SessionId, Map<TabId, TerminalSlot>>()
@@ -53,9 +54,10 @@ export function applyEmbeddedTerminal(ctx: Context, theme: HostObservable<ThemeS
   ctx.effect(() => ctx.sidebarRightTabs.register({ id, kind: 'terminal', multiple: true, keepMounted: true, priority: 'builtin', title: () => t('title'),
     guide: [{ id: 'new', order: 20, title: () => t('new'), description: () => t('description'), icon: IconTerminalOutlineRegular }],
   }), 'embedded terminal: type')
-  ctx.effect(() => ctx.sidebarRight.registerCloseHandler('terminal', (sessionId, tab) => {
-    slots.get(sessionId)?.delete(tab.id)
-  }), 'embedded terminal: slot retirement')
+  // Restore persisted layouts using the standard terminal face and CPU slots.
+  ctx.effect(() => ctx.sidebarRightTabs.register({ ...legacyGpuTab, multiple: true, keepMounted: true,
+    priority: 'builtin', title: () => t('title'),
+  }), 'embedded terminal: persisted terminal type')
   ctx.effect(() => ctx.shortcuts.register({
     id: 'terminal.new' as ShortcutCommandId, label: () => t('new'), aliases: ['new terminal', 'shell'],
     defaults: {
@@ -95,6 +97,7 @@ export function applyEmbeddedTerminal(ctx: Context, theme: HostObservable<ThemeS
       return ['http:', 'https:'].includes(url.protocol) && url.origin === base.origin
         && url.pathname === expected.pathname && url.username === '' && url.password === '' && url.hash === ''
         && (slot === undefined || url.searchParams.get('slot') === String(slot))
+        && !url.searchParams.has('gpu')
         && (lease === undefined || url.searchParams.get('lease') === lease) ? url : undefined
     }
     const rowSlots = new Map<TabId, TerminalSlot>()
@@ -148,10 +151,15 @@ export function applyEmbeddedTerminal(ctx: Context, theme: HostObservable<ThemeS
     scope?.effect(() => () => { routes.delete(sessionId); slots.delete(sessionId) }, 'embedded terminal: session route')
     return face
   }
-  ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
-    name: 'sidebar.right.pane.tab', key: id, locale: namespace, inject,
-  }, Body)), 'embedded terminal: body')
-  ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
-    name: 'sidebar.right.pane.tab.title', key: id, locale: namespace,
-  }, Title)), 'embedded terminal: title')
+  for (const { id: key, kind } of [{ id, kind: 'terminal' }, legacyGpuTab]) {
+    ctx.effect(() => ctx.sidebarRight.registerCloseHandler(kind, (sessionId, tab) => {
+      slots.get(sessionId)?.delete(tab.id)
+    }), 'embedded terminal: slot retirement')
+    ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+      name: 'sidebar.right.pane.tab', key, locale: namespace, inject,
+    }, Body)), 'embedded terminal: body')
+    ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+      name: 'sidebar.right.pane.tab.title', key, locale: namespace,
+    }, Title)), 'embedded terminal: title')
+  }
 }

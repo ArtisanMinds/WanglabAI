@@ -1,18 +1,57 @@
 import { describe, expect, it } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { checkSessionLog, SessionId } from '@deepseek-ai/dsh-session'
 import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
 import { Session } from '@deepseek-ai/dsh-session-store'
 import { RewindEngine } from '../src/engine.ts'
 import { planRewind, RewindError } from '../src/rewind.ts'
-import { createContractHandlers } from '../src/index.ts'
+import { apply, createContractHandlers } from '../src/index.ts'
+
+const sessionData = new MemorySessionDataService(new Context())
 
 function newSession(id: string): Session {
-  const data = new ArraySessionData(checkSessionLog(SessionId(id), undefined, undefined, undefined, 'snapshot'))
+  const data = new ArraySessionData(checkSessionLog(SessionId(id), undefined, undefined, undefined, 'snapshot'), sessionData)
   return Session.fromData(data, { mode: 'create' })
 }
 
 describe('WanglabAI rewind localization', () => {
+  it('resumes a stored chat for rewind and rejects a missing session without changing history', async () => {
+    const session = newSession('retired')
+    const message = createUserMessage({ content: [{ type: 'text', text: 'original' }], source: { kind: 'user' } })
+    session.append('user/message', message, { surfaceOp: 'append' })
+    const routes = new Map<string, (req: Request) => Promise<Response>>()
+    const controller = {
+      resolveAgent: async (id: string) => id === session.id
+        ? { agent: { session, status: 'idle', inbox: { nextStep: [] } } }
+        : { error: { code: 'session/not-found' } },
+    }
+    const scope = {
+      connection: { fetch: { register: ({ path, fetch }: { path: string; fetch: (req: Request) => Promise<Response> }) => routes.set(path, fetch) } },
+      get: (name: string) => name === 'sessionController' ? controller : { get: () => undefined },
+      effect: (setup: () => void) => setup(),
+    }
+    apply({ inject: (_keys: string[], setup: (ctx: typeof scope) => void) => setup(scope) } as unknown as Context)
+    const post = (path: string, fields: Record<string, unknown>) => routes.get('/api/dsh-rewind/' + path)!(
+      new Request('http://dsh/api/dsh-rewind/' + path, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: session.id, ...fields }),
+      }))
+    const missing = await post('v1/preview', { sessionId: 'missing', messageId: message.id })
+    expect(missing.status).toBe(404)
+    expect(await missing.json()).toMatchObject({ error: { code: 'session-not-found' } })
+    expect((await (await post('candidates', {})).json()).value.candidates).toHaveLength(1)
+    const preview = await post('v1/preview', { messageId: message.id })
+    expect(preview.status).toBe(200)
+    const { value } = await preview.json()
+    expect(value.withdraw.text).toBe('original')
+    expect(session.snapshotEvents()).toHaveLength(1)
+    const result = await post('v1/commit', { messageId: message.id, headSeq: value.headSeq, mode: 'conversation' })
+    expect(result.status).toBe(200)
+    expect(session.surface.nodes).toEqual([1])
+  })
+
   it('previews conversation content without a file effect', async () => {
     const session = newSession('localized')
     session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
@@ -35,7 +74,7 @@ describe('WanglabAI rewind localization', () => {
     const health = { session: newSession('contract-mode') }
     const handlers = createContractHandlers({
       engine: new RewindEngine(),
-      agents: () => ({ get: () => health as never }),
+      resolveAgent: async () => health as never,
       logError: () => {},
     })
     const response = await handlers.commit(new Request('http://dsh/api/dsh-rewind/v1/commit', {
@@ -56,7 +95,7 @@ describe('WanglabAI rewind localization', () => {
     const agent = { session, status: 'idle', inbox: { nextStep: [] } }
     const handlers = createContractHandlers({
       engine: new RewindEngine(),
-      agents: () => ({ get: () => agent as never }),
+      resolveAgent: async () => agent as never,
       logError: () => {},
     })
     const response = await handlers.commit(new Request('http://dsh/api/dsh-rewind/v1/commit', {
@@ -75,7 +114,7 @@ describe('WanglabAI rewind localization', () => {
     const agent = { session, status: 'idle', inbox: { nextStep: [] } }
     const handlers = createContractHandlers({
       engine: new RewindEngine(),
-      agents: () => ({ get: () => agent as never }),
+      resolveAgent: async () => agent as never,
       logError: () => {},
     })
     const post = (operation: 'preview' | 'commit', payload: Record<string, unknown>): Request =>

@@ -94,6 +94,7 @@ from open_webui.utils.agent_terminal import (
     get_agent_terminal_connection,
     mint_executor_route_token,
     invalidate_agent_runtime_route,
+    gpu_terminal_route,
     touch_agent_runtime_activity,
 )
 from open_webui.utils.agent_workspace import (
@@ -5182,22 +5183,24 @@ async def _handoff_scoped_prompt(
             message="Wait for this response to finish before editing",
             details={},
         )
-    if active_run is not None and active_run.model_id != _session_value(
-        context.session, "model_id"
-    ):
-        # The current run's signed credential authorizes one model. A prompt
-        # for a newly selected model enters its own run after that owner exits.
-        while active_run is not None and active_run.status in ACTIVE_RUN_STATUSES:
-            if await request.is_disconnected():
-                return Response(status_code=499)
-            await wait_for_agent_event(active_run.id, timeout=1.0)
-            active_run = await asyncio.to_thread(
-                Agents.get_run, active_run.id, user_id=user.id
+    while active_run is not None and active_run.status in ACTIVE_RUN_STATUSES:
+        # A run keeps its model and tools through settlement after turn/end.
+        # Only forward queue/steer while the turn itself is still live.
+        if (
+            active_run.status in {"leased", "running"}
+            and active_run.model_id == _session_value(context.session, "model_id")
+            and not await asyncio.to_thread(
+                Agents.current_turn_has_ended, active_run.id, user_id=user.id
             )
-        active_run = None
-    if active_run is not None:
-        return await _forward_active_dsh_prompt(
-            request, user, context, envelope, active_run
+        ):
+            return await _forward_active_dsh_prompt(
+                request, user, context, envelope, active_run
+            )
+        if await request.is_disconnected():
+            return Response(status_code=499)
+        await wait_for_agent_event(active_run.id, timeout=1.0)
+        active_run = await asyncio.to_thread(
+            Agents.get_run, active_run.id, user_id=user.id
         )
 
     run = None
@@ -5628,12 +5631,24 @@ async def _resolve_terminal_target(
     force_refresh: bool = False,
     polling: bool = False,
     existing_only: bool = False,
+    gpu: bool = False,
 ) -> DshProxyTarget:
     """Resolve one user's private execution gateway without exposing credentials."""
 
     connection = await asyncio.to_thread(get_agent_terminal_connection, request, user)
     policy_id = _policy_id(connection)
-    if polling or existing_only:
+    if gpu:
+        try:
+            direct_route = await gpu_terminal_route(
+                connection, user_id=user.id, context_id=context_id, existing_only=existing_only,
+            )
+        except _WorkspaceExecutorIdle:
+            raise
+        except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+            raise HTTPException(status_code=503, detail="GPU terminal unavailable") from error
+        if direct_route is None:
+            raise HTTPException(status_code=503, detail="GPU terminal unavailable")
+    elif polling or existing_only:
         direct_route = await existing_agent_runtime_route(
             connection, user_id=user.id, policy_id=policy_id, context_id=context_id,
             **({"require_running": True, "force_refresh": force_refresh} if existing_only else {}),
@@ -5688,7 +5703,7 @@ async def _resolve_terminal_target(
 _activity_reports: set[asyncio.Task] = set()
 
 
-def _report_execution_activity(request: Request | WebSocket, user, context_id: str, *, connection=None) -> None:
+def _report_execution_activity(request: Request | WebSocket, user, context_id: str, *, connection=None, gpu: bool = False) -> None:
     """Advance the executor's idle clock for a DSH session request.
 
     DSH retires a live Agent from the same requests, so the executor and the
@@ -5710,6 +5725,7 @@ def _report_execution_activity(request: Request | WebSocket, user, context_id: s
                 user_id=user.id,
                 policy_id=_policy_id(resolved_connection),
                 context_id=context_id,
+                **({"gpu": True} if gpu else {}),
             )
 
     task = asyncio.create_task(report())
@@ -5785,6 +5801,8 @@ def _terminal_session_id(
     chat_id: str,
     workspace_root: str | None = None,
     slot: int = 0,
+    *,
+    gpu: bool = False,
 ) -> str:
     """Return a deterministic PTY identity for one conversation tab."""
 
@@ -5792,6 +5810,8 @@ def _terminal_session_id(
     seed = f"wangh:terminal:{scope}"
     if slot:
         seed = f"{seed}:slot:{slot}"
+    if gpu:
+        seed = f"{seed}:gpu"
     return str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
 
 
@@ -5800,11 +5820,15 @@ def _terminal_key(
     chat_id: str,
     workspace_root: str | None = None,
     slot: int = 0,
+    *,
+    gpu: bool = False,
 ) -> tuple[int, str, str]:
     # Shared project paths never imply shared process or permission ownership.
     scope = _terminal_scope(str(user_id), str(chat_id), workspace_root)
     if slot:
         scope = f"{scope}:slot:{slot}"
+    if gpu:
+        scope = f"{scope}:gpu"
     return (
         id(asyncio.get_running_loop()),
         str(user_id),
@@ -5830,15 +5854,23 @@ def _terminal_slot(value: object) -> int:
     return slot
 
 
-async def _terminal_slot_from_request(request: Request) -> int:
-    """Read the optional JSON terminal slot without requiring a request body."""
+def _terminal_gpu(value: object) -> bool:
+    if value is None or value is False:
+        return False
+    if value is True or value == "true":
+        return True
+    raise HTTPException(status_code=400, detail="Invalid terminal device")
+
+
+async def _terminal_options(request: Request) -> tuple[int, bool]:
+    """Read the optional terminal slot and device from the JSON request."""
 
     read_body = getattr(request, "body", None)
     if not callable(read_body):
-        return 0
+        return 0, False
     raw = await read_body()
     if not raw:
-        return 0
+        return 0, False
     try:
         payload = json.loads(raw)
     except (TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -5847,7 +5879,7 @@ async def _terminal_slot_from_request(request: Request) -> int:
         ) from error
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="Invalid terminal request")
-    return _terminal_slot(payload.get("slot"))
+    return _terminal_slot(payload.get("slot")), _terminal_gpu(payload.get("gpu"))
 
 
 def _terminal_coordination_redis(surface):
@@ -6219,16 +6251,18 @@ async def _apply_terminal_permission_change(
         redis = _terminal_coordination_redis(request)
         slots = [
             (
-                _terminal_key(str(user.id), context.chat_id, context.workspace_root, slot),
-                _terminal_session_id(str(user.id), context.chat_id, context.workspace_root, slot),
+                _terminal_key(str(user.id), context.chat_id, context.workspace_root, slot, gpu=gpu),
+                _terminal_session_id(str(user.id), context.chat_id, context.workspace_root, slot, gpu=gpu),
+                gpu,
             )
+            for gpu in (False, True)
             for slot in range(_TERMINAL_TAB_LIMIT)
         ]
         if redis is None:
-            leases = [_terminal_leases.get(key) for key, _ in slots]
+            leases = [_terminal_leases.get(key) for key, _, _ in slots]
         else:
             values = await asyncio.gather(*(
-                redis.get(_terminal_redis_key(terminal_id)) for _, terminal_id in slots
+                redis.get(_terminal_redis_key(terminal_id)) for _, terminal_id, _ in slots
             ))
             leases = [
                 decoded.partition(":")[2] if (decoded := _decode_redis_value(value)) else None
@@ -6253,22 +6287,29 @@ async def _apply_terminal_permission_change(
                         message="Stop the current response before changing permissions",
                         details={"reason": "response-running"},
                     )
-                terminal_target = await _resolve_terminal_target(
-                    request, user, context_id=context.terminal_context_id
-                )
+                targets = {}
+                for gpu in {gpu for (_, _, gpu), lease in zip(slots, leases) if lease}:
+                    try:
+                        targets[gpu] = await _resolve_terminal_target(
+                            request, user, context_id=context.terminal_context_id,
+                            **({"gpu": True, "existing_only": True} if gpu else {}),
+                        )
+                    except _WorkspaceExecutorIdle:
+                        targets[gpu] = None
 
-                async def close_owned_terminal(key, terminal_id, lease):
+                async def close_owned_terminal(key, terminal_id, gpu, lease):
                     if not lease:
                         return
                     async with _terminal_distributed_lock(redis, terminal_id):
                         if await _terminal_lease_matches(redis, key, terminal_id, lease, "created", "attached"):
-                            await _delete_terminal(terminal_target, terminal_id)
+                            if targets[gpu] is not None:
+                                await _delete_terminal(targets[gpu], terminal_id)
                             _cancel_terminal_expiry(key)
                             await _release_terminal_lease(redis, key, terminal_id, lease, "created", "attached")
 
                 results = await asyncio.gather(*(
-                    close_owned_terminal(key, terminal_id, lease)
-                    for (key, terminal_id), lease in zip(slots, leases)
+                    close_owned_terminal(key, terminal_id, gpu, lease)
+                    for (key, terminal_id, gpu), lease in zip(slots, leases)
                 ), return_exceptions=True)
                 if any(isinstance(result, BaseException) for result in results):
                     return _rpc_error(
@@ -6750,7 +6791,7 @@ async def _refresh_workspace_read_route(request, user, context, target):
     )
 
 
-async def _open_scoped_workspace_download(request, user, context, path, *, method="GET", byte_range=None, if_range=None, max_bytes=None, preview=False, workspace_root=None, polling=False):
+async def _open_scoped_workspace_download(request, user, context, path, *, method="GET", byte_range=None, if_range=None, max_bytes=None, preview=False, workspace_root=None, polling=False, office_editor=False):
     """Open the Executor's existing no-follow, workspace-confined byte stream."""
     target = await _resolve_terminal_target(request, user, context_id=context.terminal_context_id,
         **({"polling": True} if polling else {}))
@@ -6763,6 +6804,7 @@ async def _open_scoped_workspace_download(request, user, context, path, *, metho
             "path": path, "root": workspace_root or context.workspace_root,
             **({"max_bytes": max_bytes} if max_bytes is not None else {}),
             **({"preview": "true"} if preview else {}),
+            **({"office_editor": "true"} if office_editor else {}),
         })), headers={**root.headers, "X-Session-Id": terminal_id,
             **({"Range": byte_range} if byte_range is not None else {}),
             **({"If-Range": if_range} if if_range is not None else {})},
@@ -6789,6 +6831,13 @@ async def _open_scoped_workspace_download(request, user, context, path, *, metho
 
 
 async def _scoped_workspace_media(request, user, context):
+    if ENABLE_LIBRARY and request.method == "GET":
+        project_id = ((_chat_value(context.chat, "meta", {}) or {}).get("library") or {}).get("project_id")
+        if project_id:
+            from open_webui.routers.library_writing import FIGURE_HEADERS, writing_figure_redirect
+
+            if Path(request.query_params.get("path", "")).suffix.lower() in FIGURE_HEADERS:
+                return await asyncio.to_thread(writing_figure_redirect, request, user, project_id, context.workspace_root)
     context = await _current_draft_workspace_context(user, context)
     scope = await _current_folder_file_scope(user, context)
     resource = await _resolved_folder_resource_path(request, context, user, scope, request.query_params.get("path"))
@@ -7736,7 +7785,15 @@ def _is_static_resource_path(path: str, query: str = "") -> bool:
             return False
         bundles = query[1:].split("&", 1)[0].split(",")
     elif normalized.startswith("plugins/"):
-        bundles = [normalized.removeprefix("plugins/")]
+        plugin_path = normalized.removeprefix("plugins/")
+        asset = re.fullmatch(r"(?:@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*/assets/(.+)", plugin_path)
+        if asset is not None:
+            parts = asset[1].split("/")
+            return (
+                re.search(r"-[0-9a-f]{12}\.[a-zA-Z0-9]+$", parts[-1]) is not None
+                and all(part and part not in {".", ".."} and "\\" not in part and "\x00" not in part for part in parts)
+            )
+        bundles = [plugin_path]
     else:
         return False
     # Match the package bundles, lazy chunks, and maps served by DSH's registry.
@@ -7749,11 +7806,6 @@ def _is_static_resource_path(path: str, query: str = "") -> bool:
         ) is not None
         for bundle in bundles
     )
-
-
-def _is_static_plugin_bundle_path(path: str, query: str = "") -> bool:
-    normalized = path.strip("/")
-    return (normalized == "plugins" or normalized.startswith("plugins/")) and _is_static_resource_path(normalized, query)
 
 
 def _static_cache_control(path: str, status_code: int, content_type: str, query: str = "") -> str | None:
@@ -8382,8 +8434,9 @@ async def _proxy_http_request(
                     requested_agent_mode = (
                         str(raw_payload.get("agentPreset") or "").strip().lower()
                     )
+            office_preview = envelope.get("method") in {"officeToPdf.generation", "officeToPdf.render"}
             rejected = _validate_scoped_rpc_envelope(context, envelope, user,
-                defer_file_scope=wire_path.startswith(("api/workspaceFiles/", "api/officeToPdf/")))
+                defer_file_scope=office_preview or wire_path.startswith("api/workspaceFiles/"))
             if rejected is not None:
                 return rejected
             normalized_path = path.strip("/")
@@ -8391,7 +8444,7 @@ async def _proxy_http_request(
                 return await _read_scoped_browser_attachment(request, user, context, envelope, wire_version)
             if normalized_path == "api/fileReferences/list":
                 return await _proxy_executor_file_references(request, user, context, envelope)
-            if wire_path.startswith("api/officeToPdf/"):
+            if office_preview:
                 return await _proxy_office_resource(request, user, context, envelope)
             if wire_path.startswith("api/workspaceFiles/"):
                 return await _proxy_workspace_resource(request, user, context, envelope)
@@ -9052,7 +9105,7 @@ async def _proxy_dsh_static_path(
     """Proxy one authenticated, chat-neutral DSH static resource."""
 
     suffix = path.strip("/")
-    if root == "plugins" and not _is_static_plugin_bundle_path(f"plugins/{suffix}", request.url.query):
+    if root == "plugins" and not _is_static_resource_path(f"plugins/{suffix}", request.url.query):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="DSH static resource not found",
@@ -9617,6 +9670,7 @@ async def edit_dsh_chat_message(
     return {**envelope, "workspace": _workspace_binding_payload(user, updated)}
 
 
+@router.post("/chats/{chat_id}/_wangh/workspace/office/upload")
 @router.post("/chats/{chat_id}/_wangh/workspace/upload")
 @router.post("/chats/{chat_id}/_wangh/workspace/create")
 async def upload_dsh_chat_workspace_file(
@@ -10827,15 +10881,16 @@ async def create_dsh_chat_terminal(
     user=Depends(get_verified_user),
 ) -> dict[str, str]:
     context = await _resolve_scoped_surface_context(request, user, chat_id)
+    slot, gpu = await _terminal_options(request)
     execution_root = await _prepare_execution_workspace(request, user, context)
     context = replace(context, executor_root=execution_root)
-    slot = await _terminal_slot_from_request(request)
     target = await _resolve_terminal_target(
-        request, user, context_id=context.terminal_context_id
+        request, user, context_id=context.terminal_context_id,
+        **({"gpu": True} if gpu else {}),
     )
-    key = _terminal_key(str(user.id), context.chat_id, context.workspace_root, slot)
+    key = _terminal_key(str(user.id), context.chat_id, context.workspace_root, slot, gpu=gpu)
     terminal_id = _terminal_session_id(
-        str(user.id), context.chat_id, context.workspace_root, slot
+        str(user.id), context.chat_id, context.workspace_root, slot, gpu=gpu
     )
     redis = _terminal_coordination_redis(request)
     lock = _terminal_locks.setdefault(key, asyncio.Lock())
@@ -10913,15 +10968,18 @@ async def create_dsh_chat_terminal(
         _terminal_expiry_tasks[key] = asyncio.create_task(
             _expire_unattached_terminal(key, lease, redis, target, terminal_id)
         )
+        query = f"?slot={slot}&lease={quote(lease, safe='')}"
+        if gpu:
+            query += "&gpu=true"
         return {
             "lease": lease,
             "wsPath": (
                 f"{_scoped_base_path(context.chat_id)}/_wangh/terminal/ws"
-                f"?slot={slot}&lease={quote(lease, safe='')}"
+                f"{query}"
             ),
             "closePath": (
                 f"{_scoped_base_path(context.chat_id)}/_wangh/terminal"
-                f"?slot={slot}&lease={quote(lease, safe='')}"
+                f"{query}"
             ),
         }
 
@@ -10935,9 +10993,10 @@ async def close_dsh_chat_terminal(
     context = await _resolve_scoped_surface_context(request, user, chat_id)
     context = await _terminal_execution_context(user, context)
     slot = _terminal_slot(request.query_params.get("slot"))
-    key = _terminal_key(str(user.id), context.chat_id, context.workspace_root, slot)
+    gpu = _terminal_gpu(request.query_params.get("gpu"))
+    key = _terminal_key(str(user.id), context.chat_id, context.workspace_root, slot, gpu=gpu)
     terminal_id = _terminal_session_id(
-        str(user.id), context.chat_id, context.workspace_root, slot
+        str(user.id), context.chat_id, context.workspace_root, slot, gpu=gpu
     )
     redis = _terminal_coordination_redis(request)
     lease = str(request.query_params.get("lease") or "")
@@ -10945,9 +11004,13 @@ async def close_dsh_chat_terminal(
         redis, key, terminal_id, lease, "created", "attached"
     ):
         return Response(status_code=204)
-    target = await _resolve_terminal_target(
-        request, user, context_id=context.terminal_context_id
-    )
+    try:
+        target = await _resolve_terminal_target(
+            request, user, context_id=context.terminal_context_id,
+            **({"gpu": True, "existing_only": True} if gpu else {}),
+        )
+    except _WorkspaceExecutorIdle:
+        target = None
     lock = _terminal_locks.setdefault(key, asyncio.Lock())
     async with _terminal_permission_lock(request, user, context), lock:
         async with _terminal_distributed_lock(redis, terminal_id):
@@ -10955,7 +11018,8 @@ async def close_dsh_chat_terminal(
                 redis, key, terminal_id, lease, "created", "attached"
             ):
                 _cancel_terminal_expiry(key)
-                await _delete_terminal(target, terminal_id)
+                if target is not None:
+                    await _delete_terminal(target, terminal_id)
                 await _release_terminal_lease(
                     redis, key, terminal_id, lease, "created", "attached"
                 )
@@ -11450,6 +11514,7 @@ async def _proxy_websocket(
     context: Optional[DshChatContext] = None,
     streams: Optional[ScopedStreams] = None,
     target: Optional[DshProxyTarget] = None,
+    workspace_user=None,
 ) -> None:
     if context is None or path.strip("/") != "api/remote.mux":
         await websocket.close(code=1008, reason="DSH Remote requires an owned chat")
@@ -11535,6 +11600,7 @@ async def _proxy_websocket(
     except BaseException:
         await upstream.close()
         raise
+    workspace_user = user if workspace_user is None else workspace_user
     tasks = {
         asyncio.create_task(
             _client_to_upstream(
@@ -11544,8 +11610,8 @@ async def _proxy_websocket(
                 context=context,
                 streams=streams,
                 wire_version=wire_version,
-                workspace_watch=lambda frame: _watch_executor_workspace(websocket, user, context, streams, frame),
-                workspace_path_authorizer=lambda frame: _scope_workspace_watch_frame(user, context, frame),
+                workspace_watch=lambda frame: _watch_executor_workspace(websocket, workspace_user, context, streams, frame),
+                workspace_path_authorizer=lambda frame: _scope_workspace_watch_frame(workspace_user, context, frame),
             )
         ),
         asyncio.create_task(
@@ -11600,14 +11666,15 @@ async def dsh_chat_terminal_websocket(
         context = _resolve_chat_context(user, chat_id)
         context = await _terminal_execution_context(user, context)
         slot = _terminal_slot(websocket.query_params.get("slot"))
+        gpu = _terminal_gpu(websocket.query_params.get("gpu"))
     except HTTPException as error:
         code = 4400 if error.status_code == status.HTTP_400_BAD_REQUEST else 4404
         await websocket.close(code=code, reason=str(error.detail))
         return
-    key = _terminal_key(str(user.id), context.chat_id, context.workspace_root, slot)
+    key = _terminal_key(str(user.id), context.chat_id, context.workspace_root, slot, gpu=gpu)
     lease = str(websocket.query_params.get("lease") or "")
     terminal_id = _terminal_session_id(
-        str(user.id), context.chat_id, context.workspace_root, slot
+        str(user.id), context.chat_id, context.workspace_root, slot, gpu=gpu
     )
     redis = _terminal_coordination_redis(websocket)
     if not lease or not await _terminal_lease_matches(
@@ -11616,9 +11683,14 @@ async def dsh_chat_terminal_websocket(
         await websocket.close(code=4409, reason="Terminal lease expired")
         return
 
-    target = await _resolve_terminal_target(
-        websocket, user, context_id=context.terminal_context_id
-    )
+    try:
+        target = await _resolve_terminal_target(
+            websocket, user, context_id=context.terminal_context_id,
+            **({"gpu": True, "existing_only": True} if gpu else {}),
+        )
+    except (_WorkspaceExecutorIdle, HTTPException):
+        await websocket.close(code=1013, reason="Terminal unavailable")
+        return
     root = _terminal_target(target)
     url = _upstream_url(root, f"api/terminals/{terminal_id}", "")
     url = re.sub(r"^http://", "ws://", url)
@@ -11659,7 +11731,8 @@ async def dsh_chat_terminal_websocket(
         tasks = {
             asyncio.create_task(_client_to_upstream(websocket, upstream,
                 input_activity=lambda: _report_execution_activity(
-                    websocket, user, context.terminal_context_id, connection=target.connection))),
+                    websocket, user, context.terminal_context_id, connection=target.connection,
+                    **({"gpu": True} if gpu else {})))),
             asyncio.create_task(_upstream_to_client(websocket, upstream)),
             asyncio.create_task(
                 _monitor_terminal_lease(websocket, redis, key, terminal_id, lease)

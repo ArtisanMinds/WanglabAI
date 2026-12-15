@@ -92,6 +92,7 @@ async def test_active_prompts_require_the_same_balance_as_new_runs(monkeypatch, 
         dsh_web, "_active_dsh_run_for_context",
         lambda *args: SimpleNamespace(id="run-a", model_id="model-a", status="running"),
     )
+    monkeypatch.setattr(dsh_web.Agents, "current_turn_has_ended", Mock(return_value=False))
     monkeypatch.setattr(Credits, "get_credit_by_user_id", Mock(return_value=SimpleNamespace(credit=balance)))
     forward = AsyncMock(return_value=dsh_web._rpc_ok("prompt-a", {"accepted": True}))
     monkeypatch.setattr(dsh_web, "_forward_active_dsh_prompt", forward)
@@ -115,14 +116,22 @@ async def test_active_prompts_require_the_same_balance_as_new_runs(monkeypatch, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('funded', [False, True])
-async def test_empty_continuation_keeps_native_content_and_credit_admission(monkeypatch, funded):
+@pytest.mark.parametrize('settling', [False, True])
+async def test_empty_continuation_keeps_native_content_and_credit_admission(monkeypatch, funded, settling):
     from open_webui.utils.user_memory import service as memory_service
 
     context = SimpleNamespace(chat_id='saved-chat', chat={}, session={'model_id': 'model-a'},
         harness_session_id='session-a', workspace_root='/fixture/workspace')
     monkeypatch.setattr(dsh_web, 'ENABLE_AGENT_RUNTIME', True)
     monkeypatch.setattr(dsh_web, '_scoped_session_allowed', lambda *_a: True)
-    monkeypatch.setattr(dsh_web, '_active_dsh_run_for_context', lambda *_a: None)
+    prior = SimpleNamespace(id='prior', model_id='model-a', status='running') if settling else None
+    monkeypatch.setattr(dsh_web, '_active_dsh_run_for_context', lambda *_a: prior)
+    monkeypatch.setattr(dsh_web.Agents, 'current_turn_has_ended', Mock(return_value=True))
+    monkeypatch.setattr(dsh_web.Agents, 'get_run', Mock(return_value=SimpleNamespace(status='completed')))
+    wait = AsyncMock()
+    monkeypatch.setattr(dsh_web, 'wait_for_agent_event', wait)
+    forward = AsyncMock(side_effect=AssertionError('A completed turn still has the previous browser tools'))
+    monkeypatch.setattr(dsh_web, '_forward_active_dsh_prompt', forward)
     monkeypatch.setattr(dsh_web, '_model_for_chat', lambda *_a: ('model-a', {}))
     monkeypatch.setattr(dsh_web, '_prepare_execution_workspace', AsyncMock(return_value=context.workspace_root))
     monkeypatch.setattr(dsh_web, '_default_agent_mode', lambda *_a: ('chat', {'base': 'default'}))
@@ -137,7 +146,8 @@ async def test_empty_continuation_keeps_native_content_and_credit_admission(monk
     recall = AsyncMock(side_effect=AssertionError('Continuation must not become a new memory prompt'))
     monkeypatch.setattr(dsh_web, '_attach_referenced_conversations', references)
     monkeypatch.setattr(memory_service, 'attach_recalled_memory', recall)
-    response = await dsh_web._handoff_scoped_prompt(SimpleNamespace(), SimpleNamespace(id='user-a'), context,
+    request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+    response = await dsh_web._handoff_scoped_prompt(request, SimpleNamespace(id='user-a'), context,
         {'type': 'client-request', 'rpcId': 'continue-a', 'method': 'session.prompt', 'payload': {
             'requestId': 'continue-a', 'sessionId': 'session-a', 'mode': 'queue', 'content': [],
         }})
@@ -150,6 +160,8 @@ async def test_empty_continuation_keeps_native_content_and_credit_admission(monk
     else:
         assert b'Insufficient balance' in response.body
         prepare.assert_not_called()
+    assert wait.await_count == int(settling and funded)
+    forward.assert_not_awaited()
     references.assert_not_awaited()
     recall.assert_not_awaited()
 

@@ -96,6 +96,12 @@ def test_terminal_uses_dsh_workspace_write_mounts(runner, tmp_path):
         "--bind",
         "/tmp",
         "/tmp",
+        "--tmpfs",
+        str(root),
+        "--dir",
+        str(project),
+        "--remount-ro",
+        str(root),
         "--bind",
         str(project),
         str(project),
@@ -122,8 +128,24 @@ def test_terminal_modes_enforce_real_file_effects(runner, mode: str):
         root = Path(directory)
         project = root / "project"
         project.mkdir()
+        sibling = root / "sibling"
+        sibling.mkdir()
+        private = sibling / "private.txt"
+        private.write_text("private sibling data")
+        link = project / "link"
+        link.symlink_to(private)
         inside = project / "inside.txt"
         outside = root / "outside.txt"
+        for target, allowed in (
+            (private, mode == "danger-full-access"),
+            (link, mode == "danger-full-access"),
+        ):
+            argv = runner.workspace_terminal_command(
+                ["/bin/cat", str(target)], str(project), str(root), mode,
+            )
+            result = subprocess.run(argv, cwd=project, capture_output=True, timeout=5)
+            assert (result.returncode == 0) is allowed, result.stderr.decode()
+            assert (result.stdout == b"private sibling data") is allowed
         for target, allowed in (
             (inside, mode != "read-only"),
             (outside, mode == "danger-full-access"),

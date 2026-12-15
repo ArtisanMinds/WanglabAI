@@ -82,7 +82,12 @@ function Switcher({
   const anchorName = `--dsh-subagents-${useId().replace(/[^\w-]/g, '')}`
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const currentEntry = catalog.entries.find(entry => entry.id === currentSessionId)
-  const title = currentEntry !== undefined ? currentEntry.label || entryName(currentEntry) : displayTitle
+  const root = currentSessionId === rootSessionId
+  const running = root ? catalog.entries.filter(entry => entry.activity === 'running').length : 0
+  const count = running || catalog.entries.length
+  const title = root
+    ? t(running ? (count === 1 ? 'count.running.one' : 'count.running.other') : (count === 1 ? 'count.total.one' : 'count.total.other'), { count })
+    : currentEntry !== undefined ? currentEntry.label || entryName(currentEntry) : displayTitle
   const shown = open !== 'closed'
 
   const cancelHover = useCallback((): void => {
@@ -139,6 +144,7 @@ function Switcher({
   }, [cancelHover])
   const handleOpened = useCallback((): void => { close() }, [close])
 
+  if (root && count === 0) return null
   return (
     <div className={`${css.root} ${css.switcherRoot}`} ref={rootRef} data-subagent-action onPointerLeave={hoverOut}>
       <button
@@ -148,7 +154,7 @@ function Switcher({
         className={`${css.switcherTrigger} ${openTitle !== undefined ? css.ancestorSwitcherTrigger : ''}`}
         aria-haspopup="dialog"
         aria-expanded={shown}
-        aria-label={t('switcher.aria', { title })}
+        aria-label={root ? title : t('switcher.aria', { title })}
         onPointerEnter={(event) => { hoverIn(event.pointerType) }}
         onClick={() => {
           cancelHover()
@@ -158,7 +164,7 @@ function Switcher({
             return
           }
           setOpen('pinned')
-          prepareLevel(rootSessionId)
+          if (!root || catalog.state !== 'ready') prepareLevel(rootSessionId)
           queueMicrotask(() => { menuRef.current?.focus() })
         }}
         onKeyDown={(event) => {
@@ -171,7 +177,7 @@ function Switcher({
             return
           }
           setOpen('keyboard')
-          prepareLevel(rootSessionId)
+          if (!root || catalog.state !== 'ready') prepareLevel(rootSessionId)
         }}
       >
         <span className={css.switcherTitle}>{title}</span>
@@ -208,6 +214,28 @@ function Switcher({
         </MenuSurface>
       </Portal>}
     </div>
+  )
+}
+
+export function SubagentCatalogAction({
+  sessionId, useSessions, useSessionStatus, openChild, openChildAside, refreshProjection, prepareCatalog, t, useDocumentPortal,
+}: PropsRuntime<'conversation.session.header.actions'> & InjectFace<SubagentCatalogInjected> & PropsLocale<typeof NS>) {
+  const Portal = useDocumentPortal()
+  return (
+    <Switcher
+      key={sessionId}
+      rootSessionId={sessionId}
+      currentSessionId={sessionId}
+      displayTitle={sessionId}
+      useSessions={useSessions}
+      useSessionStatus={useSessionStatus}
+      openChild={openChild}
+      openChildAside={openChildAside}
+      refreshProjection={refreshProjection}
+      prepareCatalog={prepareCatalog}
+      t={t}
+      Portal={Portal}
+    />
   )
 }
 

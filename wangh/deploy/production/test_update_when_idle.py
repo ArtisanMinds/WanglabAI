@@ -257,6 +257,7 @@ globalThis.fetch = async (url, options) => {
 
 
 class PluginVerificationTests(unittest.TestCase):
+    onlyoffice = {'name': 'onlyoffice:candidate', 'id': 'sha256:' + '3' * 64}
     plugins = {
         'languagetool': {'name': 'languagetool:candidate', 'id': 'sha256:' + '1' * 64},
         'tex': {'name': 'tex:candidate', 'id': 'sha256:' + '2' * 64},
@@ -338,6 +339,86 @@ class PluginVerificationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     release.verify_plugin_deployment(self.plugins)
 
+    def test_onlyoffice_requires_the_pinned_image_and_healthy_compose_service(self):
+        plugins = {'onlyoffice': self.onlyoffice}
+        self.assertEqual(release.plugin_options(self.directory, {'plugins': plugins}), (plugins, None))
+        images = {'webui': {'name': 'webui:candidate'}, 'worker': {'name': 'worker:candidate'}}
+        services = {
+            'webui': {'image': images['webui']['name']},
+            'onlyoffice': {'image': 'onlyoffice:older'},
+            **{f'dsh-worker-{index}': {'image': images['worker']['name']} for index in range(1, 5)},
+        }
+        compose = self.directory / 'compose.json'
+        compose.write_text(json.dumps({'services': services}))
+        with self.assertRaisesRegex(ValueError, 'Canonical Compose image for onlyoffice'):
+            release.verify_compose_images(compose, {'images': images, 'plugins': plugins})
+        services['onlyoffice']['image'] = self.onlyoffice['name']
+        compose.write_text(json.dumps({'services': services}))
+        release.verify_compose_images(compose, {'images': images, 'plugins': plugins})
+        with patch.object(release, 'command_json', return_value=[{'Id': 'unexpected'}]):
+            with self.assertRaisesRegex(ValueError, 'Pinned onlyoffice image changed'):
+                release.verify_images({'images': {}, 'plugins': plugins})
+        running = {'Image': self.onlyoffice['id'], 'State': {'Health': {'Status': 'healthy'}}}
+        with patch.object(release, 'command_json', return_value=[running]) as inspect:
+            self.assertEqual(release.verify_plugin_deployment(plugins), {
+                'onlyoffice': {**self.onlyoffice, 'health': 'healthy'},
+            })
+        inspect.assert_called_once_with(['docker', 'inspect', 'wanglabai-onlyoffice'])
+        running['State']['Health']['Status'] = 'unhealthy'
+        with patch.object(release, 'command_json', return_value=[running]):
+            with self.assertRaisesRegex(ValueError, 'ONLYOFFICE is unhealthy'):
+                release.verify_plugin_deployment(plugins)
+
+
+class DshRemoteAdmissionTests(unittest.TestCase):
+    def setUp(self):
+        self.record = {'images': {'worker': {'id': 'sha256:' + '1' * 64}, 'webui': {'id': 'sha256:' + '2' * 64}}}
+        self.worker = {
+            'officeKit/generation': [[], []],
+            'officeKit/render': [['path', 'scope'], ['path', 'priority', 'scope']],
+            'job/list': [['request'], ['request']],
+            'fileUploads/upload': [['agentId', 'request'], ['agentId', 'request']],
+            'credentials/private': [[], []],
+        }
+        self.webui = {
+            'methods': {
+                'officeKit/generation': [[], []],
+                'officeKit/render': [['path', 'scope'], ['path', 'priority', 'scope']],
+                'officeToPdf/generation': [[], []],
+                'officeToPdf/render': [['path', 'scope'], ['path', 'priority', 'scope']],
+            },
+            'grants': ['officeKit/generation', 'officeKit/render', 'officeToPdf/generation', 'officeToPdf/render',
+                       'job/list', 'fileUploads/upload'],
+        }
+
+    def test_compares_pinned_images_and_accepts_current_office_with_legacy_aliases(self):
+        self.worker['officeKit/render'][1].reverse()
+        with patch.object(release, 'command_json', side_effect=[self.worker, self.webui]) as probe:
+            release.verify_dsh_remote_admission(self.record)
+        run = ['docker', 'run', '--rm', '--read-only', '--network', 'none', '--pull', 'never']
+        self.assertEqual([entry.args[0] for entry in probe.call_args_list], [
+            run + ['--entrypoint', 'node', '--workdir', '/opt/dsh-runtime', self.record['images']['worker']['id'],
+                   '--input-type=module', '-e', release.WORKER_REMOTE_SIGNATURES],
+            run + ['--entrypoint', 'python3', '--workdir', '/app/backend', self.record['images']['webui']['id'],
+                   '-c', release.WEBUI_REMOTE_ADMISSION],
+        ])
+
+    def test_rejects_legacy_only_webui_when_the_worker_uses_office_kit(self):
+        for name in ('officeKit/generation', 'officeKit/render'):
+            self.webui['methods'].pop(name)
+            self.webui['grants'].remove(name)
+        with patch.object(release, 'command_json', side_effect=[self.worker, self.webui]):
+            with self.assertRaisesRegex(ValueError, r'officeKit/generation.*officeKit/render'):
+                release.verify_dsh_remote_admission(self.record)
+
+    def test_rejects_argument_drift_and_missing_stream_or_upload_contract(self):
+        self.worker['officeKit/render'][0].append('priority')
+        del self.worker['job/list']
+        self.worker['fileUploads/upload'] = None
+        with patch.object(release, 'command_json', side_effect=[self.worker, self.webui]):
+            with self.assertRaisesRegex(ValueError, r'fileUploads/upload.*job/list.*officeKit/render arguments differ'):
+                release.verify_dsh_remote_admission(self.record)
+
 
 class CutoverTests(unittest.TestCase):
     def setUp(self):
@@ -363,6 +444,7 @@ class CutoverTests(unittest.TestCase):
             'recent_users': 0, 'active_runs': 0, 'unfinished_jobs': 0, 'library_jobs': 0, 'workers': [0, 0, 0, 0],
         }))
         self.verify_images = self.stack.enter_context(patch.object(release, 'verify_images'))
+        self.verify_dsh_remote = self.stack.enter_context(patch.object(release, 'verify_dsh_remote_admission'))
         self.verify_library_gate = self.stack.enter_context(patch.object(release, 'verify_library_gate'))
         self.verify_compose_images = self.stack.enter_context(patch.object(release, 'verify_compose_images'))
         self.verify_deployment = self.stack.enter_context(patch.object(release, 'verify_deployment', return_value={'version': 'candidate'}))
@@ -546,6 +628,23 @@ class CutoverTests(unittest.TestCase):
         self.assertEqual(self.status()['rollback'], 'TimeoutExpired')
         self.assertEqual(json.loads((self.directory / 'release.json').read_text())['state'], 'ready')
 
+    def test_existing_onlyoffice_switches_and_rolls_back_in_the_app_window(self):
+        self.record.pop('migration')
+        self.record['plugins'] = {'onlyoffice': PluginVerificationTests.onlyoffice}
+        self.save_record()
+        previous = self.directory / 'compose.previous.json'
+        previous.write_text(json.dumps({'services': {'onlyoffice': {'image': 'onlyoffice:older'}}}))
+        with patch.object(release, 'verify_plugin_deployment', side_effect=ValueError('ONLYOFFICE is unhealthy')):
+            with self.assertRaisesRegex(ValueError, 'ONLYOFFICE is unhealthy'):
+                release.main()
+        self.assertEqual(self.observe.call_count, 4)
+        self.assertEqual(self.run.call_count, 2)
+        for call in self.run.call_args_list:
+            self.assertIn('--no-deps', call.args[0])
+            self.assertEqual(call.args[0][-6:], [*release.APP_SERVICES, 'onlyoffice'])
+        self.copyfile.assert_called_once()
+        self.assertEqual(self.status()['rollback'], 'healthy')
+
     def test_release_without_plugins_or_migration_targets_only_app(self):
         self.record.pop('migration')
         self.save_record()
@@ -554,6 +653,22 @@ class CutoverTests(unittest.TestCase):
         self.assertEqual(self.run.call_args.args[0][-5:], list(release.APP_SERVICES))
         self.copyfile.assert_not_called()
         self.assertNotIn('plugins', self.status())
+        self.verify_dsh_remote.assert_called_once()
+
+    def test_remote_mismatch_stops_before_idle_observation_or_deployment(self):
+        self.verify_dsh_remote.side_effect = ValueError('DSH Remote mismatch')
+        with self.assertRaisesRegex(ValueError, 'DSH Remote mismatch'):
+            release.main()
+        self.verify_images.assert_called_once_with(self.record)
+        self.observe.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_once_observes_without_probing_release_images(self):
+        with patch('sys.argv', [*sys.argv, '--once']):
+            release.main()
+        self.observe.assert_called_once_with(conversations_only=False)
+        self.verify_images.assert_not_called()
+        self.verify_dsh_remote.assert_not_called()
 
     def test_webui_only_release_keeps_worker_idle_checks_and_protects_rollback(self):
         self.record.pop('migration')

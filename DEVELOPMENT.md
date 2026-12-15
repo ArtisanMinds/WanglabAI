@@ -1,5 +1,77 @@
 # 开发规范与生产回归记录
 
+## 2026-12-15 旧对话回退预览返回 404
+
+线上打开历史对话后，回退预览连续三次返回 404。历史记录可以从存储中读取，[回退插件](subproject/plugin/dsh-rewind/src/index.ts)原先只在内存里找会话。沿用 [DSH 消息反馈的会话恢复流程](subproject/deepseek-harness/packages/feedback/message-feedback/src/index.ts)，列出候选消息、预览和确认回退时，如果会话已被空闲回收，就由会话控制器恢复。仍要核对消息归属和预览时的会话版本。工作区文件不参与回退。
+
+浏览器回归先编辑最后一条并重发，再发第二条。第一条只提供回退，最后一条只提供编辑。取消回退保留两轮，确认后原文回到空输入框。修改重发后刷新原对话，检查旧轮次不会重现。另测空闲回收，先通过 `session/list` 确认 `agentAvailable` 已为 `false`，再从仍然打开的页面执行回退。
+
+## 2026-12-14 GPT 和 Claude 的长时间无响应
+
+12 月 13 日晚，网关收到上游 502，部分生成在对话端连续 300 秒没有数据。DSH 的[默认重试策略](subproject/deepseek-harness/packages/llm/llm/src/retry-policy.ts)允许对 TIMEOUT 再试五次。网关仍在处理原请求，重复提交让同一步持续约半小时。沿用[按提供商配置的重试策略](subproject/deepseek-harness/packages/llm/llm-retry/src/index.ts)，Responses 和 Messages 的默认可重试列表去掉 TIMEOUT。保留管理员配置、流式空闲时限、其他失败类型及网关的渠道选择。
+
+排查延迟时按请求关联应用事件、网关和上游记录。网关的首字计时到第一条有效流事件，页面显示正文还要等文本增量。用同一渠道分别验证小请求、长输入、流式结束和超时后的提交次数。网关状态页的耗时只能说明该接口当时的响应速度。
+
+## 2026-12-13 侧栏网页与 PDF 启动画面
+
+[浏览器插件](subproject/plugin/dsh-browser/src/client/view/BrowserBody.tsx) 在 iframe 发出 `load` 前一直居中显示“正在打开”。正文可以先于图片显示，居中文字就会叠在可读内容上。沿用文件栏刷新按钮的加载图标，保留刷新和错误提示。回归时延迟页面中的图片，检查标题和链接已可见时只有工具栏显示加载状态，等图片载入后再核对刷新的图标。
+
+[Open WebUI 的启动页](subproject/open-webui/src/app.html) 在应用挂载前就预取并插入标识。工作区 PDF 使用独立的嵌入页面，等到布局挂载再移除启动画面已经太晚。嵌入阅读器保留主题初始化，跳过标识预取和插入。文件栏沿用文档加载组件，收到当前阅读器的就绪消息后才显示阅读器。验收同时检查明暗主题、主站标识、内嵌阅读器的图片请求和首屏文字。
+
+## 2026-12-13 右侧浏览器与连续提问
+
+宿主每次同步设置都把网页链接改回新标签页，覆盖了 [DSH 的默认打开方式](subproject/deepseek-harness/packages/client/ui-chat/src/chat-settings.ts)。由聊天设置保留用户选择。普通外链默认进入右栏，站内入口、只读分享和缺少浏览器插件的页面沿用原有打开方式。复用 [Better Sidebar 的选区定位](subproject/plugin/DSH-better-sidebar/src/client/sidechat/selection-popup.ts) 和 [浏览器的地址栏命令](subproject/plugin/dsh-browser/src/client/index.ts)，多行选区上方或下方的空间按整个选区计算。
+
+浏览器验收中，上轮回复显示结束时后台仍可能在结算。立即收起右栏再提问，旧运行会把上一轮的浏览器工具带入新请求。对照 [DSH 的消息接收入口](subproject/deepseek-harness/packages/api/session-controller/src/index.ts)，生成期间继续原生排队或插入指令。收到当前轮的结束事件后，等待结算并按新一轮的可见页面重新选择工具。
+
+回归从对话外链进入右栏，核对地址栏焦点和实际发给模型的工具。普通代理浏览时不提供页面操作。开启 Chrome 后连续两轮列出标签页、读取页面并点击链接。紧接着收起右栏、切回代理浏览、切换对话，分别确认下一轮没有浏览器工具。使用隔离的模拟模型和真实浏览器，连续发送时不人为增加等待时间。
+
+## 2026-12-13 DOC 和 PPT 的原格式保存
+
+旧版 DOC 和 PPT 原先走 PDF 预览，DOCX 和 PPTX 走在线编辑。沿用 [DSH 的 Office 入口](subproject/deepseek-harness/packages/client/ui-sidebar-documentpreview/src/client/office/OfficeBody.tsx) 和现有 ONLYOFFICE 编辑器统一打开。编辑器保存旧格式时回传的是新版 Office 文件。旧格式写回需先经执行器已有的转换队列转回 DOC 或 PPT，再按原件版本保存。转换失败或原件有新版本时保留原件。
+
+回归对四种格式分别打开、修改、保存、下载和重开。旧格式还要核对下载的二进制文件头，并用独立阅读器确认修改后的正文。只检查扩展名或保存提示无法发现文件内容与格式不符。
+
+## 2026-12-13 工作区编辑和 Office 加载
+
+带语言标记的代码走聊天插槽，转交给插件时丢了编辑和预览操作。对照 [DSH 代码块](subproject/deepseek-harness/packages/client/ui-primitives/src/client/markdown/FenceBlocks.tsx) 和 [Open WebUI 的消息代码块](subproject/open-webui/src/lib/components/chat/Messages/CodeBlock.svelte)，编辑、预览和保存沿用同一个代码组件。已完成的可编辑回复和文本文件支持双击，保存分别写回原回复和工作区文件。回归需覆盖带语言的代码、差异块、真实末尾空行、输入法组合键、取消、只读和生成中状态。
+
+浏览器验收发现，代码保存成功后刷新仍可能显示旧稿。[上游聊天记录回放](subproject/deepseek-harness/packages/client/ui-chat/src/client/conversation-nodes/assistant.ts) 只接收追加的回复，本地保存还会发出 `assistant/text-edit`。回放时用修改记录更新对应原回复的内容，保留原来的序号、时间和用量。回归先编辑并保存，再刷新对话，检查重开后的代码和第二次编辑指向的消息。
+
+ONLYOFFICE 的标准预热页会执行 Word 编辑器并预取 PowerPoint。两个格式同时下载会争用带宽。文件列表复用该页的版本地址及资源，单一格式只取对应编辑器，混合目录先取公共资源。Excel 打开时重新读取获准的文件，最近一次解析只在文件地址、字节和解析限制都相同时复用。解析器读取重算标志，界面首次编辑才展开写入所需的工作簿结构。保存仍从最新原件核对目标单元格。
+
+[DSH 的精简演示文稿](subproject/deepseek-harness/scripts/fixtures/office-render/color-blocks.pptx) 只有五个包条目，缺少母版和版式。沿用 [Open Terminal 的预览入口](subproject/open-terminal/open_terminal/main.py) 和 [ppt-gen 的空白版式](wangh/runtime/bundled-skills/ppt-gen/scripts/pptd.py)，只在编辑器取这类纯幻灯片文件时补齐临时副本。普通下载和原件保持原样，版本校验仍以工作区文件为准。含媒体和其他关联资源的标准文稿直接交给编辑器。
+
+## 2026-12-13 图书馆导读和双语展示
+
+流式返回的 UTF-8 字符可能横跨两个网络块。逐块解码会把中文写成替换字符，旧导出还会继续显示错误。两个流式入口都要增量解码，并用拆分字符回放验证。论文元数据从首页核对，保留手工题名。阅读器和导出根据原文定位合并同一公式或断行，不能全篇按字符串去重。课题组文献和成果直接下载共享原件，下载不创建个人书架副本。
+
+## 2026-12-13 DSH Office 预览
+
+DSH 客户端升级后，通过 `officeKit/generation` 和 `officeKit/render` 请求 Office 转换。WebUI 只接受旧命名，导致 `.doc` 和 `.ppt` 文件能读取却提示 Office 预览不可用。现将新旧命名接入同一 Executor 转换服务，沿用对话、工作区和历史路径的授权。只读历史里的 Word 和 PowerPoint 使用 PDF 预览，Excel 继续使用工作簿预览。正常对话里 ONLYOFFICE 首次打开失败后，可选择「打开 PDF 预览」，再从同一标签重试编辑器。编辑器已打开后的错误继续显示在原编辑器中，保留编辑内容。
+
+构建 2 和构建 3 用相同的 `.doc` 和 `.ppt` 样张对照，转换请求从 403 恢复为成功，PDF 阅读器实际绘制了页面。只读历史接口另用真实 DOCX、PPTX 和 XLSX 核对返回内容。组件回归覆盖编辑失败后选择 PDF、重试原编辑器及已打开的编辑器发生错误时的行为。[上游 Office 回退](subproject/deepseek-harness/packages/client/ui-sidebar-documentpreview/src/client/office/OfficeBody.tsx)
+
+## 2026-12-13 搜索结果的只读对话预览
+
+新版 DSH 打开右侧面板时订阅 `job/list` 和 `workspaceFiles/changes`。历史预览代理拒绝这两条流后会关闭共用连接，已收到的历史快照随重连重置，搜索结果一直在加载。按当前会话接收任务名单订阅并返回空列表，文件变化沿用会话所有者和工作区范围的只读监听。KaTeX 字体沿用 DSH 包资源入口。隔离浏览器从搜索结果进入真实只读会话，核对历史正文、Files 中 DOCX 预览和原有握手。单元回归覆盖跨会话拒绝和管理员的文件监听身份。[任务名单](subproject/deepseek-harness/packages/client/ui-jobs/src/client/index.ts) · [文件监听](subproject/deepseek-harness/packages/client/ui-sidebar-files/src/client/face.ts) · [静态资源](subproject/deepseek-harness/packages/client/modules/src/index.ts)
+
+## 2026-12-13 写作对话的文件引用
+
+写作助手在回复中引用项目图片时，DSH 悬停请求会到对话工作区读取文件，点击则会被写作页面当作源码定位。保留 DSH 原有的 Markdown 文件链接和悬浮卡片，通过会话绑定的写作项目查询图片当前修订，复用文件树的图片读取接口。点击图片沿用文件树的预览标签。源码链接保留行号，沿用编辑器定位。回归覆盖相对路径、当前工作区下的绝对路径、非 ASCII 文件名、其他账号拒绝、图片标签和源码定位。[DSH 链接渲染](subproject/deepseek-harness/packages/client/ui-primitives/src/client/markdown/render.tsx) · [DSH 文件入口](subproject/deepseek-harness/packages/client/ui-chat/src/client/chat/ChatView.tsx)
+
+## 2026-12-13 对话分享、目录选择与执行边界
+
+0.11.0-build.1 分享文件夹内的对话时，会遍历共用目录。隔离账号通过分享链接下载到了同一文件夹中另一条对话的未引用文件。发布快照沿用工作区路径授权和原件复制，只遍历由当前对话独占的工作区。文件夹和项目内的对话只收录当前历史中的附件、文件链接和工具产物。旧快照只有在能确认来源为独立工作区时才完整显示文件清单。其他旧快照的清单、直接下载和复制沿同一规则保留明确引用的文件。现有快照在读取时过滤，数据库里的快照未改写。
+
+分享页沿用文件卡片，显示相对路径和下载入口。同一个路径的多次引用复用快照资产，不同目录的同名文件各自保留。接收者的副本用自己的原件和目录，文件名冲突沿用编号后缀。隔离回归核对消息文档、PNG、失败的工具结果和产物、嵌套同名文件、未引用的独立工作区文件、源文件修改后的快照字节、第三账号拒绝及撤销分享后副本可读。副本首次打开前可再分享，打开后保留工具记录，重复打开不会恢复用户删除的文件。浏览器覆盖分享页下载、复制到自己的对话，以及侧栏复制的独立目录、文件夹共用目录和移动后的只读旧路径。
+
+对话输入框的 @ 文件选择器复用目录面包屑和原有目录跳转。在子目录提供「上一级」，可用 `Alt+↑` 返回。筛选无结果时仍可返回，查询为空时可按退格返回。正在输入筛选词时退格继续删字，根目录和中文输入法组合键保留正常行为。组件回归覆盖空目录和无匹配结果。0.11.0-build.2 隔离 Chromium 验收确认按钮、`Alt+↑` 和空查询退格均返回实际父级文件列表，并核对中文删字、组合输入事件及根目录。
+
+终端标题沿用本地化的「终端」。提示符根目录显示 `~ $`，子目录显示 `~/nested $`，在工作区之外显示当前位置。完全访问时进入其他对话目录，其 ID 在提示符中显示为省略号。实际 bwrap 及 PTY 测试核对，普通工作区模式可以读写所选目录，只读模式可以读所选目录。两种模式均无法读取同账号的兄弟对话目录及指向它的软链接。完全访问仍可读写该账号 Executor 内的文件。
+
+右侧侧栏的浏览器标签可从代理切到可见 Chrome。下一轮对话可通过 `browser_tabs`、`browser_snapshot` 和 `browser_action` 操作当前可见标签，动作包括导航、点击、输入和滚动。切回代理、关闭或隐藏标签、离开对话后收回访问权限。隔离 Chromium 通过实际工具接口执行点击，确认画面与无障碍树同时变化，并核对跨对话拒绝、无认证拒绝及模式退出后清除旧 Cookie。
+
 ## 2026-12-11 已保存译文的 PDF 导出
 
 阅读器复用已保存译文，导出却按当前模型、术语和提示版本过滤，造成已经翻译的论文提示先翻译。沿用阅读器的 `reading=true`、人工修订优先和逐段选择，排版允许同一目标语言的已保存译文来自不同模型及术语版本。原件、账号、段落、源版本与并发修订仍在原有边界核对；原页引文修订复用 `translation_source.saved_source` 和已有原件匹配。导出继续只调用本地排版，不触发翻译或模型计费。已生成 PDF 按阅读语言展示，不因换模型而隐藏。
@@ -612,6 +684,8 @@ Claude 在 Anthropic Messages 兼容路由上调用 `web_search` 时可能返回
 全站中间件曾为每个请求同步读取 Redis 中的 API 密钥开关，超时会连带静态资源返回 500。密钥鉴权现在按需读取策略；策略存储暂不可用时返回 503，禁用密钥时仍返回 403。Office 状态轮询获取工作区锁时偶发丢失 Redis 应答，现在按本次随机令牌核实归属后继续，持续不可用时返回 503。DSH 转发结束时保留已关闭连接的关闭码，单独记录仍在传输时发生的异常。回归覆盖令牌归属、密钥策略恢复和浏览器已关闭与上游超时两条路径。
 
 Office 编辑器曾在一次网络中断或 503 后永久停止查询保存状态。后台查询遇到网络错误或服务端 5xx 时沿原定时器继续查询。关闭标签时查询失败会结束本次等待并保留草稿，用户可以再次关闭。回归覆盖网络错误和 503 后确认原文件新版本、关闭重试及标签卸载后取消轮询。
+
+0.11.0 镜像验收中，升级后的 Executor 将 Word 和 PowerPoint 回调的 `filename*` multipart 部分当成普通字段，导致两个编辑器都能打开但无法保存。回调复用现有 MIME 格式化函数发送带 UTF-8 的 `filename`，保留文件名中的引号，拒绝含换行符的名称，并继续用 `If-Match` 更新原件。回归覆盖实际 Executor multipart 解析、中文及含引号的文件名、回调重试和文件版本。
 
 执行器路由查询曾在读取 Redis 配置超时时返回 500。连接配置和组权限沿用现有线程执行方式读取，Redis 连接失败或超时时返回 503。回归核对故障时未签发执行器路由，下一次读取成功后按原权限签发。
 

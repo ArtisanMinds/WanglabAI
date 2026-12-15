@@ -454,7 +454,7 @@ const WEB_FETCH_GUIDANCE = 'Use web_fetch first to read a known HTTP(S) URL. Onl
 export function applyWebFetchTool(ctx: Context, timeoutMs: number, maxOutputChars: number): AgentToolRegistry {
   const tools = addWhenRouteReady(ctx, defineTool({
     name: 'web_fetch',
-    environment: 'independent',
+    host: 'independent',
     description: `Fetch the content of a specific HTTP(S) URL and return it decoded to text. ${WEB_FETCH_GUIDANCE}`,
     parameters: {
       url: { type: 'string', required: true, description: 'The HTTP(S) URL to fetch.' },

@@ -3,6 +3,7 @@
 	import type { Writable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
 	import Download from '$lib/components/icons/ArrowDownTray.svelte';
+	import { saveDownload } from '$lib/apis/files';
 	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import { libraryTaskError } from '$lib/utils/library';
@@ -18,6 +19,7 @@
 	export let onStarted: () => Promise<void>;
 	const i18n = getContext<Writable<I18n>>('i18n');
 	let exports: LibraryArtifact[] = [];
+	const modes = ['original', 'mono', 'dual'] as const;
 	let preparing = false;
 	let downloading = '';
 	let pending: { id: string; mode: 'mono' | 'dual' } | null = null;
@@ -65,10 +67,7 @@
 		try {
 			const response = await fetch(artifact && mode !== 'original' ? artifactPdfUrl(paperId, artifact.id, mode) : paperContentUrl(paperId), { headers: { Authorization: `Bearer ${localStorage.token}` } });
 			if (!response.ok) throw new Error($i18n.t('Could not download PDF'));
-			const url = URL.createObjectURL(await response.blob());
-			const link = document.createElement('a'); link.href = url;
-			link.download = mode === 'original' ? filename || `${title || 'paper'}.pdf` : `${title || 'paper'}-${mode}.pdf`; link.click();
-			setTimeout(() => URL.revokeObjectURL(url), 1000);
+			await saveDownload(response, mode === 'original' ? filename || `${title || 'paper'}.pdf` : `${title || 'paper'}-${mode}.pdf`);
 		} catch (reason) { toast.error(reason instanceof Error ? reason.message : String(reason)); }
 		finally { downloading = ''; }
 	}
@@ -76,9 +75,21 @@
 	onDestroy(() => { disposed = true; controller?.abort(); });
 </script>
 
-<div class="space-y-4 p-4 text-sm">
-	<button class="flex items-center gap-2 rounded-xl bg-gray-100 px-3 py-2 disabled:opacity-50 dark:bg-gray-850" disabled={Boolean(downloading)} on:click={() => download(null, 'original')}><Download className="size-[15px]" />{$i18n.t('Download original')}</button>
-	<div class="flex flex-wrap gap-2">{#each ['mono', 'dual'] as mode}<button class="flex items-center gap-2 rounded-xl bg-gray-900 px-3 py-2 text-white disabled:opacity-50 dark:bg-white dark:text-gray-900" disabled={busy || preparing || Boolean(downloading)} on:click={() => exports[0] ? download(exports[0], mode as 'mono' | 'dual') : prepare(mode as 'mono' | 'dual')}><Download  className="size-[15px]" />{$i18n.t(mode === 'mono' ? 'Translated PDF' : 'Bilingual PDF')}</button>{/each}</div>
+{#snippet downloads(artifact?: LibraryArtifact, current?: boolean)}
+	<div class="space-y-0.5">
+		{#each (current ? modes : modes.slice(1)) as mode}
+			<button type="button" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start hover:bg-gray-100 disabled:opacity-50 dark:hover:bg-gray-800"
+				disabled={Boolean(downloading) || (mode !== 'original' && current && (busy || preparing))}
+				on:click={() => mode === 'original' ? download(null, 'original') : artifact ? download(artifact, mode) : prepare(mode)}>
+				<Download className="size-4 shrink-0" />
+				{$i18n.t(mode === 'original' ? 'Download original' : mode === 'mono' ? 'Translated PDF' : 'Bilingual PDF')}
+			</button>
+		{/each}
+	</div>
+{/snippet}
+
+<div class="space-y-4 px-2 py-1 text-sm">
+	{@render downloads(exports[0], true)}
 	{#if busy || preparing}<div class="flex items-center gap-2 text-xs text-gray-500"><Spinner className="size-3.5" />{$i18n.t('Preparing your download')}</div>{/if}
 	{#if needsTranslation}<div class="space-y-2"><p class="text-xs text-gray-500">{$i18n.t('Translate a page before exporting')}</p><button class="rounded-lg bg-gray-100 px-3 py-2 text-xs dark:bg-gray-850" on:click={onTranslate}>{$i18n.t('Translate')}</button></div>{/if}
 	{#if error || (failed && !busy && !exports.length)}<p class="text-xs text-red-500" role="alert">{$i18n.t(error || libraryTaskError(failed?.error))}</p>{/if}
@@ -87,14 +98,11 @@
 		<div class="space-y-2 border-t border-gray-100 pt-3 dark:border-gray-850">
 			<div class="flex items-center justify-between gap-2 text-xs text-gray-500"><time>{new Date(artifact.created_at * 1000).toLocaleString($i18n.language)}</time><span>{artifact.data.target_language === 'zh-CN' ? '简体中文' : artifact.data.target_language === 'en' ? 'English' : String(artifact.data.target_language ?? '')}</span></div>
 			<div class="truncate text-xs text-gray-500">{artifact.model_id || String(artifact.data.model_id ?? '')}</div>
-			<div class="flex flex-wrap gap-2">{#each ['mono', 'dual'] as mode}<button class="flex items-center gap-1.5 rounded-lg bg-gray-50 px-3 py-2 text-xs disabled:opacity-50 dark:bg-gray-850" disabled={Boolean(downloading)} on:click={() => download(artifact, mode as 'mono' | 'dual')}><Download  className="size-[14px]" />{$i18n.t(mode === 'mono' ? 'Translated PDF' : 'Bilingual PDF')}</button>{/each}</div>
+			{@render downloads(artifact)}
 		</div>
 	{/each}<button disabled={busy || preparing} class="text-xs text-gray-500" on:click={() => prepare('dual')}>{$i18n.t('Update PDF with saved translations')}</button></details>{/if}
 </div>
 
 <style>
-	button { transition: background-color .15s, filter .15s, opacity .15s; }
-	button:hover:not(:disabled) { filter: brightness(.9); }
-	button:active:not(:disabled) { filter: brightness(.82); }
-	button:focus-visible { outline: 2px solid #6b7280; outline-offset: 2px; }
+	button { transition: background-color .15s, opacity .15s; }
 </style>

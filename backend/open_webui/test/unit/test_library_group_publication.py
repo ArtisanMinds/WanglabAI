@@ -690,6 +690,10 @@ async def test_pending_source_uses_completed_generated_cache_without_private_met
         with lab.db() as db:
             source = db.get(models.LibraryDocument, paper["document_id"])
             source.parse_version, source.status = None, "uploaded"
+            source.meta = {**source.meta, "title": "IEEE ROBIO 2017 Conference Paper"}
+            owner = db.get(models.LibraryPaper, paper["id"])
+            owner.title = source.meta["title"]
+            owner.metadata_json = {**owner.metadata_json, "bib": {"title": owner.title}}
             db.commit()
         share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"]})).json()
         # Synthetic completion of the already authorized source pipeline.
@@ -701,7 +705,8 @@ async def test_pending_source_uses_completed_generated_cache_without_private_met
                                    "guide": {"sections": [{"content": "Private later guide"}]}}
             db.add(models.LibraryArtifact(id="generated-publication", paper_id=owner.id, document_id=source.id,
                 user_id="alice", kind="guide_paper", cache_key="generated", model_id="m",
-                source_version=f"{source.sha256}:v1", data={"bib": {"summary": "Generated source summary"},
+                source_version=f"{source.sha256}:v1", data={"bib": {"summary": "Generated source summary",
+                    "title": "The printed headline"},
                     "guide": [{"title": "Overview", "content": "Generated source guide"}]}, created_at=1))
             db.commit()
         act(lab, "bob")
@@ -710,7 +715,9 @@ async def test_pending_source_uses_completed_generated_cache_without_private_met
         assert entry["metadata"]["bib"]["summary"] == "Generated source summary"
         assert entry["metadata"]["guide"]["sections"][0]["content"] == "Generated source guide"
         with lab.db() as db:
-            assert db.get(models.LibraryGroupShare, share["id"]).data["published_complete"] is True
+            published = db.get(models.LibraryGroupShare, share["id"])
+            assert published.data["published_complete"] is True
+            assert published.title == published.data["bib"]["title"] == "The printed headline"
             assert db.query(models.LibraryJob).filter(models.LibraryJob.user_id == "bob",
                 models.LibraryJob.kind.in_(("guide", "translate", "recognize"))).count() == 0
 

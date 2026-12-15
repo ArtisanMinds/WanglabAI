@@ -170,7 +170,7 @@ npm version patch && git push origin <branch> --tags
 
 ## WanglabAI alpha.4 适配
 
-本地包采用 `dsh-rewind-plugin` 0.27.0-alpha.1。已保存的用户消息使用 DSH 原生消息操作和 `messageId`，命令及引导消息可继续使用 `seq`。嵌入 WebUI 核对当前用户的会话归属后，将请求转发给 DSH Host。
+本地包采用 `dsh-rewind-plugin` 0.28.0。已保存的用户消息使用原生消息操作和 `messageId`，命令及引导消息可继续使用 `seq`。嵌入 WebUI 核对当前用户的会话归属后，将请求转发给会话运行时。
 
 - `POST /api/dsh-rewind/v1/preview` 接受 `{"sessionId":"...","messageId":"..."}`
 - `POST /api/dsh-rewind/v1/commit` 接受 `{"sessionId":"...","messageId":"...","headSeq":122,"mode":"conversation"}`

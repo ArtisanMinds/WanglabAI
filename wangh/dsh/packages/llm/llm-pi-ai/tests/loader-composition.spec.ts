@@ -141,7 +141,7 @@ describe('llm-pi-ai real dormant composition', () => {
       messages: [
         { role: 'system', content: 'initial rule' },
         { role: 'user', content: [{ type: 'text', text: 'question' }] },
-        { role: 'user', content: '<system-reminder>\nlater <\\/system-reminder> rule\n</system-reminder>' },
+        { role: 'system', content: 'later </system-reminder> rule' },
       ],
     })
   })

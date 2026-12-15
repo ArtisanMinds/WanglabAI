@@ -31,10 +31,8 @@ export interface FenceCodeBlockProps {
 export function FenceCodeBlock({ lang, code, streaming, labels, diff, editing, renderPreview }: FenceCodeBlockProps): ReactNode {
   return (
     <CodeBlock
-      // The replaced hast pipeline appended one synthetic newline that
-      // CodeBlock's display trim removes; feeding the bare value would make
-      // that trim eat a REAL trailing blank line inside the fence instead.
-      code={`${code}\n`}
+      code={code}
+      fenced
       lang={lang}
       streaming={streaming}
       diff={diff}

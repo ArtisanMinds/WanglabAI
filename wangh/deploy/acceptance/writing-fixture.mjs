@@ -94,6 +94,7 @@ const bundle = await build({
         export async function insertPromptInDraft(text) { draft += text; return true; }
         </script><div data-test-chat-id={chatId} data-test-model-id={modelId}>
           <textarea aria-label="Conversation draft" value={draft} readonly></textarea>
+          <button onclick={() => onOpenFile('/workspace/owned-chat/figures/plot.png', undefined, '/workspace/owned-chat')}>figures/plot.png</button>
           <button onclick={() => onOpenFile('./figures/notes/metadata.txt', 2)}>metadata.txt:2</button>
           <button onclick={() => onOpenFile('./main.tex', 1)}>main.tex:1</button>
         </div>`;

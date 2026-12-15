@@ -128,40 +128,11 @@
   color: var(--dsw-alias-label-caption);
 }
 
-.item {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  max-width: 280px;
-  min-width: 0;
-}
-
-.itemHeading { display: flex; align-items: center; gap: 7px; }
-
-.itemMark { width: 7px; height: 7px; flex: none; border-radius: 50%; corner-shape: round; background: var(--preset-mode-color, var(--dsw-alias-label-tertiary)); }
-.item[data-mode='minimal'], .itemMark[data-mode='minimal'] { --preset-mode-color: var(--dsw-alias-state-business-primary); }
-.item[data-mode='standard'], .itemMark[data-mode='standard'] { --preset-mode-color: var(--dsw-alias-state-warn-primary); }
-
-.itemName {
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--dsw-alias-label-primary);
-}
-
-.itemDescription {
-  color: var(--dsw-alias-label-caption);
-  font-size: 12px;
-  line-height: 17px;
-  white-space: normal;
-}
-
 .seat[data-mode='minimal'] { color: var(--dsw-alias-state-business-primary); }
 .seat[data-mode='standard'] { color: var(--dsw-alias-state-warn-primary); }
 .seat[data-mode] .seatIcon {
   width: 16px;
   height: 16px; color: inherit; }
-.item[data-mode] .itemName { color: var(--preset-mode-color); font-weight: 400; }
 
 :global([data-composer-card]) .introIcon,
 :global([data-composer-card]) .introChar { animation: none; opacity: 1; }

@@ -1,3 +1,4 @@
+import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
@@ -30,10 +31,7 @@ interface RewindFetchHost {
   readonly fetch: { register(route: RewindFetchRoute): () => Promise<void> }
 }
 
-/** The slice of `ctx.agents` the route handlers resolve a live agent through. */
-interface AgentLookup {
-  get(sessionId: SessionId): Agent | undefined
-}
+type ResolveAgent = (sessionId: SessionId) => Promise<Agent | undefined>
 
 /** True for a plain object payload. */
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -46,7 +44,7 @@ type CandidatesResult =
   | { readonly ok: false; readonly error: { readonly code: string; readonly message: string; readonly details: object } }
 
 /** Build the candidate handler. */
-function createCandidatesHandler(agentsOf: () => AgentLookup | undefined): RewindFetchHandler {
+function createCandidatesHandler(resolveAgent: ResolveAgent): RewindFetchHandler {
   return async (request) => {
     const failure = (code: string, message: string): Response => Response.json({
       ok: false,
@@ -67,9 +65,7 @@ function createCandidatesHandler(agentsOf: () => AgentLookup | undefined): Rewin
       if (typeof sessionId !== 'string' || sessionId.length === 0) {
         return failure('rewind/bad-request', 'sessionId must be a non-empty string')
       }
-      const agents = agentsOf()
-      if (agents === undefined) return failure('rewind/agents-unavailable', 'agent registry is unavailable')
-      const agent = agents.get(sessionId as SessionId)
+      const agent = await resolveAgent(sessionId as SessionId)
       if (agent === undefined) return failure('rewind/session-not-found', `session ${sessionId} is not attached`)
       // Full surface (the store's 100-candidate window), not the loaded chat window.
       return Response.json({
@@ -136,7 +132,7 @@ async function readContractPayload(request: Request): Promise<
 /** The inputs one mounted contract adapter needs. */
 export interface ContractRouteDeps {
   readonly engine: RewindEngine
-  readonly agents: () => AgentLookup | undefined
+  readonly resolveAgent: ResolveAgent
   readonly logError: (message: string) => void
 }
 
@@ -147,17 +143,12 @@ export function createContractHandlers(deps: ContractRouteDeps): {
   readonly commit: RewindFetchHandler
 } {
   /** Resolve one payload's session to its live agent, or the contract failure. */
-  const agentOf = (payload: Record<string, unknown>): Agent | Response => {
+  const agentOf = async (payload: Record<string, unknown>): Promise<Agent | Response> => {
     const sessionId = payload['sessionId']
     if (typeof sessionId !== 'string' || sessionId.length === 0) {
       return contractFailure('bad-request', 'sessionId must be a non-empty string')
     }
-    const agents = deps.agents()
-    if (agents === undefined) {
-      deps.logError('[dsh-rewind] the agent registry is unavailable')
-      return contractFailure('internal', 'the agent registry is unavailable')
-    }
-    const agent = agents.get(sessionId as SessionId)
+    const agent = await deps.resolveAgent(sessionId as SessionId)
     if (agent === undefined) {
       return contractFailure('session-not-found', `session ${sessionId} is not attached`)
     }
@@ -189,7 +180,7 @@ export function createContractHandlers(deps: ContractRouteDeps): {
   const preview: RewindFetchHandler = async (request) => {
     const parsed = await readContractPayload(request)
     if (!parsed.ok) return parsed.response
-    const agent = agentOf(parsed.payload)
+    const agent = await agentOf(parsed.payload)
     if (agent instanceof Response) return agent
     const seq = await targetSeqOf(parsed.payload, agent.session)
     if (seq instanceof Response) return seq
@@ -208,7 +199,7 @@ export function createContractHandlers(deps: ContractRouteDeps): {
   const commit: RewindFetchHandler = async (request) => {
     const parsed = await readContractPayload(request)
     if (!parsed.ok) return parsed.response
-    const agent = agentOf(parsed.payload)
+    const agent = await agentOf(parsed.payload)
     if (agent instanceof Response) return agent
     const headSeq = parsed.payload['headSeq']
     const mode = parsed.payload['mode']
@@ -246,14 +237,25 @@ export function apply(ctx: Context): void {
   ctx.inject(['connection'], (scope) => {
     const connection = (scope as unknown as { readonly connection?: RewindFetchHost }).connection
     if (connection === undefined) return
-    const agentsOf = (): AgentLookup | undefined => scope.get('agents') as AgentLookup | undefined
-    const contract = createContractHandlers({ engine, agents: agentsOf, logError: message => ctx.logger.error(message) })
+    const resolveAgent: ResolveAgent = async sessionId => {
+      const live = scope.get('agents')?.get(sessionId)
+      if (live !== undefined) return live
+      const controller = scope.get('sessionController')
+      if (controller === undefined) return undefined
+      const resolved = await controller.resolveAgent(sessionId)
+      if ('error' in resolved) {
+        if (resolved.error.code === 'session/not-found') return undefined
+        throw resolved.error
+      }
+      return resolved.agent
+    }
+    const contract = createContractHandlers({ engine, resolveAgent, logError: message => ctx.logger.error(message) })
     const register = (path: string, methods: readonly ('GET' | 'POST')[], fetch: RewindFetchHandler): void => {
       scope.effect(() => connection.fetch.register({ path, methods, requestBody: 'buffered', fetch }), `dsh-rewind ${path} route`)
     }
     register(CONTRACT_HEALTH_PATH, ['GET'], contract.health)
     register(CONTRACT_PREVIEW_PATH, ['POST'], contract.preview)
     register(CONTRACT_COMMIT_PATH, ['POST'], contract.commit)
-    register(REWIND_CANDIDATES_PATH, ['POST'], createCandidatesHandler(agentsOf))
+    register(REWIND_CANDIDATES_PATH, ['POST'], createCandidatesHandler(resolveAgent))
   })
 }

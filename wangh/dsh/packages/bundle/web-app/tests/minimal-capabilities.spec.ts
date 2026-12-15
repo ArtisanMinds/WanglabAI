@@ -10,6 +10,7 @@ import * as Preset from '@deepseek-ai/dsh-agent-preset'
 import * as Persona from '@deepseek-ai/dsh-persona'
 import FileSystem from '@deepseek-ai/dsh-fs-local'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
+import * as WorkingDirectoryContext from '@deepseek-ai/dsh-working-directory-context'
 import Subprocess from '@deepseek-ai/dsh-subprocess-local'
 import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy'
 import Web from '@deepseek-ai/dsh-web'
@@ -40,6 +41,7 @@ it('loads native Chat schemas and guidance, filters optional search, and keeps o
   onTestFinished(() => ctx.fiber.dispose())
   await ctx.plugin(FileSystem)
   await ctx.plugin(WorkingDirectory)
+  await ctx.plugin(WorkingDirectoryContext)
   await ctx.plugin(Subprocess)
   await ctx.plugin(SandboxPolicy, { mode: 'workspace-write', workspaceRoot: '/fallback' })
   await ctx.plugin(Web)

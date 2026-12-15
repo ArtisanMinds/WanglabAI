@@ -692,6 +692,29 @@ def test_image_catalog_and_dispatch_share_deadline_and_do_not_retry_by_default()
     assert route["retryPolicy"]["maxRetries"] == 0
 
 
+@pytest.mark.parametrize("api_type,protocol", [
+    ("responses", "openai-responses"),
+    ("anthropic", "anthropic-messages"),
+])
+def test_gateway_timeout_does_not_resubmit_the_same_generation(api_type, protocol):
+    from open_webui.routers import dsh_web
+
+    model = {"id": "saved-alias", "api_type": api_type}
+    catalog = dsh_web._managed_catalog_profile(model["id"], model)
+    route, _ = harness_runtime._dsh_profile_overrides({"id": model["id"]}, protocol=protocol)
+    assert route["retryPolicy"] == catalog["retryPolicy"]
+    assert route["retryPolicy"]["mode"] == "normal"
+    assert set(route["retryPolicy"]["retryableCodes"]) == {
+        "EMPTY_RESPONSE", "INVALID_TOOL_ARGUMENTS", "RATE_LIMIT", "SERVER", "TRANSPORT",
+    }
+    assert "streamIdleTimeoutMs" not in route
+    assert "timeoutMs" not in route
+
+    policy = {"mode": "normal", "maxRetries": 1, "retryableCodes": ["TIMEOUT"]}
+    route, _ = harness_runtime._dsh_profile_overrides(model, {"retry_policy": policy})
+    assert route["retryPolicy"] == policy
+
+
 def test_text_deadline_is_unchanged_and_explicit_image_controls_are_preserved():
     route, _ = harness_runtime._dsh_profile_overrides({"id": "gpt-6-sol"})
     assert "streamIdleTimeoutMs" not in route

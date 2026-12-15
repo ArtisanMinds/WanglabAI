@@ -27,8 +27,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="wangh-browser-smoke-") as directory:
         root = Path(directory)
         workspace = root / "workspace"
-        workspace.mkdir()
-        page = workspace / "index.html"
+        conversation = workspace / "conversation"
+        conversation.mkdir(parents=True)
+        page = conversation / "index.html"
         page.write_text('<!doctype html><p id="result">pending</p><script>document.getElementById("result").textContent="browser-executed"</script>')
         argv = ["chromium", "--headless", "--no-sandbox", "--disable-dev-shm-usage",
                 f"--user-data-dir={root / 'browser-profile'}", "--dump-dom", page.as_uri()]
@@ -66,7 +67,7 @@ def main():
                 return base64.urlsafe_b64encode(data).decode().rstrip("=")
 
             claims = {"v": 1, "run": "smoke-run", "session": "smoke-session",
-                      "cwd": str(workspace), "exp": int(time.time()) + 180,
+                      "cwd": str(conversation), "exp": int(time.time()) + 180,
                       "sandbox_mode": "workspace-write"}
             encoded = encode(json.dumps(claims).encode())
             token = encoded + "." + encode(hmac.new(key.encode(), encoded.encode(), hashlib.sha256).digest())
@@ -78,7 +79,7 @@ def main():
                 with urlopen(request, timeout=5) as response:
                     return json.load(response)
 
-            spawned = call("processes", {"argv": argv, "cwd": str(workspace), "graceMs": 1000,
+            spawned = call("processes", {"argv": argv, "cwd": str(conversation), "graceMs": 1000,
                                          "stdio": {"stdin": "ignore", "stdout": "pipe", "stderr": "pipe"}})
             deadline = time.monotonic() + 40
             stdout = bytearray()

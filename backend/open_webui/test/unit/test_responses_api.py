@@ -2,11 +2,24 @@ import json
 
 import pytest
 
+from open_webui.utils.openai_responses import iter_responses_events
 from open_webui.utils.responses_api import (
     chat_response_to_responses,
     chat_stream_to_responses,
     responses_request_to_chat,
 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefix", ["data: ", ""])
+async def test_responses_split_unicode(prefix):
+    event = {"delta": "学习曲线 α 🔬"}
+
+    async def chunks():
+        for byte in (prefix + json.dumps(event, ensure_ascii=False) + "\n\n").encode():
+            yield bytes([byte])
+
+    assert [item async for item in iter_responses_events(chunks())] == [event]
 
 
 def test_responses_request_maps_messages_tools_and_options():

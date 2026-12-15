@@ -79,6 +79,18 @@ export class ExecutorAttachmentPaths {
 		return this.requests.getStore()?.get(hostPath);
 	}
 
+	reference(runId, mode, path) {
+		const cache = this.routes.get(`${runId}:${mode}`);
+		if (cache === undefined || cache.expiresAt <= Date.now() / 1000) return undefined;
+		for (const row of cache.files.values()) {
+			if (row?.path === path) {
+				const { attachmentId, name, bytes } = row;
+				return { attachmentId, name, bytes };
+			}
+		}
+		return undefined;
+	}
+
 	async *stream(options, next, runId, refs) {
 		const session = this.ctx.get('agents')?.currentInitiator()?.session;
 		const mode = this.ctx.get('sandboxPolicy')?.resolve({ session }).mode ?? 'workspace-write';

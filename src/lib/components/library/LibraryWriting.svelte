@@ -365,6 +365,12 @@
 		draft = '';
 		compactOpen.set(false);
 	}
+	function openReferencedFile(filePath: string, line?: number, workspaceRoot?: string) {
+		const prefix = workspaceRoot ? `${workspaceRoot.replace(/\/+$/, '')}/` : null;
+		const relative = (prefix && filePath.startsWith(prefix) ? filePath.slice(prefix.length) : filePath).replace(/^(?:\.\/)+/, '');
+		if (current?.figures.some(figure => figure.path === relative)) openTreeFigure(relative);
+		else return jumpToSource(relative, line ?? 1);
+	}
 	function closeTab(filePath: string) {
 		const index = tabs.findIndex(tab => tab.path === filePath);
 		tabs = tabs.filter(tab => tab.path !== filePath);
@@ -1406,12 +1412,17 @@
 	<section class="writing-workspace flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
 		<LibraryWorkspaceHeading title={current?.title ?? $i18n.t('All projects')} titleTooltip={current?.title}
 			subtitle={group ? ($researchGroups.find(item => item.id === group)?.name ?? '') : $i18n.t('My library')} level="h1" standalone>
-			<svelte:fragment slot="icon">
+			<svelte:fragment slot="leading">
 				{#if current}
-					<button class="tool" type="button" disabled={busy} title={tr('Back to writing projects')} aria-label={tr('Back to writing projects')}
-						on:click={showOverview}><ArrowLeft size={18} aria-hidden="true" /></button>
+					<button type="button" disabled={busy} on:click={showOverview}
+						class="inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-1.5 text-xs text-gray-500 hover:bg-gray-100 hover:text-gray-900 focus-visible:text-gray-900 disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-850 dark:hover:text-white dark:focus-visible:text-white">
+						<ArrowLeft size={16} aria-hidden="true" />
+						<span>{tr('Back to writing projects')}</span>
+					</button>
 				{:else}
-					<NotebookPen size={18} aria-hidden="true" />
+					<div class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-gray-100 text-gray-500 dark:bg-gray-850">
+						<NotebookPen size={18} aria-hidden="true" />
+					</div>
 				{/if}
 			</svelte:fragment>
 			<svelte:fragment slot="badge">
@@ -1626,7 +1637,7 @@
 								<button type="button" class="tool" aria-label={tr('Close')} on:click={() => assistantOpen = false}><X size={15}/></button>
 							</div>
 							{#key current.id}<LibraryConversation bind:this={writingConversation} title={current.title} autoOpen
-								onOpenFile={(filePath, line) => jumpToSource(filePath.replace(/^(?:\.\/)+/, ''), line ?? 1)}
+								onOpenFile={openReferencedFile}
 								open={(m, fresh) => api.openWritingConversation(token(), current!.id, m, fresh)}
 								history={() => api.writingConversations(token(), current!.id)} />{/key}
 						</section>

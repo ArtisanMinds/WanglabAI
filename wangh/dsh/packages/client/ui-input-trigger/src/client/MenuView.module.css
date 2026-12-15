@@ -172,7 +172,9 @@
 }
 
 .item.active .drillHintText,
-.item.active .drillHint {
+.item.active .drillHint,
+.crumbParent .drillHintText,
+.crumbParent .drillHint {
   display: inline-flex;
 }
 
@@ -236,20 +238,28 @@
   flex: none;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 2px;
+  gap: 6px;
   padding: 3px 3px 5px;
   margin-bottom: 2px;
   /* l1, not border-inverted (the menu frame's dark-only stroke): the divider
      needs to survive light mode too; in dark both resolve to white/0.06. */
   border-bottom: 0.5px solid var(--dsw-alias-border-l1);
 }
+
+/* Keep the action at the trailing edge while long paths scroll independently. */
+.crumbTrail {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+}
+
 /* Crumbs sit outside the listbox and take no keyboard highlight, so unlike
    .item they carry their own :hover tint with nothing to compete with. */
 .crumb {
-  flex: 0 1 auto;
-  max-width: 40%;
-  overflow: hidden;
+  flex: none;
   padding: 2px 5px;
   border: none;
   border-radius: var(--dsw-radius-sm);
@@ -262,6 +272,16 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.crumbTrail .crumb {
+  max-width: min(160px, 100%);
+  overflow: hidden;
+}
+
+.crumb:focus-visible {
+  outline-offset: -2px;
+}
+
 @media (hover: hover) {
 .crumb:hover {
   background: var(--dsw-alias-interactive-bg-hover);
@@ -274,6 +294,20 @@
   background: transparent;
   color: var(--dsw-alias-label-primary);
   cursor: default;
+}
+
+.crumbParent {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 24px;
+  margin-inline-start: auto;
+}
+
+@media (pointer: coarse) {
+  .crumbParent {
+    min-height: 28px;
+  }
 }
 
 @media (hover: hover) {
@@ -350,8 +384,6 @@
 
 @container (max-width: 360px) {
   .tabsHint,
-  .drillHintText,
-  .drillHint,
   .item.active .drillHintText,
   .item.active .drillHint {
     display: none;

@@ -23,7 +23,11 @@ LIBRARY_CHANGE = re.compile(
     re.IGNORECASE,
 )
 APP_SERVICES = ('dsh-worker-1', 'dsh-worker-2', 'dsh-worker-3', 'dsh-worker-4', 'webui')
-LANGUAGETOOL_SERVICE = 'library-languagetool'
+COMPOSE_PLUGINS = {
+    'languagetool': ('library-languagetool', 'LanguageTool'),
+    'onlyoffice': ('onlyoffice', 'ONLYOFFICE'),
+}
+IMAGE_PLUGINS = ('languagetool', 'tex', 'onlyoffice')
 HOST_RUNTIME_TIMEOUT = 600
 
 
@@ -183,6 +187,31 @@ main().catch(() => { process.exitCode = 1; });
 '''
 
 
+WORKER_REMOTE_SIGNATURES = r'''
+import { globSync } from 'node:fs';
+const signatures = Object.create(null);
+for (const file of globSync('node_modules/.pnpm/*/node_modules/@deepseek-ai/*/lib/typert.remote-client.js')) {
+    const { TYPERT_REMOTE } = await import('./' + file);
+    for (const [name, method] of Object.entries(TYPERT_REMOTE.methods)) {
+        const schema = method.input().jsonSchema;
+        signatures[name] = schema ? [schema.required, Object.keys(schema.properties)] : null;
+    }
+}
+console.log(JSON.stringify(signatures));
+'''
+
+WEBUI_REMOTE_ADMISSION = r'''
+import json
+from open_webui.utils.dsh_scope_wire import BROWSER_ARGUMENTS, BROWSER_METHODS, scoped_access_baseline
+
+print(json.dumps({
+    'methods': {name: [sorted(fields) for fields in BROWSER_ARGUMENTS[name]] for name in BROWSER_METHODS},
+    'grants': sorted({action for grant in scoped_access_baseline(['release-check'])['grants']
+                      for action in grant['actions']}),
+}))
+'''
+
+
 def command_json(command, program=None):
     result = subprocess.run(command, input=program, text=True, capture_output=True, timeout=30, check=True)
     return json.loads(result.stdout)
@@ -255,7 +284,7 @@ def verify_images(release):
         assert info['Id'] == entry['id'], 'Pinned release image changed'
         assert info['Config']['Labels']['org.opencontainers.image.version'] == release['version']
         assert info['Config']['Labels']['org.opencontainers.image.revision'] == entry.get('build_hash', release['build_hash'])
-    for plugin in ('languagetool', 'tex'):
+    for plugin in IMAGE_PLUGINS:
         entry = release.get('plugins', {}).get(plugin)
         if entry:
             info = command_json(['docker', 'image', 'inspect', entry['name']])[0]
@@ -263,11 +292,41 @@ def verify_images(release):
                 raise ValueError(f'Pinned {plugin} image changed')
 
 
+def verify_dsh_remote_admission(release):
+    """Compare the pinned Worker contract with the embedded WebUI allowlist."""
+    images = release['images']
+    run = ['docker', 'run', '--rm', '--read-only', '--network', 'none', '--pull', 'never']
+    worker = command_json(run + ['--entrypoint', 'node', '--workdir', '/opt/dsh-runtime',
+        images['worker']['id'], '--input-type=module', '-e', WORKER_REMOTE_SIGNATURES])
+    webui = command_json(run + ['--entrypoint', 'python3', '--workdir', '/app/backend',
+        images['webui']['id'], '-c', WEBUI_REMOTE_ADMISSION])
+    methods = webui['methods']
+    grants = set(webui['grants'])
+    current_office = {'officeKit/generation', 'officeKit/render'}
+    issues = []
+    if current_office & worker.keys():
+        for name in sorted(current_office - (methods.keys() & grants)):
+            issues.append(f'{name} is missing from WebUI browser admission')
+        for old in ('officeToPdf/generation', 'officeToPdf/render'):
+            methods.pop(old, None)
+            grants.discard(old)
+    for name in sorted(methods.keys() | grants):
+        signature = worker.get(name)
+        if signature is None:
+            issues.append(f'{name} has no Worker named input')
+        elif name in methods:
+            actual = [sorted(fields) for fields in signature]
+            if actual != methods[name]:
+                issues.append(f'{name} arguments differ (WebUI {methods[name]}, Worker {actual})')
+    if issues:
+        raise ValueError('DSH Remote mismatch: ' + '; '.join(issues))
+
+
 def plugin_options(directory, release):
     plugins = release.get('plugins', {})
-    if not isinstance(plugins, dict) or set(plugins) - {'languagetool', 'tex', 'host_runtime'}:
+    if not isinstance(plugins, dict) or set(plugins) - {*IMAGE_PLUGINS, 'host_runtime'}:
         raise ValueError('Invalid release plugins')
-    for name in ('languagetool', 'tex'):
+    for name in IMAGE_PLUGINS:
         if name in plugins:
             entry = plugins[name]
             if (not isinstance(entry, dict) or set(entry) != {'name', 'id'}
@@ -326,8 +385,9 @@ def verify_compose_images(compose_path, release):
     expected = {'webui': release['images']['webui']['name']}
     expected.update({f'dsh-worker-{index}': release['images']['worker']['name'] for index in range(1, 5)})
     plugins = release.get('plugins', {})
-    if 'languagetool' in plugins:
-        expected[LANGUAGETOOL_SERVICE] = plugins['languagetool']['name']
+    for plugin, (service, _) in COMPOSE_PLUGINS.items():
+        if plugin in plugins:
+            expected[service] = plugins[plugin]['name']
     for service, image in expected.items():
         if services[service]['image'] != image:
             raise ValueError(f'Canonical Compose image for {service} differs from the release record')
@@ -370,14 +430,16 @@ def verify_deployment(release):
 
 def verify_plugin_deployment(plugins):
     verified = {}
-    if 'languagetool' in plugins:
-        expected = plugins['languagetool']
-        running = command_json(['docker', 'inspect', 'wanglabai-library-languagetool'])[0]
+    for plugin, (service, title) in COMPOSE_PLUGINS.items():
+        if plugin not in plugins:
+            continue
+        expected = plugins[plugin]
+        running = command_json(['docker', 'inspect', f'wanglabai-{service}'])[0]
         if running['Image'] != expected['id']:
-            raise ValueError('Running LanguageTool image differs from the release record')
+            raise ValueError(f'Running {title} image differs from the release record')
         if running['State'].get('Health', {}).get('Status') != 'healthy':
-            raise ValueError('LanguageTool is unhealthy')
-        verified['languagetool'] = {**expected, 'health': 'healthy'}
+            raise ValueError(f'{title} is unhealthy')
+        verified[plugin] = {**expected, 'health': 'healthy'}
     if 'tex' in plugins:
         expected = plugins['tex']
         running = command_json(['docker', 'inspect', 'wanglabai-webui'])[0]
@@ -421,15 +483,18 @@ def main():
         rollback_compose = directory / 'compose.previous.json'
         if args.webui_only and (migration or plugins):
             parser.error('--webui-only requires an app release without migration or plugin updates')
-        automatic_rollback = bool(args.webui_only or migration or host_runtime or 'languagetool' in plugins or 'tex' in plugins)
+        automatic_rollback = bool(args.webui_only or migration or host_runtime or set(IMAGE_PLUGINS) & plugins.keys())
         if automatic_rollback:
             assert rollback_compose.is_file(), 'Rollback Compose is missing'
         services = ['webui'] if args.webui_only else list(APP_SERVICES)
         rollback_services = services.copy()
-        if 'languagetool' in plugins:
-            services.append(LANGUAGETOOL_SERVICE)
-            if LANGUAGETOOL_SERVICE in json.loads(rollback_compose.read_text())['services']:
-                rollback_services.append(LANGUAGETOOL_SERVICE)
+        new_services = []
+        plugin_services = [service for plugin, (service, _) in COMPOSE_PLUGINS.items() if plugin in plugins]
+        if plugin_services:
+            previous_services = json.loads(rollback_compose.read_text())['services']
+            services.extend(plugin_services)
+            rollback_services.extend(service for service in plugin_services if service in previous_services)
+            new_services = [service for service in plugin_services if service not in previous_services]
         if migration:
             assert Path(migration['backup_complete']).is_file(), 'Migration backup is incomplete'
             assert Path(migration['pre_deploy_script']).is_file(), 'Migration cutover script is missing'
@@ -440,6 +505,7 @@ def main():
             for revision in (previous_revision, target_revision):
                 assert revision is None or re.fullmatch(r'[a-f0-9]{12}', revision), 'Invalid migration revision'
         verify_images(record)
+        verify_dsh_remote_admission(record)
         previous = None
         observations = 0
         while True:
@@ -509,12 +575,12 @@ def main():
                         if migration and previous_revision and production_schema_revision() != previous_revision:
                             rollback = 'schema_changed'
                         else:
-                            if services != rollback_services:
+                            if new_services:
                                 try:
-                                    subprocess.run(compose + ['rm', '-f', '-s', LANGUAGETOOL_SERVICE],
+                                    subprocess.run(compose + ['rm', '-f', '-s', *new_services],
                                                    stdout=output, stderr=subprocess.STDOUT, check=True, timeout=60)
                                 except Exception as cleanup_error:
-                                    print(f'LanguageTool cleanup failed: {cleanup_error}', file=output)
+                                    print(f'Compose service cleanup failed: {cleanup_error}', file=output)
                                     rollback = type(cleanup_error).__name__
                             shutil.copyfile(rollback_compose, compose_path)
                             subprocess.run(compose_up + rollback_services,

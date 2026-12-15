@@ -68,7 +68,7 @@ function mountFrame(windowWidth = frameWidth, variant?: boolean | AppFrameProps[
   const embedded = variant === true
   const content = typeof variant === 'function' ? variant : undefined
   vi.stubGlobal('innerWidth', windowWidth)
-  const instance = createLayoutStore(embedded).create()
+  const instance = createLayoutStore(undefined, embedded).create()
   const slotCalls: { key: string; props: object; options: RenderOpts | undefined }[] = []
   const renderSlot: AppFrameProps['renderSlot'] = (key, owner, options) => {
     slotCalls.push({ key, props: owner, options })
@@ -679,6 +679,23 @@ describe('AppFrame pointer resizing', () => {
     expect(rightOwner().width).toBe(410)
     expect(tracks(frame)[1]).toBe(410)
     expect(handle.style.left).toBe('690px')
+  })
+
+  it('keeps a conceded right preference on a press without travel', () => {
+    const { frame, instance, rightOwner } = mountFrame()
+    act(() => { instance.actions.openRightbar(true, false) })
+    resize(1100)
+    const handle = handleFor(frame, 'rightbar')
+    pointer(handle, 'pointerdown', 680)
+    pointer(handle, 'pointermove', 680)
+    act(flushFrames)
+    pointer(handle, 'pointerup', 680)
+    expect(instance.getSnapshot().layoutInfo.rightbar).toBe(864)
+    expect(rightOwner().width).toBe(420)
+    pointer(handle, 'pointerdown', 680)
+    pointer(handle, 'pointermove', 700)
+    pointer(handle, 'pointerup', 680)
+    expect(instance.getSnapshot().layoutInfo.rightbar).toBe(420)
   })
 
   it('widens to the 70% limit and shrinks to 300px through pointer input', () => {

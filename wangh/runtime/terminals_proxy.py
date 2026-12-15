@@ -538,6 +538,8 @@ def invalidate_policy_caches(policy_id: str) -> None:
 
 async def _resolve_policy_spec(policy_id: str) -> tuple[str, dict | None]:
     """Look up a policy by ID (cached for 60s). Returns (policy_id, merged spec)."""
+    if policy_id.startswith("@"):
+        raise HTTPException(status_code=404, detail="Policy not found")
     now = time.monotonic()
     cached = _policy_cache.get(policy_id)
     if cached and (now - cached[0]) < _POLICY_CACHE_TTL:
@@ -596,8 +598,17 @@ async def record_agent_runtime_activity(request: Request, body: dict):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     backend = request.app.state.backend
     resolved_policy, spec = await _resolve_policy_spec(policy_id)
+    if body.get("gpu") is True:
+        if not getattr(backend, "gpu_terminal_policy", None) or not settings.api_key:
+            raise HTTPException(status_code=503, detail="GPU terminals are unavailable")
+        if (spec or {}).get("storage_mode") != "workspace":
+            raise HTTPException(status_code=409, detail="GPU terminals require an isolated workspace")
+        resolved_policy = backend.gpu_terminal_policy
     context_id = _runtime_context_id(context_id, spec)
-    tracked = backend._key(user_id, resolved_policy, context_id) in backend._instances
+    key = backend._key(user_id, resolved_policy, context_id)
+    tracked = key in backend._instances
+    if body.get("gpu") is True:
+        tracked = tracked and (backend._specs.get(key) or {}).get("gpu_source_policy") == policy_id
     if tracked:
         await _touch_activity(request, user_id, resolved_policy, context_id)
     return {"tracked": tracked}
@@ -627,9 +638,15 @@ async def resolve_agent_runtime_route(request: Request, body: dict):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    gpu = body.get("gpu") is True
+    backend = request.app.state.backend
+    gpu_policy = getattr(backend, "gpu_terminal_policy", None)
+    if gpu and (not gpu_policy or not settings.api_key):
+        raise HTTPException(status_code=503, detail="GPU terminals are unavailable")
+    if policy_id.startswith("@"):
+        raise HTTPException(status_code=404, detail="Policy not found")
     if body.get("provision") is False:
-        backend = request.app.state.backend
-        resolved_policy = policy_id
+        resolved_policy = gpu_policy if gpu else policy_id
         context_id = DEFAULT_CONTEXT_ID
         key = backend._key(user_id, resolved_policy, context_id)
         existing = backend._instances.get(key)
@@ -637,6 +654,8 @@ async def resolve_agent_runtime_route(request: Request, body: dict):
             raise HTTPException(status_code=404, detail="Executor is idle")
         if (backend._specs.get(key) or {}).get("storage_mode") != "workspace":
             raise HTTPException(status_code=409, detail="The requested runtime is not an Agent workspace")
+        if gpu and backend._specs[key].get("gpu_source_policy") != policy_id:
+            raise HTTPException(status_code=404, detail="Executor is idle")
         info = InstanceInfo(instance_id=existing["instance_id"], host=existing["host"],
             port=existing["port"], api_key=existing["api_key"])
     else:
@@ -646,7 +665,15 @@ async def resolve_agent_runtime_route(request: Request, body: dict):
                 status_code=409,
                 detail="The requested policy is not an isolated Agent workspace",
             )
+        if gpu:
+            spec = {**spec, "gpu_source_policy": resolved_policy}
+            resolved_policy = gpu_policy
         context_id = _runtime_context_id(context_id, spec)
+        if gpu:
+            key = backend._key(user_id, resolved_policy, context_id)
+            running_spec = backend._specs.get(key)
+            if running_spec and running_spec.get("gpu_source_policy") != spec["gpu_source_policy"]:
+                raise HTTPException(status_code=503, detail="GPU terminal policy changed")
         info = await _resolve_instance(
             request,
             user_id,

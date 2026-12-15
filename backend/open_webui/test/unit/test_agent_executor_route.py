@@ -6,6 +6,7 @@ import os
 import threading
 import time
 from pathlib import Path
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -105,11 +106,10 @@ def test_executor_route_recovers_after_an_off_thread_config_read_fails(execution
     assert scope.claims(value)["cwd"] == str(scope.original)
 
 
-@pytest.mark.parametrize("root_name", ["shared", "member"])
 @pytest.mark.parametrize("mode", ["read-only", "workspace-write"])
-def test_owned_folder_route_uses_existing_token_for_real_files(execution_scope, root_name, mode):
+def test_owned_folder_route_uses_existing_token_for_real_files(execution_scope, mode):
     scope = execution_scope
-    root = getattr(scope, root_name)
+    root = scope.shared
     path = root / "notes.md"
     value = asyncio.run(scope.route(str(path), mode))
     claims = scope.claims(value)
@@ -132,6 +132,32 @@ def test_owned_folder_route_uses_existing_token_for_real_files(execution_scope, 
     else:
         gateway._executor_fs_operation(claims, mutation)
         assert path.read_text() == f"shared:{root.name}"
+
+
+def test_history_routes_expose_only_approved_files_read_only(execution_scope):
+    scope = execution_scope
+    old = scope.member / "notes.md"
+    other = scope.member / "other.md"
+    other.write_text("unrelated history")
+    value = asyncio.run(scope.route(str(old)))
+    assert value["cwd"] == str(scope.original)
+    assert "file_aliases" not in scope.claims(value)
+    with pytest.raises(HTTPException) as denied:
+        gateway._executor_fs_operation(scope.claims(value), {"action": "readText", "target": str(old)})
+    assert denied.value.status_code == 403
+
+    destination = scope.shared / "notes.md"
+    scope.membership.return_value = replace(scope.folder, moves=((str(old), str(destination), str(scope.shared)),))
+    value = asyncio.run(scope.route(str(old)))
+    claims = scope.claims(value)
+    assert value["cwd"] == str(scope.original)
+    assert claims["file_aliases"] == {str(old): str(destination)}
+    assert gateway._executor_fs_operation(claims, {"action": "resolve", "path": str(old)})["targetKey"] == str(old)
+    assert gateway._executor_fs_operation(claims, {"action": "readText", "target": str(old)})["content"] == "source:folder"
+    for action, target in (("writeText", old), ("readText", other), ("listDir", old.parent)):
+        with pytest.raises(HTTPException) as denied:
+            gateway._executor_fs_operation(claims, {"action": action, "target": str(target), "content": "forbidden"})
+        assert denied.value.status_code == 403
 
 
 @pytest.mark.parametrize("missing_folder", [False, True])
@@ -497,17 +523,16 @@ ctx.provide('agents', {{ currentInitiator: () => ({{ session: {{ requestContext:
 ctx.provide('sandboxPolicy', {{ defaultMode: mode, resolve: () => ({{ mode, workspaceRoot: original }}) }});
 await ctx.plugin(FileSystem, {{ gatewayURL: {json.dumps(base)} }});
 try {{
-  for (const [root, text] of [[shared, 'source:folder'], [member, 'source:member-old-root']]) {{
-    const target = await ctx.fs.resolve(`${{root}}/notes.md`, {{ cwd: original }});
-    assert.equal(await ctx.fs.readText(target), text);
-    assert.equal((await ctx.fs.lstat(`${{root}}/notes.md`, {{ cwd: original }})).type, 'file');
-  }}
-  const relative = await ctx.fs.resolve('notes.md', {{ cwd: member }});
+  const target = await ctx.fs.resolve(`${{shared}}/notes.md`, {{ cwd: original }});
+  assert.equal(await ctx.fs.readText(target), 'source:folder');
+  assert.equal((await ctx.fs.lstat(`${{shared}}/notes.md`, {{ cwd: original }})).type, 'file');
+  await assert.rejects(ctx.fs.resolve(`${{member}}/notes.md`, {{ cwd: original }}), error => error.code === 'FS_SANDBOX_DENIED');
+  const relative = await ctx.fs.resolve('notes.md', {{ cwd: shared }});
   await ctx.fs.writeText(relative, 'edited through shared root');
   assert.equal(await ctx.fs.readText(relative), 'edited through shared root');
   mode = 'read-only';
   const readOnly = await ctx.fs.resolve(`${{shared}}/notes.md`, {{ cwd: original }});
-  assert.equal(await ctx.fs.readText(readOnly), 'source:folder');
+  assert.equal(await ctx.fs.readText(readOnly), 'edited through shared root');
   await assert.rejects(ctx.fs.writeText(readOnly, 'forbidden'), error => error.code === 'FS_SANDBOX_DENIED');
   await assert.rejects(ctx.fs.resolve(`${{foreign}}/notes.md`, {{ cwd: original }}), error => error.code === 'FS_SANDBOX_DENIED');
   await assert.rejects(ctx.fs.resolve(`${{shared}}/../other-folder/notes.md`, {{ cwd: original }}), error => error.code === 'FS_SANDBOX_DENIED');
@@ -529,9 +554,8 @@ try {{
             await runner.cleanup()
 
     asyncio.run(roundtrip())
-    assert (scope.member / "notes.md").read_text() == "edited through shared root"
-    assert (scope.shared / "notes.md").read_text() == "source:folder"
-    assert scope.membership.call_count == 4
+    assert (scope.member / "notes.md").read_text() == "source:member-old-root"
+    assert (scope.shared / "notes.md").read_text() == "edited through shared root"
     for root, body in captured:
         if root in {str(scope.shared), str(scope.member)} and body["action"] in {"resolve", "lstat"}:
             assert body["cwd"] == root

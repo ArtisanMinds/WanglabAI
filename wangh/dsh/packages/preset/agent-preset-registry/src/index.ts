@@ -13,7 +13,7 @@ import type {} from '@deepseek-ai/dsh-tools'
 import type { AgentPresetDocument, AgentPresetRoster } from './types.ts'
 import { entryListProblem, type PresetDefinition } from './definition.ts'
 import type { AgentPreset, Config } from './preset.ts'
-import { agentPresetProjectionDefinition } from './session.ts'
+import { agentPresetProjectionDefinition, agentPresetSelectableProjectionDefinition } from './session.ts'
 import { auditRows, leakedServices, mountPreset, serviceForMount, type PresetMount } from './mount.ts'
 import { activeCompositionModules, definitionComposition, mountedCompositionRows, type AgentPresetComposition, type AgentPresetInspection } from './composition-inventory.ts'
 
@@ -58,6 +58,7 @@ export class AgentPresetRegistry extends TypertRemoteService {
     selectedDefault: z.string().volatile(),
   })
   private agentPresetProjectionHandle!: ProjectionHandle<string | null>
+  private selectableProjectionHandle!: ProjectionHandle<'unrecorded' | 'recorded' | 'started'>
   private readonly owner: Context
   private readonly definitions = new Map<string, Definition>()
   private readonly generations = new Map<ScopeKey, Generation>()
@@ -72,10 +73,25 @@ export class AgentPresetRegistry extends TypertRemoteService {
   protected async [Service.init](): Promise<void> {
     const ctx = this.owner
     this.agentPresetProjectionHandle = await ctx.sessionProjections.register(agentPresetProjectionDefinition)
+    this.selectableProjectionHandle = await ctx.sessionProjections.register(agentPresetSelectableProjectionDefinition)
     ctx.inject(['settings'], (child) => { child.effect(() => child.settings.configure({ auto: false }, ctx.fiber)) })
     ctx.on('session/event', (session, event) => {
       if (event.type === 'agent-preset/selected') ctx.emit('agent-preset/selected', session.id, event.data.agentPreset)
     })
+    // `running` is entered before the driver appends `turn/start`, so the record precedes the turn it covers.
+    ctx.on('agent/status', ({ agent, status }) => { if (status === 'running') this.recordComposition(agent) })
+  }
+
+  /**
+   * Record the preset an Agent is composed under when its Session's log names none, so
+   * the turn about to start runs under a logged composition. The agent event dispatch
+   * contains a failed append; the driver's own `turn/start` append then reports the Session.
+   * @param agent - Agent entering `running`.
+   */
+  private recordComposition(agent: Agent): void {
+    const composed = this.composedPreset(agent.ctx)
+    if (composed === undefined || this.agentPresetProjectionHandle.stateOf(agent.session) !== null) return
+    agent.session.append('agent-preset/selected', { agentPreset: composed })
   }
 
   /** Default preset for a subsequently created session; undefined when the deployment configures none. */
@@ -344,6 +360,15 @@ export class AgentPresetRegistry extends TypertRemoteService {
    */
   composedPreset(ctx: Context): string | undefined { return this.generationFor(ctx)?.mount.presetId }
 
+  /** Read the preset a Session's live Agent is composed under, which its log may not record yet.
+   * @param agent Target Agent.
+   * @returns Its preset id, or null when no preset composes it.
+   */
+  @Remote('composed')
+  remoteComposedPreset(agent: Agent): Promise<string | null> {
+    return Promise.resolve(this.composedPreset(agent.ctx) ?? null)
+  }
+
   /** Read a service supplied inside an Agent's isolated preset group.
    * @param agent Agent whose composition is queried.
    * @param name Cordis service name.
@@ -372,13 +397,14 @@ export class AgentPresetRegistry extends TypertRemoteService {
    * @param agent Target Agent.
    * @param agentPreset Requested identity.
    * @returns Committed preset identity.
+   * @throws RemoteError `agent-preset/locked` once the Session's preset is fixed.
    */
   @Remote('select')
   async select(agent: Agent, agentPreset: string): Promise<string> {
     const change = async () => {
       const boundary = this.owner.agents.turnBoundaryOf(agent.session)
       if (agent.status === 'running' || boundary.openTurnStartSeq !== null
-        || (boundary.lastTurn > 0 && !this.config.allowIdleSelection)) {
+        || (!this.config.allowIdleSelection && this.selectableProjectionHandle.stateOf(agent.session) === 'started')) {
         throw new RemoteError('agent-preset/locked', 'This session has already started', { sessionId: agent.id, agentPreset })
       }
       if ([...agent.inbox.nextTurn, ...agent.inbox.nextStep].some(message => message.source.kind === 'user')) {

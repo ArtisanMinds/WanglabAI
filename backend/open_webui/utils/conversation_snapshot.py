@@ -161,7 +161,7 @@ def native_conversation_messages(
                 }
                 item["tools"].append(tool)
             result = content(message["content"])
-            failed = bool(data.get("error")) or any(
+            failed = bool(data.get("error")) or message.get("isError") is True or any(
                 block.get("isError") for block in message["content"]
             )
             tool.update({**result, "status": "error" if failed else "completed"})

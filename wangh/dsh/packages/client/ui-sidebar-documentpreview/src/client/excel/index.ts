@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '../index.ts'
 import type { ExcelLimits } from '../../types.ts'
-import { LazyExcelBody } from './LazyExcelBody.tsx'
+import { LazyExcelBody, type ExcelBodyProps } from './LazyExcelBody.tsx'
 import { en, ja, es, fr, de, ru, pt, zh } from './locales.ts'
 import { workspaceWriter } from '../document/workspace-writer.ts'
 
@@ -22,9 +22,11 @@ export function apply(ctx: Context, limits: ExcelLimits): void {
   ctx.effect(() => ctx.slots.inject('sidebar.right.tab.document', () => ctx.slots.register({
     name: 'sidebar.right.tab.document', key: id, locale: 'sidebarExcel', inject: () => ({ limits }),
   }, LazyExcelBody)))
+  const cache: NonNullable<ExcelBodyProps['cache']> = {}
+  ctx.on('connection/reset', () => { delete cache.last })
   const workbook = () => {
     const { readBytes, saveBytes } = workspaceWriter(() => t('failed'))
-    return readBytes === undefined ? { limits } : { limits, readBytes, saveBytes }
+    return readBytes === undefined ? { limits } : { limits, readBytes, saveBytes, cache }
   }
   ctx.effect(() => ctx.slots.inject('sidebar.right.tab.document.office.spreadsheet', () => ctx.slots.register({
     name: 'sidebar.right.tab.document.office.spreadsheet', key: '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/office',

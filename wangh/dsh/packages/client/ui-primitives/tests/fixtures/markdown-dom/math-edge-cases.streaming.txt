@@ -23,7 +23,7 @@
     #text "A formula that does not parse stays text: "
     <span class="_mathSource_a633fb" data-math-source="$\\frac{$">
       #text "$\\frac{$"
-  <div class="_tableScroll_a633fb" tabindex="0">
+  <div class="_tableScroll_a633fb">
     <table>
       <thead>
         <tr>

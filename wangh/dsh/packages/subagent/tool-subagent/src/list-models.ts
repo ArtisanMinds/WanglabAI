@@ -108,7 +108,7 @@ async function listSubagentModels(
 export function registerListSubagentModels(ctx: Context, policyHandle: ProjectionHandle<AllowedModelRoute[] | null>): void {
   ctx.tools.register(defineTool({
     name: 'list_subagent_models',
-    environment: 'independent',
+    host: 'independent',
     description:
       'Inspect the routes available for explicit subagent model selection. No arguments: authorized providers. '
       + '`provider`: that provider\'s authorized models. `provider` + `model`: that model and its reasoning efforts.',

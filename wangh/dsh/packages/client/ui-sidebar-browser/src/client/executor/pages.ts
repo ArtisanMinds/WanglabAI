@@ -8,6 +8,8 @@ export function createExecutorPage(options: BrowserPageOptions): BrowserPage {
     loaded: revision => frame.handleLoaded(revision),
     failed: revision => frame.handleLoadFailed(revision),
     remounted: () => frame.reload(),
+    mode: (mode, target) => frame.handleMode(mode, target),
+    chrome: (target, back, forward, error) => frame.handleChrome(target, back, forward, error),
   })
   const frame = new IframeImpl(options, presentation, false)
   return { frame, presentation }

@@ -24,6 +24,8 @@ from markdown_it.helpers import parseLinkDestination
 from open_webui.config import UPLOAD_DIR
 from open_webui.models.files import FileForm, Files
 from open_webui.storage.provider import LocalStorageProvider, Storage
+from open_webui.utils.agent_workspace import conversation_execution_root, unique_entry_name
+from open_webui.utils.conversation_file_move import owned_private_root
 from open_webui.utils.dsh_file_attachments import (
     lookup_owned_native_attachment_refs,
     native_file_reference,
@@ -40,6 +42,9 @@ _OPENWEBUI_IMAGE = re.compile(r"openwebui:([^:]+):([A-Za-z0-9_-]+)\Z")
 _INLINE_IMAGE = re.compile(r"data:(image/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})")
 _FILE_PATH = re.compile(r"/api/v1/files/([A-Za-z0-9_-]+)/content(?:/[^/]+)?/?\Z")
 _FILE_ID = re.compile(r"[A-Za-z0-9_-]+\Z")
+_HISTORY_FILE = re.compile(
+    r'(?m)^@"(/api/v1/files/[A-Za-z0-9_-]+/content/[^"/\r\n]+)"\n'
+)
 _WORKSPACE_DOWNLOAD = re.compile(r"/api/v1/(?:wanglab/)?dsh/chats/([^/]+)/_wangh/workspace/download\Z")
 _MARKDOWN_DESTINATION = re.compile(
     r"(?:\]\([ \t\r\n]*|^[ \t]{0,3}\[[^\n]+?\]:[ \t]*)", re.MULTILINE
@@ -55,6 +60,43 @@ _WORKSPACE_CONTEXT = re.compile(
 _REFERENCED_CONVERSATION = re.compile(
     r"(?:\n)?<wangh-referenced-conversation>.*?</wangh-referenced-conversation>(?:\n)?", re.DOTALL
 )
+
+
+def legacy_workspace_projection(shared, source, session):
+    """Require transcript references for legacy assets without a proven private origin."""
+    snapshot = (shared.meta or {}).get("shared_snapshot") or {}
+    if snapshot.get("version") != 1:
+        return None
+    if session is not None and source.updated_at < shared.updated_at and source.folder_id is None:
+        state = session.context_state
+        user_id, chat_id = source.user_id, source.id
+        root = conversation_execution_root(source.project_id, user_id, chat_id, state)
+        if root == owned_private_root(user_id, chat_id, state):
+            return None
+    prefix = f"/api/v1/chats/share/{quote(shared.id, safe='')}/assets/"
+    return re.compile(re.escape(prefix) + r"([a-f0-9]{32})(?![a-zA-Z0-9_-])")
+
+
+def legacy_workspace_assets(shared, projection):
+    assets = shared.meta["shared_snapshot"]["assets"]
+    history = shared.chat.get("history", {})
+    referenced = set(projection.findall(json.dumps(history, ensure_ascii=False)))
+    return {
+        key for key, asset in assets.items()
+        if asset.get("owned_copy") is True and asset.get("relative_path") and key not in referenced
+    }
+
+
+def visible_shared_payload(shared, hidden):
+    if not hidden:
+        return shared.chat
+    return {
+        **shared.chat,
+        "files": [
+            file for file in shared.chat.get("files", [])
+            if urlsplit(file["url"]).path.rsplit("/", 1)[-1] not in hidden
+        ],
+    }
 
 
 def legacy_shared_messages(payload):
@@ -424,6 +466,10 @@ async def clone_shared_snapshot(request, user, shared, source, session, folder_i
     owner_id = str(user.id)
     staged, replacements, file_ids, inline_images = [], {}, {}, {}
     assets = metadata["assets"]
+    if projection := legacy_workspace_projection(shared, source, session):
+        hidden = legacy_workspace_assets(shared, projection)
+        assets = {key: asset for key, asset in assets.items() if key not in hidden}
+        payload = visible_shared_payload(shared, hidden)
     url_prefix = f"/api/v1/chats/share/{quote(shared.id, safe='')}/assets/"
     shared_url = re.compile(r"(?<![\w/:])" + re.escape(url_prefix) + r"([A-Za-z0-9_-]+)")
     remaining = MAX_SHARED_ASSET_BYTES
@@ -493,6 +539,16 @@ async def clone_shared_snapshot(request, user, shared, source, session, folder_i
 
     def persist():
         updated = rewrite(payload)
+        occupied = set()
+        # Workspace files retain their paths. Other originals with the same
+        # filename get the usual numbered suffix when materialized.
+        for attachment in sorted(staged, key=lambda file: not (file.meta.get("data") or {}).get("relative_path")):
+            data = attachment.meta.get("data") or {}
+            relative = data.get("relative_path") or attachment.filename
+            destination = unique_entry_name(relative, occupied)
+            occupied.add(destination)
+            if destination != relative:
+                attachment.meta["data"] = {**data, "relative_path": destination}
         updated.pop("shared_snapshot", None)
         updated.update(
             title=f"Clone of {shared.title}", originalChatId=shared.id,
@@ -552,7 +608,7 @@ async def prepare_shared_snapshot(
     unavailable_workspace_paths = set()
     metadata = {
         "shared_snapshot": {
-            "version": 1,
+            "version": 2,
             "source_chat_id": chat.id,
             "share_id": share_id,
             "assets": assets,
@@ -562,6 +618,9 @@ async def prepare_shared_snapshot(
     origin = urlsplit(str(request.base_url))
     native = bool(getattr(session, "harness_session_id", None))
     workspace_scope = None
+    workspace_context = None
+    folder_scope = None
+    workspace_files = {}
 
     def register(identity, asset):
         nonlocal total_bytes
@@ -593,6 +652,9 @@ async def prepare_shared_snapshot(
             details = await asyncio.to_thread(_file_details, record)
             if expected_size is not None and details["size"] != expected_size:
                 raise HTTPException(404, "A shared attachment is unavailable")
+            if isinstance(data, dict) and data.get("shared_chat_copy") and data.get("chat_id") == chat.id:
+                if relative := data.get("relative_path"):
+                    details["relative_path"] = relative
             return register(identity, details)
         return identities[identity]
 
@@ -608,14 +670,31 @@ async def prepare_shared_snapshot(
         return identities[identity]
 
     async def workspace_file(path):
-        normalized = workspace_scope.terminal_path(path) if workspace_scope is not None and not os.path.isabs(path) else path
-        identity = ("workspace_file", os.path.normpath(normalized))
+        from open_webui.routers.agent_files import PRIVATE_WORKSPACE_DIRECTORIES
+        from open_webui.routers.dsh_web import _folder_resource_path
+
+        resource = _folder_resource_path(workspace_context, user, folder_scope, path) if workspace_context else None
+        if resource is None and folder_scope is not None and not os.path.isabs(path):
+            path = folder_scope.terminal_path(path)
+            resource = _folder_resource_path(workspace_context, user, folder_scope, path)
+        if resource is None or resource.relative == "." or any(
+            part in PRIVATE_WORKSPACE_DIRECTORIES for part in resource.relative.split("/")
+        ):
+            raise HTTPException(404, "A shared attachment is unavailable")
+        identity = ("workspace_file", resource.path)
         if identity in identities:
             return identities[identity]
         copied = await _workspace_copy(
             request, user, chat, share_id, path, MAX_SHARED_ASSET_BYTES - total_bytes,
         )
-        return register(identity, copied)
+        copied["relative_path"] = resource.relative
+        url, asset = register(identity, copied)
+        workspace_files[url] = {
+            "type": "workspace_file", "url": url, "name": asset["name"],
+            "relative_path": resource.relative,
+            "size": asset["size"], "meta": {"content_type": asset["media_type"]},
+        }
+        return url, asset
 
     async def optional_workspace_file(path):
         if path not in unavailable_workspace_paths:
@@ -771,6 +850,8 @@ async def prepare_shared_snapshot(
         media_type = (asset or {}).get("media_type") or details.get("content_type") or file.get("content_type")
         if isinstance(media_type, str):
             result["meta"] = {"content_type": media_type}
+        if asset and asset.get("relative_path"):
+            result["relative_path"] = asset["relative_path"]
         return result
 
     async def projected_files(files):
@@ -782,20 +863,26 @@ async def prepare_shared_snapshot(
         return list(projected.values())
 
     try:
-        workspace_files = []
         if capture_workspace and native:
             from open_webui.routers.agent_files import _workspace_archive_entries, _workspace_scope
+            from open_webui.routers.dsh_web import DshChatContext, _current_folder_file_scope
 
+            workspace_context = DshChatContext(chat.id, chat, session)
+            folder_scope = await _current_folder_file_scope(user, workspace_context)
             workspace_scope = await asyncio.to_thread(_workspace_scope, user, None, chat_id=chat.id)
-            for path, entry in await _workspace_archive_entries(request, user, workspace_scope, "."):
-                if entry.get("type") == "directory":
-                    continue
-                url, asset = await workspace_file(path)
-                asset["relative_path"] = path
-                workspace_files.append({
-                    "type": "workspace_file", "url": url, "name": asset["name"],
-                    "size": asset["size"], "meta": {"content_type": asset["media_type"]},
-                })
+            private_root = await asyncio.to_thread(owned_private_root, str(user.id), chat.id, session.context_state)
+            if workspace_scope.folder_id is None and workspace_scope.project_id is None and workspace_scope.root == private_root:
+                for path, entry in await _workspace_archive_entries(request, user, workspace_scope, "."):
+                    if entry.get("type") == "directory":
+                        continue
+                    await workspace_file(path)
+        elif capture_workspace and (chat.meta or {}).get("shared_chat_copy"):
+            from open_webui.models.chats import Chats
+
+            copied = await asyncio.to_thread(Chats.get_chat_by_id_and_user_id, chat.id, str(user.id))
+            if copied is not None:
+                for item in await projected_files(copied.chat.get("files")):
+                    workspace_files[item["url"]] = item
         cleaned, used_ids, models = [], set(), []
         for original in messages:
             if not isinstance(original, dict) or original.get("role") not in {
@@ -811,11 +898,21 @@ async def prepare_shared_snapshot(
             ):
                 message_id = uuid.uuid4().hex
             used_ids.add(message_id)
+            message_content = original.get("content")
+            original_files = original.get("files") or []
+            if original["role"] == "user" and isinstance(message_content, str):
+                history_files = [
+                    {"type": "workspace_file", "url": match[1]}
+                    for match in _HISTORY_FILE.finditer(message_content)
+                ]
+                if history_files:
+                    message_content = _HISTORY_FILE.sub("", message_content)
+                    original_files = [*original_files, *history_files]
             message = {
                 "id": message_id,
                 "role": original["role"],
                 "done": True,
-                "content": await rewrite_text(original.get("content")),
+                "content": await rewrite_text(message_content),
                 "parentId": cleaned[-1]["id"] if cleaned else None,
                 "childrenIds": [],
             }
@@ -832,7 +929,7 @@ async def prepare_shared_snapshot(
                 models.append(message["model"])
             if original.get("reasoning"):
                 message["reasoning"] = await rewrite_text(original["reasoning"])
-            if files := await projected_files(original.get("files")):
+            if files := await projected_files(original_files):
                 message["files"] = files
             if original.get("error"):
                 error = original["error"]
@@ -872,7 +969,7 @@ async def prepare_shared_snapshot(
             },
         }
         if workspace_files:
-            payload["files"] = workspace_files
+            payload["files"] = list(workspace_files.values())
         if (
             len(
                 json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(

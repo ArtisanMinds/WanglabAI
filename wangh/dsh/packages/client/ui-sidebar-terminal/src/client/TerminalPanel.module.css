@@ -22,6 +22,10 @@
   height: 100%;
 }
 
+.host :global(.xterm-viewport) {
+  background: var(--dsw-alias-bg-layer-1);
+}
+
 .status,
 .failure {
   position: absolute;

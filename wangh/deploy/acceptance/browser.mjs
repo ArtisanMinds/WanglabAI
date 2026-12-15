@@ -679,26 +679,47 @@ async function workspaceFiles({ defaultWorkspace = false, terminalThemes = false
   const terminalTab = frame.getByRole('tab', { name: /Terminal|终端/ }).filter({ visible: true }).first();
   await terminalTab.waitFor();
   if (terminalThemes) {
+    const markers = ['fixture-plain-text', 'fixture-ansi-red', 'fixture-ansi-blue'];
+    const rows = terminal.locator('.xterm-rows > div');
+    await terminal.locator('.xterm').click();
+    await page.keyboard.insertText("printf '\\033[0mfixture-%s\\n\\033[91mfixture-%s\\033[0m\\n\\033[94mfixture-%s\\033[0m\\n' plain-text ansi-red ansi-blue");
+    await page.keyboard.press('Enter');
+    for (const marker of markers) await rows.filter({ hasText: marker }).waitFor();
     const colors = [];
     for (const [theme, label, dark] of [['light', /^(Light|浅色)$/, false], ['dark', /^(Dark|暗色)$/, true]]) {
       await changeTheme(label, dark);
       await terminal.locator('.xterm').waitFor({ state: 'visible' });
       await frame.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      colors.push(await terminal.evaluate((element, theme) => {
-        const viewport = element.querySelector('.xterm-viewport');
-        const canvas = element.querySelector('.xterm-screen canvas');
-        let pixel;
-        try { pixel = Array.from(canvas?.getContext('2d')?.getImageData(0, 0, 1, 1).data ?? []); } catch { /* Canvas renderer may use WebGL. */ }
-        return { theme, viewportBackground: viewport === null ? null : getComputedStyle(viewport).backgroundColor,
-          expectedBackground: getComputedStyle(element).getPropertyValue('--dsw-alias-bg-layer-1').trim(), canvasPixel: pixel,
-          screenBackground: getComputedStyle(element.querySelector('.xterm-screen')).backgroundColor,
-          rowBackground: element.querySelector('.xterm-rows') ? getComputedStyle(element.querySelector('.xterm-rows')).backgroundColor : null,
-          textColor: element.querySelector('.xterm-rows span') ? getComputedStyle(element.querySelector('.xterm-rows span')).color : null };
-      }, theme));
+      colors.push(await terminal.evaluate((element, { theme, markers }) => {
+        const background = getComputedStyle(element.querySelector('.xterm-scrollable-element')).backgroundColor;
+        const underlay = getComputedStyle(element.querySelector('.xterm-viewport')).backgroundColor;
+        const probe = document.createElement('span');
+        probe.style.backgroundColor = 'var(--dsw-alias-bg-layer-1)';
+        probe.style.color = 'var(--dsw-alias-label-primary)';
+        element.append(probe);
+        const expectedBackground = getComputedStyle(probe).backgroundColor;
+        const expectedText = getComputedStyle(probe).color;
+        probe.remove();
+        const rows = Array.from(element.querySelectorAll('.xterm-rows > div'));
+        const [textColor, ansiRed, ansiBlue] = markers.map(marker => {
+          const row = rows.find(row => row.textContent.trim() === marker);
+          return getComputedStyle(row.querySelector('span')).color;
+        });
+        return { theme, background, underlay, expectedBackground, textColor, expectedText, ansiRed, ansiBlue };
+      }, { theme, markers }));
       await shot(`terminal-${theme}`);
     }
     report.measurements.terminalThemes = colors;
-    assert(colors[0].screenBackground !== colors[1].screenBackground || colors[0].rowBackground !== colors[1].rowBackground || colors[0].textColor !== colors[1].textColor, 'Rendered xterm screen and text kept the same colors across light/dark changes');
+    for (const color of colors) {
+      assert.equal(color.background, color.expectedBackground, `${color.theme} terminal background`);
+      assert.equal(color.underlay, color.expectedBackground, `${color.theme} terminal underlay`);
+      assert.equal(color.textColor, color.expectedText, `${color.theme} terminal plain text`);
+      assert.equal(new Set([color.textColor, color.ansiRed, color.ansiBlue]).size, 3, `${color.theme} terminal ANSI colors`);
+    }
+    assert.notEqual(colors[0].background, colors[1].background, 'Terminal background did not switch theme');
+    assert.notEqual(colors[0].textColor, colors[1].textColor, 'Terminal plain text did not switch theme');
+    assert.equal(colors[0].ansiRed, colors[1].ansiRed, 'Terminal ANSI red changed with the theme');
+    assert.equal(colors[0].ansiBlue, colors[1].ansiBlue, 'Terminal ANSI blue changed with the theme');
     await changeTheme(/^(Light|浅色)$/, false);
   }
   const beforePanel = await panel.boundingBox();
@@ -1259,9 +1280,15 @@ async function pluginChunks() {
     await operation('history-edit');
     const originalFrame = await activeFrame().elementHandle();
     const originalWindow = await frame.evaluateHandle(() => window);
-    await frame.getByRole('button', { name: /^(Edit message|编辑消息)$/ }).last().click();
-    const editor = frame.getByRole('textbox', { name: /^(Edit message|编辑消息)$/ });
-    await editor.fill('host-acceptance-marker prompt edited after plugin chunk repair');
+    const users = frame.locator('[data-chat-flow-kind="user"]');
+    const edit = { name: /^(Edit message|编辑消息)$/ };
+    const rewind = { name: /^(Rewind to this message|回退到此消息)$/ };
+    const revised = `${identity.prompt} edited`;
+    await users.last().hover();
+    assert.equal(await users.last().getByRole('button', rewind).count(), 0);
+    await users.last().getByRole('button', edit).click();
+    const editor = frame.getByRole('textbox', edit);
+    await editor.fill(revised);
     const pending = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/_wangh/edit')
       && response.request().method() === 'POST', { timeout: 60000 });
     void pending.catch(() => {});
@@ -1273,7 +1300,10 @@ async function pluginChunks() {
     assert.equal(typeof envelope.workspace?.sessionId, 'string', 'Edit did not return a replacement session');
     await frame.waitForFunction(expected => window.__DSH_SESSION_ID__ === expected, envelope.workspace.sessionId, { timeout: 60000 });
     frame = await ready(firstChatId);
+    await frame.locator('[data-message-replacing]').waitFor({ state: 'hidden', timeout: 60000 });
+    await users.first().getByText(revised, { exact: true }).waitFor({ timeout: 60000 });
     await waitReply(identity.replyMarker);
+    assert.equal(report.requests.filter(req => req.method === 'POST' && req.path.endsWith('/_wangh/edit')).length, 1);
     assert.equal(await originalFrame.evaluate(element => element === document.querySelector('iframe[data-dsh-conversation]')), true,
       'Editing replaced the resident iframe');
     assert.equal(await originalWindow.evaluate(original => original === window), true, 'Editing replaced the resident frame window');
@@ -1283,6 +1313,54 @@ async function pluginChunks() {
     await originalFrame.dispose();
     await originalWindow.dispose();
   }), 'History edit/resend failed');
+  assert(await step('plugins-rewind-earlier-message', async () => {
+    const second = `${identity.prompt} second turn`;
+    const revised = `${identity.prompt} edited`;
+    await editorFor(frame).fill(second);
+    await sendPrompt();
+    await frame.locator('[data-chat-flow]').first().getByText(identity.replyMarker, { exact: false }).nth(1)
+      .waitFor({ state: 'visible', timeout: 60000 });
+    await waitReply(identity.replyMarker);
+    const users = frame.locator('[data-chat-flow-kind="user"]');
+    assert.equal(await users.count(), 2);
+    const edit = { name: /^(Edit message|编辑消息)$/ };
+    const rewind = { name: /^(Rewind to this message|回退到此消息)$/ };
+    assert.equal(await users.first().getByRole('button', edit).count(), 0);
+    assert.equal(await users.last().getByRole('button', rewind).count(), 0);
+    await users.last().getByRole('button', edit).waitFor();
+    const trigger = users.first().getByRole('button', rewind);
+    const dialog = frame.getByRole('dialog', { name: /^(Rewind to this message|回退到这条消息)$/ });
+    await users.first().hover();
+    await trigger.click();
+    await dialog.getByRole('button', { name: /^(Cancel|取消)$/ }).click();
+    assert.equal(await users.count(), 2);
+    assert.equal(report.requests.filter(req => req.path.includes('/api/dsh-rewind/v1/')).length, 0);
+    const current = await frame.evaluate(() => window.__DSH_SESSION_ID__);
+    await trigger.click();
+    await shot('plugins-rewind-confirm');
+    await dialog.getByRole('button', { name: /Rewind conversation only|仅回退对话/ }).click();
+    await frame.waitForFunction(expected => document.querySelector('[data-composer-input]')?.innerText.trim() === expected,
+      revised, { timeout: 15000 });
+    await users.first().waitFor({ state: 'hidden', timeout: 15000 });
+    const calls = report.requests.filter(req => req.path.includes('/api/dsh-rewind/v1/'));
+    assert.deepEqual(calls.map(req => [req.path.split('/').at(-1), req.status]), [['preview', 200], ['commit', 200]]);
+    assert.equal(await frame.evaluate(() => window.__DSH_SESSION_ID__), current);
+    await shot('plugins-rewind-refilled');
+    const replacement = `${identity.prompt} resent after rewind`;
+    await editorFor(frame).fill(replacement);
+    await sendPrompt();
+    await waitReply(identity.replyMarker);
+    assert.equal(new URL(page.url()).pathname, `/c/${firstChatId}`);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    frame = await ready(firstChatId);
+    await waitReply(identity.replyMarker);
+    const restored = frame.locator('[data-chat-flow-kind="user"]');
+    assert.equal(await restored.count(), 1);
+    await restored.getByText(replacement, { exact: true }).waitFor();
+    await restored.getByRole('button', edit).waitFor();
+    await recordHome('history-rewind-reload');
+    await shot('plugins-rewind-reloaded');
+  }), 'Earlier message rewind failed');
   assert(await step('plugins-no-native-home-during-history-send-edit', async () => {
     for (const trace of report.measurements.nativeHome)
       assert.equal(trace.visibleHistoryHeroFrames, 0, `Native blank home was visible at ${trace.checkpoint}`);

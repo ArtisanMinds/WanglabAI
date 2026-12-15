@@ -1,5 +1,6 @@
 /** The presentation face is separate from page navigation and terminal disposal. */
 export interface BrowserPresentation {
+  setVisible?(visible: boolean): void
   /**
    * Attach the page inside a committed content container.
    * @param viewportId - content element id; its DOM ancestors must remain connected for page retention.

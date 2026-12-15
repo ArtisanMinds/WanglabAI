@@ -484,6 +484,10 @@ async def commit_attachment(
                 return verified
         # Reuse the normal streamed upload and quota accounting. HTTPX only
         # encodes multipart here; no additional network client is opened.
+        from open_webui.routers.agent_files import _relative_path
+
+        relative = _relative_path(data.get("relative_path") or record.filename)
+        destination_name = PurePosixPath(relative).name if shared_copy else record.filename
         try:
             source = open(record.path, "rb")
         except FileNotFoundError as error:
@@ -491,7 +495,7 @@ async def commit_attachment(
         with source:
             encoded = httpx.Request(
                 "POST", "http://attachment.local/",
-                files={"file": (record.filename, source, metadata.get("content_type") or "application/octet-stream")},
+                files={"file": (destination_name, source, metadata.get("content_type") or "application/octet-stream")},
             )
             chunks = iter(encoded.stream)
 
@@ -500,9 +504,6 @@ async def commit_attachment(
                 return {"type": "http.request", "body": chunk or b"", "more_body": chunk is not None}
 
             scope = dict(request.scope)
-            from open_webui.routers.agent_files import _relative_path
-
-            relative = _relative_path(data.get("relative_path") or record.filename)
             directory = str(PurePosixPath(destination_root) / PurePosixPath(relative).parent)
             scope["query_string"] = urlencode({"directory": directory}).encode()
             scope["headers"] = [

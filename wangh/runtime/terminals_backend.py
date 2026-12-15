@@ -16,7 +16,7 @@ import shutil
 import stat
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -48,6 +48,12 @@ _MANAGED_BY_LABEL = "app.kubernetes.io/managed-by"
 _DNS_SAFE = re.compile(r"[^a-z0-9-]")
 _QUIET_LOG_LEVELS = {"WARNING", "ERROR", "CRITICAL"}
 _AGENT_STORAGE_MODE = "workspace"
+GPU_TERMINAL_POLICY = "@gpu"
+_GPU_DEVICE_LABEL = "openwebui.com/terminal-gpu"
+_GPU_SOURCE_POLICY_LABEL = "openwebui.com/terminal-gpu-policy"
+_NVIDIA_GPU_UUID = re.compile(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_GPU_LEASE_LIMIT = 3
+_GPU_MEMORY_LIMIT = "8g"
 _AGENT_QUOTA_SCOPE_WORKSPACE = "workspace"
 _AGENT_QUOTA_SCOPE_PERSISTENT = "user-persistent"
 _AGENT_QUOTA_SCOPE_PROJECTS = "projects"
@@ -814,6 +820,7 @@ def _agent_config_fingerprint(config: dict) -> str:
         "cap_add": sorted(host_config.get("CapAdd") or []),
         "cap_drop": sorted(host_config.get("CapDrop") or []),
         "security_opt": sorted(host_config.get("SecurityOpt") or []),
+        **({"device_requests": host_config["DeviceRequests"]} if host_config.get("DeviceRequests") else {}),
         "masked_paths": sorted(host_config.get("MaskedPaths") or []),
         "readonly_paths": sorted(host_config.get("ReadonlyPaths") or []),
         "labels": {
@@ -947,6 +954,9 @@ def _agent_container_matches(
         return False, "private mounts differ"
     if actual_host.get("Mounts"):
         return False, "unexpected global mounts are present"
+    for key in ("DeviceRequests", "Devices", "DeviceCgroupRules"):
+        if (actual_host.get(key) or []) != (expected_host.get(key) or []):
+            return False, f"{key} differs"
     for key in ("CapAdd", "CapDrop", "SecurityOpt", "MaskedPaths", "ReadonlyPaths"):
         if sorted(actual_host.get(key) or []) != sorted(expected_host.get(key) or []):
             return False, f"{key} differs"
@@ -1117,6 +1127,29 @@ def _agent_container_config(
             "openwebui.com/quota-scope": workspace_quota.scope,
         },
     }
+    if policy_id == GPU_TERMINAL_POLICY:
+        gpu_uuid = os.environ.get("TERMINALS_AGENT_GPU_UUID", "")
+        if not _NVIDIA_GPU_UUID.fullmatch(gpu_uuid) or not network_name:
+            raise ProvisioningError("GPU terminals are unavailable")
+        host_config["DeviceRequests"] = [{
+            "Driver": "nvidia",
+            "Count": 0,
+            "DeviceIDs": [gpu_uuid],
+            "Capabilities": [["gpu"]],
+            "Options": {},
+        }]
+        config["Env"].extend([
+            "NVIDIA_DRIVER_CAPABILITIES=compute,utility",
+            f"WANGLAB_TERMINAL_GPU_UUID={gpu_uuid}",
+            "CUDA_VISIBLE_DEVICES=0",
+            f"CUDA_DEVICE_MEMORY_LIMIT={_GPU_MEMORY_LIMIT}",
+            "CUDA_DEVICE_SM_LIMIT=100",
+            "CUDA_DEVICE_MEMORY_SHARED_CACHE=/tmp/wanglab-gpu/memory.cache",
+        ])
+        config["Labels"].update({
+            _GPU_DEVICE_LABEL: gpu_uuid,
+            _GPU_SOURCE_POLICY_LABEL: spec["gpu_source_policy"],
+        })
     config["Labels"]["openwebui.com/agent-spec"] = _agent_config_fingerprint(config)
     return config
 
@@ -1163,6 +1196,10 @@ def _executor_prompt_shell(process: _ExecutorProcess) -> bool:
         return False
     if argv[0] not in {shell, f"-{shell}", f"/bin/{shell}", f"/usr/bin/{shell}"}:
         return False
+    if shell == "bash" and argv[1:] == [
+        "--rcfile", "/usr/local/lib/python3.12/site-packages/open_terminal/workspace.bashrc", "-i",
+    ]:
+        return True
     interactive = False
     for option in argv[1:]:
         if shell == "bash" and option in {"--noprofile", "--norc", "--login"}:
@@ -1280,6 +1317,8 @@ def _agent_idle_grace_seconds() -> float:
 class DockerBackend(Backend):
     """Manage terminal instances as Docker containers."""
 
+    gpu_terminal_policy = GPU_TERMINAL_POLICY
+
     def idle_grace_seconds(self) -> float:
         # OpenWebUI reports activity at most every 30 s and this reaper sweeps
         # every 60 s, while DSH retires idle Agents on its own 30 s scan of the
@@ -1319,6 +1358,37 @@ class DockerBackend(Backend):
             self._docker = aiodocker.Docker()
         return self._docker
 
+    @asynccontextmanager
+    async def _gpu_pool_lease(self, docker, instance_name: str, config: dict):
+        gpu_uuid = (config.get("Labels") or {}).get(_GPU_DEVICE_LABEL)
+        if gpu_uuid is None:
+            yield
+            return
+        # Docker is the source of truth for live leases. Serialize admission
+        # across backend processes that share the workspace store.
+        lock_path = _agent_data_root() / f".{gpu_uuid}.lock"
+        with lock_path.open("a") as lock:
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    await asyncio.sleep(0.05)
+            names = await docker.containers.list(filters={
+                "label": [f"{_GPU_DEVICE_LABEL}={gpu_uuid}"],
+                "status": ["running", "paused", "restarting"],
+            })
+            if len(names) >= _GPU_LEASE_LIMIT:
+                try:
+                    existing = await (await docker.containers.get(instance_name)).show()
+                except aiodocker.exceptions.DockerError as exc:
+                    if exc.status != 404:
+                        raise
+                    existing = {}
+                if not existing.get("State", {}).get("Running"):
+                    raise ProvisioningError("GPU terminal capacity is full")
+            yield
+
     @staticmethod
     def _container_name(
         policy_id: str, user_id: str, context_id: str = DEFAULT_CONTEXT_ID
@@ -1327,7 +1397,9 @@ class DockerBackend(Backend):
         short = hashlib.sha256(user_id.encode()).hexdigest()[:12]
         context_id = normalize_context_id(context_id)
         prefix = f"{_instance_namespace()}-{short}"
-        if policy_id == "default":
+        if policy_id == GPU_TERMINAL_POLICY:
+            name = f"{prefix}-gpu-terminal"
+        elif policy_id == "default":
             name = prefix
         else:
             policy_slug = _DNS_SAFE.sub("-", policy_id.lower()).strip("-")[:20]
@@ -1521,6 +1593,8 @@ class DockerBackend(Backend):
                 api_key,
                 workspace_quota,
             )
+        elif policy_id == GPU_TERMINAL_POLICY:
+            raise ProvisioningError("GPU terminals require an isolated workspace")
 
         log.info(
             "Provisioning container %s for user %s (policy=%s, context=%s, network=%s)",
@@ -1536,9 +1610,6 @@ class DockerBackend(Backend):
         if not agent_workspace_mode:
             await ensure_docker_image(docker, image)
 
-        max_conflict_retries = 3
-        container = None
-        created = False
         expected_image_id = None
         if agent_workspace_mode:
             try:
@@ -1547,6 +1618,33 @@ class DockerBackend(Backend):
                 raise ProvisioningError(
                     f"Unable to inspect local Agent image {image}: {exc}"
                 ) from exc
+        async with self._gpu_pool_lease(docker, instance_name, config):
+            container, created, api_key = await self._launch_container(
+                docker, config, instance_name, api_key, user_id, agent_workspace_mode,
+                expected_image_id, host_config,
+            )
+
+        result = await self._extract_instance_info(container, instance_name, api_key)
+        try:
+            await self._wait_until_ready(result)
+        except ProvisioningError:
+            if created:
+                try:
+                    await container.delete(force=True)
+                except aiodocker.exceptions.DockerError as exc:
+                    if exc.status != 404:
+                        log.warning("Could not remove unready container %s: %s", instance_name, exc)
+            raise
+        return result
+
+    async def _launch_container(
+        self, docker, config: dict, instance_name: str, api_key: str, user_id: str,
+        agent_workspace_mode: bool, expected_image_id: str | None,
+        host_config: dict,
+    ):
+        max_conflict_retries = 3
+        container = None
+        created = False
         for attempt in range(max_conflict_retries + 1):
             try:
                 container = await docker.containers.create(config, name=instance_name)
@@ -1607,23 +1705,17 @@ class DockerBackend(Backend):
                     host_config.pop("StorageOpt", None)
                     continue
                 log.error("Failed to provision container for %s: %s", user_id, exc)
+                if created and (config.get("Labels") or {}).get(_GPU_DEVICE_LABEL):
+                    try:
+                        await container.delete(force=True)
+                    except aiodocker.exceptions.DockerError:
+                        log.exception("Could not remove failed GPU container %s", instance_name)
                 raise
 
         if container is None:
             raise RuntimeError(f"Failed to provision or adopt container {instance_name}")
 
-        result = await self._extract_instance_info(container, instance_name, api_key)
-        try:
-            await self._wait_until_ready(result)
-        except ProvisioningError:
-            if created:
-                try:
-                    await container.delete(force=True)
-                except aiodocker.exceptions.DockerError as exc:
-                    if exc.status != 404:
-                        log.warning("Could not remove unready container %s: %s", instance_name, exc)
-            raise
-        return result
+        return container, created, api_key
 
     async def _wait_until_ready(self, instance: dict) -> None:
         """Poll the container's /health endpoint until it responds."""
@@ -1733,9 +1825,16 @@ class DockerBackend(Backend):
                     api_key = entry.split("=", 1)[1]
                     break
 
-            if policy_id not in adopted_specs:
-                adopted_specs[policy_id] = await self._adopted_spec(policy_id)
-            adopted_spec = adopted_specs[policy_id]
+            base_policy = policy_id
+            if policy_id == GPU_TERMINAL_POLICY:
+                base_policy = labels.get(_GPU_SOURCE_POLICY_LABEL)
+                if not base_policy or not agent_workspace_mode:
+                    continue
+            if base_policy not in adopted_specs:
+                adopted_specs[base_policy] = await self._adopted_spec(base_policy)
+            adopted_spec = adopted_specs[base_policy]
+            if policy_id == GPU_TERMINAL_POLICY:
+                adopted_spec = {**adopted_spec, "gpu_source_policy": base_policy}
             if agent_workspace_mode:
                 if adopted_spec.get("storage_mode") != _AGENT_STORAGE_MODE:
                     log.warning(
@@ -1861,9 +1960,14 @@ class DockerBackend(Backend):
             docker = await self._get_docker()
             try:
                 container = await docker.containers.get(instance_id)
+                inspected = await container.show()
+                if inspected.get("Config", {}).get("Labels", {}).get(_GPU_DEVICE_LABEL):
+                    # Explicit requests re-provision through the pool and
+                    # verify the current device and image configuration.
+                    return False
                 await container.start()
                 return True
-            except aiodocker.exceptions.DockerError as exc:
+            except (aiodocker.exceptions.DockerError, ProvisioningError) as exc:
                 log.error("Failed to restart container %s: %s", instance_id, exc)
                 return False
         return False  # missing
@@ -1960,6 +2064,8 @@ class DockerBackend(Backend):
         context_id: str = DEFAULT_CONTEXT_ID,
         spec: dict | None = None,
     ) -> None:
+        if policy_id == GPU_TERMINAL_POLICY:
+            return
         if (spec or {}).get("storage_mode") == _AGENT_STORAGE_MODE:
             _clear_directory(_agent_home_path(user_id))
             _clear_directory(_agent_workspace_path(user_id))

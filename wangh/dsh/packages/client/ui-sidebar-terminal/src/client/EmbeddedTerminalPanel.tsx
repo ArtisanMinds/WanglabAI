@@ -187,6 +187,7 @@ export function EmbeddedTerminalPanel({
       hidden={!active}
       data-interactive-terminal=""
       data-terminal-slot={slot}
+      data-terminal-device="cpu"
       data-phase={phase}
     >
       <div ref={host} className={css.host} />

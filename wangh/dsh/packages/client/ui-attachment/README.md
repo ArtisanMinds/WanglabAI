@@ -45,7 +45,7 @@ Internal Web image drags do not show the full-page overlay. A foreign or expired
 
 ### Drop overlay
 
-While a file drag is over the conversation pane, the overlay centers its illustration, title, and accepted-drop limits within the visible chat area, including when a side panel is open. Leaving the document, cancelling the drag, or dropping into another upload region clears the overlay. The overlay only shows state — the owner's document-level listeners decide accept or reject, and the drop handler reports which dropped members are directories through the entry API so the owner can cite or refuse them.
+While an external file drag is over the page, the full-viewport overlay announces the drop: illustration, title, and a limits line when drops are accepted. An open `aria-modal` dialog suppresses the overlay and background composer intake, clears any active file drag, and leaves claimed drops to local handlers; unclaimed drags are rejected and file drops cannot open in the browser. The overlay only shows state — the owner's document-level listeners decide accept or reject, and the drop handler reports which dropped members are directories through the entry API so the owner can cite or refuse them.
 
 -----
 

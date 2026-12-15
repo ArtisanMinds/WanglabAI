@@ -3,7 +3,8 @@ import ExcelJS, { type Cell as ExcelCell, type Color, type Font, type BorderStyl
 import { type Cell, type CellStyle, type Sheet, type SheetConfig } from '@fortune-sheet/core'
 import { XMLParser } from 'fast-xml-parser'
 import { ExcelPreviewError } from './error.ts'
-import { EXCEL_UNSUPPORTED_FEATURES, formatCell, initialSelection, type ExcelLimits, type ExcelPreview, type ExcelUnsupportedFeature } from './model.ts'
+import { formatCell, initialSelection } from './format-cell.ts'
+import { EXCEL_UNSUPPORTED_FEATURES, type ExcelLimits, type ExcelPreview, type ExcelUnsupportedFeature } from './model.ts'
 import { XlsxPreviewArchive } from './xlsx-archive.ts'
 
 const BORDER_STYLES: Record<BorderStyle, number> = {
@@ -22,6 +23,7 @@ const THEME_ORDER = ['lt1', 'dk1', 'lt2', 'dk2', 'accent1', 'accent2', 'accent3'
 export async function convertXlsx(bytes: Uint8Array<ArrayBuffer>, limits: ExcelLimits): Promise<ExcelPreview> {
   const workbook = new ExcelJS.Workbook()
   let unsupportedFeatures: Set<ExcelUnsupportedFeature>
+  let fullCalculationOnLoad: boolean
   try {
     const archive = new XlsxPreviewArchive(bytes)
     const preview = archive.withoutDrawings()
@@ -29,6 +31,7 @@ export async function convertXlsx(bytes: Uint8Array<ArrayBuffer>, limits: ExcelL
       ? preview.buffer : preview.buffer.slice(preview.byteOffset, preview.byteOffset + preview.byteLength)
     await workbook.xlsx.load(input, { ignoreNodes: ['drawing'] })
     unsupportedFeatures = archive.unsupportedFeatures
+    fullCalculationOnLoad = archive.fullCalculationOnLoad
   } catch (error) {
     throw new ExcelPreviewError('invalid', { cause: error })
   }
@@ -121,7 +124,8 @@ export async function convertXlsx(bytes: Uint8Array<ArrayBuffer>, limits: ExcelL
     }
     return sheet
   })
-  return { sheets, missingResults, unsupportedFeatures: EXCEL_UNSUPPORTED_FEATURES.filter(feature => unsupportedFeatures.has(feature)) }
+  return { sheets, missingResults, ...(fullCalculationOnLoad ? { fullCalculationOnLoad } : {}),
+    unsupportedFeatures: EXCEL_UNSUPPORTED_FEATURES.filter(feature => unsupportedFeatures.has(feature)) }
 }
 
 function convertCell(

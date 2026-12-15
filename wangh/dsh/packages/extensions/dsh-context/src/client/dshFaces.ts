@@ -198,6 +198,22 @@ const OPEN_CHANNEL = '/api'
 const CAN_OPEN_ENDPOINT = 'desktopFiles/canOpen'
 const OPEN_ENDPOINT = 'desktopFiles/open'
 
+interface DesktopFilesRemote {
+  canOpen(): Promise<unknown>
+  open(request: { path: string }): Promise<unknown>
+}
+
+function desktopFilesFaceOf(ctx: ClientCtx): DesktopFilesRemote | undefined {
+  try {
+    const remote = ctx.get('remote') as { desktopFiles?: unknown } | undefined
+    const face = asRecord(remote?.desktopFiles)
+    if (face !== null && typeof face.canOpen === 'function' && typeof face.open === 'function') {
+      return face as unknown as DesktopFilesRemote
+    }
+  } catch {}
+  return undefined
+}
+
 function rpcCallOf(ctx: ClientCtx): ((channel: string, endpoint: string, payload: unknown) => Promise<unknown>) | undefined {
   try {
     const rpc = asRecord((ctx.get('connection') as ConnectionFace | undefined)?.rpc)
@@ -254,12 +270,13 @@ export function sessionAddressOf(ctx: ClientCtx, sessionId: string): SessionAddr
 }
 
 export async function canOpenPathsOf(ctx: ClientCtx): Promise<boolean> {
-  const call = rpcCallOf(ctx)
-  if (call === undefined) return false
   try {
     const connection = ctx.get('connection') as ConnectionFace | undefined
     if (connection?.isLoopback !== true) return false
-    const result = await call(OPEN_CHANNEL, CAN_OPEN_ENDPOINT, { args: {} })
+    const remote = desktopFilesFaceOf(ctx)
+    const result = remote === undefined
+      ? await rpcCallOf(ctx)?.(OPEN_CHANNEL, CAN_OPEN_ENDPOINT, { args: {} })
+      : await remote.canOpen()
     const r = asRecord(result)
     return r !== null && r.ok === true && r.value === true
   } catch {
@@ -268,6 +285,14 @@ export async function canOpenPathsOf(ctx: ClientCtx): Promise<boolean> {
 }
 
 export function openPathVia(ctx: ClientCtx): ((path: string) => void) | undefined {
+  const remote = desktopFilesFaceOf(ctx)
+  if (remote !== undefined) {
+    return (path: string): void => {
+      try {
+        void remote.open({ path }).catch(() => {})
+      } catch {}
+    }
+  }
   const call = rpcCallOf(ctx)
   if (call === undefined) return undefined
   return (path: string): void => {

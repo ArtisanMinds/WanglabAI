@@ -126,7 +126,6 @@ async function assembledHost(subagents?: Pick<Config, 'deferSubagentNotification
     '@deepseek-ai/dsh-attachment-local': { dshHome: root },
     '@deepseek-ai/dsh-credentials-local': { dshHome: root, watch: false },
     '@deepseek-ai/dsh-agent-default-model': { provider: 'mock', model: 'default' },
-    '@deepseek-ai/dsh-agent-loop': { agents: [] },
     '@deepseek-ai/dsh-api-session-controller': {
       persistSelectedModelAsDefault: false,
       liveAgentIdleTimeoutMinutes: 1, liveAgentReapIntervalSeconds: 1,

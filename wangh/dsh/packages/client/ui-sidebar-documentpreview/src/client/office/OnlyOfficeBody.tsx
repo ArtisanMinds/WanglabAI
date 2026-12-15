@@ -12,6 +12,7 @@ import css from './OfficeBody.module.css'
 /** Document owner and the session-bound standard editor mount callback. */
 export type OnlyOfficeBodyProps = DocumentPreviewProps & PropsLocale<'sidebarOffice'> & {
   readonly mountOfficeEditor: MountOfficeEditor
+  readonly onPdfPreview: () => void
 }
 
 /** @param props - original workspace document and signed editor integration. @returns one editor or its localized load failure. */
@@ -81,6 +82,7 @@ export function OnlyOfficeBody(props: OnlyOfficeBodyProps): ReactNode {
       <div className={common.empty}>
         <p className={common.emptyLine}>{failure}</p>
         <Button size="sm" onClick={request?.reload}>{t('retry')}</Button>
+        <Button size="sm" onClick={props.onPdfPreview}>{t('openPdfPreview')}</Button>
       </div>
     </div>}
   </div>

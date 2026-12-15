@@ -21,6 +21,8 @@ declare module '@deepseek-ai/dsh-system-prompt' {
     agent?: Agent
     /** Captured step selection, retained across retries; omitted effort uses adapter defaults. Absent outside agent steps. */
     modelSelection?: Readonly<ModelSelection>
+    /** Accepted messages pending admission for this request attempt. Empty on retries. */
+    pendingMessages?: readonly UserMessage[]
   }
 }
 

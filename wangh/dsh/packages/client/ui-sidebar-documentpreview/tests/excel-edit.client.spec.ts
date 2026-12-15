@@ -24,6 +24,7 @@ it.each(excelOpcCases)('saves a value in %s while retaining every other ZIP part
   const afterBytes = new XlsxPreviewArchive(source).writeCells([{ sheetId: '1', row: 1, column: 1, value: 84 }])
   const after = unzipSync(afterBytes)
   expect(new XlsxPreviewArchive(afterBytes).fullCalculationOnLoad).toBe(true)
+  expect((await convertExcel(afterBytes, 'xlsx', EXCEL_DEFAULTS)).fullCalculationOnLoad).toBe(true)
   expect(Object.keys(after)).toEqual(Object.keys(before))
   const changed = Object.keys(before).filter(path => String(before[path]) !== String(after[path]))
   expect(changed).toHaveLength(2)

@@ -71,7 +71,7 @@
 	export let onPromptAccepted: (text: string) => boolean | void = () => {};
 	export let onModelSelected: (modelId: string) => void = () => {};
 	export let onReady: () => void = () => {};
-	export let onOpenFile: ((path: string, line?: number) => void | Promise<void>) | undefined = undefined;
+	export let onOpenFile: ((path: string, line?: number, workspaceRoot?: string) => void | Promise<void>) | undefined = undefined;
 	export let onChatForked: (chatId: string) => void = () => {};
 	export let onWorkspaceBound: (binding: {
 		sessionId: string;
@@ -960,7 +960,7 @@
 				if (transitioning || phase !== 'ready' || event.data.sessionId !== frameSessionId) return;
 				const { path, line } = event.data;
 				if (line !== undefined && (!Number.isSafeInteger(line) || line < 1)) return;
-				try { await onOpenFile(path, line); }
+				try { await onOpenFile(path, line, frameWorkspaceRoot ?? undefined); }
 				catch { toast.error($i18n.t('Failed to load file')); }
 				return;
 			}

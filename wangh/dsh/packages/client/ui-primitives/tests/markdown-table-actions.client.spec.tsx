@@ -18,7 +18,7 @@ it.each([false, true])('uses one table viewport with working actions (streaming:
   expect(container.querySelectorAll('table')).toHaveLength(1)
   expect(table.parentElement?.parentElement).toBe(block)
   expect(block.querySelectorAll('[tabindex="0"]')).toHaveLength(1)
-  expect(container.querySelector('.md-table-wide')).toBeNull()
+  expect(container.querySelector('.md-table-wide')).toBe(table.parentElement)
   fireEvent.click(screen.getByRole('button', { name: 'Copy table' }))
   await waitFor(() => expect(writeClipboard).toHaveBeenCalledTimes(1))
   const [text, html] = vi.mocked(writeClipboard).mock.calls[0]!

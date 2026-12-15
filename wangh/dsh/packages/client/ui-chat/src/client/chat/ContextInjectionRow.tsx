@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 import { DisclosureRow, IconBrowseOutlineRegular, IconContextInjectionOutlineRegular, ReferenceIconRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ContextMessageNode } from '../contract/snapshot.ts'
+import { historyProducerLabel } from '@deepseek-ai/dsh-util-values/src/history-context.ts'
 import { contextBody } from './ContextBody.tsx'
 import css from './ContextInjectionRow.module.css'
 
@@ -34,6 +35,7 @@ export function ContextInjectionRow({ content, source, producer, form, t }: Cont
   // Resolved rather than declared: a form whose fields are unreadable renders
   // the opaque body, and the marker must say what the row actually shows.
   const { rendered, summary, body } = contextBody(form, { content, source, t })
+  const label = historyProducerLabel(source, producer.label, t)
 
   const toolBlocks = content.length > 0
     && content.every(block => block.type === 'tool-addition' || block.type === 'tool-removal')
@@ -61,13 +63,13 @@ export function ContextInjectionRow({ content, source, producer, form, t }: Cont
           <span className={css.sep} aria-hidden />
           <span className={css.summary}>{toolSummary}</span>
         </>
-      ) : toolBlocks !== undefined || producer.label === null ? undefined : (
+      ) : toolBlocks !== undefined || label === null ? undefined : (
         /* ToolRow's separator shape: an aria-hidden dot, so the accessible name
            stays the two readable parts and the two disclosure rows expose one
            name shape. A source that names no producer drops the dot with it. */
         <>
           <span className={css.sep} aria-hidden />
-          <span className={css.source} data-context-source>{producer.label}</span>
+          <span className={css.source} data-context-source>{label}</span>
           {summary !== null && (
             <>
               <span className={css.sep} aria-hidden />

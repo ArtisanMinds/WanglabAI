@@ -93,13 +93,15 @@ def _part_image_url(part: dict) -> str | None:
 
 
 def _message_images(message: dict):
-    for part in _content_parts(message):
-        url = _part_image_url(part)
-        if url:
-            yield url, ""
-        if isinstance(part.get("text"), str):
-            for match in _MARKDOWN_IMAGE.finditer(part["text"]):
-                yield match[2], match[1]
+    tools = (tool for tool in message.get("tools") or [] if isinstance(tool, dict))
+    for item in (message, *tools):
+        for part in _content_parts(item):
+            url = _part_image_url(part)
+            if url:
+                yield url, ""
+            if isinstance(part.get("text"), str):
+                for match in _MARKDOWN_IMAGE.finditer(part["text"]):
+                    yield match[2], match[1]
     for file in _message_files(message):
         if isinstance(file, dict) and isinstance(file.get("url"), str):
             yield file["url"], str(file.get("name") or file.get("filename") or "")
@@ -350,7 +352,7 @@ def _message_content(
     image_ids = {block["attachment"]["attachmentId"] for block in blocks if block["type"] == "image"}
     attachments = []
     linked_urls = set()
-    for file in _message_files(message):
+    for file in message.get("files") or []:
         if not isinstance(file, dict):
             raise HTTPException(
                 status_code=422, detail="Unsupported attachment reference"
@@ -402,6 +404,7 @@ def history_events(
     turn_time = chat.created_at * 1000
     turn_reason = {"kind": "interrupted"}
     message_ids = set()
+    call_ids = set()
     contextual_files = set()
     files = files or {}
     images = images or {}
@@ -476,6 +479,21 @@ def history_events(
         else:
             step += 1
             interrupted = message.get("done") is False or bool(message.get("error"))
+            tools = []
+            for tool_index, tool in enumerate(message.get("tools") or []):
+                if not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not tool["name"]:
+                    continue
+                call_id = str(tool.get("id") or f"history-tool-{message_id}-{tool_index}")
+                while call_id in call_ids:
+                    call_id = f"history-{call_id}"
+                call_ids.add(call_id)
+                arguments = tool.get("arguments")
+                call = {
+                    "type": "tool-call", "id": call_id, "name": tool["name"],
+                    "arguments": arguments if isinstance(arguments, str) else "{}",
+                }
+                content.append(call)
+                tools.append((call, tool))
             append("step/start", {"turn": turn, "step": step})
             append(
                 "assistant/message",
@@ -496,6 +514,26 @@ def history_events(
                 },
                 surface=True,
             )
+            for call, tool in tools:
+                call_id = call["id"]
+                append("tool/call", {
+                    "turn": turn, "step": step, "callId": call_id,
+                    "name": call["name"], "arguments": call["arguments"],
+                })
+                result = _message_content(tool, files, images)
+                if tool.get("status") == "running":
+                    result.append({"type": "text", "text": "Tool execution was interrupted."})
+                append("tool/result", {
+                    "turn": turn, "step": step, "message": {
+                        "id": f"history-result-{message_id}-{len(events)}",
+                        "role": "user",
+                        "source": {"kind": "tool", "callId": call_id},
+                        "content": [{
+                            "type": "tool-result", "toolCallId": call_id, "content": result,
+                            "isError": tool.get("status") in {"error", "running"},
+                        }],
+                    },
+                }, surface=True)
             append("step/end", {"turn": turn, "step": step})
             turn_reason = {"kind": "interrupted" if interrupted else "completed"}
     if turn:

@@ -5,6 +5,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import time
 from abc import ABC, abstractmethod
@@ -15,31 +16,63 @@ from open_terminal.env import sanitized_environ
 
 def subprocess_environment() -> dict[str, str]:
     """Use the same credential boundary for terminal and native agent commands."""
-    return sanitized_environ()
+    env = sanitized_environ()
+    if os.environ.get("WANGLAB_TERMINAL_GPU_UUID"):
+        env["LD_PRELOAD"] = "/opt/wangh/libvgpu.so"
+    return env
 
 
 def workspace_terminal_command(
-    argv: list[str], cwd: str, root: str, mode: str = "workspace-write"
+    argv: list[str], directory: str, root: str, mode: str = "workspace-write",
+    *, additional_restrictions: list[str] | None = None,
 ) -> list[str]:
-    """Apply the session's DSH file permission to the user's interactive shell."""
+    """Apply the DSH workspace permission to an executor shell or subprocess."""
     workspace = os.path.realpath(root)
-    directory = os.path.realpath(cwd)
+    directory = os.path.realpath(directory)
     if directory == workspace or os.path.commonpath([workspace, directory]) != workspace:
         raise PermissionError("Terminal must start inside its selected workspace")
     if mode == "danger-full-access":
         return argv
     if mode not in {"read-only", "workspace-write"}:
         raise ValueError("Invalid terminal sandbox mode")
+    gpu = bool(os.environ.get("WANGLAB_TERMINAL_GPU_UUID"))
     command = [
         "/usr/bin/bwrap",
         "--ro-bind", "/", "/",
         "--dev", "/dev",
-        "--unshare-pid",
-        "--proc", "/proc",
-        "--die-with-parent",
     ]
+    if gpu:
+        # The NVIDIA hook adds a procfs submount, and HAMi accounts allocations
+        # by PID across tabs. Use the private executor's PID namespace and keep
+        # its procfs read-only in each shell's independent mount/user namespace.
+        command.extend(["--unshare-user", "--ro-bind", "/proc", "/proc"])
+        # NVIDIA's runtime injects one physical GPU into this container.
+        # Leave the rest of the host devices behind the container boundary.
+        devices = [
+            path for path in sorted(os.listdir("/dev"))
+            if re.fullmatch(r"nvidia[0-9]+", path)
+        ]
+        if len(devices) != 1:
+            raise PermissionError("GPU terminal requires exactly one NVIDIA device")
+        for device in [*devices, "nvidiactl", "nvidia-uvm", "nvidia-uvm-tools"]:
+            path = f"/dev/{device}"
+            if not stat.S_ISCHR(os.stat(path).st_mode):
+                raise PermissionError(f"Invalid NVIDIA device {device}")
+            command.extend(["--dev-bind", path, path])
+    else:
+        command.extend(["--unshare-pid", "--proc", "/proc"])
+    command.append("--die-with-parent")
+    if gpu and mode == "read-only":
+        command.extend(["--bind", "/tmp/wanglab-gpu", "/tmp/wanglab-gpu"])
     if mode == "workspace-write":
-        command.extend(["--bind", "/tmp", "/tmp", "--bind", directory, directory])
+        command.extend(["--bind", "/tmp", "/tmp"])
+    # Hide the account workspace and recreate the selected root as the only
+    # mount under it. The synthetic parents stay read-only in both modes.
+    command.extend([
+        "--tmpfs", workspace, "--dir", directory, "--remount-ro", workspace,
+        "--bind" if mode == "workspace-write" else "--ro-bind", directory, directory,
+    ])
+    command.extend(additional_restrictions or ())
     return [*command, "--", *argv]
 
 

@@ -1544,7 +1544,16 @@ def _dsh_profile_overrides(
     for source in _dsh_profile_sources(model):
         apply(source, model_level=True)
 
-    if (protocol or protocol_for_model(model)) == "anthropic-messages":
+    protocol = protocol or protocol_for_model(model)
+    if protocol in {"openai-responses", "anthropic-messages"} and not is_image_model(model):
+        # After a local timeout the gateway may still be generating the same turn.
+        route.setdefault("retryPolicy", {
+            "mode": "normal",
+            "retryableCodes": [
+                "EMPTY_RESPONSE", "INVALID_TOOL_ARGUMENTS", "RATE_LIMIT", "SERVER", "TRANSPORT",
+            ],
+        })
+    if protocol == "anthropic-messages":
         # The relay accepts standard Messages. Catalog entries may also enable
         # beta system-role turns for effort, prompt updates and tool changes.
         compat = route.setdefault("compat", {})
@@ -2310,6 +2319,8 @@ class HarnessRunExecutor:
         points back to the internal Python executor; the capability is never
         part of the model-facing schema.
         """
+        from open_webui.routers.dsh_browser import BROWSER_TOOL_NAMES, browser_tool_definitions, visible_chrome_browser
+
         endpoint = (
             f"{AGENT_HARNESS_PUBLIC_GATEWAY_URL.rstrip('/')}/internal/v1/tools/execute"
             if AGENT_HARNESS_PUBLIC_GATEWAY_URL
@@ -2346,7 +2357,7 @@ class HarnessRunExecutor:
             name_text = str(name or "").strip()
             if not name_text:
                 return
-            if name_text in {"generate_image", "web_research", "library_search", "library_paper", "library_update_paper",
+            if name_text in {*BROWSER_TOOL_NAMES, "generate_image", "web_research", "library_search", "library_paper", "library_update_paper",
                              "writing_files", "writing_read", "writing_edit"}:
                 # This built-in is selected in DSH and cannot be replaced by
                 # a caller schema or a persisted Python tool with the same name.
@@ -2388,6 +2399,11 @@ class HarnessRunExecutor:
                 caller_tool_names.add(name_text)
 
         request = getattr(self, "request", None)
+        if (request is not None and _as_dict(getattr(self, "metadata", {})).get("dsh_native") is True
+            and await visible_chrome_browser(request, self.user, self.run.chat_id)):
+            definitions.extend(browser_tool_definitions(capability))
+            seen.update(BROWSER_TOOL_NAMES)
+            server_tool_names.update(BROWSER_TOOL_NAMES)
         library_enabled = bool(getattr(getattr(getattr(request, "app", None), "state", None), "enable_library", False))
         if library_enabled and _as_dict(getattr(self, "metadata", {})).get("dsh_native") is True:
             from open_webui.utils.library.tools import dsh_library_tools
@@ -4984,10 +5000,11 @@ class HarnessRunExecutor:
             builtin_tools = [name for name in _as_list(_as_dict(registered_tools).get("builtinTools"))
                              if name in {"generate_image", "web_research"}]
             if not preserve_session_binding:
+                from open_webui.routers.dsh_browser import BROWSER_TOOL_NAMES
                 from open_webui.utils.library.tools import LIBRARY_TOOL_NAMES
                 from open_webui.utils.library.writing_tools import WRITING_TOOL_NAMES
 
-                builtin_tools.extend(name for name in (*LIBRARY_TOOL_NAMES, *WRITING_TOOL_NAMES)
+                builtin_tools.extend(name for name in (*sorted(BROWSER_TOOL_NAMES), *LIBRARY_TOOL_NAMES, *WRITING_TOOL_NAMES)
                                      if name in self.server_tool_names)
             if builtin_tools:
                 await self._append_event(

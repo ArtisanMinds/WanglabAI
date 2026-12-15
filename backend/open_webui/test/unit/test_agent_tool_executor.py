@@ -248,6 +248,34 @@ def test_tool_execute_form_is_strict_and_requires_capability_identity():
         _form(user_id="fabricated-user")
 
 
+def test_browser_action_requires_the_run_grant_and_reuses_its_receipt(monkeypatch):
+    from contextlib import ExitStack
+    from open_webui.routers import dsh_browser
+
+    user, run = _user(), _run()
+    run.chat_id = "owned-chat"
+    execute = AsyncMock(return_value={"snapshot": "Clicked"})
+    monkeypatch.setattr(dsh_browser, "execute_browser_tool", execute)
+    form = _form(name="browser_action", tool_id="builtin:browser_action",
+                 arguments={"actions": [{"action": "click", "ref": "@e1"}]})
+    with ExitStack() as stack:
+        for context in _patch_runtime(tools={}):
+            stack.enter_context(context)
+        agent_runtime.Agents.get_run.return_value = run
+        agent_runtime.Users.get_user_by_id.return_value = user
+        args = (_request(), form)
+        with pytest.raises(HTTPException) as denied:
+            asyncio.run(agent_runtime.execute_harness_tool(*args, authorization="Bearer runtime-token"))
+        assert denied.value.status_code == 403
+        execute.assert_not_awaited()
+        agent_runtime.Agents.append_event(run.id, "tool.executor.authorization",
+            {"session_id": run.harness_session_id, "tools": [form.name]}, dedupe_key="tools:authorization")
+        expected = {"ok": True, "result": {"snapshot": "Clicked"}}
+        assert asyncio.run(agent_runtime.execute_harness_tool(*args, authorization="Bearer runtime-token")) == expected
+        assert asyncio.run(agent_runtime.execute_harness_tool(*args, authorization="Bearer runtime-token")) == expected
+        execute.assert_awaited_once_with(args[0], user, run.chat_id, form.name, form.arguments)
+
+
 def test_harness_tool_executes_sync_callable_with_delegated_user_identity():
     request = _request()
     tool = {

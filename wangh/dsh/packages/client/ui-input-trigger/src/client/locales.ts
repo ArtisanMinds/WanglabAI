@@ -18,6 +18,9 @@ export const zh = {
   'tabs.aria': '候选类别',
   'tabs.hint': '← → 切换',
   'crumbs.aria': '目录导航',
+  'crumbs.parent': '上一级',
+  'crumbs.parentAltKey': 'Alt',
+  'crumbs.parentUpKey': '↑',
   'suggestions.aria': '触发候选建议',
 } satisfies Record<string, string>
 
@@ -38,6 +41,9 @@ export const en = {
   'tabs.aria': 'Suggestion type',
   'tabs.hint': '← → Switch',
   'crumbs.aria': 'Folder navigation',
+  'crumbs.parent': 'Up one level',
+  'crumbs.parentAltKey': 'Alt',
+  'crumbs.parentUpKey': '↑',
   'suggestions.aria': 'Trigger suggestions',
 } satisfies Record<MenuKey, string>
 

@@ -197,7 +197,7 @@ export function ConversationContent(props: ConversationContentProps) {
 
   const composerBar = (
     <div className={clsx(css.composerStack, hero && !paperConversation && css.composerHero)}>
-      {hero && !paperConversation && <HeroShell t={t} renderSlot={renderSlot} headline={props.headline} />}
+      {hero && !paperConversation && <HeroShell t={t} renderSlot={renderSlot} headline={props.headline} standalone={!embedded && props.variant !== 'embedded'} />}
       {hero && !embedded && heroWorkspaceRow}
       {hero && embedded && !paperConversation && <div className={css.heroWorkspaceRow}><div className={css.heroWorkspaceControls}>
         {renderSlot('conversation.hero.workspace', {

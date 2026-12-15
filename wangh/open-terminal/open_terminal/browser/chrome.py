@@ -65,6 +65,10 @@ def find_browser():
     return next((p for p in candidates if p and Path(p).is_file()), None)
 
 
+def available():
+    return BROWSER_MODE == "personal" or find_browser() is not None
+
+
 async def personal_endpoint():
     if BROWSER_CDP_URL:
         endpoint = BROWSER_CDP_URL.strip()
@@ -286,6 +290,8 @@ async def get_host(session):
         if BROWSER_MODE == "personal" and session.fs.username:
             raise RuntimeError("Personal Chrome requires single-user mode")
         key = (session.owner, "personal" if BROWSER_MODE == "personal" else session.fs.home)
+        if session.isolated:
+            key = (*key, "isolated")
         if key in hosts and not hosts[key].reader.done() and (
             hosts[key].process is None or hosts[key].process.returncode is None
         ):
@@ -319,6 +325,8 @@ async def get_host(session):
             )
         # Let Chrome create its own profile as the same OS user as the terminal.
         suffix = hashlib.sha256(session.owner.encode()).hexdigest()[:24]
+        if session.isolated:
+            suffix += "-isolated"
         profile = str(
             Path(session.fs.home) / ".local/state/open-terminal/browser" / suffix
         )
@@ -337,7 +345,7 @@ async def get_host(session):
             return host
         args.append("--remote-debugging-pipe")
         display = None
-        if all(
+        if not session.isolated and all(
             shutil.which(name) for name in ("Xtigervnc", "xauth", "xrandr", "xdotool")
         ):
             from open_terminal.desktop.router import Desktop, startup_lock
@@ -432,6 +440,8 @@ class Chrome:
         self.capture_lock = asyncio.Lock()
         self.quality = 65
         self.visible = True
+        self.viewport_ready = False
+        self.browser_context = None
         self.navigation = None
         self.error = ""
         self.vnc_peer = None
@@ -445,17 +455,23 @@ class Chrome:
     async def create(cls, session):
         host = await get_host(session)
         chrome = None
-        target = (
-            await host.send(
-                "Target.createTarget",
-                {"url": "about:blank", "background": bool(host.display)},
-            )
-        )["targetId"]
+        target = None
+        context = None
         try:
+            target_options = {"url": "about:blank", "background": bool(host.display)}
+            if session.isolated:
+                context = (await host.send("Target.createBrowserContext", {
+                    "proxyServer": "http://127.0.0.1:18080",
+                    "proxyBypassList": "<-loopback>",
+                }))["browserContextId"]
+                target_options["browserContextId"] = context
+                await host.send("Browser.setDownloadBehavior", {"behavior": "deny", "browserContextId": context})
+            target = (await host.send("Target.createTarget", target_options))["targetId"]
             attached = await host.send(
                 "Target.attachToTarget", {"targetId": target, "flatten": True}
             )
             chrome = cls(session, host, target, attached["sessionId"])
+            chrome.browser_context = context
             await chrome.send("Page.enable")
             await chrome.send("Runtime.enable")
             if host.process is None:
@@ -480,7 +496,10 @@ class Chrome:
         except BaseException:
             if chrome:
                 await chrome.close()
-            else:
+            elif context:
+                with contextlib.suppress(Exception):
+                    await host.send("Target.disposeBrowserContext", {"browserContextId": context})
+            elif target:
                 with contextlib.suppress(Exception):
                     await host.send("Target.closeTarget", {"targetId": target})
             raise
@@ -491,7 +510,9 @@ class Chrome:
         return await self.host.send(method, params, self.cdp_session)
 
     async def snapshot(self):
-        await self.state()
+        state = await self.state()
+        if self.browser_context and (not state or not state["url"]):
+            return {"session_id": self.session.id, "url": "", "title": "", "snapshot": "[empty page]"}
         result = await self.send("Accessibility.getFullAXTree")
         nodes = {node["nodeId"]: node for node in result.get("nodes", [])}
         previous = {node_id: ref for ref, node_id in self.refs.items()}
@@ -521,7 +542,7 @@ class Chrome:
                     label += f" {ref}"
                 if name:
                     label += " " + json.dumps(name, ensure_ascii=False)
-                if "value" in node:
+                if "value" in node and not self.browser_context:
                     label += " value=" + json.dumps(node["value"].get("value"), ensure_ascii=False)
                 for prop in ("checked", "pressed", "selected", "expanded", "disabled", "required", "readonly", "level"):
                     if prop in properties:
@@ -553,7 +574,12 @@ class Chrome:
         raise ValueError("Element has no visible bounds. Take a new browser_snapshot.")
 
     def navigate(self, url):
-        url = target_url(url)
+        if self.browser_context:
+            from .router import isolated_url
+
+            url = isolated_url(url)
+        else:
+            url = target_url(url)
         self.refs.clear()
         if self.navigation:
             self.navigation.cancel()
@@ -616,12 +642,13 @@ class Chrome:
         entries, index = history["entries"], history["currentIndex"]
         entry = entries[index] if entries else {}
         url = entry.get("url", "")
-        if url.startswith(("http://", "https://")):
+        is_web = url.startswith(("http://", "https://"))
+        if is_web:
             self.session.url = url
-        self.session.title = entry.get("title", "")
+        self.session.title = entry.get("title", "") if is_web or not self.browser_context else ""
         return {
             "type": "state",
-            "url": self.session.url,
+            "url": self.session.url if is_web or not self.browser_context else "",
             "title": self.session.title,
             "error": self.error,
             "canGoBack": index > 0,
@@ -714,6 +741,7 @@ class Chrome:
                     code=4000, reason="Browser opened in another viewer"
                 )
         self.peer = ws
+        self.viewport_ready = False
         tasks = []
         binary_frames = False
         viewport_ready = asyncio.Event()
@@ -843,6 +871,8 @@ class Chrome:
                                 self.frame.get_nowait()
                         await self.capture()
                         viewport_ready.set()
+                        if self.peer is ws:
+                            self.viewport_ready = True
                         if self.capture_changed:
                             self.state_changed.set()
                     elif kind == "quality":
@@ -929,6 +959,7 @@ class Chrome:
             await asyncio.gather(*tasks, return_exceptions=True)
             if self.peer is ws:
                 self.peer = None
+                self.viewport_ready = False
                 with contextlib.suppress(Exception):
                     await self.send("Page.stopScreencast")
 
@@ -950,4 +981,7 @@ class Chrome:
                 await self.vnc_peer.close(code=4004)
         self.host.handlers.pop(self.cdp_session, None)
         with contextlib.suppress(Exception):
-            await self.host.send("Target.closeTarget", {"targetId": self.target})
+            if self.browser_context:
+                await self.host.send("Target.disposeBrowserContext", {"browserContextId": self.browser_context})
+            else:
+                await self.host.send("Target.closeTarget", {"targetId": self.target})

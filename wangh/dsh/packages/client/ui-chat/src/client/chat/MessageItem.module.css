@@ -395,6 +395,7 @@
 
 .messageEditor textarea {
   display: block;
+  field-sizing: content;
   box-sizing: border-box;
   width: 100%;
   min-height: 72px;

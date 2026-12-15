@@ -68,7 +68,7 @@ export function installEmbeddedPreferences(ctx: Context, forms: ConfigForms): vo
       } as const
       const mode = typeof data.transcriptView === 'string' && Object.hasOwn(modes, data.transcriptView)
         ? modes[data.transcriptView as keyof typeof modes] : 'compact'
-      forms.acceptEmbedded('ui-chat', { transcriptView: mode, performanceUsage: 'detailed', linkOpening: 'new-tab' })
+      forms.acceptEmbedded('ui-chat', { transcriptView: mode, performanceUsage: 'detailed' })
     }
     window.addEventListener('message', receive)
     window.parent.postMessage({ type: 'wangh:dsh:preferences-request' }, window.location.origin)

@@ -1,0 +1,125 @@
+# Generated from packages/bundle/web-app/presets/minimal.patch.yml by `pnpm run gen-sdk-preset-patches`; edit that file.
+# Agent preset minimal: one `@deepseek-ai/dsh-agent-preset` declaration inserted
+# after the web patch. Edits saved from the Web editor override this row's
+# `config.plugins` by id from the profile patch.
+- insert:
+    - id: preset-minimal
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: minimal
+        order: 4
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              # Chat: everyday questions, writing, data and quick code work.
+              prefix: |-
+                You are WanglabAI, an AI assistant for research, writing, data analysis and software work.
+
+                - Reply in the user's language. Lead with the result; add detail when it helps or the user asks.
+                - Replies render as Markdown with tables and LaTeX math ($...$ inline, $$...$$ display).
+                - Use the current workspace and enabled tools to complete the task. Read existing files before changing them and preserve unrelated user work.
+                - Deliver files with Markdown links to their actual workspace paths, for example [report](report.pdf) or [report](/absolute/workspace/report.pdf). Use the current working directory; never invent sandbox: URLs or service download endpoints. Percent-encode spaces, # and ? in link destinations.
+                - Check tool results before claiming success. Do not invent facts, sources or citations; state uncertainty and unfinished checks plainly.
+              # Chat uses the first five lines of Work's Wanglab block; the steering,
+              # task-list and subagent lines apply to Work only.
+              suffix: |-
+                Wanglab environment:
+                - The workspace belongs to the current user only. Keep inputs, intermediate files and deliverables inside the working directory; do not write elsewhere except the runtime temporary directory.
+                - When the user writes Chinese, write deliverable content, chart labels, slide text and file names in Simplified Chinese unless asked otherwise. Keep code, commands, paths and quoted source text unchanged.
+                - Preinstalled: LibreOffice, python-docx, python-pptx, Pillow, poppler-utils, Tesseract (chi_sim, chi_tra) and Noto CJK fonts. Use them before installing anything; render Chinese text with a Noto CJK font.
+                - After creating an image, PDF, document, slide deck or video, open or render it once to check the result before presenting it.
+                - `agent-browser` drives a headless Chromium from the shell for pages that need rendering, interaction or screenshots. Run `agent-browser --help` first. Use your own `--session <name>`: `open <url>`, then `snapshot` for element refs, `screenshot <path>` with a path inside the working directory, and `close` when done. It reaches public websites; local files need `--allow-file-access` with a `file://` URL. Prefer web_search and web_fetch for plain reading.
+              includeRuntimeContext: true
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+            config:
+              mode: !!js "process.env.WANGLAB_DSH_DATE_CONTEXT === '1' ? 'date' : 'interval'"
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          # Market and `/` skills run in Chat when the user invokes them. Chat
+          # does not select the `skill` tool, so the model sees no skill catalog.
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              projectRootMode: cwd
+              includeUserRoots: false
+              watch: false
+              bundledSkillDir: !!js process.env.DSH_BUNDLED_SKILL_DIR
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+                config:
+                  headroomTokens: 16384
+                  maxTokens: 16384
+                  retainTokens: 20000
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: persistent-shell
+            name: cordis:group
+            group: true
+            isolate:
+              terminals: true
+            config:
+              - id: pty
+                name: '@deepseek-ai/dsh-terminal'
+              - id: terminal-bash
+                name: '@deepseek-ai/dsh-terminal-bash'
+                disabled: !!js process.platform === 'win32'
+                config:
+                  timeoutMs: 300000
+              - id: persistent-bash
+                name: '@deepseek-ai/dsh-tool-bash-persistent'
+                disabled: !!js process.platform === 'win32'
+                config:
+                  timeoutMs: 300000
+                  description: |-
+                    Run commands in a bash shell
+                    * When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.
+                    * Network access depends on the task environment. Prefer configured mirrors/proxies when they are available.
+                    * State is persistent across command calls and discussions with the user.
+                    * To inspect a particular line range of a file, e.g. lines 10-25, try 'sed -n 10,25p /path/to/the/file'.
+                    * Please avoid commands that may produce a very large amount of output.
+                    * Please run long lived commands in the background, e.g. 'sleep 10 &' or start a server in the background.
+              - id: terminal-pwsh
+                name: '@deepseek-ai/dsh-terminal-bash'
+                disabled: !!js process.platform !== 'win32'
+                config:
+                  shellDialect: pwsh
+                  timeoutMs: 300000
+              - id: persistent-pwsh
+                name: '@deepseek-ai/dsh-tool-pwsh-persistent'
+                disabled: !!js process.platform !== 'win32'
+                config:
+                  timeoutMs: 300000
+                  description: |-
+                    Run commands in a PowerShell shell
+                    * When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.
+                    * You don't have access to the internet via this tool.
+                    * State is persistent across command calls and discussions with the user.
+                    * Use native Windows paths (C:\...) and $env:NAME variables; this is PowerShell, not bash.
+                    * Please avoid commands that may produce a very large amount of output.
+                    * Please run long lived commands in the background, e.g. 'Start-Job' or start a server with Start-Process.

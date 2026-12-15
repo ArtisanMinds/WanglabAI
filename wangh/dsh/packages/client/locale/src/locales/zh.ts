@@ -1,5 +1,7 @@
+import { historyContextZh } from './history-context.ts'
 /** zh base dictionary for the common namespace: cross-feature standard words. */
 export const zh = {
+  ...historyContextZh,
   'ok': '确定',
   'cancel': '取消',
   'close': '关闭',
@@ -31,7 +33,7 @@ export const zh = {
   'collapse': '收起',
   'expand': '展开',
   'back': '返回',
-  'brand.localBuild': 'DSH 本地构建',
+  'brand.localBuild': 'WanglabAI 本地构建',
   'workspace.defaultName': '默认工作区',
   'unknown': '未知',
   'none': '无',

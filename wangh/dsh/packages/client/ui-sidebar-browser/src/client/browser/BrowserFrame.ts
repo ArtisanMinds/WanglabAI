@@ -18,6 +18,8 @@ export interface BrowserFrameState {
   readonly error: BrowserLoadError | undefined
   /** Undefined when this provider does not expose a sandbox control. */
   readonly sandboxEnabled: boolean | undefined
+  /** Present when this tab can open an isolated Chrome page. */
+  readonly mode?: 'proxy' | 'chrome' | 'switching'
 }
 
 /** Optional iframe policy control, not an Electron process-sandbox switch. */
@@ -29,6 +31,7 @@ export interface BrowserSandboxControl {
 /** Navigation owns page lifetime; mounting and hiding belong to BrowserPresentation. */
 export interface BrowserFrame extends HostObservable<BrowserFrameState> {
   readonly sandbox?: BrowserSandboxControl
+  setMode?(mode: 'proxy' | 'chrome'): void
   /** @param target - validated HTTP(S) address; loading failures are published in state. */
   loadUrl(target: BrowserTarget): void
   /** Move backward when the provider reports an available entry. */

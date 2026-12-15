@@ -1,7 +1,9 @@
+import { historyContextEn } from './history-context.ts'
 import type { CommonKey } from './zh.ts'
 
 /** en base dictionary for the common namespace, checked complete against the zh key set. */
 export const en = {
+  ...historyContextEn,
   'ok': 'OK',
   'cancel': 'Cancel',
   'close': 'Close',
@@ -33,7 +35,7 @@ export const en = {
   'collapse': 'Collapse',
   'expand': 'Expand',
   'back': 'Back',
-  'brand.localBuild': 'DSH Local Build',
+  'brand.localBuild': 'WanglabAI Local Build',
   'workspace.defaultName': 'Default workspace',
   'unknown': 'Unknown',
   'none': 'None',

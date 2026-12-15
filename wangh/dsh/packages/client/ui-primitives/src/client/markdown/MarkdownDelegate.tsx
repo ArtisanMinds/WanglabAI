@@ -3,6 +3,7 @@ import { createContext, useContext, useMemo } from 'react'
 import type { HTMLAttributes, ReactNode } from 'react'
 import type { FileDragActions } from '../file-drag-actions.ts'
 import type { ImageLightboxLabels } from '../ImageLightbox.tsx'
+import type { CodeBlockProps } from './CodeBlock.tsx'
 
 /**
  * Handle one sanitized absolute HTTP(S) URL selected from Markdown.
@@ -29,6 +30,8 @@ export interface MarkdownDelegateFenceInfo {
   readonly streaming: boolean
   /** The info string after the language word, as the author wrote it; absent when the fence names only a language. */
   readonly meta?: string | undefined
+  readonly editing?: CodeBlockProps['editing']
+  readonly renderPreview?: CodeBlockProps['renderPreview']
 }
 
 /** Navigation capabilities supplied by the nearest Markdown owner. */

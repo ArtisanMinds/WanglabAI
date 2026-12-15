@@ -104,6 +104,7 @@ function OfficeFallbackBody(props: OfficeBodyProps): ReactNode {
   }, [revision, resourceAddress, tab.id, tab.signal, load, settled])
   const file = view?.file
   if (request === undefined) return null
+  const spreadsheet = officeFallback(hostFileOf(resourceAddress).path) === 'spreadsheet'
   if (view?.failure !== undefined) {
     const { name } = pathPartsOf(resourceAddress)
     return <div className={common.empty} data-textpreview-failed={view.failure.code}>
@@ -112,11 +113,11 @@ function OfficeFallbackBody(props: OfficeBodyProps): ReactNode {
       <Button size="sm" onClick={request.reload}>{t('retry')}</Button>
     </div>
   }
-  if (file === undefined) return <LoadingIndicator label={t('loading')} />
+  if (file === undefined && !spreadsheet) return <LoadingIndicator label={t('loading')} />
   return <div className={css.body}>
-    {props.renderSlot(officeFallback(hostFileOf(resourceAddress).path) === 'spreadsheet'
+    {props.renderSlot(spreadsheet
       ? 'sidebar.right.tab.document.office.spreadsheet' : 'sidebar.right.tab.document.office.pdf', {
-      resourceAddress, content: {
+      resourceAddress, content: file === undefined ? request : {
         kind: 'bytes', data: file.data,
         ...(request.beforeClose === undefined ? {} : { beforeClose: request.beforeClose }),
       }, reload: request.reload, wrap: props.wrap, scrollportRef: props.scrollportRef,
@@ -141,7 +142,16 @@ export function OfficeBody(props: OfficeBodyProps): ReactNode {
   const fallback = <OfficeFallbackBody {...props} />
   const { path } = hostFileOf(props.resourceAddress)
   if (props.mountOfficeEditor !== undefined && onlyOfficePath(path)) {
-    return <OnlyOfficeBody {...props} mountOfficeEditor={props.mountOfficeEditor} />
+    if (props.content.kind === 'renderer' && unavailable === props.content.revision) {
+      return <div className={css.body}>
+        <div className={css.editorNotice}>
+          <span>{props.t('pdfPreview')}</span>
+          <Button size="sm" onClick={props.content.reload}>{props.t('retryEditor')}</Button>
+        </div>
+        {fallback}
+      </div>
+    }
+    return <OnlyOfficeBody {...props} mountOfficeEditor={props.mountOfficeEditor} onPdfPreview={onNativeUnavailable} />
   }
   if (!/\.(?:docx|xlsx|pptx)$/i.test(path)) return fallback
   if (revision !== undefined && unavailable === revision) return fallback

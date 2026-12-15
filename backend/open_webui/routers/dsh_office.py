@@ -17,10 +17,11 @@ import time
 import uuid
 from pathlib import PurePosixPath
 from typing import Literal
-from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import unquote, urlencode, urlsplit, urlunsplit
 
 import aiohttp
 import jwt
+from aiohttp.helpers import content_disposition_header
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -163,8 +164,8 @@ async def office_config(request: Request, chat_id: str, form: OfficeConfigForm,
         raise HTTPException(400, "Office mode must be edit or view")
     context, resource = await _resource(request, user, chat_id, form.path, form.sessionId)
     suffix = PurePosixPath(resource.path).suffix.lower().lstrip(".")
-    if suffix not in {"docx", "pptx"}:
-        raise HTTPException(415, "This Office editor supports DOCX and PPTX files")
+    if suffix not in {"doc", "docx", "ppt", "pptx"}:
+        raise HTTPException(415, "This Office editor supports DOC, DOCX, PPT and PPTX files")
     metadata = await _metadata(request, user, context, resource)
     editable = (form.mode == "edit" and not resource.history
                 and resource.scope.project_id is None
@@ -180,7 +181,7 @@ async def office_config(request: Request, chat_id: str, form: OfficeConfigForm,
     prefix = request.url.path.rsplit("/config", 1)[0]
     service_base = settings["CALLBACK_BASE_URL"] + prefix
     config = {
-        "documentType": "word" if suffix == "docx" else "slide", "type": "desktop",
+        "documentType": "word" if suffix in {"doc", "docx"} else "slide", "type": "desktop",
         "width": "100%", "height": "100%",
         "document": {
             "fileType": suffix, "key": key, "title": PurePosixPath(resource.path).name,
@@ -195,7 +196,7 @@ async def office_config(request: Request, chat_id: str, form: OfficeConfigForm,
             "customization": {"autosave": True, "forcesave": True,
                 "plugins": False, "macros": False, "comments": False,
                 "help": False, "feedback": False,
-                "zoom": -2 if suffix == "docx" else -1,
+                "zoom": -2 if suffix in {"doc", "docx"} else -1,
                 "layout": {"toolbar": {"collaboration": False}}}},
     }
     config["token"] = jwt.encode({**config, "exp": int(time.time()) + SESSION_SECONDS}, settings["JWT_SECRET"], algorithm="HS256")
@@ -210,7 +211,8 @@ async def office_file(request: Request, chat_id: str, key: str) -> Response:
     user = await _service_user(state)
     context, resource = await _bound_resource(request, state, user)
     upstream = await _dsh()._open_scoped_workspace_download(request, user, context, resource.path,
-        method=request.method, workspace_root=resource.scope.root, max_bytes=MAX_UPLOAD_BYTES)
+        method=request.method, workspace_root=resource.scope.root, max_bytes=MAX_UPLOAD_BYTES,
+        office_editor=resource.path.lower().endswith(".pptx"))
     if upstream.status != 200 or upstream.headers.get("etag") != state["initial_version"]:
         upstream.release()
         raise HTTPException(409, "The Office source file changed; reopen the file")
@@ -283,9 +285,11 @@ def _upload_request(request: Request, state: dict, stream, size: int) -> Request
     """Use the original multipart upload and its If-Match replacement boundary."""
     boundary = "office-" + uuid.uuid4().hex
     filename = PurePosixPath(state["path"]).name
-    # filename* carries arbitrary workspace names without injecting form headers.
-    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
-            f"filename*=UTF-8''{quote(filename, safe='')}\r\n"
+    if "\r" in filename or "\n" in filename:
+        raise HTTPException(400, "Invalid filename")
+    # Multipart uses a plain filename parameter. Quoted pairs preserve literal quotes in the path.
+    disposition = content_disposition_header("form-data", quote_fields=False, name="file", filename=filename)
+    head = (f"--{boundary}\r\nContent-Disposition: {disposition}\r\n"
             f"Content-Type: {mimetypes.guess_type(filename)[0] or 'application/octet-stream'}\r\n\r\n").encode()
     tail = f"\r\n--{boundary}--\r\n".encode()
 
@@ -306,7 +310,8 @@ def _upload_request(request: Request, state: dict, stream, size: int) -> Request
     headers = [(b"content-type", f"multipart/form-data; boundary={boundary}".encode()),
                (b"content-length", str(len(head) + size + len(tail)).encode()),
                (b"if-match", state["version"].encode())]
-    return Request({**request.scope, "method": "POST", "path": request.url.path.rsplit("/office/", 1)[0] + "/upload",
+    endpoint = "/office/upload" if filename.lower().endswith((".doc", ".ppt")) else "/upload"
+    return Request({**request.scope, "method": "POST", "path": request.url.path.rsplit("/office/", 1)[0] + endpoint,
                     "raw_path": None, "query_string": urlencode({"directory": str(PurePosixPath(state["path"]).parent)}).encode(),
                     "headers": headers}, receive)
 
@@ -352,7 +357,9 @@ async def office_callback(request: Request, chat_id: str, key: str) -> dict:
     if state["status"] == "conflict":
         return {"error": 1}
     suffix = PurePosixPath(state["path"]).suffix.lower().lstrip(".")
-    if payload.get("filetype", suffix) != suffix:
+    # Docs assembles edited Word 97 and PowerPoint 97 files as OOXML.
+    saved_type = payload.get("filetype", suffix)
+    if saved_type != suffix and not (suffix in {"doc", "ppt"} and saved_type == suffix + "x"):
         raise HTTPException(400, "Office save must keep the original file type")
     url = _save_url(payload.get("url"), settings, state["public_base"])
     receipt = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()

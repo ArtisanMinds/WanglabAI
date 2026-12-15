@@ -6,6 +6,7 @@ import asyncio
 import base64
 import contextlib
 import hmac
+import ipaddress
 import secrets
 import posixpath
 import time
@@ -53,6 +54,7 @@ class Session:
     url: str = ""
     title: str = ""
     mode: str = "proxy"
+    isolated: bool = False
     active: bool = False
     last_used: float = 0
     chrome: object | None = None
@@ -156,12 +158,17 @@ def payload(session):
         "url": session.url,
         "title": session.title,
         "mode": session.mode,
-        "chrome_available": BROWSER_MODE == "personal" or find_browser() is not None,
+        **({"isolated": True} if session.isolated else {}),
+        "chrome_available": (
+            BROWSER_MODE == "managed" and find_browser() is not None
+            if session.isolated else BROWSER_MODE == "personal" or find_browser() is not None
+        ),
     }
 
 
 class CreateSession(BaseModel):
     url: str = Field(default="", max_length=16384)
+    isolated: bool = False
 
 
 class UpdateSession(BaseModel):
@@ -170,6 +177,7 @@ class UpdateSession(BaseModel):
     mode: str | None = None
     active: bool | None = None
     chat_id: str | None = Field(default=None, min_length=1, max_length=128)
+    isolated: bool = False
 
 
 def valid_url(url):
@@ -177,6 +185,40 @@ def valid_url(url):
         return target_url(url)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+def isolated_url(url):
+    value = valid_url(url)
+    parsed = urlsplit(value)
+    host = parsed.hostname.rstrip(".").lower()
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if (host == "localhost" or host.endswith(".localhost") or "." not in host and address is None
+        or address is not None and (not address.is_global or address.is_multicast)):
+        raise HTTPException(400, "Chrome Browser requires a public HTTP(S) address")
+    return value
+
+
+def ensure_profile(session):
+    if session.owner not in profiles:
+        profiles[session.owner] = httpx.AsyncClient(
+            follow_redirects=False, timeout=httpx.Timeout(60, connect=10)
+        )
+
+
+async def start_chrome(session):
+    from .chrome import Chrome
+
+    if session.isolated and BROWSER_MODE != "managed":
+        raise HTTPException(409, "Model control requires managed Chrome")
+    if session.isolated and session.url:
+        isolated_url(session.url)
+    try:
+        session.chrome = await Chrome.create(session)
+    except Exception as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.post("/sessions", include_in_schema=False, dependencies=[Depends(verify_api_key)])
@@ -197,12 +239,18 @@ async def create(
         request.headers.get("x-session-id", ""),
         fs,
         url=body.url,
+        isolated=body.isolated,
     )
     sessions[session.id] = session
-    if session.owner not in profiles:
-        profiles[session.owner] = httpx.AsyncClient(
-            follow_redirects=False, timeout=httpx.Timeout(60, connect=10)
-        )
+    if session.isolated:
+        try:
+            await start_chrome(session)
+        except BaseException:
+            sessions.pop(session.id, None)
+            raise
+        session.mode = "chrome"
+    else:
+        ensure_profile(session)
     return payload(session)
 
 
@@ -212,6 +260,7 @@ async def get_session(request: Request, sid: str):
 
 
 @router.patch("/sessions/{sid}", include_in_schema=False, dependencies=[Depends(verify_api_key)])
+@router.patch("/isolated/sessions/{sid}", include_in_schema=False, dependencies=[Depends(verify_api_key)])
 async def update(request: Request, sid: str, body: UpdateSession):
     session = owned(request, sid)
     if body.mode not in (None, "proxy", "chrome"):
@@ -219,6 +268,11 @@ async def update(request: Request, sid: str, body: UpdateSession):
     if body.url:
         valid_url(body.url)
     async with session.lock:
+        if isolated_view(request) and not body.isolated:
+            raise HTTPException(400, "An isolated Browser session is required")
+        if body.isolated and not session.isolated:
+            raise HTTPException(409, "Reopen this Browser tab before starting managed Chrome")
+        session.isolated = session.isolated or body.isolated
         if body.chat_id is not None:
             if session.chat and session.chat != body.chat_id:
                 raise HTTPException(409, "Browser tab already belongs to a saved chat")
@@ -238,16 +292,17 @@ async def update(request: Request, sid: str, body: UpdateSession):
         if body.title is not None:
             session.title = body.title
         if body.mode == "chrome" and session.chrome is None:
-            from .chrome import Chrome
-
-            try:
-                session.chrome = await Chrome.create(session)
-            except Exception as exc:
-                raise HTTPException(409, str(exc)) from exc
+            await start_chrome(session)
         elif body.mode == "proxy" and session.chrome is not None:
             await session.chrome.close()
             session.chrome = None
-        if body.mode:
+            ensure_profile(session)
+        if body.mode and body.mode != session.mode:
+            if session.isolated:
+                session.token = secrets.token_urlsafe(32)
+                for peer in list(session.peers):
+                    with contextlib.suppress(Exception):
+                        await peer.close(code=4004)
             session.mode = body.mode
     return payload(session)
 
@@ -514,11 +569,25 @@ async def chrome_socket(ws: WebSocket, sid: str, token: str):
         session.peers.discard(ws)
 
 
+def isolated_view(request):
+    return request.url.path.removeprefix(request.scope.get("root_path", "")).startswith("/browser/isolated/")
+
+
+def has_isolated_view(session):
+    chrome = session.chrome
+    return bool(
+        session.isolated and session.mode == "chrome" and chrome
+        and chrome.peer and chrome.viewport_ready and chrome.visible
+        and not chrome.detached and not chrome.host.reader.done()
+    )
+
+
 def visible_sessions(request):
     return [
         s
         for s in sessions.values()
         if s.owner == owner(request) and in_chat(s, request)
+        and (not isolated_view(request) or has_isolated_view(s))
     ]
 
 
@@ -539,6 +608,8 @@ def current(request, session_id=None):
 async def browser_page(request, session_id=None):
     session = current(request, session_id)
     async with session.lock:
+        if isolated_view(request) and not has_isolated_view(session):
+            raise HTTPException(404, "Open a Chrome Browser tab in this chat to use this tool.")
         if session.mode != "chrome" or session.chrome is None:
             raise HTTPException(
                 409,
@@ -547,6 +618,10 @@ async def browser_page(request, session_id=None):
         chrome = session.chrome
         if chrome.detached or chrome.host.reader.done():
             raise HTTPException(409, "Chrome tab disconnected. Reopen this browser tab.")
+        if isolated_view(request):
+            state = await chrome.state()
+            if not state or not state["url"]:
+                raise HTTPException(409, "Open a public website in the Chrome Browser tab first.")
         async with chrome.host.view_lock:
             # Headed Chrome cannot reliably capture background pages.
             if chrome.host.display:
@@ -572,6 +647,7 @@ async def image(chrome):
 @router.get(
     "/tabs", operation_id="browser_tabs", summary="List the user's open Browser tabs", dependencies=[Depends(verify_api_key)]
 )
+@router.get("/isolated/tabs", include_in_schema=False, dependencies=[Depends(verify_api_key)])
 async def tabs(request: Request):
     """List this user's open browser tabs in this chat, including their session IDs,
     URLs, titles, and modes. The selected tab is the active browser tab, or the
@@ -605,6 +681,7 @@ async def tabs(request: Request):
     dependencies=[Depends(verify_api_key)],
     summary="Read the current Browser tab",
 )
+@router.get("/isolated/snapshot", include_in_schema=False, dependencies=[Depends(verify_api_key)])
 async def snapshot(
     request: Request, session_id: str | None = Query(default=None, max_length=128)
 ):
@@ -868,6 +945,7 @@ async def perform_action(chrome, body):
     dependencies=[Depends(verify_api_key)],
     summary="Interact with the user's Browser tab",
 )
+@router.post("/isolated/action", include_in_schema=False, dependencies=[Depends(verify_api_key)])
 async def action(request: Request, body: ActionRequest):
     """Batch known steps in one call; stop when you need a fresh observation.
     Executes 1–50 actions in one tab and returns one final accessibility snapshot.
@@ -891,7 +969,7 @@ async def action(request: Request, body: ActionRequest):
                 if x is not None and (x >= chrome.width or y is None or y >= chrome.height):
                     raise HTTPException(400, "Coordinates are outside the Browser viewport")
             if item.action == "navigate":
-                valid_url(item.url)
+                (isolated_url if isolated_view(request) else valid_url)(item.url)
             elif item.action == "key":
                 key_event(item.key)
         completed = 0

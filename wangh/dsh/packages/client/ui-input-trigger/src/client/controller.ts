@@ -295,6 +295,18 @@ export class InputTriggerController {
     const state = this.menu.getSnapshot()
     if (!state.open) return 'pass'
     switch (key) {
+      case 'parent':
+      case 'backspace': {
+        const hit = this.hit
+        if (hit?.trigger !== '@' || (key === 'backspace' && !hit.query.endsWith('/'))) return 'pass'
+        for (const [source, trail] of this.headers.getSnapshot()) {
+          const parentIndex = trail.findIndex(crumb => crumb.current === true) - 1
+          if (parentIndex < 0) continue
+          this.pickCrumb(source, parentIndex)
+          return 'consumed'
+        }
+        return 'pass'
+      }
       case 'up': {
         this.reduce({ type: 'move', dir: -1 })
         return 'consumed'
@@ -593,7 +605,9 @@ export class InputTriggerController {
         .then(
           (items) => {
             if (controller.signal.aborted) return
-            this.reduce({ type: 'source-settled', generation, source: source.name, items })
+            const keepOpen = hit.trigger === '@' && [...this.headers.getSnapshot().values()]
+              .some(trail => trail.findIndex(crumb => crumb.current === true) > 0)
+            this.reduce({ type: 'source-settled', generation, source: source.name, items, keepOpen })
           },
           (error: unknown) => {
             if (controller.signal.aborted) return

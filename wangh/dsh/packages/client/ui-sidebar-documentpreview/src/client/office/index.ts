@@ -37,12 +37,15 @@ export function apply(ctx: Context, config: OfficeLimits): void {
   const extensions = ['doc', 'docx', 'ppt', 'pptx', 'xlsx', 'xls']
   ctx.effect(() => ctx.locale.register('sidebarOffice', { zh, en, ja, es, fr, de, ru, pt }))
   const t = ctx.locale.bind('sidebarOffice')
-  const editor = onlyOfficeEditor(t)
-  // A listed DOCX or PPTX warms the standard editor's caches before its first open.
+  const host = globalThis as { __DSH_EMBEDDED__?: boolean; __DSH_READ_ONLY__?: boolean }
+  const editor = host.__DSH_READ_ONLY__ === true ? {} : onlyOfficeEditor(t)
   const warmUp = onlyOfficeWarmUp()
   ctx.effect(() => () => { warmUp.dispose() })
   ctx.on('sidebar-files/listed', (_sessionId, _path, entries) => {
-    if (entries.some(entry => entry.type === 'file' && onlyOfficePath(entry.name))) warmUp.schedule()
+    if (editor.mountOfficeEditor === undefined) return
+    const formats = new Set(entries.filter(entry => entry.type === 'file' && onlyOfficePath(entry.name))
+      .map(entry => /\.pptx?$/iu.test(entry.name) ? 'pptx' : 'docx'))
+    if (formats.size > 0) warmUp.schedule(formats.size === 2 ? undefined : formats.has('pptx') ? 'pptx' : 'docx')
   })
   const unavailable: ReadOfficeDocument = (_file, signal) => {
     signal.throwIfAborted()
@@ -54,7 +57,6 @@ export function apply(ctx: Context, config: OfficeLimits): void {
     extensions, binaryExtensions: extensions, priority: 'builtin',
     title: () => t('title'), loading: 'renderer', wrap: false,
     autoRefresh: path => {
-      const host = globalThis as { __DSH_EMBEDDED__?: boolean; __DSH_READ_ONLY__?: boolean }
       if (/\.xlsx$/i.test(path)) return false
       return host.__DSH_EMBEDDED__ !== true || host.__DSH_READ_ONLY__ === true || !onlyOfficePath(path)
     },

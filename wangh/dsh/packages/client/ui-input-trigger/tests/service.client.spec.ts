@@ -730,6 +730,39 @@ describe('header / drilled descent', () => {
     expect(picks[0]).toMatchObject({ candidate: { name: 'src', value: 'src' }, action: 'drill', via: 'menu' })
   })
 
+  it('returns to the parent from a drilled mention without consuming IME, root, or query edits', async () => {
+    const { source, picks } = crumbSource()
+    source.candidates = async (_session, req) => req.drilled ? [] : [{ name: 'src', drill: true, value: 'src' }]
+    source.header = (_session, req) => {
+      if (!req.drilled || !req.query.includes('/')) return undefined
+      return [
+        { label: 'Workspace', value: '' },
+        { label: 'src', value: 'src' },
+        { label: 'lib', value: 'src/lib', current: true },
+      ]
+    }
+    const { controller, actx } = controllerBench([source])
+    actx.on('slash/input-insert-text', () => true)
+    controller.track('@sr', 3, { tier: 'plain' }, 1)
+    await tick()
+    expect(controller.arbitrate('parent', false)).toBe('pass')
+    expect(controller.arbitrate('backspace', false)).toBe('pass')
+    controller.pick('reference', 0, 'drill')
+    controller.track('@src/lib/中', 10, { tier: 'plain' }, 2)
+    await tick()
+    expect(controller.menu.getSnapshot().open).toBe(true)
+    expect(controller.menu.getSnapshot().highlight).toBeNull()
+    expect(controller.arbitrate('backspace', false)).toBe('pass')
+    expect(controller.arbitrate('parent', true)).toBe('pass')
+    expect(controller.arbitrate('parent', false)).toBe('consumed')
+    expect(picks.at(-1)).toMatchObject({ candidate: { value: 'src' }, action: 'drill' })
+    controller.track('@src/lib/', 9, { tier: 'plain' }, 3)
+    await tick()
+    expect(controller.arbitrate('backspace', true)).toBe('pass')
+    expect(controller.arbitrate('backspace', false)).toBe('consumed')
+    expect(picks.at(-1)).toMatchObject({ candidate: { value: 'src' }, action: 'drill' })
+  })
+
   it('publishes crumbs when the input re-tracks inside the drill edit', async () => {
     const { source, fetches } = crumbSource()
     const { controller, actx } = controllerBench([source])

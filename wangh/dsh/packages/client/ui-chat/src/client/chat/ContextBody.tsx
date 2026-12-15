@@ -10,6 +10,10 @@ import { JsonBlock } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 import type { ContextMessageNode } from '../contract/snapshot.ts'
 import type { KnownContextForm, SystemMessageSections } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import {
+  historyCatalogEntries, historyCatalogEntry, historyContextKind, historyContextText,
+  historySectionLabel, historySectionText, historySnapshotSections,
+} from '@deepseek-ai/dsh-util-values/src/history-context.ts'
 import css from './ContextBody.module.css'
 
 /** Model-facing text stays bounded at the disclosure, not at the producer. */
@@ -138,8 +142,9 @@ function UnknownBlocks({ blocks, t }: { blocks: readonly unknown[]; t: Translate
  * @param props - Durable content and the locale seat.
  * @returns The content blocks as the model received them.
  */
-function ModelFacingContent({ content, t }: {
+function ModelFacingContent({ content, source, t }: {
   content: ContextMessageNode['content']
+  source?: unknown
   t: Translate
 }): ReactNode {
   const truncatedLabel = useCallback((total: number) => t('json.truncated', { total }), [t])
@@ -147,7 +152,7 @@ function ModelFacingContent({ content, t }: {
     <>
       {contentRuns(content).map((run, index) => ('text' in run
         ? run.text !== '' && (
-          <pre key={index} className={css.text} data-context-text>{boundedText(run.text, t)}</pre>
+          <pre key={index} className={css.text} data-context-text>{boundedText(historyContextText(source, run.text, t), t)}</pre>
         )
         : (
           <JsonBlock
@@ -175,7 +180,7 @@ export function OpaqueBody({ content, source, t }: {
 }): ReactNode {
   return (
     <>
-      <ModelFacingContent content={content} t={t} />
+      <ModelFacingContent content={content} source={source} t={t} />
       <SourceFields source={source} formRendered={false} t={t} />
     </>
   )
@@ -272,36 +277,6 @@ export function InstructionsBody({ content, source, t }: {
   )
 }
 
-/** One catalog entry, as the durable source records it. */
-interface CatalogEntry {
-  name: string
-  description: string
-}
-
-/**
- * Catalog entries read off the source, or null when the record is not a usable
- * catalog. All-or-nothing for the same reason as the instruction list: this body
- * replaces the model-facing text, so a partial list would hide the only complete
- * account of what the model read.
- */
-function catalogEntries(source: unknown): CatalogEntry[] | null {
-  const record = asRecord(source)
-  const list = record === null ? undefined : record['entries']
-  if (!Array.isArray(list)) return null
-  const entries: CatalogEntry[] = []
-  for (const item of list as readonly unknown[]) {
-    const entry = asRecord(item)
-    if (entry === null) return null
-    const name = entry['name']
-    const description = entry['description']
-    if (typeof name !== 'string' || name === '' || typeof description !== 'string') return null
-    entries.push({ name, description })
-  }
-  // An empty list is a real catalog: a replacement with no entries retires
-  // every earlier name. Only an unreadable shape falls back.
-  return entries
-}
-
 /**
  * `catalog` form: the published entries as a list, read from the source rather
  * than re-parsed out of the model-facing prose.
@@ -317,25 +292,27 @@ export function CatalogBody({ content, source, t }: {
   source: unknown
   t: Translate
 }): ReactNode {
-  const entries = catalogEntries(source)
-  if (entries === null) return <OpaqueBody content={content} source={source} t={t} />
+  const entries = historyCatalogEntries(source)
+  if (entries === undefined) return <OpaqueBody content={content} source={source} t={t} />
   const update = asRecord(source)?.['update'] === true
   // Entry count is unbounded (a provider may publish any number of skills), and
   // the scrollport bounds height, not node count — so the list bounds itself.
   const shown = entries.slice(0, MAX_ENTRIES)
+  const builtInCatalog = historyContextKind(source) === 'skill-catalog'
   const rest = unknownBlocks(content)
   return (
     <>
       {update && <p className={css.catalogNotice} data-context-catalog-update>{t('message.context.catalog.replaced')}</p>}
       <ul className={css.entries} data-context-entries>
-        {shown.map((entry, index) => (
+        {shown.map((entry, index) => {
+          const display = builtInCatalog ? historyCatalogEntry(entry, t) : entry
           // Index key: a hand-edited or foreign log may repeat a name, and a
           // duplicate React key would drop a row the model did see.
-          <li key={index} className={css.entry}>
-            <code className={css.entryName}>{entry.name}</code>
-            <span className={css.entryDescription}>{entry.description}</span>
+          return <li key={index} className={css.entry}>
+            <code className={css.entryName}>{display.name}</code>
+            <span className={css.entryDescription}>{display.text}</span>
           </li>
-        ))}
+        })}
       </ul>
       {shown.length < entries.length && (
         <p className={css.catalogNotice} data-context-entries-truncated>
@@ -349,45 +326,11 @@ export function CatalogBody({ content, source, t }: {
   )
 }
 
-/** One named contribution to a runtime snapshot, as the durable source records it. */
-interface SnapshotSection {
-  name: string
-  text: string
-}
-
-/** Friendly UI labels for WangH-owned runtime sections; durable names stay unchanged. */
-function snapshotSectionLabel(name: string, t: Translate): string {
-  switch (name) {
-    case 'sandbox:policy': return t('message.context.snapshot.workspaceAccess')
-    case 'approval:policy': return t('message.context.snapshot.operationConfirmation')
-    case 'harness:identity': return t('message.context.snapshot.wangh')
-    default: return name
-  }
-}
-
-/** Snapshot sections read off the source, or null when the record is unusable. */
-function snapshotSections(source: unknown): SnapshotSection[] | null {
-  const record = asRecord(source)
-  const list = record === null ? undefined : record['sections']
-  if (!Array.isArray(list)) return null
-  const sections: SnapshotSection[] = []
-  for (const item of list as readonly unknown[]) {
-    const section = asRecord(item)
-    if (section === null) return null
-    const name = section['name']
-    const text = section['text']
-    if (typeof name !== 'string' || name === '' || typeof text !== 'string') return null
-    sections.push({ name, text })
-  }
-  return sections.length === 0 ? null : sections
-}
-
 /**
  * `snapshot` form: the named contributions this snapshot assembled, in order.
  *
- * The sections are the same bytes the model read, split at the boundaries the
- * producer assembled them on, so a reader sees which subsystem contributed
- * which state instead of one undifferentiated wall.
+ * The sections follow the boundaries recorded by the producer. Built-in
+ * context uses localized presentation copy.
  *
  * One sentence of the model-facing text is NOT in any section: the producer's
  * framing line declaring that this snapshot supersedes earlier ones. Unlike the
@@ -403,19 +346,23 @@ export function SnapshotBody({ content, source, t }: {
   source: unknown
   t: Translate
 }): ReactNode {
-  const sections = snapshotSections(source)
+  const sections = historySnapshotSections(source) ?? []
   /* v8 ignore next -- contextBody reads the sections before choosing this body. */
-  if (sections === null) return <OpaqueBody content={content} source={source} t={t} />
+  if (sections.length === 0) return <OpaqueBody content={content} source={source} t={t} />
+  const kind = historyContextKind(source)
+  const builtInSnapshot = kind === 'runtime-context' || kind === 'time-context'
   return (
     <>
-      <p className={css.catalogNotice} data-context-snapshot-supersedes>
-        {t('message.context.snapshot.supersedes')}
-      </p>
+      {kind !== 'time-context' && (
+        <p className={css.catalogNotice} data-context-snapshot-supersedes>
+          {t('message.context.snapshot.supersedes')}
+        </p>
+      )}
       <dl className={css.sections} data-context-sections>
         {sections.map((section, index) => (
           <div key={index} className={css.section}>
-            <dt className={css.sectionName}>{snapshotSectionLabel(section.name, t)}</dt>
-            <dd className={css.sectionText}>{boundedText(section.text, t)}</dd>
+            <dt className={css.sectionName}>{builtInSnapshot ? historySectionLabel(section.name, t) : section.name}</dt>
+            <dd className={css.sectionText}>{boundedText(builtInSnapshot ? historySectionText(section.name, section.text, t) : section.text, t)}</dd>
           </div>
         ))}
       </dl>
@@ -441,11 +388,11 @@ export function SystemSectionsBody({ message, t }: { message: SystemMessageSecti
       <dl className={css.sections} data-system-sections>
         {message.changes.map(change => (
           <div key={change.name} className={css.section} data-system-section={change.change}>
-            <dt className={css.sectionName}>{t(`message.systemSection.${change.change}`, { name: change.name })}</dt>
+            <dt className={css.sectionName}>{t(`message.systemSection.${change.change}`, { name: historySectionLabel(change.name, t) })}</dt>
             {change.notices.map((notice, index) => (
               <dd key={index} className={css.sectionNotice} data-system-notice>{boundedText(notice, t)}</dd>
             ))}
-            {change.text !== '' && <dd className={css.sectionText}>{boundedText(change.text, t)}</dd>}
+            {change.text !== '' && <dd className={css.sectionText}>{boundedText(historySectionText(change.name, change.text, t), t)}</dd>}
           </div>
         ))}
       </dl>
@@ -602,11 +549,11 @@ export function contextBody(
         ? opaque
         : { rendered: 'instructions', summary: null, body: <InstructionsBody {...props} /> }
     case 'catalog':
-      return catalogEntries(props.source) === null
+      return historyCatalogEntries(props.source) === undefined
         ? opaque
         : { rendered: 'catalog', summary: null, body: <CatalogBody {...props} /> }
     case 'snapshot':
-      return snapshotSections(props.source) === null
+      return (historySnapshotSections(props.source)?.length ?? 0) === 0
         ? opaque
         : { rendered: 'snapshot', summary: null, body: <SnapshotBody {...props} /> }
     case 'notice': {

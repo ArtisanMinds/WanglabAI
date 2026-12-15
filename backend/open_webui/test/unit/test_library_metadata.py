@@ -160,6 +160,20 @@ def test_title_matches_short_titles_by_complete_words(title, text, matches):
     assert metadata.title_matches(title, text) == matches
 
 
+@pytest.mark.parametrize("title,protected", [
+    ("IEEE ROBIO 2017 Conference Paper", {}),
+    ("IEEE ROBIO 2017 Conference Paper", {"edited": ["title"]}),
+    ("IEEE ROBIO 2017 Conference Paper", {"provenance": {"title": "crossref"}}),
+    ("My reading notes", {}),
+])
+def test_automatic_pdf_title_yields_to_article_headline(title, protected):
+    embedded = "IEEE ROBIO 2017 Conference Paper"
+    doc = models.LibraryDocument(filename="paper.pdf", meta={"title": embedded})
+    paper = models.LibraryPaper(title=title, metadata_json={"bib": {"title": embedded, **protected}})
+    metadata.store(paper, doc, {"title": "The printed headline"})
+    assert paper.title == ("The printed headline" if title == embedded and not protected else title)
+
+
 def test_native_doi_uses_current_printed_article_and_preserves_protected_fields(tmp_path):
     import pymupdf
 

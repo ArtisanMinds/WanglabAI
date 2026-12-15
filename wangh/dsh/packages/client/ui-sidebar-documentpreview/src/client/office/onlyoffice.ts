@@ -45,10 +45,7 @@ interface DocEditor {
 }
 
 interface DocsApi {
-  readonly DocEditor: (new (id: string, config: Record<string, unknown>) => DocEditor) & {
-    /** Standard cache warm-up: replaces the element with a zero-size `preload.html` frame. */
-    readonly warmUp?: (id: string) => void
-  }
+  readonly DocEditor: new (id: string, config: Record<string, unknown>) => DocEditor
 }
 
 /** A localized configuration failure that can be shown without internal diagnostics. */
@@ -56,7 +53,7 @@ export class OfficeEditorError extends Error {}
 
 /** @param path - workspace file path. @returns whether the standard editor supports this original format. */
 export function onlyOfficePath(path: string): boolean {
-  return /\.(docx|pptx)$/iu.test(path)
+  return /\.(docx?|pptx?)$/iu.test(path)
 }
 
 /**
@@ -160,7 +157,7 @@ export function onlyOfficeEditor(t: (key: OfficePreviewKey) => string): { mountO
       const { saveBytes } = workspaceWriter(() => t('editorSaveFailed'))
       let exporting: string | undefined
       let exportTimer: ReturnType<typeof setTimeout> | undefined
-      const fileType = file.path.toLowerCase().endsWith('.docx') ? 'docx' : 'pptx'
+      const fileType = /\.docx?$/iu.test(file.path) ? 'docx' : 'pptx'
       let close: { resolve: (saved: boolean) => void; timeout: ReturnType<typeof setTimeout> } | undefined
       const nativeEditor = () => {
         const window = container.querySelector('iframe')?.contentWindow as
@@ -333,55 +330,65 @@ export function onlyOfficeEditor(t: (key: OfficePreviewKey) => string): { mountO
 
 /** Idle cache warm-up of the standard editor, started at most once per page. */
 export interface OfficeWarmUp {
-  /** Schedule the warm-up for idle time; later calls do nothing. */
-  readonly schedule: () => void
-  /** Cancel a scheduled warm-up and remove its frame. */
+  /** A mixed directory warms only the shared editor resources. */
+  readonly schedule: (format?: 'docx' | 'pptx') => void
   readonly dispose: () => void
 }
 
 /**
- * Fill the HTTP and script caches the editor reads on its first open through
- * the standard `DocsAPI.DocEditor.warmUp`, using the same `api.js` address.
- * A failed warm-up is silent; opening a document loads the editor normally.
- * @returns the page's warm-up; it does nothing outside the embedded workspace.
+ * Use the versioned ONLYOFFICE preload.html assets without running its hidden Word editor.
+ * @returns One idle warm-up scoped to the embedded Files panel.
  */
 export function onlyOfficeWarmUp(): OfficeWarmUp {
   const host = globalThis as { __DSH_EMBEDDED__?: boolean; __DSH_ONLYOFFICE_PUBLIC_URL__?: string }
+  const controller = new AbortController()
+  const links: HTMLLinkElement[] = []
   let started = false
-  let disposed = false
   let cancel: (() => void) | undefined
-  let container: HTMLElement | undefined
-  const warm = async (publicUrl: string): Promise<void> => {
-    const api = await loadDocsApi(docsApiSource(publicUrl, new URL(document.baseURI)))
-    if (disposed || api.DocEditor.warmUp === undefined) return
-    const placeholder = document.createElement('div')
-    placeholder.id = `onlyoffice-warmup-${randomUUID()}`
-    container = document.createElement('div')
-    container.setAttribute('aria-hidden', 'true')
-    container.dataset.onlyofficeWarmup = ''
-    Object.assign(container.style, { position: 'fixed', width: '0', height: '0', overflow: 'hidden', pointerEvents: 'none' })
-    container.append(placeholder)
-    document.body.append(container)
-    api.DocEditor.warmUp(placeholder.id)
+  const warm = async (publicUrl: string, format?: 'docx' | 'pptx'): Promise<void> => {
+    const source = docsApiSource(publicUrl, new URL(document.baseURI))
+    // Follow the document server's current version redirect without pinning its build hash.
+    const [page] = await Promise.all([
+      fetch(new URL('preload.html', source), { method: 'HEAD', mode: 'same-origin', signal: controller.signal }),
+      loadDocsApi(source),
+    ])
+    if (controller.signal.aborted || !page.ok || new URL(page.url).origin !== new URL(source).origin) return
+    const preload = (path: string, as: string): void => {
+      const link = document.createElement('link')
+      link.rel = 'preload'
+      link.as = as
+      link.href = new URL(path, page.url).href
+      if (as === 'fetch') link.crossOrigin = 'anonymous'
+      document.head.append(link)
+      links.push(link)
+    }
+    preload('../../../vendor/requirejs/require.js', 'script')
+    preload('../../../../sdkjs/common/AllFonts.js', 'script')
+    preload('../../../../sdkjs/common/libfont/engine/fonts.wasm', 'fetch')
+    if (format === undefined) return
+    const editor = format === 'pptx' ? 'presentationeditor' : 'documenteditor'
+    const sdk = format === 'pptx' ? 'slide' : 'word'
+    preload(`../../${editor}/main/app.js`, 'script')
+    preload(`../../${editor}/main/resources/css/app.css`, 'style')
+    preload(`../../../../sdkjs/${sdk}/sdk-all-min.js`, 'script')
+    preload(`../../../../sdkjs/${sdk}/sdk-all.js`, 'script')
   }
   return {
-    schedule: () => {
+    schedule: format => {
       const publicUrl = host.__DSH_ONLYOFFICE_PUBLIC_URL__
-      if (started || disposed || host.__DSH_EMBEDDED__ !== true || publicUrl === undefined) return
+      if (started || controller.signal.aborted || host.__DSH_EMBEDDED__ !== true || publicUrl === undefined) return
       started = true
       cancel = whenIdle(() => {
         cancel = undefined
-        warm(publicUrl).catch((_error: unknown) => {
-          // Warm-up only fills caches; opening a document loads and reports the editor itself.
+        warm(publicUrl, format).catch(() => {
+          // The editor retries through its normal open path.
         })
       })
     },
     dispose: () => {
-      disposed = true
+      controller.abort()
       cancel?.()
-      cancel = undefined
-      container?.remove()
-      container = undefined
+      for (const link of links) link.remove()
     },
   }
 }

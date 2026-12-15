@@ -2,6 +2,7 @@ import asyncio
 import importlib
 import importlib.metadata
 import json
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -68,6 +69,32 @@ def terminal(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "_processes", {})
     monkeypatch.setattr(module, "_terminal_sessions", {})
     return module
+
+
+@pytest.mark.asyncio
+async def test_isolated_tab_starts_chrome_before_returning_to_chat(terminal, monkeypatch):
+    from open_terminal.browser import router as browser
+    from open_terminal.browser.chrome import Chrome
+
+    monkeypatch.setattr(browser, "sessions", {})
+    monkeypatch.setattr(browser, "profiles", {})
+    monkeypatch.setattr(browser, "BROWSER_MODE", "managed")
+    monkeypatch.setattr(browser, "reaper", asyncio.current_task())
+    create = AsyncMock()
+    monkeypatch.setattr(Chrome, "create", create)
+    req = SimpleNamespace(headers={"x-session-id": "chat"})
+    body = browser.CreateSession(url="https://example.org/", isolated=True)
+    tab = await browser.create(req, body, SimpleNamespace())
+    session = browser.sessions[tab["id"]]
+    create.assert_awaited_once_with(session)
+    assert session.url == body.url and session.chat == "chat"
+    assert tab["mode"] == "chrome" and tab["isolated"] is True
+    assert not browser.profiles
+    await browser.remove(session)
+    create.side_effect = RuntimeError("Chrome unavailable")
+    with pytest.raises(browser.HTTPException) as error:
+        await browser.create(req, body, SimpleNamespace())
+    assert error.value.status_code == 409 and not browser.sessions
 
 
 @pytest.mark.asyncio
@@ -211,6 +238,67 @@ async def test_second_terminal_connection_keeps_first_shell(terminal, monkeypatc
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await terminal._cleanup_session("chat-a")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["workspace-write", "danger-full-access"])
+async def test_workspace_bash_prompt_tracks_cwd_without_revealing_chat_ids(terminal, monkeypatch, tmp_path, mode):
+    from open_terminal.utils.fs import UserFS
+
+    if mode == "workspace-write" and shutil.which("bwrap") is None:
+        pytest.skip("bubblewrap is not installed")
+    home = tmp_path / "home"
+    workspace = home / "workspace"
+    chat = workspace / ".wangh/chats/chat-with-long-id"
+    child = chat / "nested"
+    other = chat.with_name("other-chat-with-long-id") / "docs"
+    literal = chat / '$(touch SHOULD_NOT_EXIST)'
+    control = chat / "escape\x1b"
+    for directory in (child, other, literal, control):
+        directory.mkdir(parents=True)
+    (home / ".bashrc").write_text("PROMPT_COMMAND='echo rc-ran'\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SHELL", "/bin/bash")
+    monkeypatch.setattr(terminal, "get_filesystem", lambda _request: UserFS(home=str(home)))
+    monkeypatch.setattr(terminal, "WORKSPACE_TERMINAL", True)
+    monkeypatch.setattr(terminal, "FILE_BROWSER_ROOT", str(workspace))
+    monkeypatch.setattr(terminal, "_get_session_cwd", lambda _id, _fs: str(chat))
+    request = SimpleNamespace(headers={"x-session-id": "chat-a", "x-wangh-sandbox-mode": mode})
+
+    await terminal.create_terminal(request)
+    session = terminal._terminal_sessions["chat-a"]
+    async def read_until(prompt, offset=0):
+        try:
+            async with asyncio.timeout(3):
+                while not session["output"][offset:].endswith(prompt):
+                    session["output_changed"].clear()
+                    await session["output_changed"].wait()
+        except TimeoutError:
+            pytest.fail(f"Expected {prompt!r}, got {bytes(session['output'])!r}")
+        return bytes(session["output"][offset:])
+
+    async def run(command, prompt):
+        offset = len(session["output"])
+        await terminal._write_terminal(session, command + b"\r")
+        return await read_until(prompt, offset)
+
+    try:
+        output = await read_until(b"~ $ ")
+        assert output.endswith(b"rc-ran\r\n~ $ ")
+        assert b"chat-with-long-id" not in output
+        output = await run(b"pwd; cd nested", b"~/nested $ ")
+        assert str(chat).encode() + b"\r\n" in output
+        await run(b"cd '../$(touch SHOULD_NOT_EXIST)'", b"~/$(touch SHOULD_NOT_EXIST) $ ")
+        assert not (literal / "SHOULD_NOT_EXIST").exists()
+        await run(b"cd ../escape*", b"\\E' $ ")
+        if mode == "danger-full-access":
+            await run(b"cd ../../other-*/docs", "~/workspace/.wangh/chats/…/docs $ ".encode())
+        else:
+            output = await run(b"cd ../../other-*/docs", b"\\E' $ ")
+            assert b"No such file or directory" in output
+        await run(b"cd /usr", b"/usr $ ")
+    finally:
         await terminal._cleanup_session("chat-a")
 
 

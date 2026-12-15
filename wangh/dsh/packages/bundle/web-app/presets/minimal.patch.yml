@@ -6,7 +6,7 @@
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: minimal
-        order: 3
+        order: 4
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
@@ -30,9 +30,10 @@
                 - After creating an image, PDF, document, slide deck or video, open or render it once to check the result before presenting it.
                 - `agent-browser` drives a headless Chromium from the shell for pages that need rendering, interaction or screenshots. Run `agent-browser --help` first. Use your own `--session <name>`: `open <url>`, then `snapshot` for element refs, `screenshot <path>` with a path inside the working directory, and `close` when done. It reaches public websites; local files need `--allow-file-access` with a `file://` URL. Prefer web_search and web_fetch for plain reading.
               includeRuntimeContext: true
-          # WangH keeps the clock on in both modes; Chat search and dates need today.
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
+            config:
+              mode: !!js "process.env.WANGLAB_DSH_DATE_CONTEXT === '1' ? 'date' : 'interval'"
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
           - id: tool-fs-search

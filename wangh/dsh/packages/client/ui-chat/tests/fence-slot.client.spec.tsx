@@ -6,7 +6,7 @@ import { syncedConfig } from '@deepseek-ai/dsh-client-test-runtime'
 import { apply as applyMenus, inject as injectMenus } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, fireEvent, waitFor } from '@testing-library/react'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { ISession, SessionEventLikeEntry } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -77,7 +77,7 @@ function streamingReply(text: string): SessionEventLikeEntry[] {
   ]
 }
 
-async function renderChat(events: readonly SessionEventLikeEntry[]) {
+async function renderChat(events: readonly SessionEventLikeEntry[], editAssistantText = vi.fn()) {
   const runtime = await SlotTestRuntime.create()
   onTestFinished(() => runtime.dispose())
   runtime.ctx.provide('fileDrag', { actions: { prepare: async () => ({ start: () => true, release: () => {} }), reportFailure: () => {} }, read: () => undefined })
@@ -91,7 +91,7 @@ async function renderChat(events: readonly SessionEventLikeEntry[]) {
   runtime.ctx.provide('sidebarRight', { openResource: vi.fn(), openTab: vi.fn() } as never)
   runtime.ctx.provide('sidebarRightTabs', { register: vi.fn(() => () => {}), get: vi.fn(() => ({})), subscribe: vi.fn(() => () => {}) } as never)
   runtime.ctx.provide('resources', { register: vi.fn(() => () => {}) } as never)
-  runtime.remote.provideNamespaces({ session: {} })
+  runtime.remote.provideNamespaces({ session: { editAssistantText } })
   let mainReference: ReturnType<typeof runtime.sessions.retain> | undefined
   const openSession = (id: SessionId): void => {
     const next = runtime.sessions.retain(id, { source: 'mainView', facets: { conversation: true } })
@@ -129,6 +129,58 @@ async function renderChat(events: readonly SessionEventLikeEntry[]) {
 }
 
 describe('Chat Markdown fence Slot', () => {
+  it.each(['python', 'diff', 'patch'])('edits a settled %s block through the chat owner', async lang => {
+    const beforeText = 'Intro\n\n```' + lang + '\nold\n```\n\nEnd'
+    const edit = vi.fn().mockResolvedValue({ ok: true })
+    const view = await renderChat(settledReply(beforeText), edit)
+    const block = view.container.querySelector('[data-code-block-content]')!
+    expect(view.getByRole('button', { name: '编辑代码' })).toBeTruthy()
+    fireEvent.doubleClick(block)
+    const editor = view.getByRole('textbox', { name: '编辑代码' }) as HTMLTextAreaElement
+    expect(editor.value).toBe('old')
+    fireEvent.change(editor, { target: { value: 'changed' } })
+    fireEvent.keyDown(editor, { key: 's', metaKey: true })
+    await waitFor(() => expect(edit).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: SID, messageSeq: 3, blockIndex: 0, beforeText, text: beforeText.replace('old', 'changed'),
+    })))
+  })
+
+  it('replays a saved fence under its original message and preserves a real trailing blank line', async () => {
+    const text = '```python\nchanged\n\n```'
+    const edit = vi.fn().mockResolvedValue({ ok: true })
+    const message = {
+      id: brandString<MessageId>('reply'), role: 'assistant' as const,
+      content: [{ type: 'text' as const, text }],
+      source: { kind: 'model' as const, provider: 'fixture', model: 'fixture' },
+    }
+    const view = await renderChat([
+      ...settledReply('```python\nold\n```'),
+      { type: 'event', event: { type: 'assistant/text-edit', seq: SessionSeq(5), time: 5,
+        data: { turn: 1, step: 1, messageSeq: SessionSeq(3), message } } },
+      { type: 'event', event: { type: 'assistant/message', seq: SessionSeq(6), time: 6,
+        surfaceOp: { op: 'replace', startSeq: SessionSeq(3), endSeq: SessionSeq(3) },
+        data: { turn: 1, step: 1, textEditSeq: SessionSeq(5), message, stream: [] } } },
+    ], edit)
+    fireEvent.click(view.getByRole('button', { name: '编辑代码' }))
+    const editor = view.getByRole('textbox', { name: '编辑代码' }) as HTMLTextAreaElement
+    expect(editor.value).toBe('changed\n')
+    fireEvent.change(editor, { target: { value: 'next' } })
+    fireEvent.click(view.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(edit).toHaveBeenCalledWith(expect.objectContaining({
+      messageSeq: 3, beforeText: text, text: '```python\nnext\n```',
+    })))
+  })
+
+  it('keeps streaming and read-only code non-editable', async () => {
+    const view = await renderChat(streamingReply('```python\nprint(1)\n```'))
+    expect(view.queryByRole('button', { name: '编辑代码' })).toBeNull()
+    view.unmount()
+    vi.stubGlobal('__DSH_READ_ONLY__', true)
+    const history = await renderChat(settledReply('```python\nprint(1)\n```'))
+    fireEvent.doubleClick(history.container.querySelector('[data-code-block-content]')!)
+    expect(history.queryByRole('textbox', { name: '编辑代码' })).toBeNull()
+  })
+
   it('typesets a settled math fence through the math layer', async () => {
     const view = await renderChat(settledReply('```math\nx^2\n```'))
     expect(view.container.querySelector('[data-slot="conversation.chat.markdown.fence"] .katex')).not.toBeNull()

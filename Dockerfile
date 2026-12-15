@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-ARG OPEN_TERMINAL_BASE_IMAGE=ghcr.io/open-webui/open-terminal@sha256:ee855702c25308da58d036880e6a33f2be630123c44c58dbd874c20425b012f2
+ARG OPEN_TERMINAL_BASE_IMAGE=ghcr.io/open-webui/open-terminal@sha256:b3d522abeb4cf62a4cdbdc63575bb8631205b361bcfab9052131b1f951f7ba19
 ARG BUILD_HASH
 ARG PIP_INDEX_URL=https://pypi.org/simple
 ARG TESSERACT_DEBIAN_MIRROR=http://deb.debian.org
@@ -135,6 +135,7 @@ RUN python3 -m pip install --no-cache-dir \
 
 COPY --chown=user:user --from=dsh-build /opt/dsh-runtime /opt/dsh-runtime
 COPY wangh/dsh/packages/client/ui-primitives/MESSAGE_COPY_LICENSE.md /usr/local/share/licenses/dsh-message-copy-enhance/LICENSE
+COPY wangh/dsh/packages/client/ui-primitives/src/SIDEBAR_LICENSE.md /usr/local/share/licenses/dsh-sidebar/LICENSE
 COPY --chown=user:user --from=dsh-build /opt/deepseek-harness/vendor/cosmokit /opt/deepseek-harness/vendor/cosmokit
 COPY --chown=user:user --from=dsh-build /opt/deepseek-harness/vendor/schemastery /opt/deepseek-harness/vendor/schemastery
 COPY --from=dsh-build /opt/landlock-run /opt/landlock-run
@@ -185,7 +186,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.3
+ARG BUILD_VERSION=0.11.0
 COPY --from=node-runtime /usr/local/LICENSE /usr/local/share/licenses/node/LICENSE
 LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
       org.opencontainers.image.description="Shared native DSH worker and WangH gateway" \
@@ -200,12 +201,16 @@ RUN npm install --global --registry="$DSH_NPM_REGISTRY" --ignore-scripts --no-au
     && install -m 0755 "/usr/local/lib/node_modules/agent-browser/bin/agent-browser-linux-$(node -p 'process.arch')" /opt/agent-browser \
     && /opt/agent-browser --version
 
+FROM docker.io/projecthami/hami@sha256:b38b7dcb9d6009ff9aa737d23f4a7d5214adc76799c89e365d8b9970f3276093 AS gpu-memory-limiter
+
 FROM open-terminal-source AS executor
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-runtime /usr/local/LICENSE /usr/local/share/licenses/node/LICENSE
 
 USER root
 WORKDIR /opt/wangh
+COPY --from=gpu-memory-limiter --chmod=0444 /k8s-vgpu/lib/nvidia/libvgpu.so.v2.11.1 /opt/wangh/libvgpu.so
+COPY --from=gpu-memory-limiter --chmod=0444 /k8s-vgpu/LICENSE /usr/local/share/licenses/hami/LICENSE
 COPY --from=executor-browser /opt/agent-browser /usr/local/bin/agent-browser
 COPY --from=executor-browser /usr/local/lib/node_modules/agent-browser/LICENSE /usr/local/share/licenses/agent-browser/LICENSE
 COPY --from=executor-browser /usr/local/lib/node_modules/agent-browser/cli/src/native/a11y/LICENSE-* /usr/local/share/licenses/agent-browser/
@@ -274,7 +279,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.3
+ARG BUILD_VERSION=0.11.0
 LABEL org.opencontainers.image.title="WanglabAI Executor" \
       org.opencontainers.image.description="Per-user OpenTerminal and WangH execution gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -355,6 +360,7 @@ RUN python3 -m pip install --no-cache-dir /opt/terminals \
 COPY --from=web-immutable / /app/build/_app/immutable/
 COPY --from=web-build /src/build /app/build
 COPY wangh/dsh/packages/client/ui-primitives/MESSAGE_COPY_LICENSE.md /usr/local/share/licenses/dsh-message-copy-enhance/LICENSE
+COPY wangh/dsh/packages/client/ui-primitives/src/SIDEBAR_LICENSE.md /usr/local/share/licenses/dsh-sidebar/LICENSE
 COPY --from=web-build /src/VERSION_NOTES.md /app/VERSION_NOTES.md
 COPY --from=web-build /src/package.json /app/package.json
 COPY --from=agent-worker-build /src/agent-runtime /app/agent-runtime
@@ -372,7 +378,7 @@ RUN chmod 0755 /app/unified-entrypoint.sh /app/ensure-provider-config.py /app/he
     && chown -R user:user /app/backend /app/build /app/agent-runtime /app/VERSION_NOTES.md /app/package.json
 
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.10.3
+ARG BUILD_VERSION=0.11.0
 ENV PYTHONPATH=/app/backend \
     HOME=/home/user \
     PORT=8080 \

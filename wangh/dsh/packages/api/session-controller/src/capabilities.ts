@@ -18,14 +18,15 @@ const DELEGATION = new Set(['subagent', 'subagent_fork', 'list_subagent_models',
 const WORKFLOW = new Set(['workflow', 'ralph'])
 /** Run-owned reading and writing tools remain available when installed by the Host. */
 const LIBRARY = new Set(['library_search', 'library_paper', 'library_update_paper', 'library_graph', 'writing_files', 'writing_read', 'writing_edit'])
+const BROWSER = new Set(['browser_tabs', 'browser_snapshot', 'browser_action'])
 
 function selectable(name: string, preset: string | undefined, writing = false): boolean {
   if (writing) return name === 'writing_files' || name === 'writing_read' || name === 'writing_edit'
     || name === 'web_search' || name === 'web_fetch' || name === 'web_research'
-  return LIBRARY.has(name) || preset !== 'minimal' || CORE.has(name) || name === 'web_search' || name === 'web_fetch' || name === 'generate_image' || name === 'web_research'
+  return LIBRARY.has(name) || BROWSER.has(name) || preset !== 'minimal' || CORE.has(name) || name === 'web_search' || name === 'web_fetch' || name === 'generate_image' || name === 'web_research'
 }
 function required(name: string, preset: string | undefined): boolean {
-  return LIBRARY.has(name) || (preset === 'minimal' || preset === 'standard') && (CORE.has(name) || preset === 'standard' && WORK.has(name))
+  return LIBRARY.has(name) || BROWSER.has(name) || (preset === 'minimal' || preset === 'standard') && (CORE.has(name) || preset === 'standard' && WORK.has(name))
 }
 function enabledByDefault(name: string, preset: string | undefined): boolean {
   return name !== 'generate_image' && name !== 'web_research' && !DELEGATION.has(name) && ((preset !== 'minimal' && preset !== 'standard') || required(name, preset))

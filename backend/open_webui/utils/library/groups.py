@@ -1127,7 +1127,7 @@ def _publication_record(paper):
 def publication_snapshot(db, paper, document, *, include_translations, group_id=None):
     record = _publication_record(paper)
     edited = ((paper.metadata_json or {}).get("bib") or {}).get("edited") or []
-    if protected := sorted(set(edited) & {"authors", "article_type"}):
+    if protected := sorted(set(edited) & {"authors", "article_type", "title"}):
         record["bib_edited"] = protected
     if group_id:
         record["bib"] = _publication_bib(db, group_id, paper, record["bib"])
@@ -1277,17 +1277,20 @@ def _published_artifacts(db, share, source, *, paper=None):
         # never the mutable personal bibliography/guide, and fill only absent content.
         generated = shared_bib_fields(record.get("bib") or {})
         protected = set(data.get("bib_edited") or [])
+        current_bib = data.get("bib") or {}
+        if (generated.get("title") and "title" not in protected
+                and metadata.automatic_title(share.title, source, current_bib)
+                and current_bib.get("title", share.title) == share.title):
+            share.title = generated["title"][:1000]
+            current_bib = {**current_bib, "title": generated["title"]}
         data["bib"] = metadata.reconcile_keyword_types({
             **{field: value for field, value in generated.items() if field not in protected},
-            **(data.get("bib") or {}),
+            **current_bib,
         })
         if "authors" not in protected:
             data["bib"] = metadata.with_author_evidence(data["bib"], generated)
         if "guide_tag_base" in data:
             data["tags"] = list(dict.fromkeys([*data["guide_tag_base"], *data["bib"].get("categories", [])]))[:100]
-        # A PDF uploaded straight to the group is named by its file until the guide reads its title.
-        if generated.get("title") and "title" not in protected and share.title == source.filename[:-4]:
-            share.title = generated["title"][:1000]
         if share_collection(share) == "output":
             if not data.get("member_authors"):
                 data["member_authors"] = output_author_index(db, share.group_id, candidate={**data, "id": share.id})[share.id]

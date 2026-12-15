@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, startTransition } from 'react'
 import clsx from 'clsx'
 import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
-import { Button, IconChevronLeftOutlineRegular, IconEllipsisOutlineRegular, Menu, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconChevronLeftOutlineRegular, IconEllipsisOutlineRegular, Menu, MenuItemButton, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
@@ -28,6 +28,7 @@ type ViewsMoreMenuProps =
 /** The View tab row's More launcher; its menu rows come from `conversation.session.header.views.actions`. */
 function ViewsMoreMenu({ label, current, entries, onOpen, onPinnedChange, renderSlot }: ViewsMoreMenuProps) {
   const [open, setOpen] = useState(false)
+  const embedded = dshEmbedded()
   const onDismiss = useCallback((): void => { setOpen(false) }, [])
   const toggleMenu = useCallback((): void => { setOpen(value => !value) }, [])
   return (
@@ -40,7 +41,12 @@ function ViewsMoreMenu({ label, current, entries, onOpen, onPinnedChange, render
           </Button>
         </Tooltip>
       )}>
-      {renderSlot('conversation.session.header.views.actions', { entries, onOpen, onPinnedChange, onDismiss })}
+      {embedded && entries.map(entry => (
+        <MenuItemButton key={entry.id} current={entry.active === true} onSelect={() => { onDismiss(); onOpen(entry.id) }}>
+          {entry.label}
+        </MenuItemButton>
+      ))}
+      {renderSlot('conversation.session.header.views.actions', { entries: embedded ? [] : entries, onOpen, onPinnedChange, onDismiss })}
     </Menu>
   )
 }

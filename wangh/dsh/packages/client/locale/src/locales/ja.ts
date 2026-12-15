@@ -1,8 +1,10 @@
+import { historyContextEn } from './history-context.ts'
 /** Japanese common vocabulary. */
 import type { en } from './en.ts'
 
 /** Japanese copy, checked against the English keys. */
 export const ja = {
+  ...historyContextEn,
   'ok': 'OK',
   'cancel': 'キャンセル',
   'close': '閉じる',
@@ -34,7 +36,7 @@ export const ja = {
   'collapse': '折りたたむ',
   'expand': '展開',
   'back': '戻る',
-  'brand.localBuild': 'DSHローカルビルド',
+  'brand.localBuild': 'WanglabAIローカルビルド',
   'workspace.defaultName': 'デフォルトワークスペース',
   'unknown': '不明',
   'none': 'なし',

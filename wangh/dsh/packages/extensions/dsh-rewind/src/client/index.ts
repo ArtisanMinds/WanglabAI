@@ -64,7 +64,7 @@ export type { RewindFace } from './face.ts'
 // pages declare).
 export const inject = ['slots', 'sessions', 'locale', 'commandUi', 'configForms', 'remote', 'remote.commands']
 
-const NS = 'rewind'
+const NS = 'dsh-rewind'
 
 /** The harness-declared session slot the pending layer mounts through (renders portals only). */
 const HEADER_ACTIONS_SLOT = 'conversation.session.header.actions'
@@ -215,6 +215,8 @@ export function apply(ctx: ClientContext): void {
      */
     const isMainViewSession = (sessionId: string): boolean =>
       (ctx.sessions.list.getSnapshot().byId[sessionId as SessionId]?.retainedBy.mainView ?? 0) > 0
+    const isSideSession = (sessionId: string): boolean =>
+      ctx.sessions.list.getSnapshot().byId[sessionId as SessionId]?.origin === 'side'
     /** Locale switches re-render the pending layer's portaled labels. */
     const subscribeLocale = (cb: () => void): (() => void) => ctx.locale.subscribe(cb)
 
@@ -357,7 +359,7 @@ export function apply(ctx: ClientContext): void {
      */
     const canRewindIn = (sessionId: string): boolean => {
       const face = sessionOf(sessionId)
-      return face !== undefined && !isRewindInertSession(face.getSnapshot())
+      return face !== undefined && !isRewindInertSession(face.getSnapshot()) && !isSideSession(sessionId)
     }
 
     // A Host command owns its name. Read the Session's Host catalog at open /
@@ -537,9 +539,8 @@ export function apply(ctx: ClientContext): void {
     // bundle replaces its own entry instead of adding a second button.
     try {
       yield slots.inject(USER_ACTIONS_SLOT, () => slots.register(
-        { name: USER_ACTIONS_SLOT, id: 'dsh-rewind' },
+        { name: USER_ACTIONS_SLOT, id: 'dsh-rewind', locale: NS, order: 100 },
         rewindSlotEntry(
-          t,
           canRewindIn,
           (target, anchor, text) => { openRewindFor(target.sessionId, target.messageId, anchor, text) },
           takeover,

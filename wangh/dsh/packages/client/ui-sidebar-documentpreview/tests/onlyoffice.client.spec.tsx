@@ -126,8 +126,8 @@ it('requests view mode for historical surfaces and keeps other hosts and legacy 
   controller.abort()
   vi.stubGlobal('__DSH_EMBEDDED__', false)
   expect(onlyOfficeEditor(t)).toEqual({})
-  expect(['notes.docx', 'slides.PPTX'].every(onlyOfficePath)).toBe(true)
-  expect(['notes.doc', 'slides.ppt', 'data.xlsx', 'notes.docx.zip'].some(onlyOfficePath)).toBe(false)
+  expect(['notes.docx', 'slides.PPTX', 'notes.DOC', 'slides.ppt'].every(onlyOfficePath)).toBe(true)
+  expect(['notes.odt', 'slides.pps', 'data.xlsx', 'notes.docx.zip'].some(onlyOfficePath)).toBe(false)
 })
 
 it('does not mount late configurations after close', async () => {
@@ -534,7 +534,7 @@ function bodyProps(mount: OnlyOfficeBodyProps['mountOfficeEditor'], tabSignal: A
     resourceAddress: 'dsh-resource://file/session/session-a/%2Fworkspace%2Fnotes.docx',
     content: { kind: 'renderer', revision: 1, loaded: vi.fn(), failed: vi.fn(), reload: vi.fn() },
     wrap: false, addResource: vi.fn(), setResources: vi.fn(), scrollportRef: vi.fn(), t,
-    useTabInfo: () => ({ tab: { signal: tabSignal } }), mountOfficeEditor: mount,
+    useTabInfo: () => ({ tab: { signal: tabSignal } }), mountOfficeEditor: mount, onPdfPreview: vi.fn(),
   } as OnlyOfficeBodyProps
 }
 
@@ -550,6 +550,7 @@ it('keeps one editor while hidden, replaces it on explicit reload and aborts on 
   await act(async () => { events[0]!.failed(en.editorFailed) })
   expect(view.container.querySelector('[data-office-editor-state="ready"]')).not.toBeNull()
   expect(screen.getByRole('alert').textContent).toContain(en.editorFailed)
+  expect(screen.queryByRole('button', { name: en.openPdfPreview })).toBeNull()
   view.rerender(<OnlyOfficeBody {...props} wrap />)
   expect(mount).toHaveBeenCalledOnce()
   view.rerender(<OnlyOfficeBody {...props} content={{ ...props.content, kind: 'renderer', revision: 2, loaded: vi.fn(), failed: vi.fn(), reload: vi.fn() }} />)
@@ -609,36 +610,36 @@ function idleQueue() {
   return { queued, cancel }
 }
 
-it('warms the standard editor once during idle time through the same API script', async () => {
+it.each(['docx', 'pptx', undefined] as const)('preloads only listed %s assets without running a hidden editor', async format => {
   vi.stubGlobal('__DSH_ONLYOFFICE_PUBLIC_URL__', '/onlyoffice')
   const idle = idleQueue()
-  const warmUp = vi.fn((id: string) => {
-    const frame = document.createElement('iframe')
-    document.getElementById(id)!.replaceWith(frame)
-  })
+  const page = 'http://localhost:3000/onlyoffice/9.2.1-test/web-apps/apps/api/documents/preload.html'
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, url: page }))
   const warm = onlyOfficeWarmUp()
-  warm.schedule()
-  warm.schedule()
+  warm.schedule(format)
+  warm.schedule(format)
   expect(idle.queued).toHaveLength(1)
   expect(document.querySelector('script[data-onlyoffice-api]')).toBeNull()
   idle.queued[0]!()
-  const script = await vi.waitFor(() => document.querySelector<HTMLScriptElement>('script[data-onlyoffice-api]')!)
-  expect(script.src).toBe('http://localhost:3000/onlyoffice/web-apps/apps/api/documents/api.js')
-  vi.stubGlobal('DocsAPI', { DocEditor: Object.assign(vi.fn(), { warmUp }) })
+  const script = document.querySelector<HTMLScriptElement>('script[data-onlyoffice-api]')!
+  vi.stubGlobal('DocsAPI', { DocEditor: vi.fn() })
   script.dispatchEvent(new Event('load'))
-  await vi.waitFor(() => { expect(warmUp).toHaveBeenCalledOnce() })
-  const container = document.querySelector<HTMLElement>('[data-onlyoffice-warmup]')!
-  expect(container.getAttribute('aria-hidden')).toBe('true')
-  expect(container.querySelector('iframe')).not.toBeNull()
-  warm.schedule()
-  expect(idle.queued).toHaveLength(1)
+  await vi.waitFor(() => { expect(document.querySelector('link[href$="fonts.wasm"]')).not.toBeNull() })
+  const paths = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="preload"]'), link => link.href)
+  expect(paths.every(path => path.startsWith('http://localhost:3000/onlyoffice/9.2.1-test/'))).toBe(true)
+  expect(paths.some(path => path.endsWith('/sdkjs/slide/sdk-all.js'))).toBe(format === 'pptx')
+  expect(paths.some(path => path.endsWith('/web-apps/apps/presentationeditor/main/app.js'))).toBe(format === 'pptx')
+  expect(paths.some(path => path.endsWith('/sdkjs/word/sdk-all.js'))).toBe(format === 'docx')
+  expect(paths.some(path => path.endsWith('/web-apps/apps/documenteditor/main/app.js'))).toBe(format === 'docx')
+  expect(document.querySelector('iframe')).toBeNull()
   warm.dispose()
-  expect(document.querySelector('[data-onlyoffice-warmup]')).toBeNull()
+  expect(document.querySelector('link[rel="preload"]')).toBeNull()
 })
 
 it('keeps a failed warm-up silent and cancels a pending one on disposal', async () => {
   vi.stubGlobal('__DSH_ONLYOFFICE_PUBLIC_URL__', '/onlyoffice')
   const idle = idleQueue()
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
   const failed = onlyOfficeWarmUp()
   failed.schedule()
   idle.queued[0]!()

@@ -68,7 +68,7 @@ try {
   const {Surface,tick,writable}=window.testSurface;
   const opened=[];
   const component=new Surface({target:document.body,props:{chatId:'draft-writing',modelId:'test-model',
-   onOpenFile:(path,line)=>opened.push({path,line})},context:new Map([['i18n',writable({t:x=>x,language:'en'})]])});
+   onOpenFile:(path,line,root)=>opened.push({path,line,root})},context:new Map([['i18n',writable({t:x=>x,language:'en'})]])});
   await tick();
   const frame=document.querySelector('iframe');
   await window.waitForFixtureFrame(frame);
@@ -83,7 +83,7 @@ try {
   post('wangh:dsh:file-preview','writing-session',{path:'./main.tex',line:42});
   post('wangh:dsh:file-preview','old-session',{path:'./other.tex',line:9});
   await tick();
-  if(JSON.stringify(opened)!==JSON.stringify([{path:'./main.tex',line:42}]))throw new Error('File line not delivered to writing editor');
+  if(JSON.stringify(opened)!==JSON.stringify([{path:'./main.tex',line:42,root:'/writing'}]))throw new Error('File line and workspace root not delivered to writing editor');
   component.$destroy();await tick();
  });
  const before=await page.evaluate(async()=>{

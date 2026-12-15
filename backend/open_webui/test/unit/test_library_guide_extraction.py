@@ -16,6 +16,13 @@ def region(kind, text, bbox, **extra):
     return {"kind": kind, "text": text, "translation": f"译文：{text}" if text else "", "bbox": bbox, **extra}
 
 
+def test_page_rejects_introduced_replacement_characters():
+    source = {"regions": [region("paragraph", "learning curve", [50, 50, 950, 100],
+                                 language="en", translation="���习曲线")]}
+    with pytest.raises(ValueError, match="invalid_translation"):
+        guide.page_regions(source, [0, 0, 1, 1], require_translation=True, target_language="zh-CN")
+
+
 def test_same_language_regions_preserve_source_while_mixed_language_abstract_still_translates():
     source = {"regions": [
         region("heading", "磁吸附爬壁机器人研究进展", [50, 50, 950, 100], language="zh", translation=""),

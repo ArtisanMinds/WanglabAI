@@ -20,6 +20,17 @@ type Props = Pick<LoadedExcelBodyProps, 'filePath' | 'readBytes' | 'saveBytes' |
 }
 const scopedStyles = `@scope ([data-univer-workbook]) { ${univerCss} }`
 
+/** Load Univer before the file is parsed and mount it once a workbook is available.
+ * @param props - Workbook data when ready, loading indicator, and editor controls.
+ * @returns The loading indicator or the mounted workbook.
+ */
+export function PendingUniverWorkbook({ workbook, loading, ...props }: Omit<Props, 'data' | 'preview'> & {
+  readonly workbook: { readonly data: Props['data']; readonly value: ExcelPreview } | undefined
+  readonly loading: ReactNode
+}): ReactNode {
+  return workbook === undefined ? loading : <UniverWorkbook {...props} data={workbook.data} preview={workbook.value} />
+}
+
 /** Retain a local draft while AI changes the same file; merge cell deltas into its latest package. */
 export function UniverWorkbook({ filePath, data, preview, readBytes, saveBytes, reload, limits, t, onEditingChange, beforeClose }: Props): ReactNode {
   const hostRef = useRef<HTMLDivElement>(null)
@@ -34,7 +45,6 @@ export function UniverWorkbook({ filePath, data, preview, readBytes, saveBytes, 
   const [error, setError] = useState('')
   const [generation, setGeneration] = useState(0)
   const source = useMemo(() => univerSnapshot(preview), [preview])
-  const archiveRef = useRef<XlsxPreviewArchive | null>(null)
   const locale = t('language') === 'zh' ? LocaleType.ZH_CN : LocaleType.EN_US
   useEffect(() => {
     const host = hostRef.current
@@ -43,13 +53,13 @@ export function UniverWorkbook({ filePath, data, preview, readBytes, saveBytes, 
     container.style.cssText = 'width:100%;height:100%'
     host.append(container)
     activeRef.current = true
-    archiveRef.current = new XlsxPreviewArchive(data)
+    let archive: XlsxPreviewArchive | undefined
     const { univer, univerAPI } = createUniver({
       locale, locales: { [LocaleType.EN_US]: enUS, [LocaleType.ZH_CN]: zhCN },
       presets: [UniverSheetsCorePreset({
         container, header: true, toolbar: false, contextMenu: false, disableAutoFocus: true,
         // Honour Excel's recalculation flag after a save; otherwise keep available source caches.
-        formula: { initialFormulaComputing: archiveRef.current.fullCalculationOnLoad ? 0 : 1 },
+        formula: { initialFormulaComputing: preview.fullCalculationOnLoad ? 0 : 1 },
         sheets: { enableFillHandle: false, maxAutoHeightCount: 0 },
         footer: { statisticBar: false, menus: false, zoomSlider: false, addSheetButtonConfig: { show: false } },
       })],
@@ -71,7 +81,10 @@ export function UniverWorkbook({ filePath, data, preview, readBytes, saveBytes, 
           event.cancel = true
           return
         }
-        try { archiveRef.current!.assertEditable(params.subUnitId, Number(row), Number(column)) }
+        try {
+          archive ??= new XlsxPreviewArchive(data)
+          archive.assertEditable(params.subUnitId, Number(row), Number(column))
+        }
         catch (failure) { event.cancel = true; setError(failure instanceof Error ? failure.message : 'failed'); return }
         // Native typing and paste may carry formatting; retain the original cell formatting.
         if (cell === null) cells[Number(column)] = { v: null, f: null, p: null, si: null }
@@ -90,7 +103,7 @@ export function UniverWorkbook({ filePath, data, preview, readBytes, saveBytes, 
       // Univer owns a React root. Dispose it after the outer React commit finishes.
       queueMicrotask(() => { univer.dispose() })
     }
-  }, [data, source, generation])
+  }, [data, source, generation, preview.fullCalculationOnLoad])
   useEffect(() => { apiRef.current?.setLocale(locale) }, [locale])
   const changeEditing = useCallback((value: boolean): void => {
     contextRef.current?.setContextValue(DISABLE_AUTO_FOCUS_KEY, !value)

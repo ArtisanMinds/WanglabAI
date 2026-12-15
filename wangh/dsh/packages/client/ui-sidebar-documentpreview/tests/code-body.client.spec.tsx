@@ -80,7 +80,8 @@ describe('CodeBody', () => {
       useTabInfo: () => ({ tab: { navigation: { revision: 0 } } }) as ReturnType<CodeBodyProps['useTabInfo']>,
     })
     const view = render(<TextBody {...value} sourceT={value.t} />)
-    fireEvent.click(view.getByRole('button', { name: en.edit }))
+    if (path === 'notes.txt') fireEvent.doubleClick(element(view.container, 'pre'))
+    else fireEvent.click(view.getByRole('button', { name: en.edit }))
     fireEvent.change(view.getByRole('textbox'), { target: { value: 'changed\n' } })
     fireEvent.keyDown(view.getByRole('textbox'), { key: 's', ctrlKey: true })
     await waitFor(() => { expect(saveFile).toHaveBeenCalledWith(path, 'changed\n', 'original\n') })

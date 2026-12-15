@@ -308,6 +308,8 @@ def page_regions(value: dict, crop, *, ordered: bool = True, require_translation
         original_language = same_language(language, target_language)
         if original_language:
             translation = ""
+        if "\ufffd" in translation and "\ufffd" not in text:
+            raise ValueError("invalid_translation")
         if (require_translation and text and not translation and not metadata_type and not original_language
                 and kind not in {"reference", "figure", "header", "metadata"}):
             raise ValueError("guide_translation_missing")
@@ -778,14 +780,14 @@ def calibrate_page_regions(path, page: dict, regions: list[dict]) -> list[dict]:
     """Local geometry verification also applied to reused, already billed AI page results."""
     if not regions:
         return []
-    from open_webui.utils.library.geometry import calibrate_regions
+    from open_webui.utils.library.geometry import calibrate_regions, distinct_regions
 
     # Paid paper evidence was anchored using the original recognition coordinates.
     # Establish those same IDs before correcting old caches that did not persist IDs.
     regions = _anchor_regions(regions, page["page_index"])
     regions = calibrate_regions(path, page["page_index"], regions, page_info=page)
     positioned = [{**region, **({"_position": region["bbox"]} if region.get("bbox_source") != "page" else {})}
-                  for region in regions]
+                  for region in distinct_regions(regions)]
     return _anchor_regions(reading_order(positioned), page["page_index"])
 
 

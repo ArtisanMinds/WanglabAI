@@ -47,7 +47,7 @@ fiber: Fiber
 
 拥有此上下文的 fiber（插件运行时实例）。
 
-[源码](../../vendor/cordis/src/fiber.ts#L12)
+[源码](../../vendor/cordis/src/fiber.ts)
 
 ## Fiber 类
 
@@ -349,7 +349,7 @@ type Effect<T = any> =
   | AsyncEffect<T>
 ```
 
-[源码](../../vendor/cordis/src/fiber.ts#L113)
+[源码](../../vendor/cordis/src/fiber.ts)
 
 ## Disposable
 
@@ -367,7 +367,7 @@ type Effect<T = any> =
 type Disposable<T = any> = () => T
 ```
 
-[源码](../../vendor/cordis/src/fiber.ts#L104)
+[源码](../../vendor/cordis/src/fiber.ts)
 
 ## EffectMeta
 
@@ -383,7 +383,7 @@ interface EffectMeta {
 }
 ```
 
-[源码](../../vendor/cordis/src/fiber.ts#L126)
+[源码](../../vendor/cordis/src/fiber.ts)
 
 ## CordisError
 
@@ -453,4 +453,4 @@ class ValidationError extends TypeError {
 }
 ```
 
-[源码](../../vendor/cordis/src/fiber.ts#L19)
+[源码](../../vendor/cordis/src/fiber.ts)

@@ -881,6 +881,7 @@ def _executor_path(
     cwd: object | None = None,
     follow_final: bool = True,
     read_bundled_skills: bool = False,
+    read_history: bool = False,
 ) -> Path:
     root = Path(str(claims["cwd"])).resolve(strict=True)
     allowed_roots = [root]
@@ -905,7 +906,16 @@ def _executor_path(
     path = Path(str(value or ""))
     if not str(path) or "\x00" in str(path):
         _executor_fs_error("FS_NOT_FOUND", "file path must be non-empty")
-    candidate = _resolve_imported_workspace_path(root, path if path.is_absolute() else base / path)
+    original = path if path.is_absolute() else base / path
+    candidate = _resolve_imported_workspace_path(root, original)
+    if read_history and candidate == original:
+        aliases = claims.get("file_aliases")
+        alias = aliases.get(str(original)) if isinstance(aliases, dict) else None
+        if isinstance(alias, str):
+            historical = Path(alias)
+            if (historical.is_relative_to(_workspace_root()) and historical.resolve() == historical
+                    and historical.is_file()):
+                return historical
     if follow_final:
         resolved = candidate.resolve(strict=False)
     else:
@@ -970,7 +980,7 @@ def _executor_verified_attachments(claims: dict[str, object], values: object) ->
                 or any(character in name for character in ("/", "\\", "\x00"))
                 or isinstance(size, bool) or not isinstance(size, int) or not 0 <= size <= MAX_UPLOAD_BYTES):
             _executor_fs_error("FS_IO_ERROR", "Invalid attachment reference")
-        path = _executor_path(claims, value.get("path"))
+        path = _executor_path(claims, value.get("path"), read_history=True)
         try:
             info = path.stat()
             version = _executor_version(info)
@@ -1042,7 +1052,7 @@ def _executor_read_text(path: Path) -> str:
 
 def _executor_open_text_stream(claims: dict[str, object], target: object) -> tuple[BinaryIO, os.stat_result]:
     """Open an authorized regular inode without following replacement symlinks."""
-    path = _executor_path(claims, target, read_bundled_skills=True)
+    path = _executor_path(claims, target, read_bundled_skills=True, read_history=True)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     directory = os.open("/", flags)
     try:
@@ -1168,15 +1178,25 @@ def _executor_fs_operation(
             output.write(content)
         return {"path": str(path), "bytes": len(content.encode("utf-8"))}
     if action == "resolve":
-        path = _executor_path(claims, body.get("path"), cwd=body.get("cwd"), read_bundled_skills=True)
+        path = _executor_path(claims, body.get("path"), cwd=body.get("cwd"), read_bundled_skills=True, read_history=True)
+        aliases = claims.get("file_aliases")
+        if isinstance(aliases, dict) and not path.is_relative_to(Path(str(claims["cwd"]))):
+            original = next((source for source, destination in aliases.items() if destination == str(path)), None)
+            if original is not None:
+                # Keep the signed alias when the destination remains outside
+                # the main root, so follow-up reads can request the same grant.
+                return {"targetKey": original, "displayPath": original}
         return {"targetKey": str(path), "displayPath": str(path)}
     if action == "lstat":
         path = _executor_path(
-            claims, body.get("path"), cwd=body.get("cwd"), follow_final=False, read_bundled_skills=True
+            claims, body.get("path"), cwd=body.get("cwd"), follow_final=False, read_bundled_skills=True, read_history=True,
         )
         return {"info": _executor_info(path, follow=False)}
 
-    path = _executor_path(claims, body.get("target"), read_bundled_skills=action in {"stat", "readText", "readBytes", "readByteRange", "listDir"})
+    file_read = action in {"stat", "readText", "readBytes", "readByteRange"}
+    path = _executor_path(
+        claims, body.get("target"), read_bundled_skills=file_read or action == "listDir", read_history=file_read,
+    )
     if action == "stat":
         return {"info": _executor_info(path)}
     if action == "readText":
@@ -1623,6 +1643,50 @@ def _executor_child_environment(explicit: object) -> dict[str, str]:
     return environment
 
 
+def _executor_sandbox_argv(argv: list[str], claims: dict[str, object]) -> list[str]:
+    if os.environ.get("OPEN_TERMINAL_WORKSPACE_TERMINAL", "false").lower() not in {"true", "1", "yes"}:
+        return argv
+    from open_terminal.utils.runner import workspace_terminal_command
+
+    mode = str(claims.get("sandbox_mode", "workspace-write"))
+    native_profile = [
+        "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid",
+        "--proc", "/proc", "--die-with-parent",
+    ]
+    restrictions = []
+    if argv[0] in {"/usr/bin/bwrap", "bwrap"} and argv[1:10] == native_profile and "--" in argv:
+        separator = argv.index("--")
+        options = iter(argv[10:separator])
+        writable = False
+        for option in options:
+            if option == "--bind":
+                if next(options, None) is None or next(options, None) is None:
+                    raise HTTPException(status_code=400, detail="Invalid executor sandbox bind")
+                writable = True
+            elif option == "--tmpfs" and next(options, None) == "/tmp":
+                writable = True
+            elif option in {"--unshare-net", "--unshare-ipc", "--unshare-uts", "--disable-userns"}:
+                restrictions.append(option)
+            else:
+                raise HTTPException(status_code=400, detail="Unsupported executor sandbox option")
+        # A legacy caller or an operation with a stricter native profile may
+        # still request read-only through argv. Mount grants come from the token.
+        if not writable:
+            mode = "read-only"
+        elif mode == "danger-full-access":
+            mode = "workspace-write"
+        argv = argv[separator + 1:]
+        if not argv:
+            raise HTTPException(status_code=400, detail="Executor sandbox command is missing")
+    try:
+        return workspace_terminal_command(
+            argv, str(claims["cwd"]), str(_workspace_root()), mode,
+            additional_restrictions=restrictions,
+        )
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+
+
 def _executor_output_config(value: object, spill_path: Path) -> _ExecutorOutput:
     if isinstance(value, str) and value in {"pipe", "inherit"}:
         return _ExecutorOutput(1024 * 1024, None, spill_path)
@@ -1701,6 +1765,7 @@ async def executor_spawn_process(request: Request) -> dict[str, object]:
     cwd = _executor_path(claims, body.get("cwd") or claims["cwd"])
     if not cwd.is_dir():
         raise HTTPException(status_code=404, detail="Executor cwd was not found")
+    argv = _executor_sandbox_argv(argv, claims)
     environment = _executor_child_environment(body.get("env"))
     stdio = body.get("stdio")
     if not isinstance(stdio, dict):
@@ -2291,6 +2356,7 @@ async def executor_spawn_terminal(request: Request) -> dict[str, object]:
     cwd = _executor_path(claims, body.get("cwd") or claims["cwd"])
     if not cwd.is_dir():
         raise HTTPException(status_code=404, detail="Executor cwd was not found")
+    argv = _executor_sandbox_argv(argv, claims)
     environment = _executor_child_environment(body.get("env"))
     terminal_type = body.get("terminalType")
     if terminal_type is not None:

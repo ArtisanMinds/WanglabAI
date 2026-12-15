@@ -59,12 +59,13 @@ async function bench(language: 'en' | 'zh' = 'en', realPage = false) {
   }
   new LocaleHolder(ctx)
   const list = vi.fn(async () => ({ ok: true as const, value: { entries: [], managementAvailable: true } }))
+  const listBundles = vi.fn(async () => ({ ok: true as const, value: [] }))
   new TestRemote(ctx, {
     settings: { describe: vi.fn(async () => ({ ok: true as const, value: { writable: true, hasDocument: true, namespaces: [] } })) },
     pluginInventory: { list },
     pluginRegistryProbe: { fastest: vi.fn(async () => ({ ok: true as const, value: null })) },
     pluginManager: {
-      listBundles: vi.fn(async () => ({ ok: true as const, value: [] })),
+      listBundles,
       listPlugins: vi.fn(async () => ({ ok: true as const, value: [] })),
       registries: vi.fn(async () => ({ ok: true as const, value: { registry: null, fallbackRegistries: [], resolved: null } })),
     },
@@ -144,7 +145,7 @@ async function bench(language: 'en' | 'zh' = 'en', realPage = false) {
     usePanelInfo: unusedHook, useWorkspaces: unusedHook, useSessions: unusedHook,
     useSessionStatus: unusedHook, useSessionRetainInfo: unusedHook, useResource: unusedHook,
   }
-  return { ctx, slots, list, Page, props, gates, loadBundle, received, url, chunkUrl, fiber }
+  return { ctx, slots, list, listBundles, Page, props, gates, loadBundle, received, url, chunkUrl, fiber }
 }
 
 describe('deferred Plugins page', () => {
@@ -187,10 +188,11 @@ describe('deferred Plugins page', () => {
 
   it.skipIf(!splitBuilt)('executes the published page factory with the live controller and navigation props', async () => {
     const b = await bench('en', true)
-    expect(b.list).not.toHaveBeenCalled()
+    expect(b.listBundles).not.toHaveBeenCalled()
     render(<b.Page {...b.props} />)
     expect(await screen.findByRole('button', { name: 'Add plugin' })).toBeDefined()
-    await waitFor(() => { expect(b.list).toHaveBeenCalledTimes(1) })
+    await waitFor(() => { expect(b.listBundles).toHaveBeenCalledTimes(1) })
+    expect(b.list).not.toHaveBeenCalled()
     expect(await screen.findByText('No plugins are installed yet.')).toBeDefined()
     expect(b.loadBundle.mock.calls.map(([url]) => url)).toEqual([b.url, b.chunkUrl])
   })

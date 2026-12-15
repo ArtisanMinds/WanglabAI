@@ -28,6 +28,7 @@ trap shutdown TERM INT EXIT
     # Managed catalog routes must resolve a local marker to remain selectable.
     # Relay inference still requires the admission service's run-scoped token.
     export WANGLAB_DSH_CATALOG_ONLY=wangh-catalog-only
+    export WANGLAB_DSH_DATE_CONTEXT=1
     # Cordis watches profile settings through Node's module-loader internals.
     exec node --expose-internals /opt/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js \
         --profile web --patch /opt/wangh/wanglab.patch.yml \
